@@ -182,13 +182,16 @@ fn anchor_lives(stat: std::io::Result<String>, start: u64) -> Option<bool> {
 
 /// Whether a server answers at `sock`: a connect and an immediate drop. `Some(false)` is a socket
 /// that is not there or that refuses; `None` is a connect that failed for any other reason, which
-/// says nothing about the server.
+/// says nothing about the server. `fleet::stop`'s `session_socket_probe` is the same question as
+/// shell, with the same three answers.
 pub(crate) fn answers(sock: &Path) -> Option<bool> {
     match std::os::unix::net::UnixStream::connect(sock) {
         Ok(_) => Some(true),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             Some(false)
         }
+        // Not a socket, or under something that is not a directory: no server can be there.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSOCK | libc::ENOTDIR)) => Some(false),
         Err(_) => None,
     }
 }

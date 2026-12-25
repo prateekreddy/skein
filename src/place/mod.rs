@@ -102,6 +102,12 @@ pub mod seam {
 
     static INSTALLED: Mutex<Option<Stand>> = Mutex::new(None);
 
+    /// Whatever a stand-in that panicked left: a test may plant one, and the next still installs its
+    /// own.
+    fn standing() -> std::sync::MutexGuard<'static, Option<Stand>> {
+        INSTALLED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Put a substitution in place until the returned guard is dropped.
     ///
     /// A guard rather than a bare `install`/`clear` pair: a test that panics between them would
@@ -109,7 +115,7 @@ pub mod seam {
     /// shape of cross-test leak as an environment variable nobody put back.
     pub fn install(answer: Substitute) -> Installed {
         let unexpected = Arc::new(Mutex::new(Vec::new()));
-        *INSTALLED.lock().unwrap() = Some(Stand {
+        *standing() = Some(Stand {
             answer,
             unexpected: unexpected.clone(),
         });
@@ -172,9 +178,7 @@ pub mod seam {
 
     impl Drop for Installed {
         fn drop(&mut self) {
-            if let Ok(mut held) = INSTALLED.lock() {
-                *held = None;
-            }
+            *standing() = None;
             let asked = std::mem::take(&mut *self.unexpected.lock().unwrap());
             // A test that is failing already has said so, and each command is in its output.
             if !asked.is_empty() && !std::thread::panicking() {
@@ -202,7 +206,7 @@ pub mod seam {
 
     /// `idle` is the script that does nothing in this command's place.
     fn taken_as(argv: &[String], idle: &str) -> Option<Vec<String>> {
-        let held = INSTALLED.lock().ok()?;
+        let held = standing();
         let stand = held.as_ref()?;
         let script = |s: &str| Some(vec!["sh".to_string(), "-c".into(), s.into()]);
         match (stand.answer)(argv) {
@@ -221,7 +225,7 @@ pub mod seam {
     ///
     /// `taken` answers for one command, and [`super::may_change_this_machine`] has none to ask about.
     pub fn installed() -> bool {
-        INSTALLED.lock().is_ok_and(|held| held.is_some())
+        standing().is_some()
     }
 
     static REAL: AtomicUsize = AtomicUsize::new(0);

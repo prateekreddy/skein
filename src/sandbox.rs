@@ -9,7 +9,7 @@ use crate::kit::ensure_store;
 use crate::place::{forget_place, place_of, sandbox_itself, shared_record};
 use crate::repos::{agent_for_box, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
-use crate::sbx::{box_liveness, Liveness};
+use crate::sbx::{box_liveness, not_up, Liveness, NotUp};
 use crate::util::valid_name;
 use crate::util::*;
 use std::env;
@@ -559,14 +559,14 @@ impl LossFrom {
 pub fn destroy_loss(name: &Name) -> Loss {
     let unknown = |why: String| Loss::Unknown { why };
     match box_liveness(name) {
-        Some(Liveness::Running) => match crate::diff::box_unpushed(name) {
+        Liveness::Running => match crate::diff::box_unpushed(name) {
             Some(unpushed) => Loss::Known {
                 unpushed,
                 from: LossFrom::Box,
             },
             None => unknown(format!("{name} is running, but git in it did not answer")),
         },
-        Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
+        Liveness::Stopped => match shared_record(name).filter(|r| !r.tree.is_empty()) {
             Some(rec) => match sandbox_itself(&rec.sandbox)
                 .exec(
                     &crate::diff::checkout_unpushed_script(&rec.tree),
@@ -592,11 +592,11 @@ pub fn destroy_loss(name: &Name) -> Loss {
             },
             None => unknown(format!("skein has no record of where {name}'s checkout is")),
         },
-        None if shared_record(name).is_none() => unknown(format!(
+        Liveness::Unknown if shared_record(name).is_none() => unknown(format!(
             "skein has not placed {name}, so it holds no checkout skein can read. Destroying it \
              forgets the record of its start and touches nothing in the fleet"
         )),
-        None => unknown(format!(
+        Liveness::Unknown => unknown(format!(
             "skein could not tell whether {name} is running, so it did not read its work"
         )),
     }
@@ -624,17 +624,17 @@ const BUNDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// that printed something else is a refusal rather than a file that will not open.
 pub fn bundle_box(name: &Name) -> Result<Bundle, String> {
     let raw = match box_liveness(name) {
-        Some(Liveness::Running) => {
+        Liveness::Running => {
             crate::place::located(name)?.bytes(&crate::diff::bundle_script(), BUNDLE_TIMEOUT)
         }
-        Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
+        Liveness::Stopped => match shared_record(name).filter(|r| !r.tree.is_empty()) {
             Some(rec) => sandbox_itself(&rec.sandbox).bytes(
                 &crate::diff::checkout_bundle_script(&rec.tree),
                 BUNDLE_TIMEOUT,
             ),
             None => return Err(format!("skein has no record of where {name}'s checkout is")),
         },
-        None => {
+        Liveness::Unknown => {
             return Err(format!(
                 "skein could not tell whether {name} is running, so it did not read its branches"
             ))
@@ -961,25 +961,31 @@ fn first_task_marker(task: &str) -> String {
 }
 
 /// The command a session is made with while a first task is pending: `first`, the first-task
-/// start, after writing [`first_task_marker`], when the box has no marker yet; `otherwise` when it
-/// has. The marker is written in the session's own shell, after the attach has found the CLI and
-/// just before the agent is started with the task, the one point that knows the task is being
-/// given, so a first shell that never got there leaves the task for the next.
+/// start, when the box has no [`first_task_marker`] yet; `otherwise` when it has.
 ///
-/// An agent that fails within [`FIRST_TASK_TAKES_SECS`] did not start, so its marker goes again and
-/// `kept` is said (SKEIN-2082). One that fails later was at work on the task and is not given it
-/// twice. Either way this ends with the agent's own status, which the launch guard reads.
+/// The marker is written once the agent has had the task for [`FIRST_TASK_TAKES_SECS`], or has ended
+/// well before that. Until then the task counts as not given, so a session killed sooner, by a stop
+/// or a signal no shell can act on, leaves it for the next (SKEIN-2097), as does a first shell that
+/// never started the agent. An agent that fails that soon did not start, and `kept` is said
+/// (SKEIN-2082). One that fails later was at work on the task and is not given it twice. This ends
+/// with the agent's own status, which the launch guard reads.
+///
+/// The wait is a child of the session's shell with none of its streams, so it holds no terminal
+/// open, and it writes nothing once that shell is gone.
 fn first_task_command(task: &str, first: &str, otherwise: &str, kept: &str) -> String {
     let marker = first_task_marker(task);
     format!(
-        "if [ -e {marker} ]; then {otherwise}; else : >{marker}; skein_at=$(date +%s); {first}; \
-         skein_first=$?; if [ \"$skein_first\" != 0 ] && \
+        "if [ -e {marker} ]; then {otherwise}; else skein_at=$(date +%s); \
+         (sleep {FIRST_TASK_TAKES_SECS}; kill -0 $$ && : >{marker}) </dev/null >/dev/null 2>&1 & \
+         skein_wait=$!; {first}; \
+         skein_first=$?; kill \"$skein_wait\" 2>/dev/null; if [ \"$skein_first\" != 0 ] && \
          [ $(($(date +%s) - skein_at)) -lt {FIRST_TASK_TAKES_SECS} ]; then rm -f {marker}; \
-         {kept}; fi; (exit \"$skein_first\"); fi"
+         {kept}; else : >{marker}; fi; (exit \"$skein_first\"); fi"
     )
 }
 
-/// How soon an agent given a first task must have failed for the task to count as not given.
+/// How soon an agent given a first task must have failed, or its session been killed, for the task
+/// to count as not given.
 const FIRST_TASK_TAKES_SECS: u32 = 10;
 
 pub(crate) fn agent_attach_argv(
@@ -1132,10 +1138,19 @@ pub fn restart_agent_session(name: &Name, runtime: Option<&str>) -> Result<(), S
     if !valid_runtime(runtime) {
         return Err(crate::runtime::runtime_refusal(runtime));
     }
-    if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!(
-            "box {name:?} is not running: opening its Agent tab starts it again"
-        ));
+    match not_up(name) {
+        None => {}
+        Some(NotUp::NotRunning) => {
+            return Err(format!(
+                "box {name:?} is not running: opening its Agent tab starts it again"
+            ))
+        }
+        Some(NotUp::CannotTell) => {
+            return Err(format!(
+                "skein could not tell whether box {name:?} is running, so it restarted nothing. \
+                 Try again"
+            ))
+        }
     }
     let session = agent_session_name(name, runtime);
     let place = crate::place::located(name)?;
@@ -1884,6 +1899,40 @@ mod tests {
         assert!(sock.exists());
         assert_eq!(stop(&sock), "");
         assert!(!sock.exists(), "a dead session's socket was kept");
+
+        assert_eq!(stop(Path::new("")), "", "a record that names no socket");
+
+        // One skein may not ask is not one nothing answers (SKEIN-2095). Root may ask any.
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            crate::testutil::skip("root may connect to any socket");
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &std::path::Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let shut = dir.join("shut");
+        fs::create_dir(&shut).unwrap();
+        let hidden = shut.join("session.sock");
+        let _listening = std::os::unix::net::UnixListener::bind(&hidden).unwrap();
+        mode(&shut, 0o000);
+        let said = stop(&hidden);
+        mode(&shut, 0o700);
+        assert_eq!(said, "SKEIN_CANNOT_TELL");
+        assert!(crate::fleet::ended("thing-x", &said).is_err());
+        assert!(
+            hidden.exists(),
+            "a session that may be live lost its socket"
+        );
+        // A box that took the permission off its own socket still stops, and is still seen to run.
+        mode(&hidden, 0o000);
+        assert_eq!(stop(&hidden), "SKEIN_STILL_RUNNING");
+        let barred = dir.join("barred.sock");
+        drop(std::os::unix::net::UnixListener::bind(&barred).unwrap());
+        mode(&barred, 0o000);
+        assert_eq!(stop(&barred), "");
+        assert!(!barred.exists());
     }
 
     /// Destroying does the same and then some, and a cgroup that will not go away is not a failure.
@@ -3335,7 +3384,7 @@ mod tests {
         .unwrap();
         placed("thing-x");
         fs::create_dir_all(fleet.join("thing-x")).unwrap();
-        assert_eq!(box_liveness("thing-x"), Some(Liveness::Stopped));
+        assert_eq!(box_liveness("thing-x"), Liveness::Stopped);
 
         {
             let (_crossing, seen) =
@@ -3391,7 +3440,7 @@ mod tests {
         // Running: asked of the box itself, never read from outside it.
         let sock = fleet.join("thing-x/session.sock");
         let _server = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        assert_eq!(box_liveness("thing-x"), Some(Liveness::Running));
+        assert_eq!(box_liveness("thing-x"), Liveness::Running);
         {
             let (_crossing, seen) = crossing_answering(
                 &[crate::testutil::crossings::UNPUSHED],
@@ -3763,7 +3812,7 @@ mod tests {
         let listening = std::os::unix::net::UnixListener::bind(&sock).expect("a listener");
         assert_eq!(
             box_liveness("thing-x"),
-            Some(Liveness::Running),
+            Liveness::Running,
             "the box's own tmux server IS its liveness — sbx ls knows nothing about a shared box"
         );
 
@@ -3776,12 +3825,12 @@ mod tests {
             sock.exists(),
             "the stale socket file is the whole subject here"
         );
-        assert_eq!(box_liveness("thing-x"), Some(Liveness::Stopped));
+        assert_eq!(box_liveness("thing-x"), Liveness::Stopped);
 
         // Nothing to answer for: unknown, which must not be reported as stopped. Reporting a box
         // skein cannot see as gone invites somebody to start a second one over its work.
         fs::remove_dir_all(root.join("thing-x")).unwrap();
-        assert_eq!(box_liveness("thing-x"), None);
+        assert_eq!(box_liveness("thing-x"), Liveness::Unknown);
 
         forget_place("thing-x");
         env::remove_var("SKEIN_FLEET_ROOT");
@@ -4113,7 +4162,7 @@ mod tests {
         placed("thing-x");
         assert_eq!(
             box_liveness("thing-x"),
-            Some(Liveness::Running),
+            Liveness::Running,
             "the fixture box does not read as running, so the call below reaches no crossing"
         );
 
@@ -4181,7 +4230,7 @@ mod tests {
         env::remove_var("SKEIN_RESUME_CMD");
         assert_eq!(
             box_liveness("thing-x"),
-            Some(Liveness::Running),
+            Liveness::Running,
             "the fixture box does not read as running, so the restart would refuse before crossing"
         );
 
@@ -5092,6 +5141,81 @@ mod tests {
                 && !third[second.len()..].iter().flatten().any(|a| a == task),
             "a third start opened on the first task again, or never started: {third:?}\n{said}"
         );
+    }
+
+    /// **A first task is not lost with a session killed as it started** (SKEIN-2097).
+    ///
+    /// Runs the command [`first_task_command`] makes, under `sh`, and kills that shell with a signal
+    /// it cannot act on: once as its agent starts, and once after the wait is over. The first leaves
+    /// the task to give, the second does not. A stub `sleep` ends the wait when the test says so.
+    ///
+    /// What would make it fail: the marker written before the agent has had the task a while (the
+    /// first kill leaves it); the wait not asking whether its session is still there (it writes the
+    /// marker of a dead one); or the wait never writing it (the second start is given the task again).
+    #[test]
+    fn a_first_task_is_not_lost_with_a_session_killed_as_it_starts() {
+        let dir = tempdir();
+        let (bin, home) = (dir.join("bin"), dir.join("home"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let (up, over, waited) = (dir.join("up"), dir.join("over"), dir.join("waited"));
+        // Each wait ends when `over` is there, and says it has.
+        crate::testutil::write_executable(
+            bin.join("sleep"),
+            format!(
+                "#!/bin/sh\nuntil [ -e '{}' ]; do /bin/sleep 0.02; done\n: >'{}'\n",
+                over.display(),
+                waited.display()
+            ),
+        );
+        let first = format!(": >'{}'; /bin/sleep 5", up.display());
+        let command = first_task_command("fix it", &first, "echo later", "echo kept");
+        let marker = home.join(
+            first_task_marker("fix it")
+                .trim_matches('"')
+                .replace("$HOME/", ""),
+        );
+        let shell = |command: &str| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", command])
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("HOME", &home);
+            sh
+        };
+        let until = |what: &str, there: &dyn Fn() -> bool| {
+            let from = std::time::Instant::now();
+            while !there() {
+                assert!(from.elapsed().as_secs() < 5, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        let mut session = shell(&command).spawn().unwrap();
+        until("the agent never started", &|| up.exists());
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert!(
+            !marker.exists(),
+            "a session killed as it started took the task with it"
+        );
+        fs::write(&over, "").unwrap();
+        until("the wait never ended", &|| waited.exists());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !marker.exists(),
+            "the wait of a dead session counted the task as given"
+        );
+
+        let mut session = shell(&command).spawn().unwrap();
+        until(
+            "an agent that had the task a while is not said to have it",
+            &|| marker.exists(),
+        );
+        session.kill().unwrap();
+        session.wait().unwrap();
+        let said = shell(&command).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "later\n");
     }
 
     /// **The add dialog's field stops where the server does**: the length the page's bundle

@@ -568,7 +568,7 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   // without. Only the whole box's start runs that step, so Restart is that (`boxRestartPlan`).
   const unfinished = boxStartUnfinished(box);
   if (unfinished) lines.push(unfinished);
-  if (box && box.cover === "older" && groupOf(state) !== "stale") {
+  if (box && box.cover === "older" && !["stale", "unknown"].includes(groupOf(state))) {
     const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
     const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
     lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
@@ -589,7 +589,7 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
 function boxStartUnfinished(box) {
   const state = (box && box.state) || "";
   const why = String((box && box.failure) || "").trim();
-  if (!why || state === "failed" || state === "starting" || state === "stale") return "";
+  if (!why || ["failed", "starting", "stale", "unknown"].includes(state)) return "";
   const st = box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
   const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
   return `It is running, but its last start stopped${where}, so its hooks may not report what it `
@@ -803,14 +803,13 @@ function rulesCount(read) {
 // box's name, offers the safe step (pushing first) as a control of its own, and the delete is
 // still one typed name away for someone who knows their state.
 
-// Whether a box is up, so Stop and Restart have something to act on. A stopped box (`stale`), one
-// skein cannot see running (`unknown`: a placement from an earlier boot with no session answering
-// for it, SKEIN-2011), a start under way and a start that failed have nothing running. A box that is
-// up with its agent gone quiet (`not-reporting`) is running, though the rail's groups file it under
-// `stale`.
+// Whether a box is known to be up, so Stop and Restart have something to act on. A stopped box
+// (`stale`), a start under way and a start that failed have nothing running, and of an `unknown` one
+// skein cannot tell. A box that is up with its agent gone quiet (`not-reporting`) is running, though
+// the rail's groups do not know that state.
 function boxIsUp(box, groupOf) {
   const state = (box && box.state) || "";
-  return !!box && (state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale"));
+  return !!box && (state === "not-reporting" || (state !== "failed" && !["stale", "unknown"].includes(groupOf(state))));
 }
 const boxCanStop = boxIsUp;
 
@@ -826,7 +825,7 @@ function boxNotUpWhy(box, groupOf, verb) {
   if (state === "starting") return `It is still starting, so there is nothing to ${verb} yet. ${Verb} comes back once it is up.`;
   if (state === "failed") return `Its last start failed, so nothing is running to ${verb}. Opening its Agent or Shell tab starts it again.`;
   if (state === "stale") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;
-  return `skein cannot see it running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.`;
+  return `skein cannot tell whether it is running, so ${Verb} is held back. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.`;
 }
 
 // What Stop and Delete say while the other's press is in flight, which is why the other is held
@@ -1454,8 +1453,8 @@ function fleetSummary(boxes, res) {
 }
 
 // Which order the groups go in when the page is sorted by state: what needs you first, then work,
-// then what is quiet, then stopped.
-const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "stale"];
+// then what is quiet, then what skein cannot tell about, then stopped.
+const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "unknown", "stale"];
 
 // The colour each group's state word is drawn in.
 const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
@@ -2468,11 +2467,13 @@ const GROUPS = [
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting", "agent-starting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
-  { key: "stale", label: "stale", match: s => s === "stale" || s === "unknown" },
+  { key: "stale", label: "stale", match: s => s === "stale" },
+  { key: "unknown", label: "unknown", match: s => s === "unknown" },
 ];
 
-// An unrecognised state falls to the last group rather than to nothing: a box whose state this page
-// has never heard of is a box that is not talking, which is what `stale` means.
+// `stale` is a box known to be stopped, and nothing else is (SKEIN-2095). An unrecognised state falls
+// to the last group rather than to nothing: a box whose state this page has never heard of is one it
+// cannot tell about.
 const groupOf = s => (GROUPS.find(g => g.match(s)) || GROUPS[GROUPS.length - 1]).key;
 
 // One word per thing a person can tell apart. The state that waits on a person is "needs you"
@@ -5485,6 +5486,8 @@ function railDot(state, groupOf) {
   if (g === "attn") return "wait";
   if (g === "working") return "work";
   if (g === "stale") return "stop";
+  // Not the hollow one, and not under "Stopped boxes": it may be running (SKEIN-2095).
+  if (g === "unknown") return "quiet";
   return "done";
 }
 
@@ -5520,7 +5523,8 @@ function railMatches(box, filter) {
 //
 // Returns `{ repos, stopped, archived }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
-//            the open ones first and the folded ones after, each part in repo-name order;
+//            the open ones first and the folded ones after, each part in repo-name order. `boxes` is
+//            all that are not stopped, and `running` how many of those are not `unknown`;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
 function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
   const tabbed = new Set(open);
@@ -5551,7 +5555,7 @@ function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, fil
     const wants = rows.some(r => r.open || r.dot === "attn" || r.dot === "wait");
     const folded = filtering ? false : repo in folds ? !!folds[repo] : !wants;
     const dot = RAIL_URGENCY.find(d => rows.some(r => r.dot === d)) || "";
-    lines.push({ repo, folded, running: rows.length, dot, boxes: rows });
+    lines.push({ repo, folded, running: rows.filter(r => r.state !== "unknown").length, dot, boxes: rows });
   }
   const byRepoName = (a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0);
   const repoLines = [
@@ -5567,7 +5571,9 @@ function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, fil
 // come first, and a line with no box yet is not one with none running.
 function foldedNote(line, boxesRead) {
   if (!boxesRead) return "";
-  return line.running ? `${line.running} running` : "none running";
+  const unknown = line.boxes.length - line.running;
+  const said = line.running || !unknown ? [line.running ? `${line.running} running` : "none running"] : [];
+  return [...said, ...(unknown ? [`${unknown} unknown`] : [])].join(", ");
 }
 
 // The names in the order the rail shows them, open lines only — what j/k and the palette walk.
@@ -5721,7 +5727,7 @@ function termMayTry(lastTriedAt, now) {
 
 // The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
 // name. `running` is the box Stop would stop (`boxCanStop`'s rule, cockpit/src/boxview.mjs): not
-// stopped and not a failed start, and a box up with its agent gone quiet counts (SKEIN-2011), which
+// stopped, not `unknown` and not a failed start, and a box up with its agent gone quiet counts (SKEIN-2011), which
 // is also the box a setting read at start is still waiting on. `stamp` is ago.mjs's `localStamp`, for
 // when a box's disk was measured (`disk_at`).
 function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
@@ -5730,7 +5736,7 @@ function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
     .filter(b => b && b.repo === id)
     .map(b => {
       const state = b.state || "";
-      const running = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
+      const running = state === "not-reporting" || (state !== "failed" && !["stale", "unknown"].includes(groupOf(state)));
       const disk = b.disk_mb == null ? ""
         : b.disk_limit_mb ? `${gib(b.disk_mb)} / ${gib(b.disk_limit_mb)} GB` : `${gib(b.disk_mb)} GB`;
       return {
@@ -6586,10 +6592,12 @@ function trkSaveBody(id, { label, gateway_url, token }) {
 // `GET /api/boxes/<name>/settings` (`effective_connection`, the connection's label, and `wired`,
 // whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
 // mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
-// inside it. Choosing a connection (`POST …/tracking`) mints nothing.
-function trkBoxWire(cur, running) {
+// inside it. Choosing a connection (`POST …/tracking`) mints nothing. `state` is the box's, for the
+// one skein cannot tell about.
+function trkBoxWire(cur, running, state = "") {
   const conn = (cur && cur.effective_connection) || "";
   if (!conn) return { disabled: true, label: "Wire up", says: "It claims work from nowhere: choose a connection above, or on its repo's page, first." };
+  if (!running && state === "unknown") return { disabled: true, label: `Wire up ${conn}`, says: "skein cannot tell whether it is running, and its token is written inside it while it runs. Wire up comes back once skein can tell that it is." };
   if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running, and its token is written inside it, so start it first: opening its Agent or Shell tab starts it." };
   if (cur.wired) return { disabled: false, label: `Mint a new token at ${conn}`, says: `It holds a tracker token already. A new one from ${conn} replaces it.` };
   return { disabled: false, label: `Wire up ${conn}`, says: `Mints it its own token at ${conn} and registers the tracker inside it. Its agent sees the tracker from its next start.` };

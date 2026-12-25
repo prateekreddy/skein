@@ -432,8 +432,8 @@ pub fn link_script() -> String {
 pub struct LinkPass {
     /// Running boxes that ran the link.
     pub linked: Vec<String>,
-    /// Boxes that are not running, or whose crossing failed: each links the browser at its next
-    /// start, as every box always did.
+    /// Boxes that are not running, that skein could not tell about, or whose crossing failed: each
+    /// links the browser at its next start, as every box always did.
     pub later: Vec<String>,
     /// A line per box that did not link now, and why.
     pub log: Vec<String>,
@@ -501,10 +501,14 @@ pub fn link_running_boxes() -> LinkPass {
         pass.later.push(unreadable.name.to_string());
     }
     for (name, _) in placed.boxes {
-        if !live.get(name.as_str()).copied().unwrap_or(false) {
-            pass.log.push(format!(
-                "{name} is not running; it links the new browser at its next start"
-            ));
+        let up = live.get(name.as_str()).copied();
+        if up != Some(true) {
+            let why = match up {
+                Some(_) => format!("{name} is not running"),
+                None => format!("skein could not tell whether {name} is running"),
+            };
+            pass.log
+                .push(format!("{why}; it links the new browser at its next start"));
             pass.later.push(name.to_string());
             continue;
         }

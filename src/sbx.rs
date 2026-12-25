@@ -10,29 +10,40 @@
 use crate::fleet::fleet_liveness;
 use crate::place::shared_record;
 
-/// A box's run state, as the fleet's liveness sweep reports it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Liveness {
-    Running,
-    Stopped,
-}
+/// A box's run state, as the fleet's liveness sweep reports it: running, stopped, or not known.
+pub use crate::state::box_status::Live as Liveness;
 
 /// One box's run state: its placement record's anchor, asked of the fleet's liveness sweep.
 ///
-/// `None` is "cannot tell", never "stopped": a box skein never placed has no anchor to ask, and a
-/// placed box missing from the sweep is one the sandbox could not answer for.
-pub(crate) fn box_liveness(name: &str) -> Option<Liveness> {
+/// `Unknown` is never "stopped": a box skein never placed has no anchor to ask, and a placed box
+/// missing from the sweep is one that could not be looked at. Whoever only needs to know whether it
+/// may say a box is not running asks [`crate::fleet::known_stopped`].
+pub(crate) fn box_liveness(name: &str) -> Liveness {
     // Its anchor IS its liveness: the tmux server lives exactly as long as the box, so a live pid
     // is a running box and a dead one is a stopped box with its tree intact. Asked of the sandbox,
     // not of the host's /proc — see `fleet_liveness`.
-    shared_record(name)?;
-    fleet_liveness().get(name).map(|live| {
-        if *live {
-            Liveness::Running
-        } else {
-            Liveness::Stopped
-        }
-    })
+    match shared_record(name).and_then(|_| fleet_liveness().get(name).copied()) {
+        Some(true) => Liveness::Running,
+        Some(false) => Liveness::Stopped,
+        None => Liveness::Unknown,
+    }
+}
+
+/// Why box `name` cannot be reached inside just now, for the line of whoever needs it running, or
+/// `None` when it is: that it is not running, or that skein could not tell (SKEIN-2095).
+pub(crate) fn not_up(name: &str) -> Option<NotUp> {
+    match box_liveness(name) {
+        Liveness::Running => None,
+        _ if crate::fleet::known_stopped(name) => Some(NotUp::NotRunning),
+        _ => Some(NotUp::CannotTell),
+    }
+}
+
+/// [`not_up`]'s two answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NotUp {
+    NotRunning,
+    CannotTell,
 }
 
 /// The current branch of the git working tree at `dir`, read host-side — so skein can show a box's
@@ -122,6 +133,115 @@ mod tests {
     use crate::testutil::*;
     use std::env;
     use std::fs;
+
+    /// **No reader takes a box skein cannot tell about for a stopped one** (SKEIN-2095). Two placed
+    /// boxes: `barred` has a session listening at a socket this process may not connect to, and
+    /// `stopped` has none. Whoever says of the second that it is not running, or passes over it as
+    /// stopped, must not of the first; the second is here so that a reader that never says so fails.
+    ///
+    /// What would make it fail: any reader here asking `== Running` and saying "not running" of the
+    /// rest, or a reader of the sweep's map taking a missing box for one that is down. The shell half,
+    /// which a stop and a start ask, is `sandbox`'s and `fleet::start`'s to hold.
+    #[test]
+    fn no_reader_takes_cannot_tell_for_stopped() {
+        use crate::files::Scope;
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            crate::testutil::skip("root may connect to any socket");
+            return;
+        }
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        let (home, root) = (dir.join("skein"), dir.join("fleet"));
+        pins.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &root);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        crate::tracking::upsert_connection(Some("shared"), "shared", "http://127.0.0.1:9", None)
+            .unwrap();
+        crate::tracking::set_connection_token("shared", "skein-test-plane-x").unwrap();
+        let [barred, stopped] = ["barred-main", "stopped-main"].map(|n| {
+            let name = crate::util::Name::new(n).unwrap();
+            fs::create_dir_all(root.join(n)).unwrap();
+            fs::create_dir_all(crate::state::boxes::of_box(&home, n)).unwrap();
+            record_place(
+                &name,
+                &PlaceRecord {
+                    sandbox: "skein-fleet".into(),
+                    ns_pid: 4242,
+                    sock: root.join(n).join("session.sock").display().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            // Whatever is known of it, its last stop is on record.
+            fs::create_dir_all(crate::reports::box_reports_dir(n)).unwrap();
+            crate::fleet::say_stopped(&name, crate::reports::StopReason::Cockpit);
+            name
+        });
+        let sock = root.join("barred-main/session.sock");
+        let _listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        fs::set_permissions(&sock, fs::Permissions::from_mode(0o000)).unwrap();
+
+        assert_eq!(box_liveness(&barred), Liveness::Unknown);
+        assert_eq!(box_liveness(&stopped), Liveness::Stopped);
+
+        // What each says to a person of a box it needs running.
+        type Says = fn(&crate::util::Name) -> String;
+        let says: [(&str, Says); 7] = [
+            ("the whole box's files", |n| {
+                crate::files::list_box_files_in(Scope::Box, n, "").unwrap_err()
+            }),
+            ("a file of the whole box", |n| {
+                crate::files::read_box_file_in(Scope::Box, n, "etc/hosts").unwrap_err()
+            }),
+            ("wiring it to the tracker", |n| {
+                crate::tracking::sync_provision_box(n).unwrap_err()
+            }),
+            ("its own rules", |n| {
+                crate::box_rules::read_box_rules(n).unwrap().note
+            }),
+            ("restarting its agent", |n| {
+                crate::sandbox::restart_agent_session(n, None).unwrap_err()
+            }),
+            ("linking a browser", |n| {
+                let pass = crate::fleet::browsers::link_running_boxes();
+                let line = pass.log.iter().find(|l| l.contains(n.as_str()));
+                line.expect("a line for the box").clone()
+            }),
+            ("not_up", |n| match not_up(n).expect("neither is up") {
+                NotUp::NotRunning => "it is not running".into(),
+                NotUp::CannotTell => "skein could not tell".into(),
+            }),
+        ];
+        for (what, said) in says {
+            let down = said(&stopped);
+            let known = down.contains("not running") || down.contains("only while it is running");
+            assert!(known, "{what}, of a stopped box: {down}");
+            let said = said(&barred);
+            assert!(said.contains("skein could not tell"), "{what}: {said}");
+            assert!(!said.contains("not running"), "{what}: {said}");
+        }
+
+        // What each does with it.
+        let rows = crate::board::load_views();
+        let row = |n: &str| rows.iter().find(|r| r.name == n).expect("a row");
+        assert_eq!(row(&stopped).state, "stale");
+        assert_ne!(row(&stopped).stopped, "");
+        assert_ne!(row(&barred).state, "stale");
+        assert_eq!(row(&barred).stopped, "", "the row says who stopped it");
+        assert_eq!(crate::board::engine_state(&stopped), "stale");
+        assert_eq!(crate::board::engine_state(&barred), "unknown");
+        assert!(crate::fleet::known_stopped(&stopped) && !crate::fleet::known_stopped(&barred));
+        assert!(crate::fleet::unstopped_record(&stopped).is_none());
+        assert!(crate::fleet::unstopped_record(&barred).is_some());
+        let both = [&barred, &stopped].map(|n| n.to_string());
+        assert_eq!(crate::fleet::may_be_running(both), ["barred-main"]);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 
     /// Every shape of `HEAD` this has to read, against real directories rather than a mock.
     ///

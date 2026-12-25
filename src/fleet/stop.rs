@@ -172,16 +172,22 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
 ///
 /// A socket nothing answers goes, and so does a link whatever answers it: tmux made no link, and
 /// one can lead to a server that is not the box's.
+///
+/// A socket that could not be asked is not one nothing answers (SKEIN-2095): it stays, and the
+/// script prints [`CANNOT_TELL`]. A box can take its own user's permission off its socket, which
+/// would hold back every stop and delete of it, so that is given back first.
 pub(crate) fn session_ending(name: &str, rec: &crate::place::PlaceRecord) -> String {
     format!(
         "{look}; {kill}; {sweep}; \
+         if [ -S {sock} ] && [ ! -L {sock} ]; then chmod u+rw {sock} 2>/dev/null; fi; \
          tries=0; \
-         while {answers}; do \
+         while {answers}; said=$?; [ \"$said\" -ne {NOTHING_ANSWERS} ]; do \
            tries=$((tries + 1)); \
            if [ \"$tries\" -eq 5 ]; then {server}; fi; \
            if [ \"$tries\" -ge 25 ]; then \
              [ -L {sock} ] && break; \
-             echo {STILL_RUNNING}; exit 0; \
+             if [ \"$said\" -eq 0 ]; then echo {STILL_RUNNING}; else echo {CANNOT_TELL}; fi; \
+             exit 0; \
            fi; \
            sleep 0.2; \
          done; \
@@ -244,6 +250,9 @@ fn server_end(sock: &str) -> String {
 /// What [`session_ending`] prints when the box's session still answers after everything it did.
 const STILL_RUNNING: &str = "SKEIN_STILL_RUNNING";
 
+/// What it prints when the box's socket could not be asked, so the session may still be running.
+const CANNOT_TELL: &str = "SKEIN_CANNOT_TELL";
+
 /// Run [`stop_script`] in the sandbox, failing when the session it was to end is still running.
 pub(crate) fn end_session(
     fleet: &Place,
@@ -275,12 +284,19 @@ pub(super) fn end_unrecorded_session(fleet: &Place, name: &Name) -> Result<(), S
 
 /// Whether the script that said `said`, a stop's or a destroy's, ended the box's session.
 pub(crate) fn ended(name: &str, said: &str) -> Result<(), String> {
-    match said.lines().any(|line| line.trim() == STILL_RUNNING) {
-        true => Err(format!(
+    let printed = |mark: &str| said.lines().any(|line| line.trim() == mark);
+    if printed(STILL_RUNNING) {
+        return Err(format!(
             "skein could not end {name}'s session, which still answers"
-        )),
-        false => Ok(()),
+        ));
     }
+    if printed(CANNOT_TELL) {
+        return Err(format!(
+            "skein could not tell whether {name}'s session has ended, because its socket could not \
+             be asked. Try again"
+        ));
+    }
+    Ok(())
 }
 
 /// Say in `name`'s launch record that skein has just stopped it, and why (SKEIN-2008,
@@ -332,19 +348,28 @@ pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
 /// can travel into the sandbox — the same question `tmux has-session` was really being asked, minus
 /// the session name, which is not a distinction any caller here spends.
 ///
+/// **Three answers, as its exit status** (SKEIN-2095): 0 when a server accepts, [`NOTHING_ANSWERS`]
+/// when none is there, and anything else when the socket could not be asked, which is not a stopped
+/// box. The second has a status of its own because every way python itself fails ends in some other
+/// one: 1 for an exception, such as no descriptor left for the socket, and 127 for no python.
+///
 /// **`python3`, because a shell has no way to open an `AF_UNIX` socket** — no redirection, no
-/// builtin. A sandbox without python3 answers "nothing is listening", and that is the direction
-/// every caller already degrades in: a launch that finds no session
-/// runs the launcher, which refuses rather than starting a second one. There is deliberately no
-/// `tmux` fallback for a fleet without python3: a fallback that restores the exposure is a way to
-/// ask for it.
+/// builtin. There is deliberately no `tmux` fallback for a fleet without python3: a fallback that
+/// restores the exposure is a way to ask for it.
+///
+/// `EINVAL` is the empty path of a record that names no socket.
 pub(super) fn session_socket_probe(sock: &str) -> String {
     format!(
-        "python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' \
-         {sock} 2>/dev/null",
+        "python3 -c 'import errno,socket,sys; \
+           e=socket.socket(socket.AF_UNIX).connect_ex(sys.argv[1]); \
+           sys.exit(0 if e == 0 else {NOTHING_ANSWERS} if e in (errno.ENOENT, errno.ECONNREFUSED, \
+           errno.ENOTSOCK, errno.ENOTDIR, errno.EINVAL) else 2)' {sock} 2>/dev/null",
         sock = sh_quote(sock)
     )
 }
+
+/// [`session_socket_probe`]'s exit status when no server is at the socket.
+pub(super) const NOTHING_ANSWERS: i32 = 3;
 
 /// Whether the record still addresses the live session — the question "alive" does not answer.
 pub(super) enum Reach {

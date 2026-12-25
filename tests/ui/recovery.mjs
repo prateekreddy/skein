@@ -779,7 +779,7 @@ try {
   // ---------- 6. a box placed in an earlier boot: why Stop and Restart are disabled ----------
   //
   // SKEIN-2011. Both were disabled on the owner's box and nothing on the page said why. They are
-  // right to be (nothing is running to stop or restart), so each says that beside it, and names the
+  // right to be (nothing says it runs, SKEIN-2095), so each says that beside it, and names the
   // step that works instead. What would make it fail: `#boxrestartwhy` not drawn, the reason only in
   // a tooltip, or the board reading this record as running. Made to fail by box.js not drawing
   // `#boxrestartwhy`: the header read only "unknown" beside the buttons, as the owner's did.
@@ -791,7 +791,7 @@ try {
   await page5.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
   // On its Files tab, so no terminal opens and starts it before the page is read.
   await page5.evaluate(b => { boxPanes[b] = "files"; openBox(b); }, EARLIER);
-  const why = "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.";
+  const why = "skein cannot tell whether it is running, so Restart is held back. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.";
   await check("its header says beside the disabled Restart why, and that its Agent tab starts it", async () => {
     await page5.locator("#boxrestartbtn").waitFor();
     const row = await page5.evaluate(async b => (await (await fetch("/api/boxes")).json()).find(x => x.name === b), EARLIER);
@@ -806,7 +806,7 @@ try {
     await page5.locator("#bsstop").waitFor();
     if (await page5.locator("#bsstop").isEnabled()) throw new Error("Stop is enabled");
     const said = await page5.locator("#bsstopwhen").innerText();
-    if (said !== why.replace("to restart", "to stop")) throw new Error(`beside Stop: ${JSON.stringify(said)}`);
+    if (said !== why.replace("so Restart is", "so Stop is")) throw new Error(`beside Stop: ${JSON.stringify(said)}`);
   });
   await page5.close();
 

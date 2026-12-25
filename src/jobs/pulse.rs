@@ -33,6 +33,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::future::Future;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -108,6 +109,14 @@ struct Past {
     until: DateTime<Utc>,
 }
 
+/// One pause of the sandbox, as `pauses.json` holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pause {
+    pub secs: u64,
+    /// RFC3339, when it ended.
+    pub until: String,
+}
+
 struct Inner {
     /// The last mark, a look's start or its end.
     last: Option<Clocks>,
@@ -119,6 +128,17 @@ struct Inner {
 }
 
 impl Inner {
+    fn pauses(&self) -> Vec<Pause> {
+        self.past
+            .iter()
+            .filter(|p| p.kind == Kind::Paused)
+            .map(|p| Pause {
+                secs: p.secs,
+                until: p.until.to_rfc3339(),
+            })
+            .collect()
+    }
+
     /// The time lost between the last mark and `at`: what the wall clock moved past the monotonic
     /// one, and, between two looks, how late `at` is for the next, which comes `every` after the
     /// last ended.
@@ -219,17 +239,41 @@ impl Pulse {
 
     /// How much of the time from `since` to `at` the sandbox did not run: each pause kept that
     /// ended after `since`, as far as it reaches past it, and the one `at` is the first moment
-    /// after, which no look has marked yet. Nothing where no look is made, as in a command.
-    pub fn paused_since(&self, since: DateTime<Utc>, at: Clocks) -> Duration {
+    /// after, which no look has marked yet. Where no look is made, as in a command, the pauses are
+    /// the ones skein-server kept at `kept` ([`Pulse::keep_at`]).
+    pub fn paused_since(&self, kept: &Path, since: DateTime<Utc>, at: Clocks) -> Duration {
         let s = self.inner();
+        let looks = s.last.is_some();
         let now = Some(s.lost(self.every, at)).filter(|lost| *lost >= self.paused_after);
-        s.past
-            .iter()
-            .filter(|p| p.kind == Kind::Paused)
-            .map(|p| (Duration::from_secs(p.secs), p.until))
+        let mut pauses = s.pauses();
+        drop(s);
+        if !looks {
+            pauses = crate::util::read_json_or_why(kept)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+        }
+        pauses
+            .into_iter()
+            .filter_map(|p| Some((Duration::from_secs(p.secs), rfc3339(&p.until)?)))
             .chain(now.map(|lost| (lost, at.wall)))
             .map(|(lost, until)| lost.min((until - since).to_std().unwrap_or_default()))
             .sum()
+    }
+
+    /// Write the pauses seen at `path` (`state::home::pauses`), for the commands that read a box's signals beside
+    /// skein-server and make no look of their own (SKEIN-2095). Only when they are not `kept`, what
+    /// this wrote last, so a look that saw nothing new writes nothing.
+    pub fn keep_at(&self, path: &Path, kept: &mut Vec<Pause>) -> Result<(), String> {
+        let pauses = self.inner().pauses();
+        if pauses.is_empty() || pauses == *kept {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&pauses).map_err(|e| e.to_string())?;
+        let dir = path.parent().unwrap_or(path);
+        crate::util::write_atomic(path, dir, &bytes)?;
+        *kept = pauses;
+        Ok(())
     }
 
     /// What the Fleet page is told, as of `at`.
@@ -515,16 +559,31 @@ mod tests {
             let t = steady(&p, &s, 0.0, 5);
             let seen = |wall: f64| s.at(0.0, wall).wall;
             let woke = s.at(t + mono, t + 600.0);
-            assert_eq!(secs(p.paused_since(seen(t - 5.0), woke)), 600);
+            assert_eq!(
+                secs(p.paused_since(Path::new("/dev/null/none"), seen(t - 5.0), woke)),
+                600
+            );
             p.began(woke);
             let later = s.at(t + mono + 1.0, t + 601.0);
-            assert_eq!(secs(p.paused_since(seen(t - 5.0), later)), 600);
-            assert_eq!(secs(p.paused_since(seen(t + 400.0), later)), 200);
-            assert_eq!(secs(p.paused_since(seen(t + 600.0), later)), 0);
+            assert_eq!(
+                secs(p.paused_since(Path::new("/dev/null/none"), seen(t - 5.0), later)),
+                600
+            );
+            assert_eq!(
+                secs(p.paused_since(Path::new("/dev/null/none"), seen(t + 400.0), later)),
+                200
+            );
+            assert_eq!(
+                secs(p.paused_since(Path::new("/dev/null/none"), seen(t + 600.0), later)),
+                0
+            );
         }
         // No look was ever made: nothing is known of a pause.
         let s = Start::new();
-        assert_eq!(secs(pulse().paused_since(s.0.wall, s.at(900.0, 900.0))), 0);
+        assert_eq!(
+            secs(pulse().paused_since(Path::new("/dev/null/none"), s.0.wall, s.at(900.0, 900.0))),
+            0
+        );
     }
 
     // What would make it fail: what happened kept forever, so the page warns about last week.

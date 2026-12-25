@@ -126,7 +126,7 @@ function renderBoxWire() {
   const el = document.getElementById("bswire");
   if (!el) return;
   const name = boxSetFor;
-  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf));
+  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf), boxNamed(name)?.state);
   const busy = boxWiring.busy;
   boxWireDrawn = JSON.stringify([name, w, busy, boxWiring.said, boxWiring.restart]);
   redraw(el, `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
@@ -142,7 +142,7 @@ function renderBoxWire() {
 // would say changed, so a tick never takes the button from under a press.
 function boxWireOnBoard() {
   if (!boxSetOpen || !document.getElementById("bswire")) return;
-  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(boxSetFor), groupOf));
+  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(boxSetFor), groupOf), boxNamed(boxSetFor)?.state);
   if (JSON.stringify([boxSetFor, w, boxWiring.busy, boxWiring.said, boxWiring.restart]) !== boxWireDrawn) renderBoxWire();
 }
 async function wireBox(name) {

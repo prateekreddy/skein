@@ -150,8 +150,8 @@ export function fleetSummary(boxes, res) {
 }
 
 // Which order the groups go in when the page is sorted by state: what needs you first, then work,
-// then what is quiet, then stopped.
-const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "stale"];
+// then what is quiet, then what skein cannot tell about, then stopped.
+const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "unknown", "stale"];
 
 // The colour each group's state word is drawn in.
 const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };

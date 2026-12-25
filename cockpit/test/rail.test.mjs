@@ -50,10 +50,24 @@ test("stopped boxes leave their repo for one folded line at the end", () => {
   assert.equal(foldedNote(line(t, "notes"), false), "");
 });
 
-// SKEIN-1629 on the rail: the engine's states the groups do not know. Each falls to `stale` in the
-// groups, so without this a failed start, a start under way and a quiet box all sat folded away
-// under "Stopped boxes" with a hollow dot. Fails on: `railDot` not knowing them (they land in
-// `stopped`), the failed box not opening its repo, or the notes not read from `boxEngineState`.
+// SKEIN-2095: a box skein cannot tell about may be running. Fails on: it filed under "Stopped boxes",
+// noted "stopped", drawn with the hollow dot, or counted as one that runs.
+test("a box skein cannot tell about stays under its repo, as neither running nor stopped", () => {
+  const t = railTree([
+    { name: "dark", repo: "r", state: "unknown" },
+    { name: "up", repo: "r", state: "working" },
+    { name: "dim", repo: "q", state: "unknown" },
+    { name: "off", repo: "r", state: "stale" },
+  ], { groupOf, engineState: boxEngineState, now: 0 });
+  assert.deepEqual(t.stopped.boxes.map(b => b.name), ["off"]);
+  assert.deepEqual(line(t, "r").boxes.map(b => [b.name, b.dot, b.note]), [["dark", "quiet", "unknown"], ["up", "work", ""]]);
+  assert.equal(foldedNote(line(t, "r"), true), "1 running, 1 unknown");
+  assert.equal(foldedNote(line(t, "q"), true), "1 unknown");
+});
+
+// SKEIN-1629 on the rail: the engine's states the groups do not know. Each falls to the last group,
+// so without this a failed start, a start under way and a quiet box would all read as unknown.
+// Fails on: `railDot` not knowing them, the failed box not opening its repo, or the notes not read from `boxEngineState`.
 test("a starting, failed or quiet box stays under its repo, saying what it is", () => {
   const NOW = Date.parse("2026-12-10T12:00:00Z");
   const t = railTree([

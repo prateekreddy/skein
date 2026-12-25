@@ -136,7 +136,7 @@ struct Live;
 
 impl skein::fleet::versions::Boxes for Live {
     fn stale_of(&self, name: &str) -> Vec<&'static str> {
-        skein::fleet::running_record(name)
+        skein::fleet::unstopped_record(name)
             .map(|r| skein::fleet::why_cover_is_stale(name, &r))
             .unwrap_or_default()
     }
