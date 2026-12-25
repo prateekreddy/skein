@@ -59,10 +59,6 @@ const PROBE_DIFF_SH: &str = include_str!("probe/box-diff.sh");
 // the same "host can't see inside the clone" problem box-diff.sh solves, applied to the journal so
 // the cockpit's Session tab can actually show it for clone-mode boxes (read_journal reads this first).
 const PROBE_JOURNAL_SH: &str = include_str!("probe/box-journal.sh");
-// box-token-usage.sh: wired from Stop — appends this turn's token usage (from the transcript the
-// Stop hook points at) to <store>/telemetry/<vmid>.jsonl, a durable per-turn log that outlives the
-// box, feeding the same cross-run learn-loop as journals/diffs.
-const PROBE_TOKEN_USAGE_SH: &str = include_str!("probe/box-token-usage.sh");
 // box-session.sh writes the narrative signal (<store>/sessions/<vmid>.json) that session_signal()
 // reads — the last assistant message at Stop, the blocking prompt at Notification. Without it the
 // whole headline / fork-detector / digest pipeline reads a file nothing writes, while tests against
@@ -90,7 +86,6 @@ const PROBE_STATUS_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-status
 const PROBE_TASK_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-task.sh";
 const PROBE_DIFF_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-diff.sh";
 const PROBE_JOURNAL_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-journal.sh";
-const PROBE_TOKEN_USAGE_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-token-usage.sh";
 const PROBE_SESSION_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/box-session.sh";
 const BOOTSTRAP_CMD: &str = "$CLAUDE_PROJECT_DIR/.claude/skein/bin/sandbox-bootstrap.sh";
 // mailbox.sh hook entries — turn-boundary delivery so mail is re-checked every turn, not just at
@@ -248,14 +243,13 @@ pub(crate) const TRACKER_READ_TOOLS: [&str; 4] = [
 /// the siblings are here: `sandbox-bootstrap.sh` runs `shared-home.sh`, `agent-guide.sh` and
 /// `mailbox.sh` from its own directory, and every one of them sources `box-self.sh` from its own
 /// directory (SKEIN-1174). `tools/plugin-script-check.py` holds the list to that.
-fn plugin_probe_scripts() -> [(&'static str, &'static str); 11] {
+fn plugin_probe_scripts() -> [(&'static str, &'static str); 10] {
     [
         ("box-self.sh", BOX_SELF_SH),
         ("box-status.sh", PROBE_STATUS_SH),
         ("box-task.sh", PROBE_TASK_SH),
         ("box-diff.sh", PROBE_DIFF_SH),
         ("box-journal.sh", PROBE_JOURNAL_SH),
-        ("box-token-usage.sh", PROBE_TOKEN_USAGE_SH),
         ("box-session.sh", PROBE_SESSION_SH),
         ("sandbox-bootstrap.sh", BOOTSTRAP_SH),
         ("shared-home.sh", SHARED_HOME_SH),
@@ -390,7 +384,6 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
         ("box-task.sh", PROBE_TASK_SH),
         ("box-diff.sh", PROBE_DIFF_SH),
         ("box-journal.sh", PROBE_JOURNAL_SH),
-        ("box-token-usage.sh", PROBE_TOKEN_USAGE_SH),
         ("box-session.sh", PROBE_SESSION_SH),
         ("sandbox-bootstrap.sh", BOOTSTRAP_SH),
         ("shared-home.sh", SHARED_HOME_SH),
@@ -514,7 +507,7 @@ fn sync_gateway(store: &Path) -> Option<String> {
         .map(|u| crate::tracking::sync_mcp_url(&u))
 }
 
-/// skein's 22 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
+/// skein's 21 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
 /// command. **They load from skein's plugin, not from the store's `settings.json`** (SKEIN-1062,
 /// box-plugin.md §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
 /// names a plugin that carries them whatever the fleet's switch says ([`crate::runtime::box_plugin`]).
@@ -524,7 +517,7 @@ fn sync_gateway(store: &Path) -> Option<String> {
 /// Each command runs the plugin's own copy of its script ([`PLUGIN_PROBE`], SKEIN-1144): this is
 /// [`store_era_entries`] with the store's `skein/bin/` swapped for it, so the two tables cannot
 /// disagree about anything but where the script is.
-fn turn_state_entries() -> [(&'static str, String, Option<&'static str>); 22] {
+fn turn_state_entries() -> [(&'static str, String, Option<&'static str>); 21] {
     store_era_entries().map(|(event, cmd, matcher)| {
         let script = cmd
             .strip_prefix(STORE_PROBE)
@@ -533,9 +526,9 @@ fn turn_state_entries() -> [(&'static str, String, Option<&'static str>); 22] {
     })
 }
 
-/// The same 22 hooks as a past skein wired them, each running the **store's** copy of its script.
+/// The same 21 hooks as a past skein wired them, each running the **store's** copy of its script.
 /// Nothing runs these now: the table is what [`turn_state_entries`] is derived from.
-fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 22] {
+fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 21] {
     // (event, command, optional matcher) — status on the turn-boundary events, task on TodoWrite, and
     // the SessionStart bootstrap that bridges memory + surfaces the mailbox (so an empty store works).
     // Sub-agent tracking: PreToolUse(Task) and SubagentStop maintain an in-flight counter so a
@@ -605,8 +598,6 @@ fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 22] {
         // box-journal.sh runs alongside box-diff.sh on Stop: copies the journal tail to the store
         // so the Session tab can show it for clone-mode boxes (the host can't read the box's clone).
         ("Stop", PROBE_JOURNAL_CMD.to_string(), None),
-        // box-token-usage.sh: appends this turn's token usage to a durable per-turn log.
-        ("Stop", PROBE_TOKEN_USAGE_CMD.to_string(), None),
         // Turn-boundary mailbox delivery (end of turn): blocks the stop (exit 2) if mail arrived
         // mid-turn, so the agent can't end a turn without having seen it.
         ("Stop", MAILBOX_STOPCHECK_CMD.to_string(), None),
@@ -646,7 +637,7 @@ pub(crate) fn turn_state_hooks() -> serde_json::Value {
 }
 
 /// A `hooks.json` value from a table of (event, command, optional matcher), wired.
-fn hooks_json(entries: [(&'static str, String, Option<&'static str>); 22]) -> serde_json::Value {
+fn hooks_json(entries: [(&'static str, String, Option<&'static str>); 21]) -> serde_json::Value {
     use serde_json::{json, Map, Value};
     let mut hooks = Map::<String, Value>::new();
     for (event, cmd, matcher) in entries {
@@ -1023,12 +1014,11 @@ mod tests {
             .any(|c| c.contains(r#"box-status.sh" working"#)));
         assert!(ups_cmds.iter().any(|c| c.contains(r#"mailbox.sh" inbox"#)));
         // Stop: box-status.sh (turn-state) + box-session.sh (narrative signal) + box-diff.sh (diff
-        // snapshot) + box-journal.sh (journal copy) + box-token-usage.sh (per-turn token log) +
-        // mailbox.sh stop-check (blocks the stop if mail arrived mid-turn).
+        // snapshot) + box-journal.sh (journal copy) + mailbox.sh stop-check (blocks the stop if mail arrived mid-turn).
         assert_eq!(
             merged["hooks"]["Stop"].as_array().unwrap().len(),
-            6,
-            "Stop needs 6 hooks"
+            5,
+            "Stop needs 5 hooks"
         );
         let stop_cmds: Vec<&str> = merged["hooks"]["Stop"]
             .as_array()
@@ -1055,10 +1045,6 @@ mod tests {
         assert!(
             stop_cmds.iter().any(|c| c.contains("box-journal.sh")),
             "journal hook missing"
-        );
-        assert!(
-            stop_cmds.iter().any(|c| c.contains("box-token-usage.sh")),
-            "token-usage hook missing"
         );
         assert!(
             stop_cmds
@@ -1110,7 +1096,7 @@ mod tests {
             .contains("statusline-command.sh"));
         // every command runs through `bash`, so a squashed exec bit cannot silence them
         let all = commands(&merged);
-        assert_eq!(all.len(), 22);
+        assert_eq!(all.len(), 21);
         assert!(all.iter().all(|(_, c)| c.starts_with("bash \"")), "{all:?}");
     }
 
@@ -1794,7 +1780,7 @@ mod tests {
     /// residue proves each of them ran it: under `~/.skein/repos/*/store/.claude/` there are
     /// `status/skein-fleet.json` and `.agents` (box-status.sh), `sessions/skein-fleet.json`
     /// (box-session.sh), `diffs/skein-fleet.{json,patch,commits}` (box-diff.sh),
-    /// `telemetry/skein-fleet.jsonl` (box-token-usage.sh), `hook-log/skein-fleet.jsonl`,
+    /// `telemetry/skein-fleet.jsonl`, `hook-log/skein-fleet.jsonl`,
     /// `skein/boot/skein-fleet.json` (sandbox-bootstrap.sh) — and a `skein-fleet` row in one
     /// registry. `skein-fleet` is `config::default_fleet_sandbox`; no box has ever been called that.
     ///
@@ -1843,24 +1829,12 @@ mod tests {
         // What each script needs in order to have something to say. A probe that exits early
         // because its input was missing would pass every assertion below without ever reaching the
         // identity block, so each of these is chosen to reach a write.
-        let transcript = home.join("transcript.jsonl");
-        fs::write(
-            &transcript,
-            concat!(
-                r#"{"type":"user","message":{"role":"user","content":"hi"}}"#,
-                "\n",
-                r#"{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":3},"content":[{"type":"text","text":"done"}]}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
         fs::create_dir_all(project_dir.join(".skein")).unwrap();
         fs::write(
             project_dir.join(".skein").join("journal.md"),
             "did x / next y\n",
         )
         .unwrap();
-        let transcript_arg = format!(r#"{{"transcript_path":"{}"}}"#, transcript.display());
 
         // script, argv, stdin.
         let probes: &[(&str, &[&str], &str)] = &[
@@ -1877,7 +1851,6 @@ mod tests {
                 &[],
                 r#"{"tool_input":{"todos":[{"status":"in_progress","activeForm":"Reading the store"}]}}"#,
             ),
-            ("box-token-usage.sh", &[], &transcript_arg),
             (
                 "mailbox.sh",
                 &["send", "--to", "somebody", "--body", "a note"],
@@ -2121,211 +2094,6 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// Linux only: drives `box-token-usage.sh` as a script, in the userland it is installed into.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn box_token_usage_sums_new_assistant_entries_and_is_idempotent() {
-        // Shells out to the installed script directly (like the mailbox round-trip test) so this
-        // proves the real jq pipeline, not just a Rust-side assumption about its behavior.
-        let _g = env_lock();
-        let home = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        std::env::set_var("SKEIN_HOME", &home);
-        let store = home.join("store").join(".claude");
-        ensure_store(&store).unwrap();
-        let script = store.join("skein").join("bin").join("box-token-usage.sh");
-
-        // The turn-start marker box-status.sh's `working` mode writes — read here to compute
-        // duration_secs. Backdated so the test doesn't depend on real wall-clock timing.
-        let fleet = home.join("fleet");
-        let reports = fleet.join(".skein/reports/boxA");
-        fs::create_dir_all(&reports).unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        fs::write(reports.join("turn.started"), (now - 5).to_string()).unwrap();
-
-        let transcript = home.join("transcript.jsonl");
-        fs::write(
-            &transcript,
-            concat!(
-                r#"{"type":"user","message":{"role":"user","content":"hi"}}"#, "\n",
-                r#"{"type":"assistant","message":{"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":200},"content":[{"type":"tool_use","name":"Bash"}]}}"#, "\n",
-            ),
-        )
-        .unwrap();
-
-        // box-token-usage.sh finds its store from the checkout's `.claude/skein` link (box-self.sh),
-        // so this is a checkout linked the way the kit links one, not the store's own parent.
-        let project_dir = checkout_linked_to(&store);
-        let run_on = |transcript: &Path| -> std::process::Output {
-            use std::io::Write as _;
-            let mut child = box_shell(&home)
-                .arg(&script)
-                // See the mailbox round-trip test: the box wins over the VM, and leaving SKEIN_BOX
-                // to be inherited files this turn's tokens under whichever box ran the test.
-                .env("SKEIN_BOX", "boxA")
-                .env("SANDBOX_VM_ID", "the-shared-sandbox")
-                .env("CLAUDE_PROJECT_DIR", &project_dir)
-                .env("SKEIN_FLEET_ROOT", &fleet)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("spawn box-token-usage.sh");
-            write!(
-                child.stdin.take().unwrap(),
-                r#"{{"transcript_path":"{}"}}"#,
-                transcript.display()
-            )
-            .unwrap();
-            child.wait_with_output().expect("run box-token-usage.sh")
-        };
-        let run = || run_on(&transcript);
-
-        assert!(run().status.success());
-        let log = reports.join("telemetry.jsonl");
-        let entries: Vec<serde_json::Value> = fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(entries.len(), 1, "one turn logged");
-        assert_eq!(entries[0]["input"], 100);
-        assert_eq!(entries[0]["output"], 50);
-        assert_eq!(entries[0]["cache_creation"], 200);
-        assert_eq!(entries[0]["total"], 350);
-        assert_eq!(entries[0]["tools"]["Bash"], 1);
-        let duration = entries[0]["duration_secs"].as_i64().unwrap();
-        assert!((4..=6).contains(&duration), "duration was {duration}");
-
-        // No new transcript lines: rerunning must not duplicate the entry.
-        assert!(run().status.success());
-        let lines_after: usize = fs::read_to_string(&log).unwrap().lines().count();
-        assert_eq!(lines_after, 1, "must not re-log unchanged transcript");
-
-        // A second turn with two assistant entries (a tool-call round trip) sums both.
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .open(&transcript)
-            .unwrap();
-        use std::io::Write as _;
-        writeln!(
-            f,
-            r#"{{"type":"user","message":{{"role":"user","content":"more"}}}}"#
-        )
-        .unwrap();
-        writeln!(f, r#"{{"type":"assistant","message":{{"usage":{{"input_tokens":2,"output_tokens":782,"cache_read_input_tokens":447904,"cache_creation_input_tokens":1247}},"content":[{{"type":"tool_use","name":"Bash"}},{{"type":"tool_use","name":"Read"}}]}}}}"#).unwrap();
-        writeln!(f, r#"{{"type":"assistant","message":{{"usage":{{"input_tokens":5,"output_tokens":100,"cache_read_input_tokens":448000,"cache_creation_input_tokens":0}},"content":[{{"type":"tool_use","name":"Read"}}]}}}}"#).unwrap();
-        drop(f);
-        assert!(run().status.success());
-        let entries2: Vec<serde_json::Value> = fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(entries2.len(), 2);
-        assert_eq!(entries2[1]["input"], 7);
-        assert_eq!(entries2[1]["output"], 882);
-        assert_eq!(entries2[1]["cache_read"], 895904);
-        assert_eq!(entries2[1]["tools"]["Bash"], 1);
-        assert_eq!(
-            entries2[1]["tools"]["Read"], 2,
-            "counts across both assistant entries"
-        );
-
-        // A compaction writes the answers it kept again, their tokens zeroed: their calls were
-        // counted when they were made, and only the new one is this turn's (SKEIN-2113).
-        let compacted = home.join("transcript-compacted.jsonl");
-        let call = |ts: &str, input: u64| {
-            serde_json::json!({"type": "assistant", "timestamp": ts, "message": {
-                "usage": {"input_tokens": input}, "content": [{"type": "tool_use", "name": "Bash"}]}})
-            .to_string()
-                + "\n"
-        };
-        let first = call("2026-12-01T12:00:01.000Z", 3);
-        fs::write(&compacted, &first).unwrap();
-        assert!(run_on(&compacted).status.success());
-        let boundary = r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-01T12:00:02.000Z"}"#;
-        let more = [
-            first,
-            format!("{boundary}\n"),
-            call("2026-12-01T12:00:01.000Z", 0),
-            call("2026-12-01T12:00:03.000Z", 4),
-        ];
-        fs::write(&compacted, more.concat()).unwrap();
-        assert!(run_on(&compacted).status.success());
-        let logged = fs::read_to_string(&log).unwrap();
-        let last: serde_json::Value = serde_json::from_str(logged.lines().last().unwrap()).unwrap();
-        assert_eq!(last["tools"]["Bash"], 1, "a copied call is no call: {last}");
-        assert_eq!(last["input"], 4);
-        // As it was, for the count of what follows.
-        let kept: Vec<&str> = logged.lines().take(2).collect();
-        fs::write(&log, kept.join("\n") + "\n").unwrap();
-
-        // A new session (or /clear) writes a NEW transcript, shorter than the old one. Its first
-        // turn is logged — with one count per box it read as "nothing new" until it outgrew the
-        // old transcript's four lines, then skipped them (SKEIN-1282).
-        let second = home.join("transcript-2.jsonl");
-        fs::write(
-            &second,
-            concat!(
-                r#"{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[]}}"#, "\n",
-            ),
-        )
-        .unwrap();
-        assert!(run_on(&second).status.success());
-        let entries3: Vec<serde_json::Value> = fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(entries3.len(), 3, "a new session's first turn is logged");
-        assert_eq!(entries3[2]["input"], 9);
-        // And the first session, still open beside it, is not re-logged from the top.
-        assert!(run().status.success());
-        let lines_after: usize = fs::read_to_string(&log).unwrap().lines().count();
-        assert_eq!(lines_after, 3, "the old transcript keeps its own count");
-
-        // The SAME path rewritten shorter, then a new turn appended to it. The rewrite itself is
-        // not re-logged — what it holds was counted when it was first written — but the count
-        // moves down to where the file now is, so the next turn is logged. Left at the old count,
-        // the new turn would wait silently until the file outgrew four lines (SKEIN-1282).
-        fs::write(
-            &transcript,
-            concat!(
-                r#"{"type":"assistant","message":{"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[]}}"#, "\n",
-            ),
-        )
-        .unwrap();
-        assert!(run().status.success());
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .open(&transcript)
-            .unwrap();
-        writeln!(f, r#"{{"type":"assistant","message":{{"usage":{{"input_tokens":11,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"content":[]}}}}"#).unwrap();
-        drop(f);
-        assert!(run().status.success());
-        let entries4: Vec<serde_json::Value> = fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(
-            entries4.last().map(|e| e["input"].clone()),
-            Some(serde_json::json!(11)),
-            "the turn after an in-place rewrite is logged: {entries4:?}"
-        );
-        assert_eq!(
-            entries4.len(),
-            4,
-            "and the rewrite itself is not: {entries4:?}"
-        );
-        std::env::remove_var("SKEIN_HOME");
-    }
-
     /// **A box's stored diff is measured against the branch it was cloned from**, not the first
     /// of `main`/`master` the box happens to have (SKEIN-1283).
     ///
@@ -2517,7 +2285,7 @@ mod tests {
     /// Follows the argv to the bytes: for each switch value, the directory `for_box_with` names, then
     /// the files [`plugin_install`] puts there. What would make it fail: off dropping the flag
     /// (no directory is named, so no turn-state hook loads); the turn-state variant not installed,
-    /// or installed without its hooks; either variant missing any of the 22 entries; the full one
+    /// or installed without its hooks; either variant missing any of the 21 entries; the full one
     /// losing its resource hooks; or the narrow one carrying the holds, the monitor or the tools.
     /// And for the hooks module (SKEIN-1359): the merge dropping hooks.json's `modules` key, the
     /// full variant not installing `hooks/register.tsx`, or the narrow one gaining the module.
@@ -2577,7 +2345,7 @@ mod tests {
                     count += 1;
                 }
             }
-            assert_eq!(count, 22, "switch {switch}");
+            assert_eq!(count, 21, "switch {switch}");
 
             let resources = hooks.to_string().contains("bin/skein-resources");
             let tools = file(&dir, ".mcp.json").is_some();
@@ -2665,8 +2433,8 @@ mod tests {
                 seen += 1;
             }
         }
-        // 22 in the turn-state variant, 22 and the plugin's own 4 in the full one.
-        assert_eq!(seen, 22 + 22 + 4, "the hooks read are not the whole set");
+        // 21 in the turn-state variant, 21 and the plugin's own 4 in the full one.
+        assert_eq!(seen, 21 + 21 + 4, "the hooks read are not the whole set");
     }
 
     /// **Everything a box runs from skein as it starts, rather than from a hook, is a copy skein's

@@ -15,7 +15,7 @@ plugin claims below are as the documentation stood on the date, not re-verified 
 **Decided by.** The project owner, who parked it in favour of the more immediate work of the day.
 
 **What would move cleanly.** The hooks skein wires into each store (`src/probe/box-status.sh`,
-`src/probe/box-diff.sh`, `src/probe/box-journal.sh`, `src/probe/box-token-usage.sh`,
+`src/probe/box-diff.sh`, `src/probe/box-journal.sh`,
 `src/probe/box-task.sh` and the mailbox), the skills, and agent
 guidance — guidance as a skill, because a plugin's own `CLAUDE.md` is not loaded as context. Loaded
 with `--plugin-dir` from a path skein controls: no marketplace, no network, versioned with the

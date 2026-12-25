@@ -114,15 +114,9 @@ send takes:
   which is its only upstream (`src/repos/local.rs`);
 - each box of the repo, the box's repo read as every start reads it (`src/repos/boxes.rs`),
   with its checkout and home, and download caches out unless ticked;
-- of each box's reports, its history: its last words, its journal, the token counts not yet filed
-  and how far into each transcript they go (`crate::reports::travels`, SKEIN-2047). What says how
-  the box is now stays, and its first start there writes it. How far the filed counts go is in
-  the repo's directory beside them, and every start of a box goes on from there, so a box that has
-  run on another fleet, by a move, a rollback or a claim, does not count its turns there again
-  (`crate::reports::take_counts`, SKEIN-2060). One case is accepted as it is: a box that ended with
-  its machine, whose volume another fleet then claimed and ran it on. If the first fleet takes the
-  volume back, it files the turns it never filed, and the other fleet has counted them too. Telling
-  the two apart would take a record of which transcript lines each filed line is of;
+- of each box's reports, its history: its last words and its journal
+  (`crate::reports::travels`, SKEIN-2047). What says how
+  the box is now stays, and its first start there writes it;
 - each box's branch and agent, its first task when its agent has not begun it, and its tracker, in
   the manifest: the tracker as the gateway it is at, since a connection's id is each machine's own,
   so the box is set there to the connection for that gateway, or to none, which the import says

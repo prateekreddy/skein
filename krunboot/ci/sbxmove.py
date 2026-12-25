@@ -13,7 +13,7 @@
                                            itself there, BEFORE the sbx side's snapshot
     sbxmove.py vmwork HOME BOX REPORTS     work done while the VM owns the volume: a file and a
                                            rule in BOX, the box on the VM's volume (mounted), a
-                                           turn counted in REPORTS, its reports there, and a rule,
+                                           line of its journal in REPORTS, its reports there, and a rule,
                                            a memory and a refreshed login on the volume
     sbxmove.py back HOME FLEET BEFORE      after `skein-fleet migrate --back`: exit 1 unless the
                                            box in FLEET is the VM's, with that work, the sbx copy
@@ -25,7 +25,7 @@ what is on it stays where it is and must be byte for byte what it was; the boxes
 
   on the VM's volume, moved   the box's checkout (its branch, a commit, a stash, uncommitted and
                               untracked work), its home, its own record of its rules, and of its
-                              reports how far its tokens were counted and its last words
+                              reports its journal and its last words
   on the shared volume        the repo's store (its memory), the
                               repo's rules, the owner's rules for the box, its conversation,
                               identities.json, the identity's GitHub token and the fleet's login
@@ -72,10 +72,10 @@ MOVED = {
 # What the box reports about itself, under the fleet root. Its history moves with it; its turn does
 # not, since it is not running where it arrives.
 REPORTS = f".skein/reports/{BOX}"
-COUNTED = "telemetry.counted.2718"
-REPORTED = {COUNTED: "41", "session.json": '{"kind":"stop","lastMessage":"the parser is half done"}\n'}
+JOURNAL = "journal.md"
+REPORTED = {JOURNAL: "did the parser\n", "session.json": '{"kind":"stop","lastMessage":"the parser is half done"}\n'}
 TURN = {"turn.json": '{"status":"working","ts":"2026-12-01T10:00:00Z"}\n'}
-COUNTED_ON_THE_VM = "58"
+JOURNAL_ON_THE_VM = "did the parser, then the tests\n"
 STAYS_BEHIND = "home/.claude/.credentials.json"
 # Work done while the VM owns the volume, appended to files the fixture plants: in the box, which
 # a move back must carry, and on the volume, which both fleets see.
@@ -301,8 +301,8 @@ def vmwork(home, box, reports):
     for rel, line in VOLUME_WORK.items():
         with open(f"{home}/{rel}", "a") as f:
             f.write(line)
-    with open(f"{reports}/{COUNTED}", "w") as f:
-        f.write(COUNTED_ON_THE_VM)
+    with open(f"{reports}/{JOURNAL}", "w") as f:
+        f.write(JOURNAL_ON_THE_VM)
     with open(f"{home}/private/fleet-home/.claude/.credentials.json", "w") as f:
         f.write(LOGIN_REFRESHED)
 
@@ -332,7 +332,7 @@ def back(home, fleet, before_file):
             bad.append(f"{rel}, written on the VM, did not come back as the VM wrote it")
         was.pop(rel)
         now.pop(rel, None)
-    for name, text in {**REPORTED, COUNTED: COUNTED_ON_THE_VM}.items():
+    for name, text in {**REPORTED, JOURNAL: JOURNAL_ON_THE_VM}.items():
         if said_in(f"{fleet}/{REPORTS}", name) != text:
             bad.append(f"the box's report {name} did not come back as the VM had it")
     if STAYS_BEHIND in now:

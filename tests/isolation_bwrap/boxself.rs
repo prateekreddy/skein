@@ -105,7 +105,7 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
 }
 
 /// Every script skein ships into a box that finds the store, run inside the box as the hooks, the
-/// kit and the attach shell run them: the ten probes, the mailbox, the bootstrap, and — each by the
+/// kit and the attach shell run them: the probes, the mailbox, the bootstrap, and — each by the
 /// production string that runs it — the tracker's refresh, the attach shell's guide refresh and the
 /// shared-home import. `$7` is `kit` to
 /// run the kit first, the way `fleet::provision_script` runs it, with `$8` as its `$SKEIN_STORE`;
@@ -118,9 +118,6 @@ export HOME="$home" SKEIN_BOX=web-main SANDBOX_VM_ID=skein-fleet CLAUDE_PROJECT_
 # the tracker's scripts would take it for the project.
 unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR SKEIN_BRANCH SKEIN_BOX_AGENT
 mkdir -p "$HOME/.tmp"
-printf '%s\n%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \
-  '{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":3},"content":[{"type":"text","text":"done"}]}}' \
-  > "$HOME/transcript.jsonl"
 printf 'something of mine\n' > "$HOME/imported-thing.md"
 cd "$tree" || exit 1
 if [ "$kit" = kit ]; then
@@ -139,7 +136,6 @@ run box-session.sh '{"last_assistant_message":"the turn ended"}' stop
 run box-diff.sh ''
 run box-journal.sh ''
 run box-task.sh '{"tool_input":{"todos":[{"status":"in_progress","activeForm":"Reading"}]}}'
-run box-token-usage.sh "{\"transcript_path\":\"$HOME/transcript.jsonl\"}"
 run mailbox.sh '' send --to somebody --body 'a note'
 run sandbox-bootstrap.sh "{\"cwd\":\"$tree\"}"
 bash -c "$refresh" >/dev/null 2>>"$HOME/said"; echo "refresh $?"
@@ -194,8 +190,8 @@ fn assert_only_mail_is_new(store: &Path, before: &BTreeMap<PathBuf, String>, sai
 /// What the probes and the bootstrap leave in the box's own reports instead, once they have found
 /// the store: the turn state, last words and task (SKEIN-1896), and the heartbeat, the diff badge,
 /// the journal and the registry entry (SKEIN-1948), the boot report (SKEIN-1954), and the whole
-/// journal, the token counts and when the turn started (SKEIN-1083).
-const REPORTS: [&str; 11] = [
+/// journal (SKEIN-1083).
+const REPORTS: [&str; 9] = [
     "turn.json",
     "session.json",
     "task.json",
@@ -203,8 +199,6 @@ const REPORTS: [&str; 11] = [
     "diff.json",
     "journal.md",
     "journal.whole.md",
-    "telemetry.jsonl",
-    "turn.started",
     "registry.json",
     "boot.json",
 ];

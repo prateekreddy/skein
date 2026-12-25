@@ -99,19 +99,19 @@ Managed by skein (don't edit):
                    move what you still want from shared-rw/ to ../shared-home/.
 
 **What skein records as it runs is not here** (SKEIN-1083). What each box says about itself, its
-turn state, last words, task, heartbeat, diff badge, journal, token counts and registry entry, is in
+turn state, last words, task, heartbeat, diff badge, journal and registry entry, is in
 that box's own reports, `<fleet root>/.skein/reports/<box>/`, which no other box can write. What
 outlives a box is in the repo's own directory in skein's home, `~/.skein/repos/<id>/runs/`, which no
 box sees:
 
     journals/<box>.md      the box's `.skein/journal.md` as it was when the box last stopped
-    telemetry/<box>.jsonl  one line a turn: {ts, input, output, cache_read, cache_creation, total,
-                           duration_secs, tools}
+    telemetry/<box>.jsonl  tokens an older skein counted, too high and no longer added to: what a
+                           box has spent is `skein usage` (SKEIN-2117)
     destroyed.jsonl        one line for each box destroyed
     imports/               what each `skein shared import` copied and skipped
     handoffs/              briefs an old skein's takeover left (SKEIN-1511)
 
-skein files the first two there each time the box stops and when it is destroyed. An older skein kept
+skein files the first there each time the box stops and when it is destroyed. An older skein kept
 all of these in this folder, as `status/`, `sessions/`, `tasks/`, `hook-log/`, `diffs/`, `journals/`,
 `telemetry/`, `handoffs/`, `skein/imports/`, `sandboxes.json` and `history.jsonl`; skein's server moves what is left of
 them at its start and removes the folders. A file in one that skein did not write is left where it is,

@@ -17,8 +17,8 @@
 //! The same holds since SKEIN-1948 for the rest of what the board reads about a box out of a store
 //! any box of the repo could write: its hook heartbeat, its diff badge, its journal and its
 //! registry entry; and since SKEIN-1954 for its boot report. Since SKEIN-1083 nothing skein ships
-//! writes a record into a store as it runs: a box's token counts and its whole journal are here too,
-//! and [`file_run`] keeps them in the repo's own directory once the box stops ([`clear_stores`] is
+//! writes a record into a store as it runs: a box's whole journal is here too, and [`file_run`]
+//! keeps it in the repo's own directory once the box stops ([`clear_stores`] is
 //! the move of what the stores still held).
 //!
 //! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
@@ -57,15 +57,6 @@ pub const JOURNAL: &str = "journal.md";
 /// The whole of that journal, beside its tail, which [`file_run`] keeps as the repo's record of
 /// the run (`probe/box-journal.sh`, SKEIN-1083).
 pub const JOURNAL_WHOLE: &str = "journal.whole.md";
-/// One line a turn: its tokens, its tool calls and how long it took (`probe/box-token-usage.sh`).
-/// Nothing in skein reads it; [`file_run`] keeps it as the repo's record of the run (SKEIN-1083).
-pub const TELEMETRY: &str = "telemetry.jsonl";
-/// The start of the name of each file saying how many lines of one transcript [`TELEMETRY`] has
-/// counted: the rest is a checksum of the transcript's path (`probe/box-token-usage.sh`).
-pub const TELEMETRY_COUNTED: &str = "telemetry.counted.";
-/// When the turn under way started, in seconds since the epoch: `probe/box-status.sh` writes it
-/// and `probe/box-token-usage.sh` reads it.
-pub const TURN_STARTED: &str = "turn.started";
 /// Which branch the box is on, where its checkout is and when it last said so, `{branch, dir,
 /// lastSeen, started}` (`store/sandbox-bootstrap.sh` at its start, `probe/box-status.sh` at each
 /// turn): the box's entry in the registry, `registry::all_sandboxes` (SKEIN-1948). It was the box's
@@ -84,75 +75,18 @@ pub const REGISTRY_LOCK: &str = "registry.lock";
 /// **Whether `file` of a box's reports goes with the box when it moves to another fleet or machine,
 /// and how large it may be**: `None` for one that stays.
 ///
-/// What goes is the box's history: its last words and its task, its heartbeat, its diff badge, its
-/// journal, the token counts not yet filed, and how far into each transcript they go, without
-/// which its next turn there is counted from the transcript's first line. Every other name stays:
+/// What goes is the box's history: its last words and its task, its heartbeat, its diff badge and
+/// its journal. Every other name stays:
 /// what says how the box is now (its turn, its engine, its launch, its registry entry with when it
 /// last spoke, its boot) is about its run here, and its first start there writes it again.
 ///
 /// The cap is the one [`file_run`] and the readers in `signals` hold each file to.
 pub fn travels(file: &str) -> Option<u64> {
     match file {
-        JOURNAL_WHOLE | TELEMETRY => Some(RUN_CAP),
+        JOURNAL_WHOLE => Some(RUN_CAP),
         SESSION | TASK | HOOK_LOG | DIFF | JOURNAL => Some(crate::boxfile::SIGNAL_CAP),
-        _ if is_count(file) => Some(crate::boxfile::SIGNAL_CAP),
         _ => None,
     }
-}
-
-/// Whether `file` says how much of one transcript is counted ([`TELEMETRY_COUNTED`]).
-fn is_count(file: &str) -> bool {
-    file.strip_prefix(TELEMETRY_COUNTED)
-        .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// Leave box `name`'s counts beside its filed tokens (`state::runs::counted`), for [`take_counts`]
-/// on whichever fleet runs the box next.
-fn leave_counts(home: &Path, repo: &str, name: &Name, own: &Beneath) -> std::io::Result<()> {
-    let to = crate::state::runs::counted(home, repo, name.as_str());
-    std::fs::create_dir_all(&to)?;
-    raise_counts(own, &Beneath::root(&to)?)
-}
-
-/// **Go on counting box `name`'s tokens from where the last fleet to file them left off**
-/// (SKEIN-2053, SKEIN-2060). The transcripts are on the volume and a box's own counts are on its
-/// fleet's disk, so on a fleet that takes the volume, however it takes it, the box's next turn
-/// would count again every turn it took elsewhere. Called before the box runs.
-pub fn take_counts(home: &Path, repo: &str, name: &Name) -> std::io::Result<()> {
-    let left = match Beneath::root(&crate::state::runs::counted(home, repo, name.as_str())) {
-        Ok(left) => left,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    // Not there yet on a fleet the box has not run on; the box's start makes it otherwise.
-    let own = box_reports_dir(name.as_str());
-    std::fs::create_dir_all(&own)?;
-    raise_counts(&left, &Beneath::root(&own)?)
-}
-
-/// Raise each count in `to` to the one in `from`, and never lower one.
-fn raise_counts(from: &Beneath, to: &Beneath) -> std::io::Result<()> {
-    // One that is missing or no number is none counted, as `probe/box-token-usage.sh` reads it.
-    let count = |dir: &Beneath, file: &str| -> std::io::Result<u64> {
-        if !dir.has(file) {
-            return Ok(0);
-        }
-        let read = dir.read(file, crate::boxfile::SIGNAL_CAP)?;
-        Ok(read
-            .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
-            .and_then(|text| text.trim().parse().ok())
-            .unwrap_or(0))
-    };
-    for (file, _) in from.entries()? {
-        if !is_count(&file) {
-            continue;
-        }
-        let counted = count(from, &file)?;
-        if counted > count(to, &file)? {
-            to.put(&file, counted.to_string().as_bytes(), None)?;
-        }
-    }
-    Ok(())
 }
 
 /// Every box's reports: the parent the launcher covers.
@@ -253,20 +187,16 @@ pub fn write_stopped(name: &Name, agent: &str, why: StopReason) -> Result<(), St
     crate::util::write_atomic(&dir.join(LAUNCH), &dir, format!("{record}\n").as_bytes())
 }
 
-/// The most of one box's journal or token counts [`file_run`] files: far past any real run, and a
+/// The most of one box's journal [`file_run`] files, or of one file [`clear_stores`] moves: far past any real run, and a
 /// bound on what a box can make skein copy.
 const RUN_CAP: u64 = 64 << 20;
 
-/// **File what outlives box `name`'s run into its repo's directory** (`state::runs`): its token
-/// counts, appended to those of its earlier runs and taken out of its reports, and its journal, a
-/// copy in place of the last one. Called once the box is stopped or destroyed, so nothing of the
-/// box is writing them. A box that wrote neither files nothing, and nothing is made for it.
+/// **File what outlives box `name`'s run into its repo's directory** (`state::runs`): its journal,
+/// a copy in place of the last one. Called once the box is stopped or destroyed, so nothing of the
+/// box is writing it. A box that wrote none files nothing, and nothing is made for it.
 ///
-/// How far its tokens were counted is left beside them ([`leave_counts`]), so the counts on the
-/// volume are of the tokens on the volume.
-///
-/// Both are the box's own to write, so they are opened as such ([`Held::take`]: no link, no FIFO).
-/// What cannot be filed stays in the reports, and the answer says which and why.
+/// It is the box's own to write, so it is opened as such ([`Held::take`]: no link, no FIFO). One
+/// that cannot be filed stays in the reports, and the answer says why.
 pub fn file_run(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
     use crate::state::runs;
     let shown = box_reports_dir(name.as_str());
@@ -275,45 +205,20 @@ pub fn file_run(home: &Path, repo: &str, name: &Name) -> Result<(), String> {
         return Ok(());
     };
     let own = Held { dir, shown };
-    let files = own.dir.entries();
-    let files = files.map_err(|e| format!("{}: {e}", own.shown.display()))?;
-    let has_counts = files.iter().any(|(file, _)| is_count(file));
-    if !own.dir.has(TELEMETRY) && !own.dir.has(JOURNAL_WHOLE) && !has_counts {
+    if !own.dir.has(JOURNAL_WHOLE) {
         return Ok(());
     }
     crate::state::locks::hold(&crate::state::locks::runs(home, repo), || {
-        let mut trouble = Vec::new();
-        // Tokens that cannot be filed leave no count, or the next fleet would skip their turns.
-        if own.dir.has(TELEMETRY) {
-            let to = runs::telemetry(home, repo, name.as_str());
-            let filed = (own.take(TELEMETRY))
-                .and_then(|taken| append(&to, &taken.bytes).and_then(|()| own.drop(&taken)));
-            if let Err(e) = filed {
-                let from = own.shown.join(TELEMETRY);
-                trouble.push(format!("its token counts, {}: {e}", from.display()));
-            }
-        }
-        if has_counts && trouble.is_empty() {
-            if let Err(e) = leave_counts(home, repo, name, &own.dir) {
-                trouble.push(format!("how far its tokens were counted: {e}"));
-            }
-        }
-        if own.dir.has(JOURNAL_WHOLE) {
-            let to = runs::journal(home, repo, name.as_str());
-            let filed = (own.take(JOURNAL_WHOLE).map_err(|e| e.to_string())).and_then(|taken| {
-                let dir = runs::journals(home, repo);
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                crate::util::write_atomic(&to, &dir, &taken.bytes)
-            });
-            if let Err(e) = filed {
-                let from = own.shown.join(JOURNAL_WHOLE);
-                trouble.push(format!("its journal, {}: {e}", from.display()));
-            }
-        }
-        match trouble.is_empty() {
-            true => Ok(()),
-            false => Err(trouble.join("; ")),
-        }
+        let to = runs::journal(home, repo, name.as_str());
+        let filed = (own.take(JOURNAL_WHOLE).map_err(|e| e.to_string())).and_then(|taken| {
+            let dir = runs::journals(home, repo);
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            crate::util::write_atomic(&to, &dir, &taken.bytes)
+        });
+        filed.map_err(|e| {
+            let from = own.shown.join(JOURNAL_WHOLE);
+            format!("its journal, {}: {e}", from.display())
+        })
     })
 }
 
@@ -520,7 +425,8 @@ const OLD_PLACES: &[(&str, &[(&str, Old)])] = &[
         ],
     ),
     ("skein/boot", &[(".json", Old::Report(BOOT))]),
-    ("telemetry/.turn-start", &[("", Old::Report(TURN_STARTED))]),
+    // When a turn started, for the token counts nothing makes any more (SKEIN-2117).
+    ("telemetry/.turn-start", &[("", Old::Dead)]),
     // The removed Codex runtime's own counters (SKEIN-1511).
     (
         "telemetry/.codex-turn",
@@ -611,7 +517,7 @@ pub fn clear_stores(
             }
         };
         clear_reports(&store, &whose, &mut departed, &mut done);
-        clear_counted(&store, &whose, &mut done);
+        clear_counted(home, repo, &store, &mut done);
         clear_runs(home, repo, &store, &mut done);
         clear_registry(home, repo, &store, &mut done);
         // Deepest first: `telemetry/` holds three of these.
@@ -701,26 +607,21 @@ fn clear_reports(
     }
 }
 
-/// How far into each transcript a box's token counts go: `telemetry/.offsets/<box>.<checksum>`, one
-/// file per transcript, moved into the box's reports so its next turn is counted from there and not
-/// from the transcript's first line.
-fn clear_counted(store: &Held, whose: &impl Fn(&str) -> Whose, done: &mut Cleared) {
+/// How far an older skein had counted a box's tokens in each transcript, which nothing asks any more
+/// (SKEIN-2117): `telemetry/.offsets/<box>.<checksum>` in the store, and `runs/counted/` in the
+/// repo's own directory.
+fn clear_counted(home: &Path, repo: &str, store: &Held, done: &mut Cleared) {
+    let _ = std::fs::remove_dir_all(crate::state::runs::counted(home, repo));
     let Some((dir, files)) = files_in(store, "telemetry/.offsets") else {
         return;
     };
     for file in files {
-        let Some((name, key)) = file.rsplit_once('.').and_then(|(name, key)| {
+        let counted = file.rsplit_once('.').is_some_and(|(name, key)| {
             let digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
-            digits.then_some(())?;
-            Some((Name::new(name)?, key))
-        }) else {
-            continue;
-        };
-        let to = format!("{TELEMETRY_COUNTED}{key}");
-        match whose(name.as_str()) {
-            Whose::Own => dir.moved(&file, carry_one(&dir, &file, name.as_str(), &to), done),
-            Whose::Anothers => dir.leave(&file, done),
-            Whose::Nobodys => dir.remove(&file, &mut done.left),
+            digits && Name::new(name).is_some()
+        });
+        if counted {
+            dir.remove(&file, &mut done.left);
         }
     }
 }
@@ -1263,8 +1164,8 @@ mod tests {
     /// **What would make it fail**: any kind left out of the move (its file is still in the
     /// listing); authored content or mail touched (it is missing from it); a journal filed over
     /// one a later run filed; token counts replacing those already filed; a departed box's
-    /// records dropped with its reports; the counted lines not carried, so a transcript is counted
-    /// twice; a second start that moves or says anything.
+    /// records dropped with its reports; how far its tokens were counted left, in the store or in
+    /// the repo's directory; a second start that moves or says anything.
     #[test]
     fn a_store_is_left_with_only_what_somebody_wrote() {
         use crate::state::runs;
@@ -1325,6 +1226,9 @@ mod tests {
         let counts = runs::telemetry(&s.home, "web", "web-main");
         std::fs::create_dir_all(counts.parent().unwrap()).unwrap();
         std::fs::write(&counts, "{\"n\":1}\n").unwrap();
+        let counted = runs::counted(&s.home, "web");
+        std::fs::create_dir_all(counted.join("web-main")).unwrap();
+        std::fs::write(counted.join("web-main/telemetry.counted.123"), "40").unwrap();
 
         let did = s.clear();
         assert_eq!(did.left, Vec::<String>::new());
@@ -1358,9 +1262,7 @@ mod tests {
             .join("20260101T000000Z-web-gone.json")
             .is_file());
         assert_eq!(text(report("web-main", TURN)), "turn");
-        assert_eq!(text(report("web-main", TURN_STARTED)), "1700000000");
-        let counted = report("web-main", &format!("{TELEMETRY_COUNTED}123"));
-        assert_eq!(text(counted), "40");
+        assert!(!counted.exists(), "{} was left", counted.display());
         assert!(!box_reports_dir("web-gone").exists());
 
         assert_eq!(s.clear(), Cleared::default(), "a second start did more");
@@ -1407,44 +1309,33 @@ mod tests {
         }
     }
 
-    /// **Each stop files the run so far: token counts added to the last stop's and taken out of the
-    /// reports, the journal in place of the last one** (SKEIN-1083).
+    /// **Each stop files the box's journal in place of the last one** (SKEIN-1083), and nothing else
+    /// of its reports: tokens a box running an older skein's script counted are not (SKEIN-2117).
     ///
-    /// **What would make it fail**: counts left in the reports (the next stop files them twice);
-    /// counts written over rather than added to; the journal appended; a file or directory made for
-    /// a box that wrote nothing; a count left on the volume for tokens that could not be filed, which
-    /// the next fleet to run the box would then skip (SKEIN-2060).
+    /// **What would make it fail**: the journal appended or not filed; a file or directory made for
+    /// a box that wrote nothing; the counts filed, which are of nothing `skein usage` does not have.
     #[test]
-    fn each_stop_files_the_run_so_far_once() {
+    fn each_stop_files_the_journal_so_far() {
         use crate::state::runs;
         let _g = crate::testutil::env_lock();
         let s = Scratch::new();
         let name = Name::new("web-main").unwrap();
         std::fs::create_dir_all(box_reports_dir("web-main")).unwrap();
+        std::fs::write(report("web-main", "telemetry.jsonl"), "1\n").unwrap();
         file_run(&s.home, "web", &name).unwrap();
         assert!(!runs::dir(&s.home, "web").exists());
 
-        for (counts, journal) in [("1\n", "one"), ("2\n", "one, two")] {
-            std::fs::write(report("web-main", TELEMETRY), counts).unwrap();
+        for journal in ["one", "one, two"] {
             std::fs::write(report("web-main", JOURNAL_WHOLE), journal).unwrap();
             file_run(&s.home, "web", &name).unwrap();
-            // A second stop with no turn between them.
-            file_run(&s.home, "web", &name).unwrap();
-            assert!(!report("web-main", TELEMETRY).exists());
+            assert_eq!(text(runs::journal(&s.home, "web", "web-main")), journal);
         }
-        assert_eq!(text(runs::telemetry(&s.home, "web", "web-main")), "1\n2\n");
-        assert_eq!(text(runs::journal(&s.home, "web", "web-main")), "one, two");
-
-        let count = format!("{TELEMETRY_COUNTED}7");
-        let left = runs::counted(&s.home, "web", "web-main").join(&count);
-        std::fs::write(report("web-main", &count), "3").unwrap();
-        // Not a file, so it cannot be filed.
-        std::fs::create_dir(report("web-main", TELEMETRY)).unwrap();
-        file_run(&s.home, "web", &name).unwrap_err();
-        assert!(!left.exists(), "a count was left for tokens not filed");
-        std::fs::remove_dir(report("web-main", TELEMETRY)).unwrap();
-        file_run(&s.home, "web", &name).unwrap();
-        assert_eq!(text(left), "3");
+        let kept: Vec<_> = std::fs::read_dir(runs::dir(&s.home, "web"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|f| f != ".lock")
+            .collect();
+        assert_eq!(kept, ["journals"]);
     }
 
     /// One of every kind of file the move acts on, and the directories they are in.
@@ -1625,11 +1516,7 @@ mod tests {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, format!("{{\"by\":\"{id}\"}}")).unwrap();
         };
-        let others = [
-            "status/api-main.json",
-            "sessions/api-main.json",
-            "telemetry/.offsets/api-main.1234",
-        ];
+        let others = ["status/api-main.json", "sessions/api-main.json"];
         for rel in others {
             put("web", rel);
         }

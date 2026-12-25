@@ -655,7 +655,7 @@ depends_on = ["boxfile", "config", "state", "unmoved", "util"]
 # (SKEIN-1896): where each file is, and the one move out of the repo's store. `util` for the fleet
 # root and a box's name. Out of the knot: the move is handed its stores by `probes`, and
 # `signals`, which reads the files, depends on this, never the other way.
-# `state` for `state::runs` and its lock, where a stopped box's journal and token counts are kept,
+# `state` for `state::runs` and its lock, where a stopped box's journal is kept,
 # and `boxfile` to read those two, which the box wrote (SKEIN-1083).
 depends_on = ["boxfile", "state", "util"]
 
