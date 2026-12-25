@@ -231,7 +231,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.press(row(p, "api-limits"));
     await p.on("ask");
     await page.locator("#inboxdetail .opt").first().waitFor();
-    const at = () => page.locator("#inboxdetail .opt").first().evaluate(e => Math.round(e.getBoundingClientRect().top));
+    const at = async () => Math.round((await p.box("#inboxdetail .opt")).y);
     await p.reach("#inboxdetail .opt, #inboxreply");
     const before = await at();
     const moved = await page.evaluate(() => { const b = document.querySelector(".idbody"); b.scrollTop = 1e6; return b.scrollTop; });
@@ -247,7 +247,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.press(row(p, "data-export"));
     await p.on("ask");
     await p.reach("[data-form-send]");
-    await page.locator("[data-other='2']").scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.querySelector("[data-other='2']").scrollIntoView({ block: "center" }));
     await p.reach("[data-form-send]");
     await p.fits();
     await p.shot("ask-form");
