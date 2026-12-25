@@ -654,7 +654,16 @@ mkdir -p "$src" "$toolchain"
 #
 # A shim is not a toolchain, and the gate has to ask for the toolchain. Running cargo is the ask:
 # a shim with nothing behind it fails it, and every real cargo passes it.
-if ! cargo --version >/dev/null 2>&1; then
+#
+# A function because it is asked twice: here, and after the fetch when the source wants a newer Rust
+# than a toolchain that is not rustup's can become ("the Rust the source asks for", below).
+toolchain_not_downloaded() {
+  say "rustup could not download the Rust toolchain (its reason is the line above; a download"
+  say "that sends nothing for $stall seconds is given up on rather than waited on), so the build"
+  say "cannot start. Check that this sandbox can reach static.rust-lang.org, then $again."
+  exit 1
+}
+install_toolchain() {
   # A toolchain a killed install left part unpacked is one rustup then calls installed: "unchanged
   # - (error reading rustc version)", and cargo still does not run (install run 51052144784, where
   # the kernel killed rustup-init for memory). Its toolchains and the hashes rustup keeps of them
@@ -697,10 +706,7 @@ if ! cargo --version >/dev/null 2>&1; then
   # download, that it was given up on deliberately, or what to do (SKEIN-1090).
   if ! printf '%s\n' "$rustup_sh" \
     | CURL_HOME="$curl_home" sh -s -- -y --no-modify-path --default-toolchain stable >/dev/null; then
-    say "rustup could not download the Rust toolchain (its reason is the line above; a download"
-    say "that sends nothing for $stall seconds is given up on rather than waited on), so the build"
-    say "cannot start. Check that this sandbox can reach static.rust-lang.org, then $again."
-    exit 1
+    toolchain_not_downloaded
   fi
   # bash remembers where it found a command and does not look again while the file is still there.
   # The `cargo` a moment ago was the shim further down the PATH, and rustup has just written a
@@ -712,6 +718,9 @@ if ! cargo --version >/dev/null 2>&1; then
   # mid-download leaves behind. `--default-toolchain` is not honoured on that path, so the one
   # thing that state is missing has to be asked for separately. Idempotent when it is not.
   cargo --version >/dev/null 2>&1 || "$CARGO_HOME/bin/rustup" default stable
+}
+if ! cargo --version >/dev/null 2>&1; then
+  install_toolchain
 fi
 
 # Before the clone and the build, not after: cargo failing to resolve a toolchain is minutes of
@@ -844,6 +853,30 @@ else
     source_git "$url" clone --depth 1 --branch "$ref" "$url" "$src"
   else
     source_git "$url" clone --depth 1 "$url" "$src"
+  fi
+fi
+
+# ---- the Rust the source asks for ---------------------------------------------------------------
+
+# The toolchain above is `stable` as it was on the day it was installed, and `Cargo.toml` states the
+# oldest Rust its source builds with. When that has passed the one here, the build below can only
+# fail, on this update and on every one after it, so the toolchain is brought up to date first.
+# Nothing is fetched when it is new enough, or when either version cannot be read: cargo then says
+# what is wrong in its own words. rustup's download is bounded by RUSTUP_DOWNLOAD_TIMEOUT, at the top.
+wants_rust=$(sed -n '/^rust-version *=/{s/^[^"]*"\([0-9.]*\)".*/\1/p;q;}' "$src/Cargo.toml" 2>/dev/null || true)
+has_rust=$(rustc --version 2>/dev/null | sed -n 's/^rustc \([0-9.]*\).*/\1/p' || true)
+if [ -n "$wants_rust" ] && [ -n "$has_rust" ] \
+  && awk -v has="$has_rust" -v wants="$wants_rust" 'BEGIN {
+    split(has, h, "."); split(wants, w, ".")
+    for (i = 1; i <= 3; i++) if (h[i] + 0 != w[i] + 0) exit !(h[i] + 0 < w[i] + 0)
+    exit 1
+  }'; then
+  say "this source needs Rust $wants_rust and skein's own toolchain is $has_rust; updating it"
+  if [ -x "$CARGO_HOME/bin/rustup" ]; then
+    # `--no-self-update`: rustup itself is not what is too old, and it is one more download to fail.
+    "$CARGO_HOME/bin/rustup" update --no-self-update stable >/dev/null || toolchain_not_downloaded
+  else
+    install_toolchain
   fi
 fi
 

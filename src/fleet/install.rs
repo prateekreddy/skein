@@ -983,6 +983,126 @@ mod tests {
         std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
+    /// **A source that asks for a newer Rust than skein's own toolchain has gets it before the
+    /// build, and one that does not fetches nothing** (SKEIN-2077).
+    ///
+    /// The toolchain is installed once, so without this every Update fails at the build from the
+    /// day the source's `rust-version` passes it. Three runs over one fleet: the toolchain is newer
+    /// than the source asks; then older, with a rustup whose download fails; then older, with one
+    /// that works.
+    ///
+    /// What would make it fail: the comparison dropped (no rustup in the third run), made as text
+    /// (`1.100` reads older than `1.89` in the first), or after the build; a failed download that
+    /// goes on to the build, or ends without the words an install's failed download ends with.
+    #[test]
+    fn a_source_that_needs_a_newer_rust_updates_the_toolchain_before_the_build() {
+        let scratch = crate::testutil::tempdir();
+        let root = scratch.join("fleet");
+        let bin = scratch.join("bin");
+        let own = root.join(".skein/toolchain/cargo/bin");
+        let src = root.join(".skein/src");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let log = scratch.join("ran.log");
+        let (has, wants, mirror) = (
+            scratch.join("has"),
+            scratch.join("wants"),
+            scratch.join("mirror"),
+        );
+        let write = |at: std::path::PathBuf, body: String| {
+            crate::testutil::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
+        };
+        write(
+            bin.join("git"),
+            format!(
+                "mkdir -p {src}\nprintf '[package]\\nrust-version = \"%s\"\\n' \"$(cat {wants})\" > \
+                 {src}/Cargo.toml\ncase \"$*\" in *rev-parse*) echo deadbee ;; esac\nexit 0",
+                src = src.display(),
+                wants = wants.display(),
+            ),
+        );
+        write(own.join("cargo"), {
+            let good = good_cargo(&log, &src);
+            good.trim_start_matches("#!/bin/sh\n").to_string()
+        });
+        write(
+            own.join("rustc"),
+            format!(
+                "echo \"rustc $(cat {}) (0000000 2026-01-01)\"",
+                has.display()
+            ),
+        );
+        write(
+            own.join("rustup"),
+            format!(
+                "echo \"rustup $* stall=$RUSTUP_DOWNLOAD_TIMEOUT\" >> {log}\n[ -f {mirror} ] || \
+                 {{ echo 'error: operation timed out' >&2; exit 1; }}\necho 1.120.0 > {has}",
+                log = log.display(),
+                mirror = mirror.display(),
+                has = has.display(),
+            ),
+        );
+        apt_has_nothing_to_do(&bin, &log);
+        sudo_refuses(&bin, &log);
+
+        let install = |toolchain: &str, source: &str| {
+            std::fs::write(&has, toolchain).unwrap();
+            std::fs::write(&wants, source).unwrap();
+            let _ = std::fs::remove_file(&log);
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(BOOTSTRAP_SH)
+                .env("PATH", format!("{}:{}", bin.display(), env!("PATH")))
+                .env_remove("BASH_ENV")
+                .env("SKEIN_FLEET_ROOT", &root)
+                .envs(stated_size(&bin, &scratch))
+                .env("SKEIN_HOME", scratch.join("home"))
+                .env("SKEIN_BOOTSTRAP_STOP_AFTER", "build")
+                .env("SKEIN_NET_STALL_SECS", "7")
+                .env_remove("SKEIN_SOURCE_REF")
+                .output()
+                .expect("bootstrap.sh ran");
+            let ran = std::fs::read_to_string(&log).unwrap_or_default();
+            never_escalated(&ran);
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stderr).to_string(),
+                ran,
+            )
+        };
+
+        let (ok, said, ran) = install("1.100.0", "1.89");
+        assert!(ok, "an install with a new enough Rust failed:\n{said}");
+        assert!(
+            !ran.contains("rustup "),
+            "a toolchain that is new enough was updated:\n{ran}"
+        );
+
+        let (ok, said, ran) = install("1.100.0", "1.110");
+        assert!(
+            !ok && !ran.contains("cargo-good build"),
+            "a toolchain that could not be updated went on to the build:\n{said}\nit ran:\n{ran}"
+        );
+        assert!(
+            said.contains("this source needs Rust 1.110 and skein's own toolchain is 1.100.0")
+                && said.contains("operation timed out")
+                && said.contains("rustup could not download the Rust toolchain")
+                && said.contains("run bootstrap.sh again"),
+            "a failed toolchain update does not say what an install's says:\n{said}"
+        );
+
+        std::fs::write(&mirror, "").unwrap();
+        let (ok, said, ran) = install("1.100.0", "1.110");
+        assert!(ok, "the update of an old toolchain failed:\n{said}");
+        let at = |what: &str| ran.lines().position(|l| l.starts_with(what));
+        let updated = at("rustup update --no-self-update stable stall=7");
+        assert!(
+            updated.is_some() && updated < at("cargo-good build"),
+            "the build ran on a toolchain older than its source asks for, or the download had no \
+             bound:\n{ran}"
+        );
+    }
+
     /// A rustup shim is not a toolchain, and the gate has to ask for the toolchain.
     ///
     /// The install got as far as the clone and then died on the build:
