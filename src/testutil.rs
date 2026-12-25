@@ -1192,8 +1192,7 @@ mod tests {
     /// binary on the first term, and the value written below is non-empty regardless.
     ///
     /// The ambient value is read rather than assumed, so this still asserts something when the
-    /// marker is absent or set to something else — a run straight from the binary, as
-    /// `tools/alone-check.py` does, rather than through cargo.
+    /// marker is absent or set to something else — a run straight from the binary rather than through cargo.
     ///
     /// Taking the lock around the whole test instead is not an option: `Mutex` is not re-entrant, so
     /// an outer guard would deadlock against the inner ones this test exists to watch drop.

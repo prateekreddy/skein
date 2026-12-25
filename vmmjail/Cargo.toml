@@ -14,10 +14,12 @@ license = "MIT OR Apache-2.0"
 name = "skein-vmmjail"
 path = "src/main.rs"
 
-# The stand-in that tries to escape from inside the jail, for `tests/jail.rs`.
+# The stand-in that tries to escape from inside the jail, for `tests/jail.rs`. It has a `main` of its
+# own and no test, so it is not built as a test binary: asked for its tests, it would try an escape.
 [[bin]]
 name = "vmmjail-probe"
 path = "src/bin/probe.rs"
+test = false
 
 # The guest-side shared-folder escape suite, for `tests/krun.rs`. Built for a musl target so it
 # runs in a guest with no libc of its own.

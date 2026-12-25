@@ -4,7 +4,7 @@
 WHAT IT MEASURES. Two numbers, each against its own floor in `docs/coverage-floor.toml`:
 
   * `rust` — line coverage of the workspace (both crates, `skein` and `warden/`) over the same
-    test run the `test` gate makes: `cargo test --all --no-fail-fast`, run under `cargo llvm-cov`.
+    test run the `test` gate makes, `cargo nextest run --workspace`, run under `cargo llvm-cov`.
     Library, binaries and every `tests/*.rs` integration binary count, including what those
     binaries exercise by spawning `skein-server` and `skein`, because an instrumented binary
     writes its own profile wherever it is started from. Doctests do not count: collecting them
@@ -62,14 +62,15 @@ FLOOR_FILE = os.path.join(ROOT, "docs", "coverage-floor.toml")
 # the target directory; it is written here as well so that what is counted does not rest on a
 # default a later release could change.
 #
-# `--workspace` (not `--all`, which means the same to `cargo test`) because it is also what picks
-# the crates the REPORT covers: without it `warden/src` is compiled, tested, and then left out of
+# `--workspace` is also what picks the crates the REPORT covers: without it `warden/src` is compiled, tested, and then left out of
 # the number, which is what a first measurement here did.
 RUST_IGNORE = r"(^|/)tests/"
 
 # The first line of a `--no-skip-log`, which `tools/noskip-check.py` refuses a log without.
 NO_SKIP_MARK = "SKEIN_TESTS_NO_SKIP=1"
-RESULT_LINE = re.compile(r"(?m)^test result: \w+\. (\d+) passed; (\d+) failed;")
+# cargo-nextest's last line about a run, with the colour a GitHub runner's log has taken out.
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+SUMMARY_LINE = re.compile(r"(?m)^ *Summary \[ *[\d.]+s\] +(?:\d+/)?(\d+) tests? run: (\d+) passed")
 
 # The cockpit's test command, the `cockpit-tests` gate's own glob, plus coverage.
 COCKPIT_INCLUDE = "cockpit/src/**"
@@ -116,7 +117,7 @@ def rust_measure(out, log=None):
     # binary past a failing one, which is `--no-fail-fast` — and cargo-llvm-cov refuses the two
     # together, so that flag, which the `test` gate passes, is absent here on purpose.
     cmd = [
-        "cargo", "llvm-cov", "--workspace", "--ignore-run-fail",
+        "cargo", "llvm-cov", "nextest", "--workspace", "--ignore-run-fail",
         "--ignore-filename-regex", RUST_IGNORE,
         "--json", "--summary-only", "--output-path", out,
     ]
@@ -148,10 +149,11 @@ def rust_measure(out, log=None):
 
 
 def what_ran(log):
-    """`passed, failed, binaries` summed over a run's `test result:` lines."""
+    """`passed, not passed` of the run in `log`, from its summary line."""
     with open(log, encoding="utf-8", errors="replace") as f:
-        found = RESULT_LINE.findall(f.read())
-    return sum(int(p) for p, _ in found), sum(int(f) for _, f in found), len(found)
+        found = SUMMARY_LINE.findall(ANSI.sub("", f.read()))
+    passed = sum(int(p) for _, p in found)
+    return passed, sum(int(ran) for ran, _ in found) - passed
 
 
 def cockpit_from_lcov(path):
@@ -229,9 +231,9 @@ def main(argv):
                 rust_measure(path, log)
             covered, count = rust_from_json(path)
             if log:
-                passed, failed, binaries = what_ran(log)
+                passed, failed = what_ran(log)
                 print(
-                    f"coverage-check: measured over a run of {binaries} test binaries under "
+                    f"coverage-check: measured over a run under "
                     f"{NO_SKIP_MARK}: {passed} passed, {failed} failed. A skip is a failure under "
                     f"the switch, so `noskip-check` on {log} says which failures are skips and "
                     f"fails the job on any of them, skips included (SKEIN-2009).",

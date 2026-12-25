@@ -10,10 +10,21 @@
 # `every_job_that_runs_the_suite_installs_every_package_the_coverage_job_does` still compares what
 # each job installs.
 name: suite-machine
-description: The pinned bubblewrap, proved; tmux; node; the pinned Claude Code; Playwright's chromium. What the suite needs not to skip.
+description: The pinned cargo-nextest; the pinned bubblewrap, proved; tmux; node; the pinned Claude Code; Playwright's chromium. What the suite needs not to skip.
 runs:
   using: composite
   steps:
+    # **cargo-nextest, which runs the suite** (SKEIN-2121): its own release, checked against its
+    # sha256 before it is unpacked. The version is `.config/nextest.toml`'s `nextest-version`, read
+    # here so that it is written once; moving it means moving the checksum below with it.
+    - run: |
+        v=$(sed -n 's/^nextest-version = "\([0-9.]*\)"$/\1/p' .config/nextest.toml)
+        curl -fsSL -o "$RUNNER_TEMP/nextest.tar.gz" \
+          "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$v/cargo-nextest-$v-x86_64-unknown-linux-gnu.tar.gz"
+        echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
+        cargo nextest --version
+      shell: bash
     # **The bubblewrap this action builds, pinned once (SKEIN-1217).** An exact upstream release, and
     # the sha256 of its tarball, which the build step checks before it unpacks it.
     #

@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           read -ra target < <(python3 -c 'import json,os; print(" ".join(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "try-plan.json")))["cargo"]))')
-          cargo test --locked --no-run "${target[@]}"
+          cargo nextest run --locked --no-run "${target[@]}"
       - run: python3 .github/try.py run
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}

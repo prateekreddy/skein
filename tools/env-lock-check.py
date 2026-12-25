@@ -12,7 +12,7 @@ through `Drop` rather than a trailing statement protects a later test from a FAI
 can do any subset of the three while doing none of the others. The first gap is SKEIN-696:
 `src/repos.rs` pinned `$SKEIN_FLEET_ROOT` under the lock, never removed it, and the pin outlived the
 test and answered a later one that pinned none of its own. Two defects cancelled out into a green
-suite; `tools/alone-check.py` saw it and this gate did not, because the lock was held. The second gap
+suite; running each test alone showed it and this gate did not, because the lock was held. The second gap
 is SKEIN-723, and RULE TWO's own doc below already names it before RULE THREE existed to check it:
 the 23 trailing `remove_var`s that repaired SKEIN-696 all sat on the last line of a test, restoring
 the environment when the test PASSED and leaking it into every later test in the process when the
@@ -334,8 +334,7 @@ def match_brace(text, start):
     here did not: `src/fleet.rs`'s test module opens with a shell fixture full of braces, so the
     region closed hundreds of lines early and this gate reported *no env-touching scope at all* in
     the file that has 212 of them (`grep -c 'set_var\\|remove_var' src/fleet.rs`). `prq.rs` and
-    `prwork.rs` were invisible the same way (WTS-4). The `--show` count that `.config/nextest.toml`
-    calls "204 … where grep says 366" was this, not helpers.
+    `prwork.rs` were invisible the same way (WTS-4).
     """
     return rustcut.match_brace(text, start)
 

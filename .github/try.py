@@ -49,10 +49,10 @@ skip. The runs are made under `$SKEIN_TESTS_NO_SKIP`, so a guard that would have
 panics instead, naming itself (`SKIPPED at …`, tests/common/mod.rs and src/testutil.rs). A skip is
 then neither a pass nor the failure a sabotage is meant to cause, so it satisfies neither `expect`.
 
-**A filter that matches nothing is refused, not passed.** `cargo test` given a filter that names no
-test runs zero tests and exits 0; three of those would read "3 of 3 passed". So the filter is listed
-first, and a list with no test in it, or with an `#[ignore]`d one (which would also run as nothing),
-stops the job before any run.
+**A filter that matches nothing is refused, not passed.** So the filter is listed first, and a list
+with no test in it, or with an `#[ignore]`d one (which a run leaves out), stops the job before any
+run. The runs are cargo-nextest's, as the `test` gate's is: a filter that names several tests runs
+each in a process of its own (SKEIN-2121).
 
 **A node run is judged the same way, from its TAP.** `node --test` has no `--list`, and it reports a
 file that ran no test of its own as one passing test named by the file's path — a pattern that
@@ -77,7 +77,8 @@ TRY_FILE = ".ci-try.toml"
 PLAN = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "try-plan.json")
 LOGS = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "try-logs")
 SUMMARY_BUDGET = 900_000  # GitHub refuses a step summary over 1 MiB
-SKIP_LINE = re.compile(r"(?m)^SKIPPED at \S+: ")
+SKIP_LINE = re.compile(r"(?m)^ *SKIPPED at \S+: ")
+TESTS_FAILED = 100  # what cargo-nextest exits with when a test failed; every other failure is its own
 
 
 def summary(text):
@@ -294,7 +295,7 @@ def do_plan():
             f", the tests matching {plan['filter']!r}" if plan["filter"] else ""
         )
     else:
-        what = f"`cargo test {' '.join(plan['cargo'])} -- {plan['filter']}{' --exact' if plan['exact'] else ''}`"
+        what = f"`{' '.join(['cargo', 'nextest', 'run', *plan['cargo'], *test_args(plan)])}`"
     print(f"from {source}: {what}, {plan['repeats']} time(s), expecting every run to {plan['expect']}")
     summary(f"### The request, from {source}\n\n{what}, **{plan['repeats']}** time(s), expecting every run to **{plan['expect']}**.\n")
 
@@ -303,19 +304,20 @@ def do_plan():
 
 
 def test_args(plan):
-    return [plan["filter"]] + (["--exact"] if plan["exact"] else [])
+    return ["--", plan["filter"]] + (["--exact"] if plan["exact"] else [])
 
 
 def listed(plan, *extra):
     out = subprocess.run(
-        ["cargo", "test", "--locked", *plan["cargo"], "--", *test_args(plan), "--list", "--format", "terse", *extra],
+        ["cargo", "nextest", "list", "--locked", *plan["cargo"], *extra, "--message-format", "json", *test_args(plan)],
         capture_output=True,
         text=True,
     )
     if out.returncode != 0:
         print(out.stdout + out.stderr)
         die(f"listing the tests failed (exit {out.returncode}), so nothing was run")
-    return [line[: -len(": test")] for line in out.stdout.splitlines() if line.endswith(": test")]
+    suites = json.loads(out.stdout)["rust-suites"].values()
+    return [n for s in suites for n, t in s["testcases"].items() if t["filter-match"]["status"] == "matches"]
 
 
 TAP_RESULT = re.compile(r"(?m)^(not ok|ok) \d+ - (.*?)(?: # (?:SKIP|TODO)\b.*)?$")
@@ -366,11 +368,11 @@ def do_run():
         names = listed(plan)
         if not names:
             die(f"the filter {plan['filter']!r} names no test in {plan['binary']}, so every run would pass having run nothing")
-        ignored = listed(plan, "--ignored")
+        ignored = listed(plan, "--run-ignored", "only")
         if ignored:
             die(f"the filter names #[ignore]d tests, which a run skips and reports as ok: {', '.join(ignored)}")
         print(f"the filter names {len(names)} test(s): {', '.join(names)}")
-        cmd = ["cargo", "test", "--locked", *plan["cargo"], "--", *test_args(plan)]
+        cmd = ["cargo", "nextest", "run", "--locked", "--no-fail-fast", *plan["cargo"], *test_args(plan)]
 
     os.makedirs(LOGS, exist_ok=True)
     env = dict(os.environ, SKEIN_TESTS_NO_SKIP="1")
@@ -395,7 +397,7 @@ def do_run():
         elif got == 0:
             kind = "passed"
         else:
-            kind = "skipped" if SKIP_LINE.search(text) else "failed"
+            kind = "skipped" if SKIP_LINE.search(text) else "failed" if got == TESTS_FAILED else "broken"
         runs.append((n, kind, got, log))
         print(f"::group::run {n} of {plan['repeats']}: {kind} (exit {got})")
         with open(log, errors="replace") as f:
@@ -423,7 +425,7 @@ def do_run():
             if node
             else f", {count['broken']} broken (a `(skip)` or `(todo)` is a skip; broken is a run that failed with no chosen test failing)."
             if plugin
-            else " (a skip is a `SKIPPED at` panic under `$SKEIN_TESTS_NO_SKIP`)."
+            else f", {count['broken']} broken (a skip is a `SKIPPED at` panic under `$SKEIN_TESTS_NO_SKIP`; broken is a run that failed with no test failing)."
         ),
         "",
         f"**{verdict}.** Every run's log is in this run's `try-logs` artifact.",

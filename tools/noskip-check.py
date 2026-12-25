@@ -59,8 +59,8 @@ REFUSES TO RUN RATHER THAN PASS QUIETLY, in every derivation it makes:
     Nothing about `bwrap` or `chromium` is written down here. A `Tool` this cannot read, a probe
     naming a function that is not in that file, or a body it cannot parse, all mean this would be
     answering a different question than the guards do — exit 2.
-  * and the RUN has to have happened. `^test result:` is the positive evidence, one line per test
-    binary, and with none of them this reports **Unknown** and fails rather than reading an
+  * and the RUN has to have happened. cargo-nextest's `Summary` line is the positive evidence, and
+    without it this reports **Unknown** and fails rather than reading an
     all-clear into a silence (SKEIN-826). A `tools/gates.sh` exit code documented there as
     neither-a-pass-nor-a-failure is reported as a REFUSAL and does NOT fail, because that is that
     script's own contract — and WHICH codes those are is asked of that script rather than
@@ -76,8 +76,8 @@ the suite beside it. It is not fine now that CI judges the coverage job's run in
 a third: a run whose failing tests nobody looked at is the coverage job's old `--ignore-run-fail`
 green over again. So every test that failed is read out of the log and sorted — a skip's panic
 says `SKIPPED at` on the line after `panicked at`, and anything else is a failure this gate
-reports and fails on. So does a failed count with no failure block to match it, and a test binary
-that died without reporting a result: neither can be shown to be a skip.
+reports and fails on, a test whose process a signal ended included. So is a test the `Summary` line
+does not count as passed and no failure names: it cannot be shown to be a skip.
 
 IN A FULL `tools/gates.sh` RUN A SKIPPED TIER FAILS (SKEIN-1555). "Reported and nothing more" is
 how cb262d49 reached master red: a fresh worktree had no browser packages, `browser_suites` was a
@@ -98,9 +98,9 @@ made without the switch has no skip panics in it, and judged here it would read 
 nothing skipped.
 
 A HANDED-OVER RUN FAILS ON EVERY SKIP (SKEIN-2009). Under the switch a skip is a failing test, and
-cargo counts it as one. "Reported and nothing more" left CI's `coverage` job green over exactly such
+the runner counts it as one. "Reported and nothing more" left CI's `coverage` job green over exactly such
 a failure on every push: `tests/usage.rs` declared a capability, a named corpus of transcripts, that
-no runner has, so its guard's panic was filed under "reported, not counted" while `test result:`
+no runner has, so its guard's panic was filed under "reported, not counted" while the run
 said FAILED. The machine a handed-over log comes from is the one the suite is judged on, so nothing
 there is excused: a skip in a binary it cannot host, or one attributed to no binary at all, fails
 the gate beside the ones it has no excuse for. A tier that cannot run on CI has to be made runnable
@@ -476,8 +476,8 @@ def probe(tool, caps):
 # Reading the run
 # ---------------------------------------------------------------------------------------------
 
-REFUSED = re.compile(r"(?m)^SKIPPED at ([^\s:]+):(\d+): (.*)$")
-RESULT = re.compile(r"(?m)^test result:")
+# cargo-nextest indents what a failing test printed.
+REFUSED = re.compile(r"(?m)^ *SKIPPED at ([^\s:]+):(\d+): (.*)$")
 
 # The variable that hands this gate a run instead of having it make one, and the text the first line
 # of such a log must carry. `tools/coverage-check.py` writes that line; this is the other half of
@@ -485,18 +485,24 @@ RESULT = re.compile(r"(?m)^test result:")
 FROM_ENV = "SKEIN_NOSKIP_FROM"
 NO_SKIP_MARK = "SKEIN_TESTS_NO_SKIP=1"
 
-# How libtest reports a failure: a `---- <name> stdout ----` block holding what the test printed
-# and its panic, then per binary `test result: FAILED. P passed; F failed; …`, and cargo's own
-# `error: test failed, to rerun pass …` for each binary that failed.
-FAILURE_BLOCK = re.compile(r"(?m)^---- (.+) stdout ----$")
-FAILED_RESULT = re.compile(r"(?m)^test result: FAILED\. \d+ passed; (\d+) failed;")
-FAILED_BINARY = re.compile(r"(?m)^error: test failed, to rerun pass")
+# How cargo-nextest reports a run (SKEIN-2121): `Starting N tests across B binaries`, then a line for
+# each test as it ends, its status right-aligned in twelve columns,
+#
+#         PASS [   0.012s] (  1/  2) skein util::tests::a_name
+#         FAIL [   0.100s] (  2/  2) skein::server asks::an_ask
+#
+# with what a failing test printed under its line, indented, and at the end
+# `Summary [ 81.1s] N tests run: P passed, F failed, S skipped`, then the failures' lines again.
+STARTING = re.compile(r"(?m)^ *Starting \d+ tests? across (\d+) binar")
+SUMMARY = re.compile(r"(?m)^ *Summary \[ *[\d.]+s\] +(?:\d+/)?(\d+) tests? run: (\d+) passed")
+STATUS = re.compile(r"(?m)^(?=.{12} \[) *([A-Z]\S*(?: \S+)*) \[[> ]*[\d.]+s\] (?:\( *\d+/ *\d+\) )?(\S+ .+)$")
+# The statuses that are no failure. A name this does not know is one, a signal's (`SIGKILL`) included.
+NO_FAILURE = ("PASS", "LEAK", "SLOW")
 # The thread id in brackets is newer libtest's (`thread 'name' (2415581) panicked at …`), and older
 # releases print none, so it is optional rather than assumed either way.
 PANIC_LINE = re.compile(r"^thread '.*'(?: \(\d+\))? panicked at .*:$")
-# Cargo colours its own lines when it thinks a person is reading — on a GitHub runner its
-# `error: test failed` arrives as `\x1b[1m\x1b[91merror\x1b[0m: test failed` (run 39863157406) —
-# so the log is read with the colour taken out, or a line-anchored pattern misses it.
+# The runner colours its lines on a GitHub runner, where cargo is told to, so the log is read with
+# the colour taken out, or a line-anchored pattern misses it.
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -518,32 +524,29 @@ def read_given_log(path):
 
 
 def failed_tests(log):
-    """`(not_skips, unmatched, died)` — what in the run failed for a reason that is not a skip.
+    """`(not_skips, unmatched)` — what in the run failed for a reason that is not a skip.
 
-    `not_skips` names each test whose failure block holds no skip panic; `unmatched` is how many
-    failures the `test result:` lines count beyond the blocks there are to read; `died` is how many
-    binaries cargo says failed beyond those that reported a result at all.
+    `not_skips` names each test that failed with no skip panic in what it printed; `unmatched` is how
+    many tests the `Summary` lines do not count as passed beyond the failures there are to read.
     """
-    heads = list(FAILURE_BLOCK.finditer(log))
-    not_skips = []
-    for i, head in enumerate(heads):
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(log)
-        body = log[head.end():end]
-        # A binary's last block runs on into its summary, which is not the test's output.
-        summary = re.search(r"(?m)^(failures:|test result:)", body)
-        if summary:
-            body = body[: summary.start()]
-        lines = body.splitlines()
+    # The failures are named again after the summary, and once is enough.
+    told = SUMMARY.split(log)[0]
+    lines = list(STATUS.finditer(told))
+    not_skips, failed = [], 0
+    for i, line in enumerate(lines):
+        if line.group(1) in NO_FAILURE:
+            continue
+        failed += 1
+        end = lines[i + 1].start() if i + 1 < len(lines) else len(told)
+        body = [said.strip() for said in told[line.end():end].splitlines()]
         skipped = any(
-            PANIC_LINE.match(line) and n + 1 < len(lines) and lines[n + 1].startswith("SKIPPED at ")
-            for n, line in enumerate(lines)
+            PANIC_LINE.match(said) and n + 1 < len(body) and body[n + 1].startswith("SKIPPED at ")
+            for n, said in enumerate(body)
         )
         if not skipped:
-            not_skips.append(head.group(1))
-    results = FAILED_RESULT.findall(log)
-    unmatched = max(0, sum(int(n) for n in results) - len(heads))
-    died = max(0, len(FAILED_BINARY.findall(log)) - len(results))
-    return not_skips, unmatched, died
+            not_skips.append(line.group(2))
+    counted = sum(int(ran) - int(passed) for ran, passed in SUMMARY.findall(log))
+    return not_skips, max(0, counted - failed)
 
 
 def attribute(root, path, lib):
@@ -790,7 +793,8 @@ def main(argv):
             logpath = "(not written)"
     log = ANSI.sub("", log)
 
-    binaries = len(RESULT.findall(log))
+    # None without a summary: a run that stopped before it is not one that can be judged.
+    binaries = sum(int(n) for n in STARTING.findall(log)) if SUMMARY.search(log) else 0
     out = ["### What this run skipped, and what that costs"]
 
     # No test binary reported, so there is nothing to read a verdict out of — and the one thing
@@ -884,16 +888,14 @@ def main(argv):
     if not refusals:
         out.append("")
         out.append(f"Nothing: every guard found what it needed, across {binaries} test {plural}.")
-    not_skips, unmatched, died = failed_tests(log)
-    if not_skips or unmatched or died:
+    not_skips, unmatched = failed_tests(log)
+    if not_skips or unmatched:
         out.append("")
         out.append("**The run also FAILED, and not by skipping** — this gate fails on it (SKEIN-1273):")
         for name in not_skips:
             out.append(f"- `{name}`")
         if unmatched:
-            out.append(f"- {unmatched} more failure(s) counted by `test result:` with no output to read")
-        if died:
-            out.append(f"- {died} test binar{'y' if died == 1 else 'ies'} that failed without reporting a result")
+            out.append(f"- {unmatched} more test(s) the run does not count as passed, with no output to read")
     refused_tiers = judge_tiers(skipped_tiers, out)
     out.append("")
     out.append(f"Full log: `{logpath}`")
@@ -910,8 +912,8 @@ def main(argv):
                   file=sys.stderr)
     for name in not_skips:
         print(f"error: {name} failed, and not by skipping", file=sys.stderr)
-    if unmatched or died:
-        print(f"error: {unmatched + died} failure(s) in the run that no output names", file=sys.stderr)
+    if unmatched:
+        print(f"error: {unmatched} failure(s) in the run that no output names", file=sys.stderr)
     for tier in refused_tiers:
         print(
             f"error: the `{tier}` tier skipped in a full gate run, and no allow names it — it is "
@@ -919,7 +921,7 @@ def main(argv):
             f"{ALLOW_ENV}='{tier}:<why this run may skip it>'",
             file=sys.stderr,
         )
-    failed = findings or (handed_over and reported) or not_skips or unmatched or died or refused_tiers
+    failed = findings or (handed_over and reported) or not_skips or unmatched or refused_tiers
     return 1 if failed else 0
 
 

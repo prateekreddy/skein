@@ -12,7 +12,7 @@ on:
   pull_request:
   workflow_call:
 
-# **The shape: six jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
+# **The shape: five jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
 #
 # Every gate used to run in one `check` job, one after another, and a push took thirty minutes to
 # answer: the test suite (456 s) and the same suite again under `$SKEIN_TESTS_NO_SKIP` (395 s) were
@@ -21,7 +21,6 @@ on:
 #   check     every gate that reads the tree rather than running it — fmt, clippy, the doc gates,
 #             gitleaks, the cockpit's node gates. No bubblewrap, no browser: nothing here needs one.
 #   test      `submodule-check`, then the suite — on the pinned bubblewrap, with tmux and chromium.
-#   alone     `alone-check`: every lib test in a process of its own, on the machine `test` has.
 #   plugin    skein's box plugin and its hooks module, checked by one pinned Claude Code build.
 #   msrv      the declared MSRV, built at.
 #   coverage  the suite again, instrumented and under `$SKEIN_TESTS_NO_SKIP`: line coverage held at
@@ -43,7 +42,7 @@ on:
 # out of a no-skip run would be a second definition of the gate — which is why SKEIN-1228 kept the
 # two runs apart, and why the switch went to the coverage run rather than into `test`.
 #
-# The machine those two and `alone` run tests on — tmux, the pinned bubblewrap built and proved, the npm
+# The machine those two run tests on — cargo-nextest, tmux, the pinned bubblewrap built and proved, the npm
 # prefix, node, Playwright's chromium — is one composite action, `.github/actions/suite-machine`,
 # which `try.yml` uses as well, so none of them can drift apart on what that machine is (SKEIN-1904).
 # It replaced a YAML anchor here that a second workflow could not reach. `tests/platform_gates.rs`
@@ -84,7 +83,7 @@ jobs:
       # The list of gates, and the command each one runs, used to exist twice: here, and in a
       # runner that lived in a session scratchpad, that every agent on this box was told to run,
       # and that was never checked in. They drifted in BOTH directions before anybody looked.
-      # `tools/alone-check.py` was in that runner and in `CONTRIBUTING.md` and in no step here;
+      # One was in that runner and in `CONTRIBUTING.md` and in no step here;
       # another was added here and to `CONTRIBUTING.md` and the local runner never learned about it; and the two copies of the cockpit `node --test` line had come to
       # disagree about their own arguments. Running "the gates" locally and running "the gates"
       # here therefore checked different things, and neither said so.
@@ -272,34 +271,12 @@ jobs:
       # the point of putting it here as well as locally: if that checkout ever stops fetching the
       # submodule, this says so in one named step, instead of two guards going quiet again.
       - run: tools/gates.sh run submodule-check
-      # `--no-fail-fast`, because cargo stops at the first test BINARY that fails and there are
-      # ~20 after this one. Master was pushed red at `d5d0e95` on a local run that stopped inside
-      # `browser_suites` and never reached `parity_numbers`; CI, being fail-fast too, then found
-      # that one and still did not reach `queue_field_readers`, which was also broken. One run that
-      # reports everything beats two that each report the first thing.
+      # Every test in a process of its own (`cargo nextest`, SKEIN-2121), so a test that needs what a
+      # neighbour left behind fails here. `--no-fail-fast`, because one run that reports every failure
+      # beats two that each report the first: master was pushed red at `d5d0e95` on a run that stopped
+      # at one failure and hid two more. The doctests are a step of their own: nextest runs none.
       - run: tools/gates.sh run test
-
-  # **Every lib test in a process of its own (SKEIN-2033).** `cargo test` runs them in one process,
-  # where a test that pins nothing passes on what a neighbour left in the environment. A job rather
-  # than a step after `test`, which is the longest job there is: beside it, this adds nothing to how
-  # long a push waits. It takes about three and a half minutes, the numbers in CONTRIBUTING.md,
-  # "Every test alone".
-  alone:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      # `test`'s cache, read and not saved: that job builds everything this one does and more.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: suite
-          save-if: false
-      - uses: ./.github/actions/suite-machine
-      - run: tools/gates.sh run alone-check
+      - run: tools/gates.sh run doctests
 
   # **skein's plugin, checked by the Claude Code build it is pinned to (SKEIN-1359).** The plugin
   # carries a hooks module, whose API is early access and changes between releases, so it is
@@ -455,9 +432,9 @@ jobs:
       # found what it needed" about a run that had asked nothing and been told nothing. That is the
       # same defect one layer up from the one the switch exists for — a display reporting on
       # something other than what it names — and the fix is the same shape: require POSITIVE
-      # evidence the run happened before reading anything into its silence. `^test result:` is that
-      # evidence, one line per test binary, and the count is printed so a run that reported on three
-      # binaries cannot be mistaken for one that reported on all of them (SKEIN-826). That rule now
+      # evidence the run happened before reading anything into its silence. The runner's `Summary` line
+      # is that evidence, and the count of binaries is printed so a run over three of them cannot be
+      # mistaken for one over all of them (SKEIN-826). That rule now
       # lives in the tool, which also FAILS on that silence rather than printing Unknown into a
       # green step — except for the two `tools/gates.sh` exit codes documented as neither a pass nor
       # a failure.

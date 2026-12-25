@@ -97,7 +97,7 @@ The browser tier needs a one-time download:
 cd tests/ui && npm run setup     # npm install, then playwright's chromium (~150 MB, cached)
 ```
 
-Skip it and `cargo test` still passes — it reports that the browser suites were skipped and names
+Skip it and the suite still passes — it reports that the browser suites were skipped and names
 the command that installs them. That is deliberate: a 150 MB download is not a reasonable build
 dependency for somebody fixing a typo. **CI is not somebody fixing a typo**, and the workflow now
 installs it, so the tier that opens a page runs there whether or not you ran it here. It did not
@@ -123,22 +123,25 @@ move your work across by patch.
 
 ## Running the tests
 
-**Run this, not `cargo test`:**
+**This is what the `test` gate and CI run:**
 
 ```sh
-cargo test --all --no-fail-fast
+cargo nextest run --workspace --no-fail-fast
+cargo test --doc --workspace              # the doctests, which nextest does not run
 ```
 
-`--no-fail-fast` is load-bearing, because **`cargo test` stops at the first test *binary* that
-fails**, and every `tests/*.rs` is a binary of its own. `tests/browser_suites.rs` sorts near the
-front of them — fifth of 36 at `139bc75` (`ls tests/*.rs | sort | grep -n browser_suites`, and
-`ls tests/*.rs | wc -l`) — so a single red browser suite means the report says nothing whatever
-about the thirty-one after it. That is not hypothetical: master was pushed red at `d5d0e95` on a local run that stopped inside
-`browser_suites`, hiding a second broken gate that CI — fail-fast too, at the time — then found
-while still not reaching a third. One run that reports everything beats two that each report the
-first thing, which is the argument for the flag in both places: CI passes it now as well.
+cargo-nextest gives every test a process of its own, so no test can read or
+disturb what another left in the process, and none waits for a lock another holds there. Install the
+version `.config/nextest.toml` names, prebuilt from its GitHub releases (nextest-rs/nextest) or with
+`cargo install cargo-nextest --locked --version 0.9.152`. `tools/gates.sh` refuses to run without it.
 
-This line used to begin `env -u SKEIN_IN_FLEET`, and the prefix is gone rather than optional
+`cargo test --all --no-fail-fast` runs the same tests and is safe to use: the tests of one binary
+then share a process, and `env_lock()` and its gate are what keep them apart there. It is slower, for
+the same reason. `--no-fail-fast` matters in both, because one run that reports every failure beats
+two that each report the first: master was pushed red at `d5d0e95` on a run that stopped inside
+`browser_suites`, hiding a second broken gate.
+
+The command used to begin `env -u SKEIN_IN_FLEET`, and the prefix is gone rather than optional
 (SKEIN-643). That variable is set inside every skein box and once chose between two deployments,
 but SKEIN-521 deleted the one it chose against and nothing has read it since — so unsetting it
 changed nothing, while teaching everybody who ran this command that the tests branch on where they
@@ -153,7 +156,7 @@ happened to be running — see the note in `tests/ui/README.md`.
 **The `$SKEIN_HOME` half of that is now enforced, and it is not only about servers.**
 `config::skein_home` panics rather than answering a test that has not pinned it. The marker is an
 environment variable — `.cargo/config.toml` puts `SKEIN_TEST=1` in the `[env]` table, so every
-`cargo test` run from this tree carries it — and deliberately not `cfg!(test)`, which is false
+`cargo nextest run` and `cargo test` from this tree carries it — and deliberately not `cfg!(test)`, which is false
 inside the library when it is linked into a `tests/*.rs` binary and would therefore be absent from
 the suites that drive the most machinery (`util::TEST_MARKER` says this at more length;
 `tests/harness.rs` asserts the marker actually arrives). It exists because a unit test with no
@@ -184,7 +187,7 @@ and not the reverse, and the alternative was a second copy of `cfg!(test) || env
 ### The cockpit's own suites
 
 The cockpit's suites live in `tests/ui/`, in two tiers, and `tests/browser_suites.rs` is what
-invokes them from `cargo test`:
+invokes them from the suite:
 
 | tier | the list | needs | what it is for |
 |---|---|---|---|
@@ -231,14 +234,15 @@ gets used for.
 
 `.github/workflows/ci.yml` invokes those same gates, one step per gate, as `tools/gates.sh run
 <name>` — so that a red X in the UI still names the gate that failed while the command it runs is
-written down only once. The gates are spread over four jobs that run side by side — `check` (every
-gate that reads the tree rather than running it), `test` (`submodule-check` and the suite),
-`alone` (`alone-check`, every lib test in a process of its own) and `coverage`, whose `noskip-check` step judges the log of that job's
+written down only once. The gates are spread over three jobs that run side by side — `check` (every
+gate that reads the tree rather than running it), `test` (`submodule-check`, the suite and the
+doctests) and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
-names it. Ten of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
-`coverage`: all three set up their machine with one composite action, `.github/actions/suite-machine`,
-so that a skip means the same in each — it installs tmux and node and Playwright's chromium, builds
+names it. Ten of the workflow's `- run:` steps are not gates. None is in the `test` job or in
+`coverage`: both set up their machine with one composite action, `.github/actions/suite-machine`,
+so that a skip means the same in each — it installs the cargo-nextest release
+`.config/nextest.toml` names, checked by its checksum, tmux and node and Playwright's chromium, builds
 the bubblewrap release pinned there by its checksum (the runner's own is too old to overlay
 `~/.local`, SKEIN-1217), proves bwrap actually works, and proves it is that release and that it
 overlays; `try.yml` uses it too (SKEIN-1904). Two are in `check`: one runs gitleaks — a release
@@ -268,8 +272,8 @@ tools/gates.sh --list | wc -l                        # → 29
 | `fmt` | formatting | — |
 | `clippy` | lints, both crates | — |
 | `submodule-check` | every declared submodule is checked out, so the tests that read one run rather than skip | — |
-| `test` | the suite, every binary | — |
-| `alone-check` | every lib test still passes in a process of its own, below | — |
+| `test` | the suite, every binary, each test in a process of its own, below | `.config/nextest.toml`, for the tests that may not run beside others |
+| `doctests` | the examples in the documentation comments | — |
 | `module-check` | the module graph of architecture §10 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
 | `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
@@ -351,41 +355,25 @@ grep -rc 'set_var\|remove_var' src/fleet/*.rs | awk -F: '{s+=$2} END{print s}'  
 
 ### Every test alone
 
-```sh
-python3 tools/alone-check.py
-```
+A crate's tests under `cargo test` share **one process**, so what one leaves there is the next one's
+world. `env-lock-check.py` stops two tests *colliding*; it cannot stop one **depending** on what
+another left behind, and a green shared run hides that. The `test` gate gives every test its own
+process, so such a test fails there, by name, on every push.
 
-`cargo test` runs a crate's unit tests **multi-threaded in one process**, so what one test leaves in
-that process is the next test's world. `env-lock-check.py` stops two tests *colliding*; nothing
-stops one test **depending** on what another left behind, and a green suite cannot show you that,
-because the thing it rests on is right there in the process. This runs every lib test in a process
-of its own and fails on any that passes in the suite and fails alone.
+Fifteen did (SKEIN-646), the day after `config::skein_home()` was made to refuse an unpinned test and
+the shared suite went green. Each resolved a path under the owner's live `~/.skein` and passed only
+because a neighbour had left `$SKEIN_HOME` set; one ran the real login-share script against the real
+`/boxes`. The rule: a test's fixture is its own. Pin what it resolves, under `env_lock()`.
 
-It found fifteen (SKEIN-646), the day after `config::skein_home()` was made to refuse an unpinned
-test and forty tests were fixed and the suite went green. Every one of the fifteen resolved a path
-under the owner's live `~/.skein` and passed only because a neighbour had left `$SKEIN_HOME` set.
-Two of them were containment tests computing their paths inside the live directory; one ran the real
-login-share script against the real `/boxes`, and reached the arm it asserts only because a
-*different* test removes `$HOME` from the process.
+**Processes still share the machine**: `/tmp` and `/var/tmp`, ports, the cgroup tree, and the
+processors. Tests of different binaries run side by side, so name what a test makes there after its
+process, and ask for a port with `common::fixture_port`. Where something really is one per machine,
+`.config/nextest.toml` holds a group for it with its reason. There are no retries.
 
-**In CI it is the `alone` job** (SKEIN-2033), beside the others rather than a step of `test`, so a
-push waits no longer for it. Measured there on 2026-12-22 over 1592 lib tests: 70s to build the test
-binary from `test`'s cache and 81s for the sweep at the runner's default `--jobs 4`, about three and
-a half minutes with the machine set up; a run that finds something takes about three minutes more,
-to say whether the test passes in the suite. Run it yourself when you add or move a test, and when a
-test starts passing for a reason you cannot name.
-
-`gate-list-check` asks `tools/` itself as well, which is the part that would have caught this rather
-than reporting it after somebody looked. Three lists that agree with each other can agree perfectly
-about a gate nobody ever wired up, so every `tools/*.py` has to be in the list or be declared in
-`not_a_gate` with its reason. `rustcut.py` is one: several gates import it as their
+`gate-list-check` asks `tools/` itself as well. Three lists that agree with each other can agree
+perfectly about a gate nobody ever wired up, so every `tools/*.py` has to be in the list or be
+declared in `not_a_gate` with its reason. `rustcut.py` is one: several gates import it as their
 shared Rust reader and its self-check runs inside each of them, so it has no verdict of its own.
-
-It carries a self-check that runs on every invocation, in `rustcut.py`'s spirit: three fabricated
-tests, one planted to fail alone and one that fails unless the runner set `$SKEIN_TEST` and stripped
-`$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` from the child. `--self-check` runs only
-that, and says what it proved. A gate you can silence by exporting a variable is exactly the shape
-this repository keeps getting bitten by.
 
 ## Before you change anything
 
@@ -673,7 +661,7 @@ Run everything before you open it:
 tools/gates.sh
 ```
 
-That is every gate, `alone-check` included, which matters most when you added or moved a test. This used to be a block of nine commands
+That is every gate. This used to be a block of nine commands
 copied out of the workflow, and keeping a copy of a list in the document that tells people to run
 the list is how the two stopped agreeing.
 
@@ -736,7 +724,7 @@ above), but no CI run stands behind that.
 `ubuntu-24.04` — named rather than `ubuntu-latest`, because the workflow argues from that image's
 bubblewrap and AppArmor defaults (SKEIN-1275):
 
-- the `check`, `test`, `alone` and `coverage` jobs, side by side: every gate
+- the `check`, `test` and `coverage` jobs, side by side: every gate
   `tools/gates.sh` marks for CI, one step each, each in exactly one of them. That is all of them
   today, and `gate-list-check` fails if one stops being run there without its reason in the list.
 - the `msrv` job: `cargo build --locked --all --all-targets` on the toolchain `rust-version` in
@@ -749,7 +737,7 @@ bubblewrap and AppArmor defaults (SKEIN-1275):
 
 **The coverage floor.** `tools/coverage-check.py` measures two numbers and compares each with its
 floor in `docs/coverage-floor.toml`: `rust`, the line coverage of `src/` and `warden/src/` over the
-whole `cargo test --all --no-fail-fast` run under `cargo llvm-cov` (library, binaries and every
+whole `cargo nextest run --workspace` run under `cargo llvm-cov` (library, binaries and every
 integration binary, including the servers they spawn; `tests/` itself and doctests are not
 counted), and `cockpit`, the line coverage of `cockpit/src` from the `cockpit-tests` run under
 node's `--experimental-test-coverage`. Each floor is the number measured when it was set, rounded
@@ -811,8 +799,8 @@ gh run list --workflow try.yml --branch try/<name> --limit 1
 git push origin --delete try/<name>          # when you have the answer
 ```
 
-It builds once, then runs `cargo test` that many times under `$SKEIN_TESTS_NO_SKIP`, judging each
-run by its exit status. The job is green only when every run did what `expect` says: for `pass`,
+It builds once, then runs `cargo nextest run` that many times under `$SKEIN_TESTS_NO_SKIP`, judging
+each run by its exit status. The job is green only when every run did what `expect` says: for `pass`,
 every run passed; for `fail` — a sabotage — every run failed on the test, and a build error, a
 skip, or a filter that names no test (or only `#[ignore]`d ones) is red rather than the failure you
 were waiting for. The runner's kernel and Landlock ABI are printed first, so a skip there comes with
@@ -822,7 +810,7 @@ inputs when it is started by hand on any branch, with no file (`gh workflow run 
 <branch> -f binary=lib -f filter=… -f repeats=3 -f expect=pass`).
 
 One of the cockpit's node unit tests — the `cockpit-tests` gate, which runs in `check` and not as a
-`cargo test` binary — is tried the same way, from a file only, with `node` in place of `binary`
+Rust test — is tried the same way, from a file only, with `node` in place of `binary`
 (SKEIN-1930):
 
 ```toml
