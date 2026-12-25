@@ -765,6 +765,27 @@ await check("a failed clone says why, and carrying on does not make the reposito
   if (JSON.stringify(addPosts.at(-1)) !== JSON.stringify({ source: "https://github.com/wk/fresh.git", identity: "work", credential: "work-pat" })) throw new Error(`the add sent ${JSON.stringify(addPosts.at(-1))}`);
   if (boxCreates[1].box !== "fresh-first") throw new Error(`the box made was ${boxCreates[1].box}`);
 });
+// SKEIN-2072. Both adds are refused, so neither makes a box. What would make it fail: the repository
+// made for the first choice sent whatever is chosen after it.
+await check("after a repository is made and its clone fails, another repo chosen is the one added", async () => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  const makes = createPosts.length, adds = addPosts.length;
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="create"]').click();
+  await page.locator("#arname").fill("fresh");
+  refuseAdd = 2;
+  await page.locator("#argo").click();
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the clone step did not fail on screen");
+  await page.locator('#arseg [data-armode="github"]').click();
+  await page.locator('#addrepo [data-slug="acme/web"]').click();
+  if (await page.locator('#addrepo [data-step="create"]').count()) throw new Error("a repo picked from GitHub is said to be made there first");
+  await page.locator("#argo").click();
+  if (!(await until(() => addPosts.length === adds + 2))) throw new Error("nothing was added");
+  if (addPosts.at(-1).source !== "https://github.com/acme/web.git") throw new Error(`with acme/web chosen it added ${JSON.stringify(addPosts.at(-1))}`);
+  if (createPosts.length !== makes + 1) throw new Error(`the repository was made ${createPosts.length - makes} times`);
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the second refusal is not said");
+  await page.locator('#addrepo [data-ar="close"]').first().click();
+});
 await check("a repo only on this machine is armed by a name the server takes, and a copy by a git URL", async () => {
   await until(async () => !(await visible("#addrepo .rpcard")), 10000);
   await page.locator("#addrepobtn").click();

@@ -81,6 +81,10 @@ async function loadArListing() {
   }
   if (ticket === arTicket) renderAddRepo();
 }
+// The repository made on GitHub for the choice on screen, when a step after the make failed: only
+// while "New on GitHub" still names that one. Any other choice is added as itself.
+const arMadeKey = () => JSON.stringify([AR.create.owner.trim() || AR.identity, AR.create.name.trim()]);
+const arMade = () => AR.mode === "create" && AR.made && AR.made.key === arMadeKey() ? AR.made : null;
 const arIdentity = () => AR.ids.find(i => i.id === AR.identity) || null;
 // What Add will add: the picked row, the new repository's name, or the pasted URL.
 function arTarget() {
@@ -110,10 +114,12 @@ function arRows() {
 function renderAddRepo() {
   if (!AR.open) return;
   const ident = arIdentity();
+  // What is being added, or already is, is not chosen again.
+  const locked = AR.busy || AR.added ? " disabled" : "";
   const seg = [["github", "From GitHub"], ["create", "New on GitHub"], ["paste", "Paste a URL"], ["local", "On this machine only"]]
-    .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
+    .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${locked}>${t}</button>`).join("");
   const asMenu = AR.ids.length
-    ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
+    ? `<select id="aras" aria-label="The identity to add it as"${locked}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
     : AR.idsUnread ? `<span class="rphint bad" id="arunread">${esc(AR.idsUnread)}</span>`
     : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
@@ -124,7 +130,7 @@ function renderAddRepo() {
     if (!AR.identity) body += `<div class="note">Choose an identity to list what it can reach.</div>`;
     else if (!AR.listing) body += `<div class="note">asking GitHub what ${esc(ident ? ident.label : AR.identity)} can reach…</div>`;
     else {
-      body += rows.length ? rows.map(r => `<button type="button" class="arrow${AR.pick && AR.pick.slug === r.slug ? " on" : ""}" data-slug="${esc(r.slug)}"${r.pickable && !AR.busy ? "" : " disabled"}>`
+      body += rows.length ? rows.map(r => `<button type="button" class="arrow${AR.pick && AR.pick.slug === r.slug ? " on" : ""}" data-slug="${esc(r.slug)}"${r.pickable && !locked ? "" : " disabled"}>`
         + `<span class="arradio"></span><span class="mono arslug">${esc(r.slug)}</span><span class="dim arvis">${esc(r.visibility)}</span>`
         + `<span class="dim arwhen">${esc(r.when)}</span><span class="aracc ${r.tone}">${esc(r.access)}</span></button>`).join("")
         : `<div class="note">${AR.query ? "No repo matches." : "GitHub lists none this identity can reach."}</div>`;
@@ -139,21 +145,20 @@ function renderAddRepo() {
     const prob = AR.create.name ? addRepoNameProblem(AR.create.name) : "";
     body += `<div class="arline"><span class="dim">As</span>${asMenu}</div>`;
     if (ident && !ident.canCreate) body += `<div class="note arnote">${esc(ident.label)} holds ${esc(ident.holds)}; making a repository takes a token. Make it on GitHub and pick it from the list, or choose another identity.</div>`;
-    body += `<div class="arfields"><label>Owner<input type="text" id="arowner" value="${esc(AR.create.owner)}" placeholder="${esc((ident && ident.login) || "your account")}" spellcheck="false"></label>`
-      + `<label>Name<input type="text" id="arname" value="${esc(AR.create.name)}" placeholder="new-repo" spellcheck="false"></label>`
-      + `<label class="archeck"><input type="checkbox" id="arprivate"${AR.create.private ? " checked" : ""}> Private</label></div>`
+    body += `<div class="arfields"><label>Owner<input type="text" id="arowner" value="${esc(AR.create.owner)}" placeholder="${esc((ident && ident.login) || "your account")}" spellcheck="false"${locked}></label>`
+      + `<label>Name<input type="text" id="arname" value="${esc(AR.create.name)}" placeholder="new-repo" spellcheck="false"${locked}></label>`
+      + `<label class="archeck"><input type="checkbox" id="arprivate"${AR.create.private ? " checked" : ""}${locked}> Private</label></div>`
       + (prob ? `<div class="rpsaid bad">${esc(prob)}</div>` : "")
       + `<div class="dim">It is made with a first commit, so its first box has a branch to start on. Leave Owner empty for ${esc((ident && ident.login) || "the identity's own account")}; name an organisation to make it there.</div>`;
   } else if (AR.mode === "paste") {
     const p = AR.paste ? addRepoPasted(AR.paste) : { problem: "" };
     body += `<div class="arline"><span class="dim">As</span>${asMenu}</div>`;
-    body += `<div class="arfields"><label class="arwide">Git URL<input type="text" id="arpaste" value="${esc(AR.paste)}" placeholder="https://github.com/owner/repo or git@…" spellcheck="false"></label></div>`
+    body += `<div class="arfields"><label class="arwide">Git URL<input type="text" id="arpaste" value="${esc(AR.paste)}" placeholder="https://github.com/owner/repo or git@…" spellcheck="false"${locked}></label></div>`
       + (p.problem ? `<div class="rpsaid bad" id="arpasteprob">${esc(p.problem)}</div>` : "")
       + `<div class="dim">A repo that is not on GitHub can be added: its boxes commit, and skein gives them nothing to push with.</div>`;
   } else {
     const L = AR.local;
     const lt = arLocalTarget();
-    const locked = AR.busy || AR.added ? " disabled" : "";
     const how = ADD_REPO_LOCAL_STARTS.find(x => x.key === L.start) || ADD_REPO_LOCAL_STARTS[0];
     body += `<div class="note" id="arlocal">Kept on this machine and nowhere else. Git still tracks every change: its boxes clone from a master copy skein keeps and push to it. They get no GitHub token until you give it a GitHub identity on its page, once it is added.</div>`
       + `<div class="arfields"><label>Name<input type="text" id="arlname" value="${esc(L.name)}" placeholder="my-project" spellcheck="false"${locked}></label></div>`
@@ -181,8 +186,8 @@ function renderAddRepo() {
   const local = AR.mode === "local";
   const sending = local && AR.local.picked && AR.at === "upload" ? `${AR.local.sent} of ${AR.local.picked.files.length} files sent` : "";
   const steps = addRepoSteps({
-    create: !local && (!!(t && t.create) || !!AR.made), local: local ? AR.local.start : "", slug: t ? t.slug : (local ? AR.local.name.trim() : ""),
-    identity: !local && ident ? ident.label : "", box: AR.box || AR.boxKey, branch: AR.branch, at: AR.at, done: AR.done, failed: AR.failed, sent: sending,
+    create: !!(t && t.create), local: local ? AR.local.start : "", slug: t ? t.slug : (local ? AR.local.name.trim() : ""),
+    identity: !local && ident ? ident.label : "", box: AR.box || AR.boxKey, branch: AR.branch, at: AR.at, done: arMade() ? [...AR.done, "create"] : AR.done, failed: AR.failed, sent: sending,
   });
   const side = `<aside class="arside"><span class="lab">What happens when you add it</span>`
     + steps.map((s, i) => `<div class="arstep ${s.state}" data-step="${s.key}"><span class="arsn">${s.state === "done" ? "✓" : s.state === "failed" ? "!" : i + 1}</span>`
@@ -221,16 +226,18 @@ async function runAddRepo() {
   const json = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
     let pick = t;
-    if (t.create && !AR.made) {
+    if (t.create && !arMade()) {
       AR.at = "create"; renderAddRepo();
+      const key = arMadeKey();
       try {
-        AR.made = (await arJson("/api/github/repos", { method: "POST", ...json({
+        const made = (await arJson("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
         }) })).v;
+        AR.made = { ...made, key };
       } catch (e) { arFail("create", e.message); return; }
-      AR.done.push("create");
     }
-    if (AR.made) pick = { slug: AR.made.slug, source: AR.made.clone_url, credential: AR.made.credential };
+    const made = arMade();
+    if (made) pick = { slug: made.slug, source: made.clone_url, credential: made.credential };
     // A folder goes up first, a file a request, under a ticket of this dialog's own. Carrying on
     // after a failure sends only what has not gone: `sent` counts the files that arrived.
     if (t.local && t.local.start === "folder" && !AR.added && !AR.local.uploaded) {
