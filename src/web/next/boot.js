@@ -23,8 +23,20 @@ function unreadNote(what, why) {
 }
 document.addEventListener("click", e => {
   if (!e.target.closest?.("[data-readagain]")) return;
+  // Drawn as being read until the answer comes, so a second failure is seen to be one.
+  NX.unread = { boxes: "", queue: "" };
+  renderAll();
+  loadBoxes();
+  loadQueue();
   if (NX.place === "repo") loadRepoPage(RP.id);
 });
+// A first read that failed, kept to be drawn where its answer would be. With an answer in hand that
+// one stays up instead: it is truer than a reason in its place.
+function firstReadFailed(what, had, why) {
+  if (had) return;
+  NX.unread[what] = why;
+  renderAll();
+}
 // Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
 let NX_KNOWN_BOXES = null;
 // The board as the server last sent it, visiting boxes and all: a change from the stream names
@@ -39,12 +51,13 @@ async function loadBoxes() {
   const since = [];
   NX_BOX_READS.set(ticket, since);
   try {
-    const listed = await readJson("/api/boxes");
-    if (!Array.isArray(listed) || ticket < nxBoxesDrawn) return;
+    const listed = await readOrWhy("/api/boxes");
+    if (!Array.isArray(listed)) throw new Error("its answer was not a list");
+    if (ticket < nxBoxesDrawn) return;
     nxBoxesDrawn = ticket;
     const next = boardOver(listed, since, Date.now());
     takeBoxes(next.boxes, next.at);
-  } catch { /* the last list stays up, which is truer than clearing it */
+  } catch (e) { firstReadFailed("boxes", NX.boxesAt, e.message);
   } finally { NX_BOX_READS.delete(ticket); }
 }
 function takeBoxes(listed, at) {
@@ -71,11 +84,11 @@ let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
   const ticket = ++nxQueueSent;
   try {
-    const body = await readJson("/api/queue");
+    const body = await readOrWhy("/api/queue");
     if (!body || ticket < nxQueueDrawn) return;
     nxQueueDrawn = ticket;
     takeQueue(body);
-  } catch { /* the last rows stay up */ }
+  } catch (e) { firstReadFailed("queue", NX.queueAt, e.message); }
 }
 // The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body: the
 // rows, and the standing derived from them that the headline says (`inboxHeadline`).
@@ -252,6 +265,9 @@ function follow() {
     nxStreamLost = true;
     if (!nxLostAt) {
       nxLostAt = Date.now();
+      // The stream was to bring these; with neither here yet, asking for them says why not.
+      if (!NX.boxesAt) loadBoxes();
+      if (!NX.queueAt) loadQueue();
       setTimeout(sayLost, LOST_SAY_MS);
       if (NX.place === "box") renderBoxHead();
     }

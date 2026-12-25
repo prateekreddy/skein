@@ -222,7 +222,7 @@ function renderRepo() {
       + `<span class="rpst">${esc(r.label)}</span>`
       + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono" title="${esc(r.diskHint)}">${esc(r.disk)}</span></div>`;
-  }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
+  }).join("") : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes) : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
   if (!rec) html += `<div class="note">asking for ${esc(id)}'s settings…</div>`;
   else {

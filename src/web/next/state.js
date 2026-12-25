@@ -16,6 +16,7 @@ const NX = {
   queueAt: 0,         // when they arrived, so their ages keep advancing
   health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
   boxesAt: 0,
+  unread: { boxes: "", queue: "" },   // why the first read of each failed, until one answers (boot.js)
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits

@@ -54,6 +54,8 @@
 // - `sayLost` not called, or `#lost` inside the rail (off screen on a phone): "it says so with the
 //   time, at every width, and calls neither a box nor a repo gone"; the header and `loadRepoPage`
 //   as they were before SKEIN-2084 fail it at their own lines.
+// - `follow`'s `onerror` not asking for the boxes and the Inbox, or either page drawing "Reading…" over
+//   the reason: "a first read that fails says why in the server's words, and Try again reads it".
 // - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them, and
 //   a second failure in a row waits longer".
 //
@@ -426,6 +428,36 @@ await check("a change with no board to apply it to asks for the board", async ()
   const m = fresh.reads.length;
   send("changed", { event: "changed", boxes: [box("a", "live", 1)], gone: [] });
   if (!(await until(fresh, async () => counted(fresh, m, "/api/boxes") === 1))) throw new Error(`/api/boxes read ${counted(fresh, m, "/api/boxes")} times`);
+});
+
+console.log("\na first read that fails");
+await check("a first read that fails says why in the server's words, and Try again reads it", async () => {
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  p.seen = erring(p, { say: (kind, what) => `${kind}: ${what}` });
+  p.setDefaultTimeout(6000);
+  pages.push(p);
+  let why = "the census could not be read";
+  for (const [route, body] of [["**/api/boxes", [box("a", "live", 5)]], ["**/api/queue", { waiting: [], standing: { standing: "calm" } }]]) {
+    await p.route(route, r => r.fulfill(why ? { status: 500, contentType: "text/plain", body: why } : json(body)));
+  }
+  stream.refuse = 1000;
+  try {
+    await p.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+    await p.locator("#nav-inbox").click();
+    const inbox = () => p.locator("#inboxlist").innerText();
+    if (!(await until(p, async () => (await inbox()).includes("skein could not read what needs you: the census could not be read")))) throw new Error(`the Inbox says ${JSON.stringify(await inbox())}`);
+    await p.locator("#nav-fleet").click();
+    const list = () => p.locator("#fleetlist").innerText();
+    if (!(await until(p, async () => (await list()).includes("skein could not read the boxes: the census could not be read")))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    why = "and still not";
+    await p.locator("#fleetlist [data-readagain]").click();
+    if (!(await until(p, async () => (await list()).includes("skein could not read the boxes: and still not")))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    why = "";
+    await p.locator("#fleetlist [data-readagain]").click();
+    if (!(await until(p, async () => (await p.locator('#fleetlist [data-row="a"]').count()) === 1))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    await p.locator("#nav-inbox").click();
+    if ((await inbox()).includes("could not read")) throw new Error(`the Inbox says ${JSON.stringify(await inbox())}`);
+  } finally { stream.refuse = 0; }
 });
 
 await check("the pages raised no errors", () => {

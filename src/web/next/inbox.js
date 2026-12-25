@@ -127,7 +127,7 @@ function renderInbox() {
   ibEl.classList.toggle("calm", !n);
   ibEl.classList.toggle("open", IB.open && !!IB.sel);
   if (!n) {
-    ibPut(ibList, NX.queueAt ? ibCalmHtml() : `<div class="note">Reading what needs you…</div>`);
+    ibPut(ibList, NX.queueAt ? ibCalmHtml() : NX.unread.queue ? unreadNote("what needs you", NX.unread.queue) : `<div class="note">Reading what needs you…</div>`);
     ibPut(ibDetail, "");
     ibDetail.dataset.item = "";
     return;
