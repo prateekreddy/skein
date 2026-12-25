@@ -10,8 +10,8 @@ use super::bundle::{
     KIND_UNIT, MAGIC,
 };
 use super::plan::{
-    declared_output, docker_names, holds_git_history, ignored_by_own_git, never_moves, plain,
-    stays_inside, tool_caches, FLOOR_KB,
+    declared_output, docker_names, holds_git_history, ignored_by_own_git, never_moves,
+    never_packed, plain, stays_inside, tool_caches, FLOOR_KB,
 };
 use super::rollback::{differences, quiesce, take_stock, what_of, Boxes, Stopping};
 use super::{available_kb, human, moved_to, schema_of, SCHEMA};
@@ -27,43 +27,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// Skein's own files that travel, beside what is one box's or one repo's (`state::belongs`).
-/// Anything else in the volume stays, and is named in the report.
-const SETTINGS: &[&str] = &[
-    "VERSION",
-    "config.json",
-    "repos.json",
-    "connections.json",
-    "substrate.json",
-    "git-grants.json",
-    "git-pair-grants.json",
-    // Which credential serves which repository, and no secret: `plan::never_moves` says why it
-    // travels while `github-pats/` and `github-read-token` stay behind (SKEIN-1635).
-    "identities.json",
-    "usage.json",
-    "usage-digests.json",
-    // The version each new box starts on, which the owner chose.
-    "versions.json",
-];
-/// Directories of skein's home that are units of their own.
-const OWN_UNITS: &[&str] = &["repos", "boxes", "rules", "memory-history"];
-/// What stays behind on purpose, and why, which the report says in full. Anything else that stays
-/// is one skein makes again, or one this list does not know.
-const STAYS: &[(&str, &str)] = &[
-    ("private", "tokens, logins and pairings, which never travel"),
-    (
-        "tracking-revocations",
-        "work-tracking tokens still to be withdrawn, which are secrets",
-    ),
-    (
-        "jobs",
-        "the queue of heavy work: nothing runs across a move",
-    ),
-    (
-        "restarts.json",
-        "restarts under way: every box starts afresh on the new fleet",
-    ),
-];
 /// The parts of `<fleet root>/.skein` that travel. Of `reports`, only what [`box_reports`] takes.
 pub(super) fn fleet_state() -> std::collections::BTreeSet<&'static str> {
     belongs::fleet_takes("fleet/.skein/").collect()
@@ -211,23 +174,28 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     let mut units = Vec::new();
 
     let mut settings = Unit::new("settings".to_string());
+    let mut takes: HashSet<&str> = belongs::fleet_takes("home/").collect();
+    // One that is not a directory is none of ours.
+    takes.retain(|dir| !matches!(*dir, "rules" | "memory-history"));
     for name in sorted_names(&home)? {
         let text = name.to_string_lossy();
-        if SETTINGS.contains(&text.as_ref())
-            || (!OWN_UNITS.contains(&text.as_ref())
-                && belongs::fleet_takes("home/").any(|dir| dir == text))
-        {
-            settings.roots.push(Root {
-                source: home.join(&name),
-                tar: tar_path("home", &name),
-            });
-        } else if let Some((_, why)) = STAYS.iter().find(|(stays, _)| *stays == text) {
-            left.on_purpose.push(format!("home/{text} ({why})"));
-        } else if !(matches!(text.as_ref(), "repos" | "boxes")
-            || (matches!(text.as_ref(), "rules" | "memory-history") && real_dir(&home.join(&name))))
-        {
-            left.not_on_allow_list
-                .push(format!("home/{}", plain(&text)));
+        // In units of their own, below.
+        let own = match text.as_ref() {
+            "repos" | "boxes" => true,
+            "rules" | "memory-history" => real_dir(&home.join(&name)),
+            _ => false,
+        };
+        let row = belongs::row(&format!("home/{text}")).map(|row| row.with_fleet);
+        match row {
+            _ if own => {}
+            Some(Moves::Stays(why)) => left.on_purpose.push(format!("home/{text} ({why})")),
+            row if row == Some(Moves::Goes) || takes.contains(text.as_ref()) => {
+                settings.roots.push(Root {
+                    source: home.join(&name),
+                    tar: tar_path("home", &name),
+                });
+            }
+            _ => (left.not_on_allow_list).push(format!("home/{}", plain(&text))),
         }
     }
     units.push(settings);
@@ -610,7 +578,7 @@ impl Walk<'_> {
             let named_by_git =
                 names_are_git || (git_dir && GIT_NAMED.iter().any(|dir| name == OsStr::new(dir)));
             let child_meta = fs::symlink_metadata(&child).ok();
-            if !named_by_git && never_moves(&name, source) {
+            if (!named_by_git && never_moves(&name, source)) || never_packed(&child_tar) {
                 self.left.credentials.push(shown(&child_tar));
                 if let Some(meta) = child_meta.as_ref().filter(|m| m.is_file()) {
                     self.secrets.insert((meta.dev(), meta.ino()));
@@ -647,6 +615,11 @@ impl Walk<'_> {
             let Ok(meta) = fs::symlink_metadata(&root.source) else {
                 continue;
             };
+            if never_packed(&root.tar) {
+                self.left.credentials.push(shown(&root.tar));
+                self.secrets.insert((meta.dev(), meta.ino()));
+                continue;
+            }
             self.go(
                 sink,
                 &root.source,

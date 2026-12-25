@@ -1,19 +1,26 @@
-//! **What belongs to a box and to a repo**: one row for each path skein keeps under a box's name or
-//! a repo's id, saying whether it goes with the repo to another machine, whether it goes with the
-//! whole fleet, and what a delete does with it. A repo's move (`volume::repo`), the fleet's move
-//! (`volume::send`), the delete of a box (`fleet::disk`) and the delete of the copy a move left
-//! (`repos::moved`) read it, so a path added here is in each of them, and one added to `state` and
-//! not here fails this module's test.
+//! **Every path skein keeps**: one row for each, saying whether it is a box's, a repo's or the whole
+//! home's, whether it goes with the repo to another machine, whether it goes with the whole fleet,
+//! what a delete does with it, and the lock it is changed under. The rows of the home's own files are
+//! beside their path functions ([`home`]); the others are [`PARTS`]. A repo's move (`volume::repo`),
+//! the fleet's move (`volume::send`), the delete of a box (`fleet::disk`) and the delete of the copy a
+//! move left (`repos::moved`) read them, so a path added here is in each of them, and one added to
+//! `state` and not here fails this module's test. `docs/designs/state-files.md` shows the table.
 //!
-//! What every box has in one file, such as its write grants in `git-grants.json`, is not here. A
-//! repo's move says those and the saved copies of its boxes stay (`volume::repo::stays_here`).
+//! That a credential never travels is not left to a row: `volume::plan::never_packed` refuses one by
+//! its path, whatever its row says.
+//!
+//! What every box has in one file, such as its write grants in `git-grants.json`, is that file's row.
+//! A repo's move says those and the saved copies of its boxes stay (`volume::repo::stays_here`).
 
+use super::home;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
     Box,
     Repo,
+    /// No one box's and no one repo's: under skein's home, for all of it.
+    Home,
 }
 
 /// Whether a path goes with a move.
@@ -24,6 +31,9 @@ pub enum Moves {
     Told,
     /// Left behind, and why, as the move's report says it.
     Stays(&'static str),
+    /// Left behind: this machine's own, or made again. The report has it among what is not on the
+    /// list of what travels, as it has a path no row knows.
+    Here,
 }
 
 /// What a delete of the box or the repo does with a path.
@@ -47,10 +57,13 @@ pub struct Part {
     pub with_repo: Moves,
     pub with_fleet: Moves,
     pub on_delete: Deleted,
+    /// The lock it is changed under, by its path in the home; none where [`super::locks`] has more
+    /// than one for it, or its one writer needs none.
+    pub lock: Option<&'static str>,
 }
 
 use Deleted::{By, Cleared, Kept};
-use Moves::{Goes, Stays, Told};
+use Moves::{Goes, Here, Stays, Told};
 
 const TOKENS: Moves = Stays("tokens and where they came from: they never travel");
 const RUNNING: Moves = Stays("how it runs on this machine: its next start writes it");
@@ -66,7 +79,17 @@ const fn of_box(path: &'static str, repo: Moves, fleet: Moves, on_delete: Delete
         with_repo: repo,
         with_fleet: fleet,
         on_delete,
+        lock: None,
     }
+}
+
+pub(super) const fn of_home(path: &'static str, fleet: Moves, lock: &[&'static str]) -> Part {
+    let mut part = of_box(path, Here, fleet, Kept("it is the whole home's"));
+    part.whose = Whose::Home;
+    if let [lock] = lock {
+        part.lock = Some(*lock);
+    }
+    part
 }
 
 const fn of_repo(path: &'static str, repo: Moves, fleet: Moves, on_delete: Deleted) -> Part {
@@ -82,16 +105,25 @@ const REPO_STAYS: Deleted = Kept("removing a repo takes its registration and lea
 /// made later under the name would read `privileged` there as its own.
 pub const PARTS: &[Part] = &[
     of_box("home/declared/{}", Goes, Goes, Deleted::Goes),
-    of_box("home/boxes/{}/git-tokens", TOKENS, TOKENS, Deleted::Goes),
-    of_box("home/boxes/{}/rules.jsonl", Goes, Goes, Cleared),
+    of_box("home/boxes/{}/git-tokens", TOKENS, TOKENS, Deleted::Goes)
+        .locked("locks/refresh/{}.lock"),
+    // The GitHub broker's half of those: the tokens behind their placeholders, and the box's key.
+    of_box(
+        "home/private/ghbroker/boxes/{}",
+        TOKENS,
+        TOKENS,
+        Deleted::Goes,
+    )
+    .locked("locks/refresh/{}.lock"),
+    of_box("home/boxes/{}/rules.jsonl", Goes, Goes, Cleared).locked("rules/.lock"),
     of_box("home/boxes/{}/permission", Goes, Goes, Cleared),
     // The id of a connection, which is each machine's own: the gateway it is for is told.
     of_box("home/boxes/{}/tracking", Told, Goes, Cleared),
-    of_box("home/boxes/{}/inbox", REBUILT, REBUILT, Cleared),
+    of_box("home/boxes/{}/inbox", REBUILT, REBUILT, Cleared).locked("locks/inbox/{}.lock"),
     of_box("home/gitgate/{}", ASKED, Goes, Cleared),
     of_box("home/substrate/{}", ASKED, Goes, Cleared),
     of_box("home/asks/{}", ASKED, Goes, Cleared),
-    of_box("home/outbox/{}", ASKED, Goes, Deleted::Goes),
+    of_box("home/outbox/{}", ASKED, Goes, Deleted::Goes).locked("locks/outbox/{}.lock"),
     of_box("fleet/.skein/outbox/{}", ASKED, Goes, Deleted::Goes),
     // Where boxes put their requests before the outbox.
     of_box(
@@ -141,19 +173,22 @@ pub const PARTS: &[Part] = &[
         RUNNING,
         RUNNING,
         By("the start records' own"),
-    ),
+    )
+    .locked("locks/start/{}.lock"),
     of_box(
         "home/starts/{}.step",
         RUNNING,
         RUNNING,
         By("the start records' own"),
-    ),
+    )
+    .locked("locks/start/{}.lock"),
     of_box(
         "home/starts/{}.err",
         RUNNING,
         RUNNING,
         By("the start records' own"),
-    ),
+    )
+    .locked("locks/start/{}.lock"),
     of_box(
         "home/boxes/{}/claude-projects",
         Goes,
@@ -186,15 +221,40 @@ pub const PARTS: &[Part] = &[
         RUNNING,
         STARTED_OVER,
     ),
+    // Its mirror's, its master copy's and its runs' locks are in it.
     of_repo("home/repos/{}", Goes, Goes, REPO_STAYS),
-    of_repo("home/rules/{}.jsonl", Goes, Goes, REPO_STAYS),
-    of_repo("home/memory-history/{}", Goes, Goes, REPO_STAYS),
+    of_repo("home/rules/{}.jsonl", Goes, Goes, REPO_STAYS).locked("rules/.lock"),
+    of_repo("home/memory-history/{}", Goes, Goes, REPO_STAYS).locked("memory-history/.lock"),
+    // The owner's rules for every box of every repo.
+    of_home("home/rules/.person.jsonl", Goes, &["rules/.lock"]),
+    of_home("home/locks", Here, &[]),
+    // A repo's import while it lands (`volume::repo`).
+    of_home("home/.skein-import", Here, &[]),
+    // Which fleet the volume is, and was (`fence`): the fleet that takes a move over says its own.
+    of_home("home/fleet-owner", Here, &[]),
+    of_home("home/fleet-owner.d", Here, &[]),
+    of_home("home/fleet-owner.seen", Here, &[]),
+    of_home("home/moving-out.json", Here, &[]),
+    of_home("home/server-started.json", Here, &[]),
+];
+
+/// Rows only the tests have, each in this one line: a path made up; and a row that is wrong, whose
+/// file holds tokens and must not travel for it.
+#[cfg(test)]
+const MADE_UP: &[Part] = &[
+    of_box("home/made-up/{}", Goes, Goes, Deleted::Goes),
+    of_home("home/git-credential-pats", Goes, &[]),
 ];
 
 impl Part {
     /// This row's path in a bundle, for box or repo `name`.
     pub fn tar(&self, name: &str) -> String {
         self.path.replace("{}", name)
+    }
+
+    const fn locked(mut self, lock: &'static str) -> Part {
+        self.lock = Some(lock);
+        self
     }
 
     pub fn in_home(&self) -> bool {
@@ -217,18 +277,34 @@ pub fn at(home: &Path, fleet: &Path, part: &Part, name: &str) -> PathBuf {
     }
 }
 
-/// The rows of a box, or of a repo.
+/// Every row.
+pub fn all() -> impl Iterator<Item = &'static Part> {
+    let rows = PARTS.iter().chain(home::FILES);
+    #[cfg(test)]
+    let rows = rows.chain(MADE_UP);
+    rows
+}
+
+/// The rows of a box, of a repo, or of the home.
 pub fn of(whose: Whose) -> impl Iterator<Item = &'static Part> {
-    PARTS.iter().filter(move |part| part.whose == whose)
+    all().filter(move |part| part.whose == whose)
+}
+
+/// The row whose path is `path`, as a bundle names it.
+pub fn row(path: &str) -> Option<&'static Part> {
+    all().find(|part| part.path == path)
+}
+
+/// The directories directly under `under` that hold what is one box's or one repo's.
+pub fn dirs(under: &'static str) -> impl Iterator<Item = (&'static str, &'static Part)> {
+    all().filter_map(move |part| Some((part.path.strip_prefix(under)?.split_once('/')?.0, part)))
 }
 
 /// The directories directly under `under` (`home/`, `fleet/.skein/`) that hold what goes with the
 /// whole fleet.
 pub fn fleet_takes(under: &'static str) -> impl Iterator<Item = &'static str> {
-    PARTS
-        .iter()
-        .filter(|part| part.with_fleet == Goes)
-        .filter_map(move |part| part.path.strip_prefix(under)?.split_once('/'))
+    dirs(under)
+        .filter(|(_, part)| part.with_fleet == Goes)
         .map(|(dir, _)| dir)
 }
 
@@ -332,7 +408,7 @@ mod tests {
         for (function, path) in &named {
             assert!(
                 rows.iter().any(|row| path.starts_with(row)),
-                "state::{function} is {}, which `belongs::PARTS` has no row for: say there whether \
+                "state::{function} is {}, which `belongs` has no row for: say there whether \
                  it goes with a move and with a delete",
                 path.display()
             );
@@ -353,10 +429,16 @@ mod tests {
     /// Two rows never say different things of one path, and what a row is of is in its path.
     #[test]
     fn each_path_has_one_row() {
-        for (i, part) in PARTS.iter().enumerate() {
-            assert_eq!(part.path.matches("{}").count(), 1, "{}", part.path);
+        let rows: Vec<&Part> = all().collect();
+        for (i, part) in rows.iter().enumerate() {
+            let of_one = usize::from(part.whose != Whose::Home);
+            assert_eq!(part.path.matches("{}").count(), of_one, "{}", part.path);
             assert!(part.in_home() || part.path.starts_with("fleet/"));
-            for other in &PARTS[i + 1..] {
+            for other in &rows[i + 1..] {
+                // The broker's are in the home's `private/`.
+                if part.whose != other.whose && part.path != other.path {
+                    continue;
+                }
                 assert!(
                     !Path::new(part.path).starts_with(other.path)
                         && !Path::new(other.path).starts_with(part.path),
@@ -366,5 +448,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The table as `docs/designs/state-files.md` shows it.
+    fn drawn(rows: impl Iterator<Item = &'static Part>) -> String {
+        let moves = |moves: Moves| match moves {
+            Goes => "goes".to_string(),
+            Told => "told".into(),
+            Stays(why) => format!("stays: {why}"),
+            Here => "stays".into(),
+        };
+        let mut text = String::from(
+            "| Path | With its repo | With the whole skein | When its box or repo is deleted | Lock |\n\
+             |---|---|---|---|---|\n",
+        );
+        for part in rows {
+            let name = if part.whose == Whose::Repo {
+                "<repo>"
+            } else {
+                "<box>"
+            };
+            let deleted = match part.on_delete {
+                Deleted::Goes => "goes".to_string(),
+                Cleared => "goes, and is cleared before a new box of the name".into(),
+                By(step) => format!("goes by {step}"),
+                Kept(why) => format!("kept: {why}"),
+            };
+            let (repo, deleted) = match part.whose {
+                Whose::Home => ("-".into(), "-".into()),
+                _ => (moves(part.with_repo), deleted),
+            };
+            let lock = part
+                .lock
+                .map_or("-".into(), |l| format!("`{}`", l.replace("{}", name)));
+            text += &format!(
+                "| `{}` | {repo} | {} | {deleted} | {lock} |\n",
+                part.tar(name),
+                moves(part.with_fleet)
+            );
+        }
+        text
+    }
+
+    /// **The document shows this table**, and `tools/state-paths-check.py` reads the names it guards
+    /// from there. A row added is drawn, as the made-up one is.
+    ///
+    /// What would make it fail: a row changed and the document not. The table to put there is what
+    /// the failure prints.
+    #[test]
+    fn the_document_shows_the_table() {
+        let doc = include_str!("../../docs/designs/state-files.md");
+        let table = drawn(PARTS.iter().chain(home::FILES));
+        assert!(
+            doc.contains(&format!("\n\n{table}\n")),
+            "docs/designs/state-files.md does not show the table, which is:\n{table}"
+        );
+        assert!(drawn(all()).contains("\n| `home/made-up/<box>` | goes | goes | goes | - |\n"));
     }
 }

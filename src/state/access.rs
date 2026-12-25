@@ -39,6 +39,8 @@ pub struct Grant {
     pub made: String,
 }
 
+pub use super::home::{git_grants as grants_path, git_pair_grants as pair_grants_path};
+
 impl Grant {
     /// Is this grant still good at `now`?
     ///
@@ -53,19 +55,6 @@ impl Grant {
             .map(|e| e > now)
             .unwrap_or(false)
     }
-}
-
-/// The grants file, `git-grants.json`, on the host beside `repos.json`: never in the fleet root,
-/// which dies with the sandbox, so a rebuild does not have every box asking again for access its
-/// owner already approved.
-pub fn grants_path(home: &Path) -> PathBuf {
-    home.join("git-grants.json")
-}
-
-/// The standing grants for a pair of repositories, beside [`grants_path`] and for its reasons:
-/// `git-pair-grants.json`.
-pub fn pair_grants_path(home: &Path) -> PathBuf {
-    home.join("git-pair-grants.json")
 }
 
 /// Every grant in the file at `path`: empty when there is no file, an error when it cannot be read.
