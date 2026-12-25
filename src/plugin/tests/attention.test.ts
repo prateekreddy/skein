@@ -179,6 +179,31 @@ test('a turn begun by a finished subagent keeps the words the person began with'
   expect(box.last().prompt).toBe('<task-notification> is shown on the board, why?')
 })
 
+// What would make it fail: such a message's first line written as what the box is working on; its
+// turn not read as working; or words of the person's that only begin like one not taken as theirs.
+test('a turn begun by a plugin or another agent keeps the words the person began with', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  const others = [
+    '<agent-message from="a1">\nthe hinge squeaks\n</agent-message>',
+    '<cross-session-message from="b2" from-name="next door">\nthe hinge squeaks\n</cross-session-message>',
+    'The skein plugin sent a message:\nCI finished\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user\'s place. Address the message above.',
+  ]
+  for (const text of others) {
+    await $.turn.start({ text: 'fix the flaky board test', turnId: 't1' })
+    await $.turn.complete({ ...TURN_END, reason: 'answer' })
+    await $.turn.start({ text, turnId: 't2' })
+    expect(box.last().state).toBe('working')
+    expect(box.last().prompt).toBe('fix the flaky board test')
+  }
+
+  const theirs = ['<agent-message from="a1"> is on the board, why?', 'The skein plugin sent a message: what was it?']
+  for (const text of theirs) {
+    await $.turn.start({ text, turnId: 't3' })
+    expect(box.last().prompt).toBe(text)
+  }
+})
+
 test('a session that is not interactive writes nothing: one writer per box', async ($, on) => {
   const box = engine(on)
 

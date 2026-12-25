@@ -24,6 +24,7 @@
 //   the terminal…" (the terminal sees ^F first).
 // - Its `boxOpen` test dropped: "with no box open, Ctrl+F is left to the browser".
 // - `saidBy` answering "you" for all but the agent: "a subagent's end is by the system…".
+// - `parse_line` not reading a `queued_command`, or leaving a notice as it is: the same check.
 // - Its `dialogOpen` test dropped: "with the palette open, Ctrl+F does nothing".
 //
 //   node tests/ui/txsearch.mjs
@@ -76,7 +77,9 @@ function makeFixture() {
       { type: "tool_use", name: "Grep", input: { pattern: "gearbox" } }]),
     ...late,
     JSON.stringify({ type: "user", timestamp: "2026-10-02T10:59:00Z", origin: { kind: "task-notification" },
-      message: { role: "user", content: "<task-notification>a helper finished</task-notification>" } }),
+      message: { role: "user", content: "<task-notification>\n<task-id>a1</task-id>\n<summary>a helper finished</summary>\n</task-notification>" } }),
+    JSON.stringify({ type: "attachment", timestamp: "2026-10-02T10:59:30Z", attachment: { type: "queued_command",
+      prompt: "typed while it worked", commandMode: "prompt", origin: { kind: "human" } } }),
     user("2026-10-02T11:00:00Z", "the newest ask"),
   ].join("\n") + "\n");
   return { root, home };
@@ -148,9 +151,9 @@ await check("the loaded window does not reach the session's first message (the c
   if (body.includes("find the gearbox early on")) throw new Error("the first message is already loaded; the fixture is not testing the older window");
   if (!body.includes("the newest ask")) throw new Error("the transcript did not render");
 });
-await check("a subagent's end is by the system, and what was typed by you", async () => {
-  const by = (await page.$$eval(`${P} .txmsg`, ms => ms.map(m => [m.querySelector(".txwho").firstChild.textContent, m.querySelector(".txtext").textContent]))).slice(-2);
-  const want = [["system", "<task-notification>a helper finished</task-notification>"], ["you", "the newest ask"]];
+await check("a subagent's end is by the system, in a sentence, and what was typed by you, mid-turn too", async () => {
+  const by = (await page.$$eval(`${P} .txmsg`, ms => ms.map(m => [m.querySelector(".txwho").firstChild.textContent, m.querySelector(".txtext").textContent]))).slice(-3);
+  const want = [["system", "a helper finished"], ["you", "typed while it worked"], ["you", "the newest ask"]];
   if (JSON.stringify(by) !== JSON.stringify(want)) throw new Error(JSON.stringify(by));
 });
 await check("the search row is there, with the field, the three-way choice and the scope toggle", async () => {
