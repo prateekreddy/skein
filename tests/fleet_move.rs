@@ -1,4 +1,4 @@
-//! The cockpit inside the fleet sandbox (docs/delivery.md §3 4c), on this machine: skein-server started
+//! The cockpit inside the fleet sandbox, on this machine: skein-server started
 //! behind a socket that was opened first, reloaded across it, stopped without letting it go, and
 //! installed by the real `bootstrap.sh`.
 //!

@@ -742,8 +742,7 @@ impl Act {
     /// What happens if they decline — plainly, because a person who cannot see the cost of "no"
     /// has not been given a choice.
     ///
-    /// The one that gets skipped, and the reason `docs/delivery.md` §7 writes "what a failure means"
-    /// under every command on the page. Declining is a supported outcome and each of these says
+    /// The one that gets skipped. Declining is a supported outcome and each of these says
     /// what skein does next, not what breaks.
     pub fn if_declined(&self) -> String {
         match self {
@@ -795,12 +794,12 @@ impl Act {
     }
 }
 
-/// A privileged command put to the person, in the voice of `docs/delivery.md` §7.
+/// A privileged command put to the person, in the voice of `docs/operating.md`, "What only a live fleet can answer".
 ///
 /// **Three parts, and it is not shippable without the third.** The command, why skein wants it, and
 /// what happens if they decline. The third is the one that gets skipped: a person who cannot see
 /// the cost of "no" has not been given a choice, they have been given an instruction with a
-/// decoration. `docs/delivery.md` §7 already writes every entry this way — the command, what a pass
+/// decoration. That page already writes every entry this way — the command, what a pass
 /// looks like, and what a failure *means*, "because half of these fail in a way that looks like
 /// something else" — and this reuses that voice rather than inventing a second one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1212,7 +1211,7 @@ mod tests {
     /// A warden that cannot read its own secret fails closed and refuses **everything** with a 503
     /// (`warden/src/serve.rs`, `secret.missing()`), including the endpoints that only report —
     /// and skein presents the secret on every request, so a mispaired `$SKEIN_HOME` produces exactly
-    /// this. `docs/delivery.md` §7 warns that it "reads as a broken warden rather than as a
+    /// this. `docs/operating.md` warns that it "reads as a broken warden rather than as a
     /// disagreement"; here it reads as lines you type yourself, which a person can act on.
     #[test]
     fn an_unpaired_warden_prompts_for_every_act_rather_than_reading_as_a_fleet_that_can_do_nothing()

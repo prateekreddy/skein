@@ -298,9 +298,8 @@ mod tests {
     /// rather than `unknown`, so the check did not either. What withheld it was `doer: None`. That
     /// operation is gone (SKEIN-1835); a server start asks the warden for the port directly. Without
     /// this clause `may_drive` grants permission for an operation nobody is to drive, and the caller then has
-    /// to invent a performer, which is `sbx` — the exact fallback
-    /// `docs/delivery.md` says must not exist, "because that fallback would be taken on exactly the
-    /// day something was wrong".
+    /// to invent a performer, which is `sbx` — a fallback
+    /// that would be taken on exactly the day something was wrong.
     ///
     /// **What makes this fail**: dropping `self.doer.is_some()` from `may_drive`.
     #[test]

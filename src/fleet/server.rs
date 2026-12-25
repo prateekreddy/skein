@@ -15,7 +15,7 @@ pub fn server_log_path() -> String {
         .into_owned()
 }
 
-// --- The move (docs/delivery.md §3 4c): skein-server runs inside the fleet it operates -------------------
+// --- The move: skein-server runs inside the fleet it operates -------------------
 //
 // Everything below is the mover rather than the moved: it installs the door and the binary, and
 // the server it starts is the process that then runs inside the fleet. It used to also tell that

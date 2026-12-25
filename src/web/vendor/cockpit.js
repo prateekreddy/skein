@@ -5297,7 +5297,7 @@ function railOrder(tree) {
 // meanwhile (SKEIN-1730). Leaf functions only; box.js keeps the timers and the sockets.
 //
 // **A terminal that simply dropped reconnects by itself** on the same backoff `retry` uses
-// (docs/designs/cockpit-swap.md Q2, the owner's call), rather than waiting for a click. A pane
+// (the owner's call, SKEIN-1730), rather than waiting for a click. A pane
 // waiting for a slot or for its box has no strip of its own: the server's own sentence in the
 // terminal already says it reopens on its own, and the pane then does.
 //

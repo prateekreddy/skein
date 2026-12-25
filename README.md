@@ -9,9 +9,8 @@
 
 **Status:** v0 — a live **web cockpit** (fleet board over SSE) with an **embedded
 per-box terminal** (click a box → talk to that agent in the browser) + a CLI. The goal is the
-web UI as the *single pane of glass*. What is being built next, in order, is
-[`docs/delivery.md`](docs/delivery.md) — the sequence lives there rather than here, because a
-roadmap copied into a README is a second place to update and the copy is what goes stale.
+web UI as the *single pane of glass*. What is being built next is in the
+project's work tracker.
 
 [![ci](https://github.com/prateekreddy/skein/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/prateekreddy/skein/actions/workflows/ci.yml?query=branch%3Amaster)
 

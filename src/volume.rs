@@ -1198,7 +1198,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"instance-scoped").unwrap();
         }
-        // Not instance-scoped, and the distinction is the whole of `docs/delivery.md` §4.1a. The
+        // Not instance-scoped, and the distinction is the whole of [`INSTANCE_SCOPED`]. The
         // fleet-agent token and port are re-minted because two volumes holding the same one make
         // "skein has no machine-global secret" untrue. `gh-secret-seeded` is the opposite case: the
         // secret it records lives in **sbx's store**, which outlives the volume — so losing only the
@@ -1253,7 +1253,7 @@ mod tests {
         // And the marker that is NOT instance-scoped travels, because what it records does. The
         // secret is in sbx's store, which the volume's move does not touch — so a target without
         // the marker sends the next server start to `gh auth token` and a keyring prompt, for a
-        // credential that was already seeded. `docs/delivery.md` §4.1a names this one by hand.
+        // credential that was already seeded.
         assert_eq!(
             fs::read_to_string(target.join("gh-secret-seeded")).ok(),
             fs::read_to_string(home.join("gh-secret-seeded")).ok(),

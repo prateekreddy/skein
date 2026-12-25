@@ -2,8 +2,8 @@
 // anything?
 //
 // Carried from the current cockpit to /next by SKEIN-1730. What did not come with it is the strip
-// under a pane that is waiting for a slot or for its box (the owner's answer to Q2 in
-// docs/designs/cockpit-swap.md): the server's own sentence in the terminal says it reopens on its
+// under a pane that is waiting for a slot or for its box (the owner's
+// answer): the server's own sentence in the terminal says it reopens on its
 // own, and the pane then does. So the two checks that read that strip ("a pane that is watching says
 // what for, and offers no button", and the box refusal's "waiting for the box") are now "and the
 // page adds nothing to it": no line, no button. skein's own failure (`retry`) is said in the box's

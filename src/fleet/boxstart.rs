@@ -4,7 +4,7 @@
 //! `BoxSpec::render` runs this in the sandbox, at fleet scope, in front of the launcher ([`run`]).
 //! It was the launcher's own bash and python until this slice: its directory check, the seed loop, the
 //! login's direction, the onboarding flag, the tree's trust, `crossSessionInbound` and the telemetry
-//! setting (regions F, G and H of `docs/designs/box-spec.md`).
+//! setting.
 //!
 //! **Every directory is reached by `openat` from the one above it, with `O_NOFOLLOW`.** A box's root
 //! is a directory the box writes, and a box's processes can outlive its stop (nothing unshares the
