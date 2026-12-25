@@ -259,7 +259,7 @@ function renderRepo() {
     const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
     if (mv) html += repoMoveRows(mv);
     // A repo that runs here can be moved (SKEIN-1750, repo-move.js).
-    else html += (rec.archived ? "" : repoMoveOffer()) + moveSaid;
+    else html += (rec.archived ? "" : repoMoveOffer()) + repoMoveRestartedRow(rec) + moveSaid;
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
@@ -456,7 +456,7 @@ function repoMoveRows(mv) {
   const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
     + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
   let html = `<div class="rpshead rpsub">Move</div><div class="rpset" data-row="move"><div class="rpsk"><span class="rpsl" id="rpmvtitle">${esc(mv.title)}</span></div>`
-    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
+    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>` + repoMoveRestartedRow(RP.rec);
   if (mv.kind === "arrival") {
     html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
       + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`

@@ -6033,7 +6033,9 @@ function repoMove(rec) {
     kind: "moved",
     title: `Moved to ${to}${day}`,
     to,
-    says: `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
+    says: m.restarted && m.stage === "start"
+      ? `${id} is on ${to}, and is not known to run there yet. The copy here is switched off, and nothing of it starts.`
+      : `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
     again: `Lost the code that starts it on ${to}? Type the import's code again and the same answer is shown.`,
     back: {
       button: "Bring it back here",
@@ -6048,6 +6050,17 @@ function repoMove(rec) {
       go: `Delete the copy of ${id}`,
     },
   };
+}
+
+// What a restart of skein during a repo's move left (SKEIN-2115), from its record: `{ says, open }`,
+// `open` when its steps are still to be seen; `null` when no restart touched it.
+function repoMoveRestarted(rec) {
+  const m = rec && rec.moving;
+  if (m && m.restarted) {
+    return { says: m.said || "skein restarted during this move, and it goes on.", open: m.stage !== "done" };
+  }
+  const ended = !m && rec && rec.move_ended;
+  return ended && ended.restarted ? { says: ended.said, open: false } : null;
 }
 
 // What the rail's line of archived repos says after a repo's name (SKEIN-1778): where a moved repo

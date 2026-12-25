@@ -9,10 +9,11 @@
 //! 2. **Send** ([`SEND_PATH`]). The bundle, packed here as a move by file packs it, streamed as it
 //!    is read. The target writes it to its own disk as it arrives and, once it is whole, imports it
 //!    as `skein receive-repo` does ([`crate::volume::receive_repo_once`]): archived, checked, and answering the
-//!    code its import ends with ([`crate::repos::arrival_code`]). Until the last chunk is written,
-//!    [`Sending`] may be cancelled, and the stream stops short, which the target discards. While
-//!    the target imports, Cancel ends the wait, and so does a target that no longer says it is
-//!    importing ([`IMPORTING_PATH`]).
+//!    code its import ends with ([`crate::repos::arrival_code`]). Whether the move still goes on is
+//!    asked of its record before every chunk ([`Sending`]): called off, the stream stops short,
+//!    which the target discards. While the target imports, Cancel ends the wait, and so does a
+//!    target that no longer says it is importing ([`IMPORTING_PATH`]). A source that restarted asks
+//!    there what became of what it sent ([`ask_became`]).
 //! 3. **Start** ([`START_PATH`]). The source records the arrival with that code
 //!    ([`crate::repos::confirm_arrival`]) and carries its answer back, and the target starts the
 //!    repo and the boxes that were running when the move began
@@ -24,7 +25,8 @@ use crate::machine::pair::Peer;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The machine port's route a source asks whether this machine would take a repo.
@@ -61,7 +63,8 @@ pub static START: Route = Route {
     ..ROOM
 };
 
-/// The route a source asks whether this machine is taking a repo in now ([`still_importing`]).
+/// The route a source asks whether this machine is taking a repo in now ([`still_importing`]), and
+/// whether the one it sent has landed ([`ask_became`]).
 pub const IMPORTING_PATH: &str = "/machine/repos/importing";
 /// How often a source that waits for an import asks whether it still runs there, and for how long
 /// that may go without a yes before the wait ends. The answer of an import that ended crosses the
@@ -89,6 +92,22 @@ pub struct Landed {
     /// The code its import ended with, which only the machine that packed the bundle accepts.
     pub code: String,
     pub said: String,
+}
+
+/// Which copy a source asks after: the repo, and the code an import of its bundle ends with.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BecameAsk {
+    pub id: String,
+    pub code: String,
+}
+
+/// What became of it: whether the target is taking a repo in now, and whether that copy is there,
+/// checked, and waiting to be started.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Became {
+    pub importing: bool,
+    pub waiting: bool,
 }
 
 /// The source's answer, carried back to start the repo there.
@@ -134,52 +153,22 @@ pub fn ask_room(home: &Path, peer: &Peer, room: &RoomAsk) -> Result<(), String> 
     ask::<serde_json::Value>(home, peer, &ROOM, room).map(|_| ())
 }
 
-/// Where a stream to another machine stands: [`SENDING`] until its last chunk, which only goes once
-/// it reads [`WHOLE`], and [`ANSWERED`] once the machine said the copy is there. [`CANCELLED`] stops
-/// it short, and [`CALLED_OFF`] ends the wait for that answer. One atomic, so Cancel and the last
-/// chunk cannot both win, and neither can Cancel and the answer that makes the repo that machine's.
+/// A stream to another machine, as whoever sends it follows it.
 pub struct Sending {
-    state: AtomicU8,
     /// The bytes written so far.
-    pub sent: AtomicU64,
+    pub sent: Arc<AtomicU64>,
+    /// Whether the move goes on: asked before each chunk and while the target imports, and with
+    /// `true` before the last chunk, which goes only once that is written down, since from then on
+    /// the target may have the whole copy.
+    pub goes_on: Box<dyn Fn(bool) -> bool + Send + Sync>,
 }
-
-pub const SENDING: u8 = 0;
-pub const WHOLE: u8 = 1;
-pub const CANCELLED: u8 = 2;
-pub const ANSWERED: u8 = 3;
-pub const CALLED_OFF: u8 = 4;
 
 impl Default for Sending {
     fn default() -> Self {
         Sending {
-            state: AtomicU8::new(SENDING),
-            sent: AtomicU64::new(0),
+            sent: Arc::default(),
+            goes_on: Box::new(|_| true),
         }
-    }
-}
-
-impl Sending {
-    /// **Cancel the move**, unless the target has answered: `true` when it is cancelled now. Before
-    /// the last chunk went the target never has the whole bundle; after, it may import it, and that
-    /// copy cannot start, since only this machine's answer to its code starts it.
-    pub fn cancel(&self) -> bool {
-        self.turn(SENDING, CANCELLED) || self.turn(WHOLE, CALLED_OFF) || self.cancelled()
-    }
-    /// Whether Cancel won.
-    pub fn cancelled(&self) -> bool {
-        matches!(self.state(), CANCELLED | CALLED_OFF)
-    }
-    fn turn(&self, from: u8, to: u8) -> bool {
-        self.state
-            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-    pub fn state(&self) -> u8 {
-        self.state.load(Ordering::Acquire)
-    }
-    fn whole(&self) -> bool {
-        self.turn(SENDING, WHOLE)
     }
 }
 
@@ -282,40 +271,37 @@ fn send_while(
             // The last chunk goes only once Cancel has not stopped it: a target that has the
             // whole bundle imports it.
             let last = want as u64 == left;
-            if (last && !sending.whole()) || sending.cancelled() {
+            if !(sending.goes_on)(last) {
                 return Err(stopped());
             }
             w.write_all(&buf[..want])?;
             left -= want as u64;
             sending.sent.fetch_add(want as u64, Ordering::Relaxed);
         }
-        if len == 0 && !sending.whole() {
-            return Err(stopped());
-        }
         Ok(())
     };
     let mut go_on = || {
-        if sending.cancelled() {
+        if !(sending.goes_on)(false) {
             return Err("cancelled".into());
         }
         importing().inspect_err(|why| over = Some(why.clone()))
     };
     let reply = Link::to(home, peer).send_while(&SEND, len, &mut write, &mut go_on);
     let reply = match reply {
-        _ if sending.cancelled() => return Err("cancelled".into()),
         Ok(r) => r,
         Err(why) => {
             return Err(over.unwrap_or_else(|| format!("{} stopped answering: {why}", peer.name)))
         }
     };
-    let landed = reply
+    reply
         .done()?
         .read()
-        .ok_or_else(|| format!("{} answered the import unreadably", peer.name))?;
-    match sending.turn(WHOLE, ANSWERED) {
-        true => Ok(landed),
-        false => Err("cancelled".into()),
-    }
+        .ok_or_else(|| format!("{} answered the import unreadably", peer.name))
+}
+
+/// **Ask `peer` what became of the copy it was sent.** `Err` is why it cannot be known now.
+pub fn ask_became(home: &Path, peer: &Peer, copy: &BecameAsk) -> Result<Became, String> {
+    ask(home, peer, &IMPORTING, copy)
 }
 
 /// **Carry the source's answer back to `peer`**, which starts the repo there.
@@ -326,23 +312,6 @@ pub fn ask_start(home: &Path, peer: &Peer, start: &StartAsk) -> Result<Started, 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Broken by: the last chunk going after a Cancel; or Cancel and the machine's answer both
-    /// winning, which would run the repo here and start it there.
-    #[test]
-    fn cancel_wins_over_the_last_chunk_or_the_answer_or_loses_to_it() {
-        let s = Sending::default();
-        assert!(s.cancel(), "a stream in flight is cancelled");
-        assert!(!s.whole(), "the last chunk went after a Cancel");
-        let s = Sending::default();
-        assert!(s.whole());
-        assert!(s.cancel(), "a move that waits is cancelled");
-        assert!(!s.turn(WHOLE, ANSWERED), "the answer won after a Cancel");
-        let s = Sending::default();
-        assert!(s.whole() && s.turn(WHOLE, ANSWERED));
-        assert!(!s.cancel(), "a Cancel won after the answer");
-        assert_eq!(s.state(), ANSWERED);
-    }
 
     /// **The wait for an import ends when that machine no longer says it is importing**, whether it
     /// says no or says nothing, and goes on while it says yes (SKEIN-2104). The connection the

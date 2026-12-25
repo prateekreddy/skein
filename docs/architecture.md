@@ -165,7 +165,8 @@ the pass ends.
 | `pairs` (`gitgate::answer_by_pairs`, `gitgate::close_unanswerable`), every thirty seconds | a write request a standing pair grant covers, granted, and one that could only be denied, closed with the reason |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
 | `disk-asks` (`diskask::settle_covered`, carrying out `state::disk::reconcile`), each minute | no disk ask left waiting once the allowance covers it |
-| `revocations`, `moves`, `uploads`, every five minutes | a revocation retried, a finished move's sealed file and an abandoned upload removed |
+| `moves` (`drive_moves` in `src/bin/skein-server/repomove.rs`), every thirty seconds | each repo's move going on from its record, or called off; the file of one that is over removed |
+| `revocations`, `uploads`, every five minutes | a revocation retried, an abandoned upload removed |
 | `heavy-jobs` (`jobs::watch_jobs`), its own clock | the fleet's heavy-work queue |
 | `paired-machines` (`machine::look::look_once`) | the machine port as its switch says, each paired machine told this one's status, and its own heard |
 | `fleet-disk` (`announce::watch_fleet_disk`), `box-resources` | the fleet's disk and each box's resource file |

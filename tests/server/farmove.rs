@@ -477,39 +477,6 @@ fn a_move_that_waits_on_a_dead_link_is_called_off() {
     assert_eq!(row_on(&m.to, "web")["archived"], true);
 }
 
-/// **A laptop whose skein stops while it sends the repo says on its page that the move is under
-/// way, and Unarchive calls it off**: mac-studio keeps nothing, no copy of the repo is left in the
-/// laptop's moves folder, and the next move lands.
-///
-/// What would make it fail: a stream that ended taken for a whole one there; the record of the move
-/// lost with the server, so that the repo reads as running here; its bundle kept once it is called
-/// off.
-#[test]
-fn a_move_whose_sender_stopped_is_called_off_and_moves_again() {
-    let mut m = Machines::new("sender");
-    m.move_it();
-    m.half_sent();
-    m.laptop = None;
-    m.studio_keeps_nothing("after the laptop stopped");
-    m.start_laptop();
-    let row = row_on(&m.from, "web");
-    assert_eq!(row["archived"], true, "{row}");
-    assert_eq!(row["moving"]["to"]["machine"], "mac-studio", "{row}");
-    let (status, raw) = post(
-        &m.from,
-        "/api/repos/web/archive",
-        serde_json::json!({ "archived": false }),
-    );
-    assert_eq!(status, 200, "{raw}");
-    let left = names_in(&m.from_home.join("moves"));
-    assert!(left.is_empty(), "a bundle of a move called off: {left:?}");
-
-    m.move_it();
-    let pr = m.ended();
-    assert_eq!(pr["stage"], "done", "{pr}");
-    assert!(row_on(&m.to, "web")["archived"] != true);
-}
-
 /// Where the laptop's skein stops in [`a_restart_of_the_laptop_at_each_stage_of_a_move`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum At {
@@ -521,6 +488,14 @@ enum At {
 }
 
 impl Machines {
+    /// The command a stopped laptop left packing.
+    fn kill_the_rest(&self) {
+        for (pid, _) in common::processes_under(self.from_home.path()) {
+            // SAFETY: a process of this test's own scratch directory.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+    }
+
     /// Bring the move to `at` and stop the laptop's skein there, with the command that packs.
     fn stopped_at(&mut self, at: At) {
         self.move_it();
@@ -544,61 +519,161 @@ impl Machines {
             }
         }
         self.laptop = None;
-        for (pid, _) in common::processes_under(self.from_home.path()) {
-            // SAFETY: a process of this test's own scratch directory.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-        }
+        self.kill_the_rest();
         if at == At::Recorded {
             let file = self.from_home.join("repos.json");
             let mut rows: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
             rows[0]["moving"]["arrived"] = true.into();
+            rows[0]["moving"]["stage"] = "start".into();
             std::fs::write(&file, rows.to_string()).unwrap();
         }
         self.link.mend();
     }
 }
 
-/// What a restart of the laptop's skein leaves at each stage of a move:
+/// **A move goes on over a restart of the laptop's skein, from whatever stage it was at**
+/// (SKEIN-2115), and ends with the repo running on mac-studio and nowhere else. What each stage
+/// left before the move was on the repo's record, and what is done with it now:
 ///
-/// - packing: nothing went; the repo stays archived with its move recorded, and nothing goes on.
-/// - sending: the same, and mac-studio keeps nothing.
-/// - sent, waiting for the import: the same here; the copy lands there and waits for a code.
+/// - packing: archived, and nothing went on; packed again.
+/// - sending: the same; mac-studio is asked, has none of it, and it is sent whole.
+/// - sent, waiting for the import: the copy landed there and waited for a code nobody had; asked
+///   after until it has landed, then recorded and started.
 /// - imported there, not recorded here: the same.
-/// - recorded here, not started there: it is archived on both, until a person carries the code.
+/// - recorded here, not started there: archived on both; started there.
 ///
-/// At every one the laptop says nothing is being moved, and refuses Cancel.
+/// At every one the laptop said nothing was being moved, and refused Cancel.
+///
+/// What would make it fail: `drive_moves` driving nothing; a stage taken from anything but the
+/// record; what became of a copy guessed and not asked.
 #[test]
 fn a_restart_of_the_laptop_at_each_stage_of_a_move() {
-    for (at, copy) in [
-        (At::Packing, false),
-        (At::Sending, false),
-        (At::Importing, true),
-        (At::Imported, true),
-        (At::Recorded, true),
+    for at in [
+        At::Packing,
+        At::Sending,
+        At::Importing,
+        At::Imported,
+        At::Recorded,
     ] {
         let mut m = Machines::new(&format!("at-{at:?}").to_lowercase());
         m.stopped_at(at);
         m.start_laptop();
-        std::thread::sleep(Duration::from_secs(10));
-        let (_, raw) = http_get(&m.from, "/api/repos/web/move-progress");
-        assert_eq!(body_of(&raw), "null", "{at:?}");
-        let (status, raw) = post(&m.from, "/api/repos/web/move-cancel", serde_json::json!({}));
-        assert_eq!(status, 404, "{at:?}: {raw}");
+        let pr = m.ended();
+        assert_eq!(pr["stage"], "done", "{at:?}: {pr}");
         let here = row_on(&m.from, "web");
         assert!(
-            here["archived"] == true && here["moving"].is_object(),
+            here["archived"] == true
+                && here["moving"]["arrived"] == true
+                && here["moving"]["restarted"] == true,
             "{at:?}: {here}"
         );
-        match copy {
-            false => m.studio_keeps_nothing(&format!("{at:?}")),
-            true => {
-                let there = row_on(&m.to, "web");
-                assert!(
-                    there["archived"] == true && there["arrival"].is_object(),
-                    "{at:?}: {there}"
-                );
+        let there = row_on(&m.to, "web");
+        assert!(
+            there["archived"] != true && there["arrival"].is_null(),
+            "{at:?}: {there}"
+        );
+        let left = names_in(&m.from_home.join("moves"));
+        assert!(left.is_empty(), "{at:?}: its bundle was kept: {left:?}");
+    }
+}
+
+/// **While mac-studio cannot be asked what became of the copy, neither machine starts it**, the
+/// page says so and what to do, and Cancel still brings it back (SKEIN-2115). Asked again once
+/// mac-studio answers, the move goes on by itself.
+///
+/// What would make it fail: a copy that may be there taken for lost, so that the repo is packed
+/// again or called off; Cancel refused after a restart; a copy whose move was called off started.
+#[test]
+fn a_copy_that_cannot_be_asked_after_starts_nowhere() {
+    for cancel in [false, true] {
+        let mut m = Machines::new(if cancel { "unasked-off" } else { "unasked" });
+        m.stopped_at(At::Imported);
+        m.studio = None;
+        m.start_laptop();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let here = loop {
+            let here = row_on(&m.from, "web");
+            if here["moving"]["said"].is_string() {
+                break here;
             }
+            assert!(Instant::now() < deadline, "it says nothing: {here}");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let said = here["moving"]["said"].as_str().unwrap();
+        assert!(
+            said.contains("web runs on neither machine") && said.contains("Start mac-studio"),
+            "{said}"
+        );
+        assert!(
+            here["archived"] == true && here["moving"]["arrived"] != true,
+            "{here}"
+        );
+        if cancel {
+            let (status, raw) = post(&m.from, "/api/repos/web/move-cancel", serde_json::json!({}));
+            assert_eq!(status, 200, "{raw}");
+            let pr = m.ended();
+            assert_eq!(pr["stage"], "cancelled", "{pr}");
+            assert!(row_on(&m.from, "web")["archived"] != true);
+        }
+        m.start_studio();
+        if !cancel {
+            let pr = m.ended();
+            assert_eq!(pr["stage"], "done", "{pr}");
+            assert_eq!(row_on(&m.from, "web")["archived"], true);
+            assert!(row_on(&m.to, "web")["archived"] != true);
+            continue;
+        }
+        // Longer than a pass of the reconciler that would start it.
+        std::thread::sleep(Duration::from_secs(35));
+        assert_eq!(row_on(&m.to, "web")["archived"], true);
+    }
+}
+
+/// **A move by file cut off by a restart is called off, unless the command that writes the file
+/// goes on by itself** (SKEIN-2115): the passphrase is kept nowhere, so it is not begun again.
+///
+/// What would make it fail: the repo left archived with a file that will never be whole; a command
+/// that still runs taken for one that ended, and the repo unarchived under it.
+#[test]
+fn a_restart_during_a_move_by_file_keeps_the_file_or_the_repo() {
+    for killed in [true, false] {
+        let mut m = Machines::new(if killed { "file-cut" } else { "file-on" });
+        let (status, raw) = post(
+            &m.from,
+            "/api/repos/web/move-to-file",
+            serde_json::json!({ "passphrase": "correct horse battery" }),
+        );
+        assert_eq!(status, 200, "{raw}");
+        progress_until(&m.from, "web", &["pack", "seal"], 60);
+        m.laptop = None;
+        if killed {
+            m.kill_the_rest();
+        }
+        m.start_laptop();
+        let pr = m.ended();
+        let row = row_on(&m.from, "web");
+        let left = names_in(&m.from_home.join("moves"));
+        if killed {
+            assert_eq!(pr["stage"], "cancelled", "{pr}");
+            assert!(
+                pr["said"]
+                    .as_str()
+                    .unwrap()
+                    .contains("the move was called off")
+                    && row["move_ended"]["restarted"] == true,
+                "{pr}"
+            );
+            assert!(
+                row["archived"] != true && left.is_empty(),
+                "{row}: {left:?}"
+            );
+        } else {
+            assert_eq!(pr["stage"], "done", "{pr}");
+            assert!(
+                row["archived"] == true && left.len() == 1,
+                "{row}: {left:?}"
+            );
         }
     }
 }
