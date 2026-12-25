@@ -119,6 +119,7 @@ mod linux {
             libc::SYS_ftruncate,
             libc::SYS_fsync,
             libc::SYS_fdatasync,
+            libc::SYS_syncfs,
             libc::SYS_copy_file_range,
             SYS_SENDFILE,
         ]
@@ -169,6 +170,20 @@ mod linux {
             libc::SYS_utimensat => by_path(args[1]).or_else(|| by_fd(args[0])),
             libc::SYS_copy_file_range => by_fd(args[2]),
             _ => by_fd(args[0]),
+        }
+    }
+
+    /// What a listed change is, before its file, for the ones whose order a test reads.
+    fn kind_of(nr: i64) -> &'static str {
+        #[cfg(target_arch = "x86_64")]
+        if nr == libc::SYS_rename {
+            return "rename ";
+        }
+        match nr {
+            libc::SYS_renameat | libc::SYS_renameat2 => "rename ",
+            libc::SYS_fsync => "fsync ",
+            libc::SYS_syncfs => "syncfs ",
+            _ => "",
         }
     }
 
@@ -298,7 +313,8 @@ mod linux {
                         let file = file_of(tid, info.nr as i64, &info.args);
                         let ours = !is_coverage_output(file.as_deref());
                         if ours {
-                            counted.push(file.unwrap_or_else(|| format!("syscall {}", info.nr)));
+                            let file = file.unwrap_or_else(|| format!("syscall {}", info.nr));
+                            counted.push(format!("{}{file}", kind_of(info.nr as i64)));
                         }
                         ours
                     }
@@ -357,7 +373,8 @@ mod linux {
 
     struct Traced {
         mutations: u64,
-        /// The file each counted change named, in order, so a count that is wrong says what.
+        /// The file each counted change named, in order, so a count that is wrong says what;
+        /// after its kind, for the ones [`kind_of`] names.
         changed: String,
         killed: bool,
         code: i32,
@@ -1271,6 +1288,63 @@ mod linux {
             temps_seen > 0,
             "no kill left a temp, so its mode was never checked"
         );
+    }
+
+    /// **A unit is recorded as done only once what it placed is on the disk** (SKEIN-2075), so a
+    /// power cut leaves no unit a rerun steps over that is not whole. A kill cannot show that: what
+    /// a killed process wrote is still there. So this reads the order of the calls: the receipt is
+    /// written once at the start, then twice a unit, before it is placed and when it is done.
+    ///
+    /// Fails if a unit is recorded as done with no `syncfs` of where it was placed since it was
+    /// placed, or if the receipt itself gets its name before it is flushed.
+    #[test]
+    fn a_unit_is_recorded_as_done_only_once_it_is_on_the_disk() {
+        let Some(rig) = rig("flush") else { return };
+        let bundle = rig.bundle("flush.bundle");
+        let into = rig.base.join("into");
+        let ran = rig.traced(NEW, &refs(&Rig::receive_args(&bundle, &into)), None);
+        assert_eq!(ran.code, 0, "{}", ran.said);
+
+        let changes: Vec<&str> = ran.changed.lines().collect();
+        let next = into.join(".skein-receive/receipt.json.next");
+        let renamed = format!("rename {}", next.display());
+        let receipts: Vec<usize> = (0..changes.len())
+            .filter(|&at| changes[at] == renamed)
+            .collect();
+        for &at in &receipts {
+            assert_eq!(
+                changes[at - 1],
+                format!("fsync {}", next.display()),
+                "the receipt was named before it was flushed:\n{}",
+                ran.changed
+            );
+        }
+        // The first is the start's and the last says the restore is complete.
+        let units = &receipts[1..receipts.len() - 1];
+        assert!(units.len() >= 8 && units.len() % 2 == 0, "{receipts:?}");
+        let roots = [into.join("fleet"), into.join("home")];
+        for unit in units.chunks(2) {
+            let during = &changes[unit[0]..unit[1]];
+            let flushed = during
+                .iter()
+                .rposition(|c| {
+                    roots
+                        .iter()
+                        .any(|r| *c == format!("syncfs {}", r.display()))
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a unit was recorded as done unflushed:\n{}",
+                        during.join("\n")
+                    )
+                });
+            let after: Vec<&&str> = during[flushed + 1..]
+                .iter()
+                .filter(|c| roots.iter().any(|r| c.contains(&*r.to_string_lossy())))
+                .collect();
+            assert!(after.is_empty(), "placed after the flush: {after:?}");
+        }
+        rig.assert_restored(&into);
     }
 
     /// Fails if a restore killed at any change cannot be finished by running it again, finishes

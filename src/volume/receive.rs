@@ -1,7 +1,8 @@
 //! `skein migrate receive`: restore a backup into an empty directory, resuming if run again.
 //!
 //! Each unit is extracted into a stage inside the target and moved into place only after its hash
-//! holds. The receipt records finished units, so a rerun steps over them without reading them.
+//! holds. The receipt records finished units, each once it is on the disk, so a rerun steps over
+//! them without reading them.
 
 use super::available_kb;
 use super::bundle::{
@@ -12,7 +13,8 @@ use super::plan::plain;
 use super::send::{docker_text, left_out_text};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufReader, Read, Seek, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -82,12 +84,31 @@ fn save_receipt(into: &Path, receipt: &Receipt) -> Result<(), String> {
 }
 
 /// Write a receipt beside itself and rename it into place, so a crash leaves the old one whole.
+/// Flushed before and after the rename, so a power cut leaves the old one or this one, and what is
+/// placed after it is never there without it.
 pub(super) fn write_receipt(path: &Path, receipt: &Receipt) -> Result<(), String> {
-    let path = path.to_path_buf();
+    let failed = |at: &Path, e: std::io::Error| format!("writing {}: {e}", at.display());
     let next = path.with_extension("json.next");
     let text = serde_json::to_vec(receipt).map_err(|e| e.to_string())?;
-    fs::write(&next, text).map_err(|e| format!("writing {}: {e}", next.display()))?;
-    fs::rename(&next, &path).map_err(|e| format!("writing {}: {e}", path.display()))
+    fs::File::create(&next)
+        .and_then(|mut file| file.write_all(&text).and_then(|()| file.sync_all()))
+        .map_err(|e| failed(&next, e))?;
+    fs::rename(&next, path).map_err(|e| failed(path, e))?;
+    fs::File::open(path.parent().unwrap_or(Path::new("/")))
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| failed(path, e))
+}
+
+/// Flush everything written to the disk `dir` is on, or say it could not be written. One call for a
+/// whole unit: flushing each of a checkout's files by itself is minutes.
+fn flush_disk_of(dir: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("flushing the disk of {}: {e}", dir.display());
+    let held = fs::File::open(dir).map_err(failed)?;
+    // SAFETY: the descriptor is open for as long as `held` is.
+    match unsafe { libc::syncfs(held.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(failed(std::io::Error::last_os_error())),
+    }
 }
 
 /// A restore killed before its first receipt reached its name leaves only its own directory, and
@@ -269,6 +290,7 @@ fn take_unit<R: Read + Seek>(
     let again = receipt.publishing == Some(index);
     receipt.publishing = Some(index);
     landing.save(receipt).map_err(Stop::Bad)?;
+    let mut placed_in = Vec::new();
     for top in ["fleet", "home"] {
         let staged = stage.join(top);
         if landing.discards(top) {
@@ -279,9 +301,15 @@ fn take_unit<R: Read + Seek>(
                 Stop::Bad(format!("{what} holds {top}/, which nothing here takes"))
             })?;
             merge(&staged, &root, again).map_err(Stop::Bad)?;
+            placed_in.push(root);
         }
     }
     apply_dirs(landing, dirs).map_err(Stop::Bad)?;
+    // Before the receipt says it is done: a rerun steps over a done unit without looking at it, so
+    // one whose files a power cut emptied would stay that way (SKEIN-2075).
+    for root in &placed_in {
+        flush_disk_of(root).map_err(Stop::Bad)?;
+    }
     clear_stage(&stage).map_err(Stop::Bad)?;
     receipt.publishing = None;
     receipt.done.push(Done {
