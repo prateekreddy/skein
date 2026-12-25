@@ -1,4 +1,4 @@
-//! The host warden, as skein reaches it (docs/decisions/five-nouns-replace-the-primitives.md §14's `warden-client`), and the host acts skein shows the
+//! The host warden, as skein reaches it (docs/decisions/five-nouns-replace-the-primitives.md's `warden-client`), and the host acts skein shows the
 //! person instead of doing.
 //!
 //! **The warden audits and observes** (SKEIN-1515, checkpoint 6.10, with `sbx` as the one
@@ -23,7 +23,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-/// Where the warden listens. Loopback, and docs/decisions/the-warden-is-a-separate-host-service.md §8.6 says why.
+/// Where the warden listens. Loopback, and docs/decisions/the-warden-is-a-separate-host-service.md says why.
 pub const DEFAULT_PORT: u16 = 7879;
 
 /// The header the shared secret travels in. Spelled here rather than imported: this crate does not
@@ -143,7 +143,7 @@ fn remember_sighting_failure(why: Option<String>) {
 /// **Two variables because they are two questions, not one setting spelled twice.** `serve::bind`
 /// takes a port and no host at all: the warden works out its own addresses — loopback, and each
 /// Docker bridge — from the machine it is standing on, and a `host:port` variable on that side
-/// would be a way to widen the bind by configuration, which is the one thing docs/decisions/the-warden-is-a-separate-host-service.md §8.6 rules out. The
+/// would be a way to widen the bind by configuration, which is the one thing docs/decisions/the-warden-is-a-separate-host-service.md rules out. The
 /// client needs a full address for the opposite reason: it reaches the host from inside the
 /// sandbox, where the host is not `127.0.0.1`. They share a number and nothing else.
 ///
@@ -431,7 +431,7 @@ impl Warden {
         }
     }
 
-    /// One request, one reply, connection closed — the only shape the warden speaks (docs/decisions/the-warden-is-a-separate-host-service.md §8.6).
+    /// One request, one reply, connection closed — the only shape the warden speaks (docs/decisions/the-warden-is-a-separate-host-service.md).
     fn send(&self, method: &str, path: &str, body: &str) -> Result<(u16, String), String> {
         self.send_within(method, path, body, REPLY)
     }

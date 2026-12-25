@@ -748,7 +748,7 @@ pub fn fleet_exists(sandbox: &str) -> bool {
 /// comes back rather than leaving every box unstartable.
 ///
 /// The door is here rather than beside the server because this is the only function that
-/// runs before a box can exist — see [`ensure_fleet_door`], and docs/decisions/the-cockpit-port-is-never-free.md §9.4's squat, which is a race
+/// runs before a box can exist — see [`ensure_fleet_door`], and docs/decisions/the-cockpit-port-is-never-free.md's squat, which is a race
 /// against the *first* box and not against the server.
 pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     ensure_fleet_steps(sandbox, &|_| {})
@@ -795,7 +795,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
     step("preparing the fleet folder");
     ensure_fleet_root(sandbox)?;
     // Before the launcher is installed, which is the earliest a box in this sandbox could exist —
-    // and that ordering is the item (docs/decisions/the-cockpit-port-is-never-free.md §9.4's squat). The cockpit's port has to be held from the
+    // and that ordering is the item (docs/decisions/the-cockpit-port-is-never-free.md's squat). The cockpit's port has to be held from the
     // moment the sandbox does, not from the moment a person publishes its port: the mapping
     // a serve publishes outlives skein, so a box that took the port first *is* the cockpit, and
     // the browser hands it the fleet token on its first request.
@@ -804,7 +804,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
     // python3, and `box-session.sh` says out loud that a box without python3 still starts (it
     // loses shared logins). Refusing every launch on a fleet whose image has no python would be a
     // bigger outage than the exposure, which needs a *published* mapping before it is reachable at
-    // all — and the mapping is now a person's act, taken with the door already open (docs/decisions/the-cockpit-port-is-never-free.md §9.4).
+    // all — and the mapping is now a person's act, taken with the door already open (docs/decisions/the-cockpit-port-is-never-free.md).
     step("opening the cockpit's port");
     if let Err(e) = ensure_fleet_door(sandbox) {
         eprintln!("{}", door_not_open(sandbox, &e));
@@ -1517,8 +1517,7 @@ mod tests {
     ///
     /// What this replaces: in-fleet, pressing Rebuild destroyed the sandbox skein was running in,
     /// so the destroy SUCCEEDED and the browser then rendered `resize failed:` — the word "failed"
-    /// at the one moment it was most wrong, with the boxes already gone. `docs/decisions/the-warden-is-a-separate-host-service.md`
-    /// §7.5: create and destroy both kill skein, so fleet lifecycle cannot live inside the fleet,
+    /// at the one moment it was most wrong, with the boxes already gone. `docs/decisions/the-warden-is-a-separate-host-service.md`: create and destroy both kill skein, so fleet lifecycle cannot live inside the fleet,
     /// permanently. The refusal that replaced it then had one clause about boxes — "nothing left to
     /// bring the boxes back" — which reads as availability, when what `sbx rm -f` does to a box is
     /// delete its only copy of work nobody pushed.

@@ -1,6 +1,6 @@
-//! Fleet observation: what sandboxes this machine has (docs/decisions/the-warden-is-a-separate-host-service.md §8.3).
+//! Fleet observation: what sandboxes this machine has (docs/decisions/the-warden-is-a-separate-host-service.md).
 //!
-//! **One of the two things the warden is for**, with the audit sink (docs/decisions/the-warden-is-a-separate-host-service.md §8.3, SKEIN-1515): it only
+//! **One of the two things the warden is for**, with the audit sink (docs/decisions/the-warden-is-a-separate-host-service.md, SKEIN-1515): it only
 //! reports.
 //!
 //! **Which sandbox CLIs it asks** is read off the host's `PATH`: `sbx ls --json` where `sbx` is

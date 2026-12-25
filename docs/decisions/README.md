@@ -63,7 +63,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [a-box-has-a-disk-of-its-own.md](a-box-has-a-disk-of-its-own.md) | disk limits are soft: a box is told and asked, never held while the fleet has disk; past the fleet's floor its next command is held; each box's use is read from its own project quota where `/boxes` keeps them, walked where it does not |
 | [harness-as-a-plugin.md](harness-as-a-plugin.md) | research, parked and superseded by skein-is-a-mod.md: which part of the box harness could be a Claude Code plugin |
 | [less-structure-around-the-agent.md](less-structure-around-the-agent.md) | structure around the agents is kept for accidents, resources, credentials and the person's attention; otherwise the agent has control |
-| [five-nouns-replace-the-primitives.md](five-nouns-replace-the-primitives.md) | skein is described with state, request, signal, act and reconciler, and `docs/architecture.md` says only what the code does; the old design's primitives, rules and module table |
+| [five-nouns-replace-the-primitives.md](five-nouns-replace-the-primitives.md) | skein is described with state, request, signal, act and reconciler, and `docs/architecture.md` says only what the code does |
 | [a-signal-says-where-it-came-from.md](a-signal-says-where-it-came-from.md) | turn state fuses edges with the screen and says which it rests on; every board signal declares its cost; one event producer |
 | [the-approving-side-keeps-the-bytes.md](the-approving-side-keeps-the-bytes.md) | a box's request is input, never state: skein acts on the copy it showed, and writes the answer where no box can |
 | [the-volume-is-the-only-thing-that-persists.md](the-volume-is-the-only-thing-that-persists.md) | one versioned volume, declared files under a lock, and a repo is a remote |
@@ -79,5 +79,4 @@ Two more pieces of settled knowledge already live in the design documents, and a
 
 - what skein is built from, the five nouns: `docs/architecture.md`, from its opening paragraph
   through §2;
-- how a box's turn state is read from its screen, and what a real box taught it:
-  `docs/inventory.md` §9.1.
+- how a box's turn state is read: `docs/architecture.md` §2.3 and §11.

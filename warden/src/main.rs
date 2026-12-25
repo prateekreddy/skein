@@ -117,7 +117,7 @@ fn main() {
     // **The pairing, said at the moment somebody changes the port.**
     //
     // The two ends have separate variables — `$SKEIN_WARDEN_PORT` here, `$SKEIN_WARDEN` there —
-    // because a warden binds loopback and takes no host (docs/decisions/the-warden-is-a-separate-host-service.md §8.6), while a client after 4c has to name
+    // because a warden binds loopback and takes no host (docs/decisions/the-warden-is-a-separate-host-service.md), while a client after 4c has to name
     // one. That is right and it is also the trap: move this one and skein goes on asking 7879, where
     // it now meets whatever else is listening and reports a warden that refuses rather than one that
     // is missing. Saying it here costs a line and closes the loop where the decision was made.

@@ -22,7 +22,7 @@ use serde::Serialize;
 pub struct Answer<T> {
     #[serde(flatten)]
     pub value: T,
-    /// How it was reached — architecture §2.3's Source, which docs/decisions/a-signal-says-where-it-came-from.md §2.2 says every signal carries.
+    /// How it was reached — architecture §2.3's Source, which docs/decisions/a-signal-says-where-it-came-from.md says every signal carries.
     pub reach: crate::source::Source,
     /// Why it isn't the box's own answer, in words meant for the person reading it. Empty for an
     /// answer straight from the box.
@@ -34,7 +34,7 @@ impl<T> Answer<T> {
     /// Straight from the box, just now — and say how it was reached.
     ///
     /// The reach is a parameter here and hardcoded in [`Self::from_host`], which is the asymmetry
-    /// docs/decisions/five-nouns-replace-the-primitives.md §2.3 predicts: the host copy is a file by definition, and a box is the one subject with
+    /// docs/decisions/five-nouns-replace-the-primitives.md predicts: the host copy is a file by definition, and a box is the one subject with
     /// more than one way in.
     pub fn from_box(value: T, reach: crate::source::Source) -> Self {
         Answer {

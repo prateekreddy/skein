@@ -228,7 +228,7 @@ else.
   host. There it is one card naming every box that asked, which is what "one decision for the
   whole fleet" meant in the first place.
 * **The workshop box is unchanged.** It sees the fleet root read-write, so it can write any outbox.
-  This is `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2's third path and its one deliberate escape, and nothing here narrows or
+  This is `docs/decisions/a-box-is-covered-not-enumerated.md`'s third path and its one deliberate escape, and nothing here narrows or
   widens it.
 * **A Docker container reaches everything**, as the threat model's table already says. No row of
   it changes.
@@ -581,8 +581,7 @@ the box's file is refused as a change, since the press still compares the size.
 write `package` envelopes. The courtesy write-back into the box's file goes, and so does the
 shim's merge over other boxes' files. The host merges the same package set into one card naming
 every box that asked, and answers each box. Install becomes the operation of §2.6, so a granted
-request with no install outcome is installed on the next pass. It needs a lease (`docs/decisions/five-nouns-replace-the-primitives.md`
-§2.4), which this slice adds, so that two passes cannot install it at the same time.
+request with no install outcome is installed on the next pass. It needs a lease (`docs/decisions/five-nouns-replace-the-primitives.md`), which this slice adds, so that two passes cannot install it at the same time.
 `restart-when-idle` and `measure-disk` become `restart` and `measure` envelopes, and
 `restart: cancel` becomes a withdraw. `substrate` leaves the loop.
 *Tests*: two boxes asking for one package make one card and two `installed` answers. A server that
@@ -700,7 +699,7 @@ which skein no longer reads.
 * **If the old one was already decided**, the new one is an ordinary new request. Its card says
   *Asks again; the last request was denied at 09:40*, which is how a box re-asks after a lost or
   unwelcome answer without the owner seeing a stranger.
-* **Flooding** (`docs/decisions/the-warden-is-a-separate-host-service.md` §8.5). A supersede holds the old one's slot, so it never adds to the
+* **Flooding** (`docs/decisions/the-warden-is-a-separate-host-service.md`). A supersede holds the old one's slot, so it never adds to the
   limit of five. A card that changed in the last five seconds keeps its buttons disabled until it
   has stood still, so a box rewriting in a loop cannot have its newest version approved
   unseen.

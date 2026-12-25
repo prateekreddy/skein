@@ -1,4 +1,4 @@
-//! Where a human says yes, and why it has to be here (docs/decisions/the-warden-is-a-separate-host-service.md §8.1, docs/decisions/the-approving-side-keeps-the-bytes.md §8.4).
+//! Where a human says yes, and why it has to be here (docs/decisions/the-warden-is-a-separate-host-service.md, docs/decisions/the-approving-side-keeps-the-bytes.md).
 //!
 //! # The loop this closes
 //!
@@ -46,7 +46,7 @@ pub struct Console {
     /// the id under the cursor is not the id the answer will be matched against — which is the one
     /// property this surface exists to have.
     ///
-    /// This is only the display being coherent; it limits nothing. docs/decisions/the-warden-is-a-separate-host-service.md §8.5's doorway, which did, was
+    /// This is only the display being coherent; it limits nothing. docs/decisions/the-warden-is-a-separate-host-service.md's doorway, which did, was
     /// deleted with the `sbx` doers (SKEIN-1515).
     seat: Mutex<Seat>,
 }
@@ -89,12 +89,12 @@ impl Console {
 ///
 /// Its own function so it can be asserted on directly, and so that the one place a requester's
 /// string appears — the sandbox name inside `what` — is the same string the doer passes to `sbx`.
-/// **An operation id is correlation, not content** (docs/decisions/the-approving-side-keeps-the-bytes.md §8.4): it identifies the request, and the
+/// **An operation id is correlation, not content** (docs/decisions/the-approving-side-keeps-the-bytes.md): it identifies the request, and the
 /// description comes from the resolved arguments, never from display text somebody sent.
 ///
 /// **The closing lines used to say "nothing the requester wrote is displayed here", and that was
 /// never true.** The sandbox name is the requester's string and so is every argument inside `what`
-/// — docs/decisions/the-approving-side-keeps-the-bytes.md §8.4's rule is that the warden *re-derives* the description from them, not that it invents
+/// — docs/decisions/the-approving-side-keeps-the-bytes.md's rule is that the warden *re-derives* the description from them, not that it invents
 /// them. A prompt that overstates its own guarantee is worse than one that states it plainly,
 /// because the guarantee is what the person is being asked to rely on. What is true is the sentence
 /// this says instead, and `serve::vetted` is what makes it true: nothing reaches these lines that

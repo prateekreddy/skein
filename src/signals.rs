@@ -236,7 +236,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
 /// [`crate::runtime::guarded_agent_command`] before the agent's command and when it returns
 /// (SKEIN-1678).
 ///
-/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md §2.2):
+/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md):
 ///
 /// * **subject** — the box, by name, and the runtime whose command it was. A file naming another
 ///   box, or no box, is refused, as the engine's is.
@@ -566,7 +566,7 @@ pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 /// **The box's engine's own word on whether it needs you** — its `mod.json` report,
 /// written from inside the agent's Claude Code session by skein's mod (`hooks/attention.ts`).
 ///
-/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md §2.2):
+/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md):
 ///
 /// * **subject** — the box, by name; the file says which and a file naming another box, or none,
 ///   is refused. One writer: the box's interactive session alone, so no helper `claude -p` in the

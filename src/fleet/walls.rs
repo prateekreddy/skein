@@ -389,7 +389,7 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     //
     // **`requests/<box>/`, not `requests/`, and the difference is who a request is from.**
     // Unmasking the queue as one shared directory is the second of the three steps
-    // docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts in order — "bind the artifact, make the request path per box, *then* unmask" — and
+    // docs/decisions/the-approving-side-keeps-the-bytes.md puts in order — "bind the artifact, make the request path per box, *then* unmask" — and
     // it was the step that got skipped. With one directory every box could delete, rewrite or flip
     // the state of every other box's pending request, and could file one in another box's name; the
     // only thing standing against the last of those was `$SKEIN_BOX`, which is an environment

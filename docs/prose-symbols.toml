@@ -116,7 +116,7 @@ SKEIN_FLEET_MOUNTS = "the host mount manifest skein handed the launcher, which d
 DISK_HOLD_OVER_PCT = "past tense: the constant that held a box's command when it was more than 10% over its own disk share. Deleted by SKEIN-1521 when the owner settled disk limits as soft (2026-12-21); docs/decisions/a-box-has-a-disk-of-its-own.md §0.2 names it to say what was removed and why."
 
 # ---- proposed, not built -------------------------------------------------------------------
-observed_at = "a field of the signal shape docs/decisions/a-signal-says-where-it-came-from.md §2.2 designs (the table at :49). Nothing carries it yet — `src/signal.rs` is the taxonomy, and its `//!` at :35 is arguing about where the answering Source belongs in that same design."
+observed_at = "a field of the signal shape docs/decisions/a-signal-says-where-it-came-from.md designs (the table at :49). Nothing carries it yet — `src/signal.rs` is the taxonomy, and its `//!` at :35 is arguing about where the answering Source belongs in that same design."
 
 ensure_fleet_server = "the host-side move — install the server over stdin, reload the doorway, publish the port — deleted with host-driven skein (SKEIN-576, architecture \u00a713a). `bootstrap.sh` installs and starts the server INSIDE the sandbox and a person publishes the port. Named in the PAST TENSE by `src/fleet/server.rs`'s account of where \u00a79.4's guard went (it moved to `door_refusal`, before the warden is asked to publish) and by `tests/fleet_move.rs`, which records which driver each retargeted test used to have."
 

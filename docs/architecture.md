@@ -3,8 +3,7 @@
 What skein is built from, as the code on `master` has it today. Nothing here describes a design that
 is not yet code: a design waits in its tracker item, and this page changes in the commit that makes
 it real. Why things are the way they are, and what they used to be, is in
-[`docs/decisions/`](decisions/README.md). Each record there that keeps part of the previous version
-of this page names the sections it keeps, under their old numbers and headings.
+[`docs/decisions/`](decisions/README.md).
 
 Two rules govern it. **Derive, do not assert** ([`CONTRIBUTING.md`](../CONTRIBUTING.md)): a claim
 names the code that holds it. And the one this page states: **skein is built from five nouns —
@@ -123,7 +122,7 @@ Other signals: each box's resources (`src/resource_signal.rs`), the health check
 `skein doctor` and the cockpit's health page (`src/health/`), and what needs you, ranked by what each
 row waits for (`queue::Need`) and summed into one standing (`queue::Standing`, `src/queue.rs`). The
 event stream has one producer, started by the first client and stopped with the last, and sends what
-changed every `stream::TICK` (`src/stream.rs`). The history of these rules is
+changed every `stream::TICK` (`src/stream.rs`). Why these rules are what they are is
 [`a-signal-says-where-it-came-from.md`](decisions/a-signal-says-where-it-came-from.md).
 
 ### 2.4 Act
@@ -406,7 +405,7 @@ nothing.
 when it is done and carries on unasked. It either watches for something specific, and says what, or
 offers a control; "try again" is the fallback, not the mechanism.
 
-The design history is
+Why is
 [`surfaces-are-designed-from-five-jobs.md`](decisions/surfaces-are-designed-from-five-jobs.md).
 
 ---

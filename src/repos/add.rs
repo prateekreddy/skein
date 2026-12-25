@@ -422,7 +422,7 @@ pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
 /// The token `gh` is logged in with here, or `None` if it has none.
 ///
 /// **The last resort of every GitHub credential skein resolves** (`gitgate::gh_login`). It was
-/// extracted for the fleet-wide seeding as well; that seeding is deleted (docs/decisions/five-nouns-replace-the-primitives.md §13a's machine-global
+/// extracted for the fleet-wide seeding as well; that seeding is deleted (docs/decisions/five-nouns-replace-the-primitives.md's machine-global
 /// secret store), so what is left is the final arm that only answers on a machine where somebody
 /// has run `gh auth login`. Inside the fleet that is usually nobody.
 ///
@@ -745,7 +745,7 @@ mod tests {
     }
 
     /// **Adding a private repo with a host `gh` login present writes no machine-global secret**
-    /// (SKEIN-521, docs/decisions/five-nouns-replace-the-primitives.md §13a).
+    /// (SKEIN-521, docs/decisions/five-nouns-replace-the-primitives.md).
     ///
     /// The fleet's GitHub credential lives on the fleet's volume, per repository. `sbx secret set
     /// -g` would put one in a store that belongs to the machine — so two fleets on one host would

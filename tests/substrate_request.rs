@@ -204,7 +204,7 @@ fn the_install_an_agent_typed_becomes_a_request() {
 
 /// **A request is filed in its own box's outbox, and that is what says whose it is.**
 ///
-/// docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts three steps in order — bind the artifact, make the request path per box,
+/// docs/decisions/the-approving-side-keeps-the-bytes.md puts three steps in order — bind the artifact, make the request path per box,
 /// *then* unmask the queue. With one shared read-write directory every box could delete, rewrite or
 /// flip the state of every other box's pending request, and could file one in a neighbour's name;
 /// per box, the directory is who asked. Nothing is written into the old drop-box of a box that has

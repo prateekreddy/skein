@@ -225,7 +225,7 @@ impl Fleet {
             fs::write(home_private.join(name), "skein-test-moved\n").unwrap();
         }
         // The compiler itself. If a box can write this file it can choose what the fleet's own
-        // server is built from, which is docs/decisions/a-box-is-covered-not-enumerated.md §9.2's rule with the stakes at their highest.
+        // server is built from, which is docs/decisions/a-box-is-covered-not-enumerated.md's rule with the stakes at their highest.
         fs::write(
             f.fleet_root.join(".skein/toolchain/cargo/bin/cargo"),
             "#!/bin/sh\n",
@@ -247,7 +247,7 @@ impl Fleet {
         )
         .unwrap();
         // The six request queues, one drop-box per box. A box may write its OWN and no other's,
-        // which is docs/decisions/the-approving-side-keeps-the-bytes.md §8.4's per-box request path — the step that was skipped when the
+        // which is docs/decisions/the-approving-side-keeps-the-bytes.md's per-box request path — the step that was skipped when the
         // queues were unmasked, leaving every box a writable path to every other box's pending
         // requests and a way to file one in a neighbour's name (ISO-7). A file in each, because
         // the probe reports an empty directory as `empty` and never gets as far as writing to it.

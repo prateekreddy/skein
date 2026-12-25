@@ -264,7 +264,7 @@ function addRepoSummary({ slug = "", identity = "", push = true, box = "", branc
 // and needs no traffic at all.
 //
 // One formatter, in one language. It was `util::ago` in Rust; two that can disagree is the shape
-// docs/decisions/surfaces-are-designed-from-five-jobs.md §11.7 exists to end, and this is the one the person reads.
+// docs/decisions/surfaces-are-designed-from-five-jobs.md exists to end, and this is the one the person reads.
 
 // `secs` may be null — `age_secs` is absent when a box's `lastSeen` is unparseable or missing.
 // "We do not know" and "just now" are different things and this is the field that says so, so it
@@ -6690,7 +6690,7 @@ function updVersionView(view, now = Date.now()) {
 //
 // **Every judgement is a function of the reading.** Which period a figure covers, whether a reading
 // is called stale, what an empty list says: each is here, where it can be called and tested, and the
-// page fetches, calls these, and draws (docs/decisions/five-nouns-replace-the-primitives.md §13).
+// page fetches, calls these, and draws (docs/decisions/five-nouns-replace-the-primitives.md).
 //
 // `esc` is an argument because these modules are concatenated into one script and may not import
 // (cockpit/build.mjs refuses one that does). The page's own `esc` (src/web/next/state.js) is the

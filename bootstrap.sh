@@ -18,7 +18,7 @@
 # ## Why the toolchain is not the sandbox's own
 #
 # `box-session.sh` once bound `~/.cargo` and `~/.rustup` read-write into EVERY box (`share_paths`,
-# gone since SKEIN-1350; docs/decisions/a-box-is-covered-not-enumerated.md §9.2: no shared writable path may contain anything another box
+# gone since SKEIN-1350; docs/decisions/a-box-is-covered-not-enumerated.md: no shared writable path may contain anything another box
 # executes). Building the server with those put the process that holds the fleet's credentials
 # downstream of a compiler any box could overwrite — worse than the host build this replaces, where the sandbox's most privileged
 # process was the one thing the sandbox did not build. So CARGO_HOME and RUSTUP_HOME are pointed at

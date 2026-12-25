@@ -202,7 +202,7 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    today (`src/plugin/bin/skein-job:533`), with the machine named. It also lists the checkout's
    files with `git ls-files -co --exclude-standard -z` into a file beside the request. That runs
    in the box because a box controls its own `.git/config`, and skein runs git only where no box
-   can write (`docs/decisions/a-box-is-covered-not-enumerated.md` §9.1).
+   can write (`docs/decisions/a-box-is-covered-not-enumerated.md`).
 2. **Check.** skein-server refuses, and the job runs here in the local queue with the reason said,
    when the repo's switch is off, the machine is not paired, its status is older than 30 s, it does
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
