@@ -136,6 +136,9 @@ pub(super) struct LeftOut {
     pub tool_caches: Vec<String>,
     pub build_output: Vec<String>,
     pub not_on_allow_list: Vec<String>,
+    /// Skein's own state that stays on purpose, each with why. Absent in an older backup.
+    #[serde(default)]
+    pub on_purpose: Vec<String>,
     pub unreadable: Vec<String>,
     pub other_filesystem: Vec<String>,
     pub sockets_and_devices: u64,
