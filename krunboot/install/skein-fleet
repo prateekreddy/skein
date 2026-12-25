@@ -3,7 +3,8 @@
 # skein-fleet: the host side of skein. It installs, starts, stops, resizes, updates, rolls back and
 # uninstalls the fleet VM that skein runs in, and nothing else: skein itself runs inside the VM.
 #
-#   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet
+#   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet,
+#                                             and wait for the cockpit
 #   skein-fleet create                        write the service that runs the fleet, and start it
 #   skein-fleet start | stop | status
 #   skein-fleet wait [--timeout S] [--quiet S]   wait for the cockpit, saying what the VM is doing
@@ -78,6 +79,7 @@ state="$data/state"
 manifest="$data/installed"
 link="$HOME/.local/bin/skein-fleet"
 share="$HOME/.skein"
+url=http://127.0.0.1:7878
 libexec=/usr/local/libexec
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
 plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
@@ -589,7 +591,7 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
 # accepts a connection on the host's side whether or not anything in the guest listens, and then
 # closes it, so a connection alone says nothing; curl reports that as code 000.
 cockpit_answers() {
-    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:7878/ || true)
+    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
     [ "${code:-000}" != 000 ]
 }
 
@@ -607,11 +609,29 @@ cmd_wait() {
     done
     [ -e "$current" ] || die "skein-fleet is not installed; run skein-fleet install"
     began=$(date +%s)
-    watch_vm cockpit_answers "the cockpit to answer on http://127.0.0.1:7878" "$limit" "$quiet"
+    watch_vm cockpit_answers "the cockpit to answer on $url" "$limit" "$quiet"
     say "the cockpit answered HTTP $code after $(($(date +%s) - began)) s"
+    cockpit_link
 }
 
-# What the service runs: the VM, in the foreground, with the settings.
+# The link that signs a browser in, once a cockpit answers: for the person at a terminal, and not for
+# a log, which would keep the token. The VM can write the token's file, so a link there is not
+# followed and what is no token is not shown.
+cockpit_link() {
+    file="$share/private/api-token" token=''
+    if [ -t 2 ] && [ -f "$file" ] && [ ! -L "$file" ] && [ ! -L "$share/private" ]; then
+        token=$(head -c 200 "$file" | LC_ALL=C sed -n '1s/^\([0-9a-f]\{64\}\)$/\1/p')
+    fi
+    if [ -n "$token" ]; then
+        say "open the cockpit with this link. It signs your browser in, so keep it to yourself:"
+        say "    $url/?t=$token"
+    else
+        say "the cockpit is at $url, and the token it asks for is in $file"
+    fi
+}
+
+# What the service runs: the VM, in the foreground, with the settings. `--service`, which the
+# systemd unit gives, puts the VM in the unit's own cgroup; by hand it gets one of its own.
 cmd_run() {
     load_settings
     [ "$os" = Linux ] || say "$start_mark$(date)"
@@ -665,8 +685,15 @@ cmd_install() {
         *":$(dirname "$link"):"*) ;;
         *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
     esac
-    say "installed. The VM builds skein on its first boot, which takes minutes; the cockpit is then at"
-    say "http://127.0.0.1:7878. \`skein-fleet wait\` waits for it and says what the VM is doing."
+    say "installed. The VM has $SKEIN_FLEET_CPUS CPUs and $SKEIN_FLEET_MEMORY_MIB MiB of memory, and its disks grow to $SKEIN_FLEET_DISK_GIB GiB each. To change that:"
+    say "    skein-fleet resize --cpus N --memory MIB --disk GIB"
+    if [ "$os" = Darwin ]; then
+        say "the fleet runs while you are logged in to this Mac: it starts when you log in, and stops"
+        say "when you log out. skein has no way to keep it running after that."
+    fi
+    say "the VM builds skein on its first boot, which takes minutes. Ctrl-C ends only this wait, and"
+    say "\`skein-fleet wait\` goes on with it."
+    cmd_wait
 }
 
 cmd_resize() {

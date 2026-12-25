@@ -22,6 +22,7 @@ name: install
 #              does from its source; then has that cockpit make a box and start a container from
 #              its shell, and asks Health whether both are under agent's one skein.slice ceiling
 #              (krunboot/ci/one-ceiling.py, SKEIN-2020);
+#           3. follows the link the install gives a person, which must sign a browser in;
 #           4. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
 #           5. stops the person's user manager, as a logout or a shutdown does, and the guest must
 #              have powered itself off; starts it, as a boot does, and the cockpit answers; stops the
@@ -153,6 +154,17 @@ jobs:
           ~/.local/bin/skein-fleet resize --disk 65
           ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
           journalctl --user --no-pager -o cat | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
+      - name: the link a person at a terminal gets signs a browser in
+        run: |
+          script -qec "$HOME/.local/bin/skein-fleet wait --timeout 60" /dev/null </dev/null \
+            | grep -oE 'http:[^ ]*[?]t=[0-9a-f]+' > "$RUNNER_TEMP/link"
+          bare=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7878/api/boxes)
+          curl -s -o /dev/null -c "$RUNNER_TEMP/jar" "$(cat "$RUNNER_TEMP/link")"
+          signed=$(grep -c HttpOnly "$RUNNER_TEMP/jar" || true)
+          rm -f "$RUNNER_TEMP/link" "$RUNNER_TEMP/jar"
+          echo "without the link: HTTP $bare; sessions the link gave: $signed"
+          test "$bare" = 401
+          test "$signed" = 1
       # Everything of the person's is stopped at once, which is what a logout or a shutdown is to the
       # fleet. The guest has to have been asked, and to have powered itself off.
       - name: a logout or a shutdown powers the guest off, and a boot starts the fleet
@@ -283,8 +295,16 @@ jobs:
             memory) echo "SKEIN_FLEET_MEMORY_MIB=768" >> "$GITHUB_ENV" ;;
             disk) echo "SKEIN_FLEET_DISK_GIB=2" >> "$GITHUB_ENV" ;;
           esac
+      # It waits for the cockpit, so with a fault that stops the first install it fails, and says why.
       - name: the curl line
-        run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+        run: |
+          set -o pipefail
+          rc=0
+          curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh 2>&1 \
+            | tee "$RUNNER_TEMP/install.txt" || rc=$?
+          if [ "${{ matrix.fault }}" = silent-git ]; then exit "$rc"; fi
+          test "$rc" != 0
+          grep -q "the VM's first install has stopped" "$RUNNER_TEMP/install.txt"
       - name: the first install goes on through the silent remote
         if: matrix.fault == 'silent-git'
         run: |

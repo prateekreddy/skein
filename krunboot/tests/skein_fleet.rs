@@ -479,6 +479,66 @@ fn an_update_writes_the_service_again_and_keeps_two_releases() {
     );
 }
 
+/// **An install ends with a cockpit that answers and a link that signs in, and says the VM's size
+/// and what changes it.** A token's file that is a link, or holds something else, is not shown.
+///
+/// What would make it fail: ending before the cockpit answers; the bare address; the size unsaid.
+#[test]
+fn an_install_ends_with_a_link_that_signs_in() {
+    let r = Rig::installed("link", "1");
+    let t = r.top.display();
+    let first = r.top.join("first");
+    // The shape of the cockpit's: 64 hex digits.
+    let token: String = ('0'..='9').chain('a'..='f').cycle().take(64).collect();
+    let private = r.top.join("home/.skein/private");
+    fs::create_dir_all(&private).unwrap();
+    fs::write(private.join("api-token"), &token).unwrap();
+    // Nothing answers until it has been asked twice.
+    fs::remove_file(r.top.join("http")).unwrap();
+    let curl = fs::read_to_string(r.top.join("bin/curl")).unwrap();
+    r.script(
+        "bin/curl",
+        &curl.replace(
+            "cat ",
+            &format!("echo asked >> {t}/asked; [ $(wc -l < {t}/asked) -lt 3 ] || echo 401 > {t}/http; cat "),
+        ),
+    );
+    // At a terminal, which is where the link is given: a log would keep the token.
+    r.script(
+        "bin/at-a-terminal",
+        "exec python3 -c 'import os, pty, sys\n\
+         sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' sh \"$@\"",
+    );
+    let terminal = r.top.join("bin/at-a-terminal");
+    let first = first.to_str().unwrap();
+    let install = [first, "install", "--release-url", "http://127.0.0.1:8765"];
+    let (out, _) = r.command(&terminal, &install, &[]);
+    let said = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains(&format!("http://127.0.0.1:7878/?t={token}\n")),
+        "{said}"
+    );
+    assert!(r.top.join("http").exists(), "it did not wait: {said}");
+    assert!(said.contains("2 CPUs and 4096 MiB of memory"), "{said}");
+    assert!(
+        said.contains("skein-fleet resize --cpus N --memory MIB --disk GIB"),
+        "{said}"
+    );
+    let (out, said) = r.sh(Path::new(first), &["wait"]);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains(&token), "{said}");
+
+    fs::remove_file(private.join("api-token")).unwrap();
+    symlink(r.own(), private.join("api-token")).unwrap();
+    fs::write(r.own(), &token).unwrap();
+    let (out, _) = r.command(&terminal, &[first, "wait"], &[]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains(&token), "{said}");
+    assert!(said.contains("private/api-token"), "{said}");
+}
+
 /// **The fleet goes on after a logout and has time to power off**: the install has the person's
 /// manager linger and lengthens its stop, both undone by the uninstall, and where it cannot make it
 /// linger it says so and gives the command.
