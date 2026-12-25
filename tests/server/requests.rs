@@ -63,9 +63,9 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     // ── a box's tracking choice ──────────────────────────────────────────────────────────────
     let (st, _) = http_post(
         &addr,
-        "/api/boxes/probe-a/tracking",
+        "/api/boxes/probe-a/settings",
         json,
-        br#"{"connection":"plane"}"#,
+        br#"{"setting":"tracking","value":"plane"}"#,
     );
     assert_eq!(st, 204, "an ordinary box name could not record a choice");
     assert!(
@@ -74,9 +74,9 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     );
     let (st, why) = http_post(
         &addr,
-        &format!("/api/boxes/{climb}/tracking"),
+        &format!("/api/boxes/{climb}/settings"),
         json,
-        br#"{"connection":"plane"}"#,
+        br#"{"setting":"tracking","value":"plane"}"#,
     );
     // 400 specifically, not merely "not 204": a 500 would also satisfy `!= 204` and would mean the
     // write was attempted and failed for some other reason, which is a different outcome.

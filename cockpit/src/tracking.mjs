@@ -77,7 +77,7 @@ export function trkSaveBody(id, { label, gateway_url, token }) {
 // `GET /api/boxes/<name>/settings` (`effective_connection`, the connection's label, and `wired`,
 // whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
 // mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
-// inside it. Choosing a connection (`POST …/tracking`) mints nothing. `state` is the box's, for the
+// inside it. Choosing a connection (`POST …/settings`) mints nothing. `state` is the box's, for the
 // one skein cannot tell about.
 export function trkBoxWire(cur, running, state = "") {
   const conn = (cur && cur.effective_connection) || "";

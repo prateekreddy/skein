@@ -205,7 +205,7 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
          one of their ids is covered with no further ceremony.\n\
          \x20 Add a repo, in the cockpit, registers the repository this box is for.\n\
          \n\
-         To start it uncovered anyway, having read that, turn on \"Start uncovered\" under Mount \
+         To start it uncovered anyway, having read that, turn on \"{START_UNCOVERED}\" under Mount \
          cover in {name}'s settings in the cockpit (or, where it was started by a command, add \
          --uncovered to that command).\n\
          skein remembers that for {name}, so its restarts, attaches and heals do not ask again."

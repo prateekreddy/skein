@@ -968,7 +968,7 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
 /// survives the box being rebuilt, resized or migrated.
 ///
 /// It takes a [`Name`], so neither the reader nor the writer below can be handed a string that
-/// is not a path component. `POST /api/boxes/:name/tracking` once lacked the guard nineteen of its
+/// is not a path component. The route that sets it once lacked the guard nineteen of its
 /// `:name` siblings had, which is how `..%2F..%2Fx` reached `~/.skein/boxes/<name>/tracking`; a
 /// guard written once per route is a guard somebody omits, so this took its own `valid_name`
 /// check. That check is now the type's, made where the name enters (SKEIN-1844): a caller cannot
@@ -4712,7 +4712,7 @@ exit 0
     /// arrives.**
     ///
     /// The distinction is the whole of SKEIN-632 and it is not theoretical here.
-    /// `POST /api/boxes/:name/tracking` carries its own `valid_name` and answers 400, so
+    /// The route takes a box name it has checked and answers 400, so
     /// `tests/server/requests.rs`'s `a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home`
     /// stays **green with [`box_tracking_path`]'s guard deleted** — the route answers first and the
     /// library's refusal is never reached. Measured, not reasoned: the guard was replaced with a

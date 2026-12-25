@@ -100,11 +100,6 @@ await page.route(/\/api\/(fleet|boxes)\//, r => r.request().method() === "GET" ?
 // The one box, running, as `/api/boxes` would list it.
 const ROW = { name: BOX, repo: "acme", branch: "main", state: "working", agent: "claude" };
 await page.route(/\/api\/boxes(\?[^/]*)?$/, r => r.request().method() === "GET" ? r.fulfill({ json: [ROW] }) : r.fallback());
-// What the box's settings read says: nothing of its own set, the fleet's in force.
-await page.route(`**/api/boxes/${BOX}/settings`, r => r.request().method() === "GET"
-  ? r.fulfill({ json: { agent: "claude", own_git_name: "", own_git_email: "", effective_git_name: "A Dev", effective_git_email: "dev@example.test",
-    own_disk: "", effective_disk_mb: 10240, connection: "", has_tracking_override: false, repo_connection: "", privileged: false } })
-  : r.fallback());
 // A question and a package request waiting, as the queue and their lists spell them, each with the
 // ref its answer is sent by (`POST /api/queue/:ref`, SKEIN-1563).
 const asked = "2026-10-22T10:00:00Z";
@@ -346,10 +341,12 @@ await check("a box's settings say they are asking while the box's settings are r
 // of them: the refused row must say why, and no other row may have been written or say anything.
 await check("a refused box setting says why on its own row, and nothing else was written", async () => {
   const writes = [];
-  await page.route(/\/api\/boxes\/[^/]+\/(identity|tracking|privileged|disk)$/, r => {
-    writes.push(new URL(r.request().url()).pathname.split("/").pop());
-    return r.request().url().endsWith("/disk") ? r.fulfill({ status: 400, body: "not a size: lots" }) : r.fulfill({ status: 204, body: "" });
-  });
+  const save = async r => {
+    if (r.request().method() === "GET") return r.fallback();
+    writes.push(r.request().postDataJSON().setting);
+    await r.fulfill({ status: 400, json: { error: "not a size: lots" } });
+  };
+  await page.route(`**/api/boxes/${BOX}/settings`, save);
   try {
     await boxSettings();
     const disk = page.locator('#boxset input[data-set="disk"]');
@@ -361,7 +358,7 @@ await check("a refused box setting says why on its own row, and nothing else was
     if (rows.disk !== "Not saved: not a size: lots") throw new Error(`disk said ${JSON.stringify(rows.disk)}`);
     if (Object.entries(rows).some(([k, v]) => k !== "disk" && v)) throw new Error(`other rows said ${JSON.stringify(rows)}`);
     if (JSON.stringify(writes) !== JSON.stringify(["disk"])) throw new Error(`written: ${JSON.stringify(writes)}`);
-  } finally { await page.unroute(/\/api\/boxes\/[^/]+\/(identity|tracking|privileged|disk)$/); }
+  } finally { await page.unroute(`**/api/boxes/${BOX}/settings`, save); }
 });
 
 // SKEIN-1333, save and warn: a tracking change whose old token could not be revoked goes through
@@ -369,17 +366,18 @@ await check("a refused box setting says why on its own row, and nothing else was
 // row says only "Saved."), or reads the warning as a refusal ("Not saved").
 await check("a tracking change that saved with a warning says it saved, and the warning, on its row", async () => {
   const warning = `${BOX}'s work tracking is changed, but the token old gave it could not be revoked (the gateway could not be reached). skein will try again when that tracker answers; to be sure now, revoke the agent ${BOX} there by hand.`;
-  await page.route(`**/api/boxes/${BOX}/tracking`, r => r.fulfill({ status: 200, json: { warning } }));
+  const save = r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ status: 200, json: { warning } });
+  await page.route(`**/api/boxes/${BOX}/settings`, save);
   try {
     await boxSettings();
     await page.locator('#boxset select[data-set="tracking"]').selectOption("none");
     // A saved change reads the settings again before its row says so (`saveBoxSetting`), and that
-    // read asks the real server for /api/sync, so the wait has the room an instrumented server
+    // read asks the real server, so the wait has the room an instrumented server
     // needs rather than 3s (SKEIN-1860).
     await until(() => (document.querySelector('[data-said="tracking"]')?.textContent || "").startsWith("Saved"), undefined, 30000);
     const said = await text('[data-said="tracking"]');
     if (said !== `Saved, but ${warning}`) throw new Error(JSON.stringify(said));
-  } finally { await page.unroute(`**/api/boxes/${BOX}/tracking`); }
+  } finally { await page.unroute(`**/api/boxes/${BOX}/settings`, save); }
 });
 
 // ---------- an error stays (SKEIN-1265) ----------

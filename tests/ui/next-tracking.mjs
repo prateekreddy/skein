@@ -115,9 +115,9 @@ page.on("request", r => {
   const u = new URL(r.url());
   if (u.pathname.startsWith("/api/")) sent.push({ method: r.method(), path: u.pathname, body: r.postData() });
 });
-let boxCur = { connection: "", has_tracking_override: false, effective_connection: "", wired: false, agent: "claude", repo_connection: "" };
-await page.route(`**/api/boxes/${BOX}/settings`, route => route.fulfill(json(boxCur)));
-await page.route(`**/api/boxes/${BOX}/tracking`, route => route.fulfill({ status: 204, body: "" }));
+let boxCur = { effective_connection: "", wired: false };
+await page.route(`**/api/boxes/${BOX}/settings`, async route => route.request().method() === "GET"
+  ? route.fulfill(json({ ...await (await route.fetch()).json(), ...boxCur })) : route.fulfill({ status: 204, body: "" }));
 await page.route(`**/api/boxes/${BOX}/sync`, route => {
   boxCur = { ...boxCur, wired: true };
   route.fulfill(json({ note: `${BOX} is tracking work as skein-test-agent. Restart its agent to load the tracker's tools`, restart_agent: true }));
@@ -244,14 +244,14 @@ await check("Forget asks in its card first, and the real route forgets the token
 
 console.log("\nWire up");
 await check("Wire up names the connection, and choosing a connection mints nothing", async () => {
-  boxCur = { ...boxCur, effective_connection: "Plane", repo_connection: "Plane" };
+  boxCur = { ...boxCur, effective_connection: "Plane" };
   await page.evaluate(name => openBox(name), BOX);
   await page.locator("#boxsetbtn").click();
   if (!(await until(async () => (await page.locator("#bswirego").count()) > 0))) throw new Error(`the panel says ${await text("#boxset")}`);
   if ((await text("#bswirego")) !== "Wire up Plane" || await page.locator("#bswirego").isDisabled()) throw new Error(`the button says ${await text("#bswirego")}`);
   const before = sent.length;
   await page.locator('#boxset [data-set="tracking"]').selectOption("none");
-  if (!(await until(() => sent.slice(before).some(r => r.path === `/api/boxes/${BOX}/tracking`)))) throw new Error("the choice was not saved");
+  if (!(await until(() => sent.slice(before).some(r => r.method === "POST" && r.body === JSON.stringify({ setting: "tracking", value: "none" }))))) throw new Error("the choice was not saved");
   await page.waitForTimeout(300);
   if (sent.slice(before).some(r => r.path === `/api/boxes/${BOX}/sync`)) throw new Error("choosing a connection minted a token");
 });

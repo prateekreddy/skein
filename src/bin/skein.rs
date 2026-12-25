@@ -2285,8 +2285,8 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
             if uncovered {
                 server.call::<serde_json::Value>(
                     "POST",
-                    &format!("{at}/uncovered"),
-                    serde_json::json!({ "on": true }),
+                    &format!("{at}/settings"),
+                    serde_json::json!({ "setting": "uncovered", "value": true }),
                 )?;
             }
             eprintln!(

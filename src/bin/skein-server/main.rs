@@ -39,6 +39,7 @@ use skein::cockpit::NEXT;
 mod answer;
 mod asks;
 mod boxes;
+mod boxsettings;
 mod door;
 mod events;
 mod fenced;
@@ -65,6 +66,7 @@ mod versions;
 use answer::*;
 use asks::*;
 use boxes::*;
+use boxsettings::*;
 use door::*;
 use events::*;
 use fleet::*;
@@ -605,13 +607,6 @@ fn routes() -> Router {
             "/api/fleet/git-grants/:name/:repo",
             axum::routing::delete(api_git_grant_revoke),
         )
-        .route("/api/boxes/:name/privileged", post(api_set_box_privileged))
-        // Starting one box with no mount cover, allowed or not (SKEIN-863).
-        .route("/api/boxes/:name/uncovered", post(api_set_box_uncovered))
-        .route(
-            "/api/boxes/:name/gh-broker",
-            post(ghbroker::api_set_box_gh_broker),
-        )
         .route("/api/fleet/git-probe", post(api_git_probe))
         .route("/api/fleet/git-credentials", post(api_git_credential))
         .route("/api/fleet/identities", post(api_identity_create))
@@ -634,12 +629,12 @@ fn routes() -> Router {
             "/api/sync/connections/:id/token",
             axum::routing::delete(api_forget_connection_token),
         )
-        .route("/api/boxes/:name/tracking", post(api_set_box_tracking))
-        .route("/api/boxes/:name/identity", post(api_set_box_identity))
-        .route("/api/boxes/:name/disk", post(api_set_box_disk))
         // Every box's disk ask, decided ones included, for the Inbox's "Answered today" (SKEIN-1634).
         .route("/api/fleet/disk-asks", get(api_disk_asks))
-        .route("/api/boxes/:name/settings", get(api_box_settings))
+        .route(
+            "/api/boxes/:name/settings",
+            get(api_box_settings).post(api_set_box_setting),
+        )
         .route("/api/boxes/:name/egress", get(api_box_egress))
         .route("/api/boxes/:name/sync", post(api_sync_provision))
         .route("/api/boxes/:name/unpushed", get(api_unpushed))

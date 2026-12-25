@@ -457,35 +457,6 @@ pub(super) async fn api_git_pair_withdraw(Json(r): Json<PairReq>) -> Result<Stat
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct PrivilegedReq {
-    on: bool,
-}
-
-/// Make one box the workshop box, or return it to being ordinary. Next start.
-pub(super) async fn api_set_box_privileged(
-    BoxName(name): BoxName,
-    Json(r): Json<PrivilegedReq>,
-) -> Result<StatusCode, Refused> {
-    skein::fleet::set_box_privileged(&name, r.on).map_err(bad)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Let one box start with no mount cover, or take that permission away (SKEIN-863). Next start.
-///
-/// The cockpit's half of `skein start <box> --uncovered`: the same `declared/<box>/uncovered` flag
-/// through the same [`skein::fleet::allow_uncovered`], so the refusal in `fleet::refuse_if_uncovered`
-/// can name a switch as well as a command. The body is privileged's, and so is the guard: the
-/// router's `gate` layer, which a box fails because the fleet's token is out of its reach. A box
-/// granting itself this would hand itself every other repository's files.
-pub(super) async fn api_set_box_uncovered(
-    BoxName(name): BoxName,
-    Json(r): Json<PrivilegedReq>,
-) -> Result<StatusCode, Refused> {
-    skein::fleet::allow_uncovered(&name, r.on).map_err(bad)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
