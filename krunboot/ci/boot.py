@@ -14,6 +14,7 @@ guest.sh doing the guest's half through files on the share:
     address, and the host's own loopback is out of the guest's reach;
   - starts a second VM on the same state, which must be refused, with the first left running and
     each volume locked by its VMM;
+  - has the guest put its clock an hour back, and checks it comes right from the host's;
   - runs git under load on the share from the host and the guest at once (many small commits with
     renames, and a checkout of a big tree), and has each side verify everything both sides wrote;
   - measures file speed on the share against a data volume, and the VMM's resident memory idle,
@@ -472,6 +473,7 @@ def after_checks(work, before, sockets, host_canary, share, quick):
     record_file(os.path.join(out, "probe.txt"), "probe.sh")
     record_file(os.path.join(out, "net.txt"), "network")
     record_file(os.path.join(out, "guest-verify.txt"), "guest verifies")
+    record_file(os.path.join(out, "clock.txt"), "clock")
     record_file(os.path.join(out, "persist.txt"), "boot 1")
     record_file(os.path.join(out, "persist-2.txt"), "boot 2")
     esc = lines(os.path.join(out, "escape.txt"))

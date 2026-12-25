@@ -15,7 +15,9 @@ The VM gets:
 - **resources:** a fixed number of vCPUs and a fixed memory size, with virtio-balloon free-page
   reporting so memory the guest frees goes back to the host;
 - **ports:** each forwarded port from host loopback only;
-- **control:** two unix sockets in the jail's 0700 socket directory, and nothing on TCP.
+- **control:** two unix sockets in the jail's 0700 socket directory, and nothing on TCP;
+- **clock:** the host's. The guest asks for it every 10 s on its ready connection, and sets its own
+  when that is more than a second off.
 
 **Date.** 2026-12-21 (SKEIN-1999).
 
@@ -68,6 +70,9 @@ of (his answers are in its §12); this record is how it was built.
   ends, so no stale one has to be cleared.
 - *A VM that has lost its network helper is started again.* passt takes one connection and libkrun
   makes one, so a new helper cannot be given to a running VM.
+- *The clock from the host, not a time server.* A guest's clock stands still while the host sleeps.
+  A time server is asked again only after minutes, needs a package and a network that lets it
+  through; the host is a line away on a connection that is there already.
 - *ACPI on x86_64.* Debian's kernel has `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` off, so without ACPI
   tables it finds none of libkrun's devices.
 

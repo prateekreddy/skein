@@ -1,25 +1,64 @@
 #!/usr/bin/python3
-"""Tell the host the fleet is up, then wait for it to ask for a power-off.
+"""Tell the host the fleet is up, keep the guest's clock on the host's, and wait to be told to
+power off.
 
 Connects to the host over vsock, port 1025, which libkrun connects to the VMM's ready.sock
 (krunboot/src/control.rs), writes `ready`, and keeps the connection open: `skein-krun stop`
 writes `poweroff` down it.
+
+The clock: a guest's stands still while the host sleeps, and nothing tells it that it did. So every
+few seconds this asks the host `time`, and sets the clock when it is more than a second off.
+From the host and not from a time server: it needs no network and no package, and it is right
+within seconds of the host waking, where a time server is asked again only after minutes.
 """
+import select
 import socket
 import subprocess
 import sys
+import time
 
 PORT = 1025
+EVERY = 10  # seconds between two questions
+OFF = 1.0  # seconds of difference that are put right
+SLOW = 0.5  # seconds an answer may take before it is too old to set a clock by
+
+
+def set_clock(line, asked):
+    if time.monotonic() - asked > SLOW:
+        return
+    host = int(line.split()[1]) / 1e9
+    off = host - time.time()
+    if abs(off) > OFF:
+        time.clock_settime(time.CLOCK_REALTIME, host)
+        print("skein-ready: the clock was %.1f s off the host's, and is set to it" % -off, flush=True)
+
 
 s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
 s.connect((socket.VMADDR_CID_HOST, PORT))
 s.sendall(b"ready\n")
 print("skein-ready: told the host the fleet is ready", flush=True)
-for line in s.makefile("rb"):
-    print("skein-ready: the host says %r" % line.strip().decode(errors="replace"), flush=True)
-    if line.strip() == b"poweroff":
-        subprocess.run(["systemctl", "poweroff"], check=False)
-        sys.exit(0)
+rest = b""
+asked = -EVERY
+while True:
+    wait = asked + EVERY - time.monotonic()
+    if wait <= 0:
+        s.sendall(b"time\n")
+        asked = time.monotonic()
+        wait = EVERY
+    if not select.select([s], [], [], wait)[0]:
+        continue
+    got = s.recv(4096)
+    if not got:
+        break
+    *lines, rest = (rest + got).split(b"\n")
+    for line in lines:
+        if line.startswith(b"time "):
+            set_clock(line, asked)
+            continue
+        print("skein-ready: the host says %r" % line.strip().decode(errors="replace"), flush=True)
+        if line.strip() == b"poweroff":
+            subprocess.run(["systemctl", "poweroff"], check=False)
+            sys.exit(0)
 # The host end closed without asking for a power-off (the VMM is going, or lost the connection):
 # a failure, so systemd connects again and the host can still ask.
 print("skein-ready: the host closed the connection", flush=True)

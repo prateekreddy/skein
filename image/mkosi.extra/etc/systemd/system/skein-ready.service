@@ -1,5 +1,5 @@
-# Tells the host the fleet has finished booting, over vsock, and powers off when the host asks
-# (`skein-krun stop`). Ordered after multi-user.target and agent's user manager, whose start is
+# Tells the host the fleet has finished booting, over vsock, keeps the clock on the host's, and
+# powers off when the host asks (`skein-krun stop`). Ordered after multi-user.target and agent's user manager, whose start is
 # done once its default.target is, rootless Docker with it, so "ready" means the whole boot.
 [Unit]
 Description=Tell the host the fleet is ready

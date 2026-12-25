@@ -96,6 +96,9 @@ incus launch skein-fleet <name> -c security.nesting=true
   after `skein-fleet migrate --back` (`skein.back=1`), it first runs `skein migrate send --stop`
   and moves the backup to `.skein-move/back.bundle` for the sbx fleet, writing
   `.skein-move/back.result`.
+- **Ready, the clock, and power-off** (`skein-ready.service`): one vsock connection to the VMM. The
+  guest says it is ready on it, asks the host's time every 10 s and sets its clock when that is
+  more than a second off, as it is after the host has slept, and powers off when told to.
 - **Volumes grown at boot** (`skein-grow.service`): `skein-fleet resize --disk` makes a volume's
   file larger while the VM is off, and this grows each mounted volume's ext4 to its disk.
 - **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security

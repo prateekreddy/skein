@@ -6,7 +6,9 @@
 //!   - `kill` ends the VMM at once, as pulling the plug would.
 //! - `ready.sock` is the guest's. libkrun connects it to vsock port [`READY_PORT`] in the guest,
 //!   where the image's `skein-ready.service` connects once the guest is up and writes `ready`. It
-//!   keeps the connection open, and `stop` writes `poweroff` down it.
+//!   keeps the connection open, and `stop` writes `poweroff` down it. It also asks `time` on it
+//!   every few seconds and is answered `time NANOSECONDS`, the host's clock since the epoch: a
+//!   guest's own clock stands still while the host sleeps.
 //!
 //! [`finish`] is a whole stop, over `control.sock`: it returns once the VM has gone.
 //!
@@ -14,11 +16,11 @@
 //! person's own and mode 0700, so the directory's permissions are the whole access check: anyone
 //! who can enter it can already stop the VM.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The vsock port the guest says it is ready on. The image's `skein-ready` connects to it.
 pub const READY_PORT: u32 = 1025;
@@ -158,16 +160,44 @@ pub fn serve_control(l: UnixListener, state: &State, exit: impl Fn()) {
     }
 }
 
-/// Serve `ready.sock`: each connection the guest makes is read for its `ready` line.
+/// Serve `ready.sock`, each connection the guest makes on a thread of its own, so none waits for
+/// another to end. The vsock device's cap on proxies bounds how many there are.
 pub fn serve_guest(l: UnixListener, state: &State) {
-    for conn in l.incoming() {
-        let Ok(conn) = conn else { continue };
-        let Ok(reader) = conn.try_clone() else {
-            continue;
-        };
+    std::thread::scope(|s| {
+        for conn in l.incoming() {
+            let Ok(conn) = conn else { continue };
+            let _ = std::thread::Builder::new()
+                .name("guest".into())
+                .spawn_scoped(s, move || serve_one_guest(conn, state));
+        }
+    })
+}
+
+/// Answer the lines of one connection until it closes, or sends what is no line of ours.
+fn serve_one_guest(mut conn: UnixStream, state: &State) {
+    let Ok(reader) = conn.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(reader);
+    loop {
         let mut line = String::new();
-        if BufReader::new(reader).read_line(&mut line).is_ok() && line.trim() == "ready" {
-            state.guest_ready(conn);
+        // No line of the protocol is longer, and a guest may send anything.
+        let _ = (&mut reader).take(64).read_line(&mut line);
+        match line.as_str() {
+            "ready\n" => {
+                let Ok(kept) = conn.try_clone() else { return };
+                state.guest_ready(kept);
+            }
+            "time\n" => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                if conn.write_all(format!("time {now}\n").as_bytes()).is_err() {
+                    return;
+                }
+            }
+            _ => return,
         }
     }
 }
@@ -270,7 +300,6 @@ pub fn ask(path: &Path, req: Request) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -383,6 +412,41 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(9), "{:?}", t.elapsed());
         // And with nothing there at all.
         finish(&d, Duration::from_secs(1)).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// **A guest that asks is told the host's time, on the connection it is asked to power off
+    /// on.**
+    ///
+    /// What would make it fail: `time` not answered, or answered with something but the clock's
+    /// nanoseconds; a guest that asked it no longer reached by a stop.
+    #[test]
+    fn a_guest_that_asks_is_told_the_hosts_time() {
+        let d = dir("time");
+        serve(&d);
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        };
+        let mut guest = UnixStream::connect(d.join(READY)).unwrap();
+        guest
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let before = now();
+        guest.write_all(b"ready\ntime\n").unwrap();
+        let mut lines = BufReader::new(guest.try_clone().unwrap());
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        let said: u128 = line.strip_prefix("time ").unwrap().trim().parse().unwrap();
+        assert!((before..=now()).contains(&said), "{line}");
+        assert!(ask(&d.join(CONTROL), Request::Stop)
+            .unwrap()
+            .starts_with("ok"));
+        line.clear();
+        lines.read_line(&mut line).unwrap();
+        assert_eq!(line, "poweroff\n");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
