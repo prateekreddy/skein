@@ -140,3 +140,62 @@ pub fn fleet_liveness() -> std::collections::HashMap<String, bool> {
         })
         .unwrap_or_default()
 }
+
+/// **Which of `names` an act that must leave none of them running has to stop** (an archive, a
+/// move, a rollback): each the sweep says runs, and each placed one it could not tell about
+/// (SKEIN-2070). Passing over the second would archive or pack a box that is still writing;
+/// stopping one that was already stopped ends nothing.
+pub fn may_be_running(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let live = fleet_liveness();
+    names
+        .into_iter()
+        .filter(|name| match live.get(name) {
+            Some(up) => *up,
+            None => crate::place::shared_record(name).is_some(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A placed box skein could not look at is one an archive or a move stops** (SKEIN-2070), and
+    /// one it knows to be stopped is not. The first has a socket this process may not connect to.
+    ///
+    /// What would make it fail: only the boxes the sweep calls running listed, which passes over a
+    /// box that may still be writing; or every box with no answer, one skein never placed included.
+    #[test]
+    fn a_box_skein_could_not_look_at_is_one_to_stop() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            crate::testutil::skip("root may connect to any socket");
+            return;
+        }
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        let root = dir.join("fleet");
+        pins.set("SKEIN_HOME", dir.join("skein"))
+            .set("SKEIN_FLEET_ROOT", &root);
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        for name in ["barred", "stopped"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            let record = crate::place::PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 4242,
+                ..Default::default()
+            };
+            crate::place::record_place(name, &record).unwrap();
+        }
+        let sock = root.join("barred/session.sock");
+        let _listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let asked = ["barred", "stopped", "never-placed"].map(String::from);
+        assert_eq!(may_be_running(asked), ["barred"]);
+    }
+}
