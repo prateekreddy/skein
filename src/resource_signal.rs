@@ -4832,6 +4832,96 @@ mod tests {
         );
     }
 
+    /// **A record of what a session or a subagent was told goes once it is of no use, and no session
+    /// resumed later is told anything again** (SKEIN-2092).
+    ///
+    /// What would make each assertion fail:
+    /// * *the old ones are gone* — nothing prunes, or a subagent's record is not looked at apart from
+    ///   its session's.
+    /// * *what is kept* — age alone decides (the record of the crossing, or of the restart, that
+    ///   still stands goes, and the resumed session is held again), the age is not read (`lately`
+    ///   goes), or the session's own record is not spared.
+    /// * *nothing goes on a guess* — a prune while the resources file or the notice cannot be read.
+    #[test]
+    fn a_record_of_what_was_told_goes_once_nothing_it_names_can_be_said_again() {
+        let h = hooked();
+        let dir = h.home.join(".local/state/skein/shown");
+        let names = || {
+            let mut all: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            all.sort();
+            all
+        };
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let aged = |name: &str, days: u32| {
+            std::fs::File::options()
+                .append(true)
+                .open(dir.join(name))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - day * days)
+                .unwrap()
+        };
+        let start = |session: &str, source: &str| {
+            h.run(
+                &["session-start"],
+                &format!(r#"{{"session_id":"{session}","source":"{source}"}}"#),
+                None,
+            )
+        };
+
+        // Told of the crossing that stands: a session, and a subagent of another.
+        h.write(0, with_pids(7000), FleetDisk::NotAsked { over_by: 0 });
+        assert!(h.tool("told").is_some());
+        assert!(h.subagent_tool("over", "told").is_some());
+        let put = |name: &str, holds: &str| std::fs::write(dir.join(name), holds).unwrap();
+        for name in ["over", "over.agent-1", "lately", "mine"] {
+            put(name, "pids-1\n");
+        }
+        for name in ["over.idle", "over.born", "over.agent-1.disk", "unborn.born"] {
+            put(name, "");
+        }
+        put("warned", "pids-1\nrestart-r1\n");
+        for name in names() {
+            aged(&name, 31);
+        }
+        aged("lately", 29);
+        let before = names();
+
+        let resources = h.state.join("signals/resources.json");
+        let good = std::fs::read(&resources).unwrap();
+        std::fs::write(&resources, "{").unwrap();
+        start("mine", "resume");
+        assert_eq!(names(), before, "pruned with no resources file to read");
+        std::fs::write(&resources, good).unwrap();
+        let notice = h.state.join("signals/notice.json");
+        std::fs::write(&notice, "{").unwrap();
+        start("mine", "resume");
+        assert_eq!(names(), before, "pruned with a notice it could not read");
+
+        std::fs::write(
+            &notice,
+            r#"{"id":"restart-r1-off","text":"The restart was called off.","calls_off":"restart-r1"}"#,
+        )
+        .unwrap();
+        aged("mine", 31);
+        start("mine", "resume");
+        assert_eq!(
+            names(),
+            ["lately", "mine", "over.agent-told", "told", "warned"]
+        );
+
+        // The session resumed after all that hears nothing it was told.
+        start("told", "resume");
+        assert_eq!(h.tool("told"), None, "a resumed session was told again");
+        assert!(
+            h.context("prompt", "warned")
+                .is_some_and(|said| said.contains("The restart was called off.")),
+            "the session told of the restart was not told it was called off"
+        );
+    }
+
     /// **Several new asks hold one call together, and the next call runs** (owner-approved
     /// behaviour, 2026-09-24).
     ///

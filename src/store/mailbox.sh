@@ -18,11 +18,11 @@
 # Delivery is TURN-BOUNDARY, not a background watcher: `inbox` is wired from UserPromptSubmit (shows
 # unread mail as additional context at the start of a turn) and `stop-check` from Stop (blocks the
 # stop with exit 2 + stderr if mail arrived mid-turn, so it can't be missed just because nobody asked).
-# Both mark seenBy the instant they deliver, so the same message never blocks twice. This is the fix
+# Both mark seenBy as they deliver, so the same message never blocks twice. This is the fix
 # for the one *silent* failure mode skein cannot tolerate: a message that sits unread because nothing
 # ever re-checked after SessionStart. A Claude session that is idle has no turn boundary to wait
 # for, so skein's plugin also takes this box's shared mail with `wake` while it is idle and starts a
-# turn with it (SKEIN-1468); all three mark through the same `take_shared`.
+# turn with it (SKEIN-1468); all three take mail under one lock, marked by the same `marked_copy`.
 #
 # Installed twice: into <store>/skein/bin, where an agent runs it by hand, and into skein's
 # read-only plugin (`probe/`), which is the copy the hooks run (SKEIN-1144). Both find the store,
@@ -37,7 +37,8 @@
 #                           # else prints to stderr and exit 2 (blocks the stop so it can't be missed)
 #   mailbox.sh unread       # how many `inbox` would deliver now, as one number; marks nothing
 #   mailbox.sh wake         # this box's unread SHARED mail, marked seen, one JSON line each: what
-#                           # skein's plugin wakes an idle session with (owner's inbox not read)
+#                           # skein's plugin wakes an idle session with (owner's inbox not read);
+#                           # marked only once it is printed
 #   mailbox.sh list         # all messages (read-only, no seen mutation)
 #   mailbox.sh prune [days] # delete fully-seen messages older than N days (default 14)
 set -uo pipefail
@@ -214,18 +215,27 @@ prune_seen() { # $1 = age in days, $2 = noisy (0/1)
   fi
 }
 
-# Takes one shared message for this box: under the mailbox lock, checks it is this box's unread
-# mail, marks `seenBy`, and only then prints it through the jq filter `$2`. Fails, printing nothing,
-# when it is not this box's unread mail or the mark could not be made: showing an unmarked message
-# would make it repeat for ever and could trap Stop in a continuation loop. The one way `inbox`,
-# `stop-check` and `wake` take mail, so whichever of them runs first delivers it and the others
-# find it seen.
+# The path of a copy of one shared message with this box in its `seenBy`; moved over the message, it
+# is the mark. Fails, leaving nothing, when the message is not this box's unread mail or the copy
+# could not be written: showing a message that cannot be marked would make it repeat for ever and
+# could trap Stop in a continuation loop. Called under the mailbox lock, which is held until the
+# copy is moved, and the one way `inbox`, `stop-check` and `wake` mark mail, so whichever of them
+# runs first delivers it and the others find it seen.
+marked_copy() { # $1 = message file
+  local tmp
+  jq -e --arg v "$vmid" "$for_me_unseen" "$1" >/dev/null 2>&1 || return 1
+  tmp="$(mktemp "$box/.mail-seen.XXXXXX" 2>/dev/null)" || return 1
+  jq --arg v "$vmid" '.seenBy = ((.seenBy // []) + [$v] | unique)' "$1" >"$tmp" 2>/dev/null \
+    || { rm -f "$tmp"; return 1; }
+  printf '%s\n' "$tmp"
+}
+
+# Takes one shared message for this box: marks it, then prints it through the jq filter `$2`. Fails,
+# printing nothing, when it is not to be taken.
 take_shared() ( # $1 = message file, $2 = jq filter rendering it
   flock -w 5 8 || exit 1
-  jq -e --arg v "$vmid" "$for_me_unseen" "$1" >/dev/null 2>&1 || exit 1
-  tmp="$(mktemp "$box/.mail-seen.XXXXXX" 2>/dev/null)" || exit 1
-  jq --arg v "$vmid" '.seenBy = ((.seenBy // []) + [$v] | unique)' "$1" >"$tmp" 2>/dev/null \
-    && mv "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
+  tmp="$(marked_copy "$1")" || exit 1
+  mv "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
   jq -r "$2" "$1" 2>/dev/null
 ) 8<"$lock"
 
@@ -345,21 +355,34 @@ case "$cmd" in
 
   wake)
     # The shared mail an idle session is woken with (the plugin's wake.ts, SKEIN-1468): taken
-    # exactly as `inbox` takes it, through `take_shared`, so each message is delivered once by
-    # whichever of the three runs first. One JSON object a line, `{from, body, cut}`, the sender's
+    # under the lock and with the mark `inbox` takes it with, so each message is delivered once by
+    # whichever of the three runs first. All of it is printed before any of it is marked: the session
+    # that runs this can end while it does, and what was marked by then would be told by nobody
+    # (SKEIN-2092). A print that finds nobody reading ends this with nothing marked. One JSON object a line, `{from, body, cut}`, the sender's
     # claimed name cut to 64 characters and the body to 2048, `cut` saying whether the body was. At
     # most 10 messages a run, so the output stays well inside what the caller reads: the rest wait
     # for the next run or the turn-boundary hooks. The owner's inbox is not read here; wake.ts reads
     # it itself, because only some of its answers wake a session (`docs/designs/one-outbox.md` §2.7).
     lock_ready || exit 0
-    n=0
-    for f in "$box"/*.json; do
-      [ "$n" -lt 10 ] || break
-      [ -e "$f" ] || continue
-      take_shared "$f" '(.body // "" | tostring) as $b
-        | {from: ((.from // "?") | tostring | .[0:64]), body: $b[0:2048], cut: (($b | length) > 2048)}
-        | tojson' && n=$((n+1))
-    done
+    (
+      flock -w 5 8 || exit 0
+      files=(); copies=(); out=""
+      trap '[ "${#copies[@]}" -eq 0 ] || rm -f "${copies[@]}"' EXIT
+      for f in "$box"/*.json; do
+        [ "${#files[@]}" -lt 10 ] || break
+        [ -e "$f" ] || continue
+        copy="$(marked_copy "$f")" || continue
+        line="$(jq -r '(.body // "" | tostring) as $b
+          | {from: ((.from // "?") | tostring | .[0:64]), body: $b[0:2048], cut: (($b | length) > 2048)}
+          | tojson' "$copy" 2>/dev/null)" || { rm -f "$copy"; continue; }
+        files+=("$f"); copies+=("$copy")
+        out="$out$line
+"
+      done
+      [ "${#files[@]}" -gt 0 ] || exit 0
+      printf '%s' "$out" || exit 0
+      for i in "${!files[@]}"; do mv "${copies[$i]}" "${files[$i]}"; done
+    ) 8<"$lock"
     ;;
 
   unread)

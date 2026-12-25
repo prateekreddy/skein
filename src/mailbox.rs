@@ -1764,6 +1764,55 @@ mod tests {
             .any(|l| l == "1-skein.json"));
     }
 
+    /// **Mail `mailbox.sh wake` printed to nobody is still unread** (SKEIN-2092): the session that
+    /// ran it had ended, so what it printed was told to no agent.
+    ///
+    /// What would make it fail: messages marked seen before they are printed (`unread` reads 0,
+    /// both lost), or a copy made for the mark left in the mailbox.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mail_a_wake_printed_to_an_ended_session_is_still_unread() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
+        let run = |vmid: &str, args: &[&str]| {
+            let mut c = box_shell(&home);
+            c.arg(&mailbox_sh)
+                .args(args)
+                .env("SKEIN_BOX", vmid)
+                .env("SANDBOX_VM_ID", "the-shared-sandbox");
+            c
+        };
+        let said = |mut c: std::process::Command| {
+            String::from_utf8(c.output().expect("run mailbox.sh").stdout).unwrap()
+        };
+        for body in ["first", "second"] {
+            said(run(
+                "boxA",
+                &["send", "--to", "boxB", "--kind", "note", "--body", body],
+            ));
+        }
+
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(reader);
+        run("boxB", &["wake"])
+            .stdout(std::os::fd::OwnedFd::from(writer))
+            .status()
+            .unwrap();
+        assert_eq!(said(run("boxB", &["unread"])).trim(), "2");
+        let mut find = std::process::Command::new("find");
+        find.arg(&home).args(["-name", ".mail-seen.*"]);
+        assert_eq!(said(find), "", "copies were left behind");
+
+        // The next session is woken with both, once.
+        assert_eq!(said(run("boxB", &["wake"])).lines().count(), 2);
+        assert_eq!(said(run("boxB", &["wake"])), "");
+    }
+
     /// **An answer that tells the agent only what it already knows is no mail, and holds up no
     /// stop; an answer from the owner and skein's refusal are** (SKEIN-1914, design §2.7 of
     /// `docs/designs/one-outbox.md`). `received` says skein has what the box filed, and
