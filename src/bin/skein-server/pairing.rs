@@ -3,38 +3,53 @@
 
 use super::*;
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
 
-fn refused(status: StatusCode, said: String) -> Response {
+pub(super) fn refused(status: StatusCode, said: String) -> Response {
     (status, Json(serde_json::json!({ "error": said }))).into_response()
 }
 
 #[derive(Deserialize)]
 pub(super) struct OfferReq {
+    /// Where other machines reach this one; the switch's own (`machine::letin::State::address`)
+    /// when it is left out.
+    #[serde(default)]
     address: String,
 }
 
-/// Open a pairing code on this machine. The code is the one value here that leaves its type: the
-/// person reads it off this page to type it into the other cockpit, which is the design's channel
-/// for it ("the code is typed in the cockpit only, never in chat or a box"). The pair secret never
-/// leaves this machine and is not in any answer.
+/// Make a line for another machine to paste, while the switch lets it in. The code in it is the one
+/// value here that leaves its type: the person carries it to the other cockpit, which is the
+/// design's channel for it (never a chat or a box). The pair secret never leaves this machine and
+/// is not in any answer.
 pub(super) async fn api_pair_offer(Json(req): Json<OfferReq>) -> Response {
     let made = tokio::task::spawn_blocking(move || {
         let here = skein::machine::pair::Here::now()?;
-        skein::machine::pair::offer(&here, &req.address, unix_now())
+        let port = letin::now(&here.home);
+        if !port.open {
+            return Err(port.problem.unwrap_or_else(|| {
+                "turn on \"Let my other machines reach this skein\" first: until then no other \
+                 machine can use a line from here"
+                    .to_string()
+            }));
+        }
+        let address = match req.address.trim() {
+            "" => port.address.unwrap_or_default(),
+            typed => typed.to_string(),
+        };
+        skein::machine::pair::offer(&here, &address, unix_now())
     })
     .await;
     match made {
         Ok(Ok(offered)) => Json(serde_json::json!({
+            "line": offered.line_for_the_page(),
             "code": offered.code_for_the_page(),
             "expires_at": offered.expires_at,
             "address": offered.address,
-            "answering_at": skein::machine::pair::answering_at(),
         }))
         .into_response(),
         Ok(Err(why)) => refused(StatusCode::BAD_REQUEST, why),
@@ -42,15 +57,34 @@ pub(super) async fn api_pair_offer(Json(req): Json<OfferReq>) -> Response {
     }
 }
 
+/// The line another machine shows, or its address and code apart. An `address` beside a line is how
+/// this machine reaches the other instead: its SSH destination.
 #[derive(Deserialize)]
 pub(super) struct JoinReq {
+    #[serde(default)]
+    line: String,
+    #[serde(default)]
     address: String,
+    #[serde(default)]
     code: String,
 }
 
-/// Pair with the machine at `address`, using the code its cockpit shows.
+impl JoinReq {
+    fn read(self) -> Result<(String, String), String> {
+        if self.line.trim().is_empty() {
+            return Ok((self.address, self.code));
+        }
+        let (address, code) = skein::machine::pair::parse_line(&self.line)?;
+        Ok(match self.address.trim() {
+            "" => (address, code),
+            by_ssh => (by_ssh.to_string(), code),
+        })
+    }
+}
+
+/// Pair with the machine a line names, using the code in it.
 ///
-/// `address` may be an SSH destination (SKEIN-1752, `machine::tunnel`). Then the tunnel is looked
+/// The address may be an SSH destination (SKEIN-1752, `machine::tunnel`). Then the tunnel is looked
 /// for first; when it is not up the warden is asked to keep it, and with no warden that will, the
 /// answer is a 409 carrying `tunnel`: the line for the person to run, which the page shows with a
 /// copy button while it asks `POST /api/machine/tunnel/up` until the tunnel answers, and then sends
@@ -58,8 +92,9 @@ pub(super) struct JoinReq {
 pub(super) async fn api_pair_join(Json(req): Json<JoinReq>) -> Response {
     let joined = tokio::task::spawn_blocking(move || {
         let here = skein::machine::pair::Here::now().map_err(Joined::No)?;
+        let (address, code) = req.read().map_err(Joined::No)?;
         if let skein::machine::pair::Way::Ssh(route) =
-            skein::machine::pair::Way::typed(&here.home, &req.address).map_err(Joined::No)?
+            skein::machine::pair::Way::typed(&here.home, &address).map_err(Joined::No)?
         {
             if skein::machine::tunnel::up(&here.home, &route, None).is_err() {
                 let host = route
@@ -77,12 +112,15 @@ pub(super) async fn api_pair_join(Json(req): Json<JoinReq>) -> Response {
                 }
             }
         }
-        skein::machine::pair::join(&here, &req.address, &req.code, unix_now()).map_err(Joined::No)
+        skein::machine::pair::join(&here, &address, &code, unix_now()).map_err(Joined::No)
     })
     .await;
     match joined {
         Ok(Ok(peer)) => {
             peers_moved();
+            // Say hello now: that is what tells the other machine where this one is reached, so
+            // that both ends know which ways work while the person is still looking.
+            look_soon();
             Json(serde_json::json!({ "peer": peer })).into_response()
         }
         // A refusal from the other machine and a wrong address read alike to the person: both are
@@ -257,6 +295,8 @@ pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
                 "status": heard.status,
                 "missed_at": heard.missed_at,
                 "missed": heard.missed,
+                "answered_ago": heard.answered_at.map(|at| now.saturating_sub(at)),
+                "asked_ago": heard.asked_at.map(|at| now.saturating_sub(at)),
             });
             row
         })
@@ -405,6 +445,7 @@ async fn same_protocol(req: axum::extract::Request, next: axum::middleware::Next
 /// now, from the heavy-work queue's last tick when that tick is recent.
 fn our_hello() -> Result<skein::machine::pair::Hello, String> {
     let here = skein::machine::pair::Here::now()?;
+    let port = letin::now(&here.home);
     let status = skein::machine::status();
     let (view, fresh) = skein::jobs::read_fleet_view(chrono::Utc::now());
     Ok(skein::machine::pair::Hello {
@@ -416,7 +457,24 @@ fn our_hello() -> Result<skein::machine::pair::Hello, String> {
         cores_free: fresh.then_some(view.free),
         holds_repos: status.holds_repos,
         takes_jobs: status.takes_jobs,
+        lets_in: port.on,
+        reached_at: skein::machine::letin::reached_at(&port),
     })
+}
+
+/// Look at every paired machine now rather than at the next pass: something they are told changed.
+pub(super) fn look_soon() {
+    tokio::task::spawn_blocking(|| {
+        let home = skein::config::skein_home();
+        if skein::machine::pair::peers(&home).is_empty() {
+            return;
+        }
+        match our_hello() {
+            Ok(ours) => skein::machine::look::look_once(&home, &ours, unix_now),
+            Err(e) => eprintln!("skein-server: paired machines were not told of a change: {e}"),
+        }
+        peers_moved();
+    });
 }
 
 /// The machine port's first pinned route: a paired machine says its status and is answered with
@@ -426,8 +484,20 @@ async fn machine_hello(
     axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
     Json(theirs): Json<skein::machine::pair::Hello>,
 ) -> Response {
-    skein::machine::look::heard_from(&peer.fleet_id, theirs, unix_now());
+    // Addresses it had not said before, from a machine this one has no way to: try them now.
+    let before = skein::machine::look::heard(&peer.fleet_id).and_then(|h| h.status);
+    let news = peer.address.is_none()
+        && before.map(|s| s.reached_at).unwrap_or_default() != theirs.reached_at;
+    skein::machine::look::heard_from(
+        &peer.fleet_id,
+        theirs,
+        skein::machine::look::Came::Asked,
+        unix_now(),
+    );
     peers_moved();
+    if news {
+        look_soon();
+    }
     match tokio::task::spawn_blocking(our_hello).await {
         Ok(Ok(ours)) => Json(ours).into_response(),
         Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
@@ -469,7 +539,8 @@ impl skein::reconcile::Reconciler for MachineLook {
         "paired-machines"
     }
     fn keeps(&self) -> &'static str {
-        "each paired machine told this one's status, and its own heard"
+        "the machine port as its switch says, each paired machine told this one's status, and its \
+         own heard"
     }
     fn every(&self) -> Duration {
         skein::machine::look::look_every()
@@ -479,6 +550,13 @@ impl skein::reconcile::Reconciler for MachineLook {
     }
     fn pass(&self) -> Result<Vec<String>, String> {
         let home = &self.0;
+        // A port that could not be opened is tried again. A pass runs on the blocking pool, where
+        // waiting for it holds no runtime worker.
+        tokio::runtime::Handle::current().block_on(letin::settle(home));
+        // The port, or an address the computer is reached at, may have moved since a page asked.
+        let mut mark = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&format!("{:?}", letin::now(home)), &mut mark);
+        skein::stream::stale_when_moved("/api/machine/let-in", std::hash::Hasher::finish(&mark));
         let mut failed = None;
         if !skein::machine::pair::peers(home).is_empty() {
             match our_hello() {
@@ -558,69 +636,6 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
         .layer(axum::Extension(Caller(seen)))
 }
 
-/// Answer other machines on `$SKEIN_MACHINE_ADDR`, when it is set.
-///
-/// Off unless asked for. Which address a Mac publishes to other Macs is a host act, the warden's
-/// with the person prompted, and its spike is SKEIN-1738; until that lands nothing opens this port
-/// by itself. A set address that cannot be bound is said and the cockpit carries on: pairing is
-/// refused, nothing else is.
-pub(super) fn start_machine_port(home: std::path::PathBuf) {
-    let Some(addr) = std::env::var("SKEIN_MACHINE_ADDR")
-        .ok()
-        .filter(|a| !a.trim().is_empty())
-    else {
-        skein::machine::pair::not_answering(&home);
-        return;
-    };
-    tokio::spawn(async move {
-        // This machine's certificate, made at first need (SKEIN-1766). Before the bind, so a
-        // machine that cannot make one never says it is answering.
-        let made = {
-            let home = home.clone();
-            tokio::task::spawn_blocking(move || {
-                let id = skein::machine::pair::identity(&home)?;
-                let config = skein::machine::tls::server_config(&id)?;
-                Ok::<_, String>((id.fingerprint, config))
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-        };
-        let (ours, config) = match made {
-            Ok(v) => v,
-            Err(e) => {
-                skein::machine::pair::not_answering(&home);
-                eprintln!(
-                    "skein-server: cannot answer other machines: this machine has no certificate \
-                     ({e}); pairing is refused until it has"
-                );
-                return;
-            }
-        };
-        let listener = match tokio::net::TcpListener::bind(addr.trim()).await {
-            Ok(l) => l,
-            Err(e) => {
-                skein::machine::pair::not_answering(&home);
-                eprintln!(
-                    "skein-server: cannot answer other machines on {addr} ($SKEIN_MACHINE_ADDR): \
-                     {e}; pairing is refused until it can"
-                );
-                return;
-            }
-        };
-        match listener.local_addr() {
-            Ok(bound) => {
-                if let Err(e) = skein::machine::pair::now_answering_at(&home, &bound) {
-                    eprintln!("skein-server: the machine port's number was not recorded: {e}");
-                }
-                println!("skein-server: answering other machines on {bound}");
-            }
-            Err(e) => eprintln!("skein-server: the machine port has no address: {e}"),
-        }
-        serve_machine_port(listener, config, ours).await;
-    });
-}
-
 /// How many connections may be waiting on the machine port's doorstep at once (SKEIN-1780): TLS
 /// handshakes in flight, and connections from a certificate no peer paired with. Its own doorstep,
 /// not the cockpit's (`skein::knock::doorstep`): a flood at one port must not evict the other's
@@ -649,10 +664,14 @@ pub(super) fn machine_doorstep() -> &'static std::sync::Arc<skein::knock::Doorst
 /// this machine's peers paired with, and leaves the doorstep then; anything else (a handshake
 /// still going, or a certificate nobody pinned, which may only pair) stays evictable and is closed
 /// at `knock::grace()` whatever it is doing.
-async fn serve_machine_port(
+///
+/// **`stopped` ends all of it at once**: the listener, and every connection however far it is, so
+/// that turning the switch off is not something a transfer under way can outlast.
+pub(super) async fn serve_machine_port(
     listener: tokio::net::TcpListener,
     config: std::sync::Arc<rustls::ServerConfig>,
     ours: String,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
 ) {
     use hyper_util::rt::{TokioExecutor, TokioIo};
     use hyper_util::server::conn::auto::Builder as ConnBuilder;
@@ -662,7 +681,11 @@ async fn serve_machine_port(
     let grace = skein::knock::grace();
     let mut failing = 0u32;
     loop {
-        let (stream, _) = match listener.accept().await {
+        let arrived = tokio::select! {
+            arrived = listener.accept() => arrived,
+            _ = stopped.wait_for(|s| *s) => return,
+        };
+        let (stream, _) = match arrived {
             Ok(v) => {
                 failing = 0;
                 v
@@ -679,6 +702,7 @@ async fn serve_machine_port(
         let knock = door.admit();
         let acceptor = acceptor.clone();
         let ours = ours.clone();
+        let mut stopped = stopped.clone();
         tokio::spawn(async move {
             let deadline = tokio::time::sleep(grace);
             tokio::pin!(deadline);
@@ -691,6 +715,7 @@ async fn serve_machine_port(
                 },
                 _ = knock.ousted() => return,
                 _ = &mut deadline => return,
+                _ = stopped.wait_for(|s| *s) => return,
             };
             let Some(theirs) = skein::machine::tls::peer_fingerprint(tls.get_ref().1) else {
                 return;
@@ -722,6 +747,7 @@ async fn serve_machine_port(
                 tokio::select! {
                     _ = &mut conn => break,
                     _ = knock.ousted() => break,
+                    _ = stopped.wait_for(|s| *s) => break,
                     _ = &mut deadline, if watching => {
                         watching = false;
                         if !knock.proven() {

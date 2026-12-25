@@ -32,6 +32,7 @@ mod fleet;
 mod floors;
 mod ghbroker;
 mod idle;
+mod letin;
 mod limits;
 mod memories;
 mod movestream;

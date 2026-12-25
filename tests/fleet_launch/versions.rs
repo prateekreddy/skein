@@ -4,6 +4,7 @@
 //! (docs/decisions/tests-never-reach-a-live-fleet.md).
 
 use super::*;
+use crate::common::{npm_package, stage_cli};
 use skein::fleet::depot;
 use skein::fleet::versions::{self, AGENT_CLI, RUST_TOOLCHAIN, TYPESCRIPT};
 
@@ -42,21 +43,6 @@ fn versions_fleet(what: &str) -> (Scratch, PathBuf, common::EnvPins) {
     (root, prefix, pins)
 }
 
-/// One package in an npm prefix laid out as npm lays one out: the package under
-/// `lib/node_modules`, and its command in `bin` as a relative link into it.
-fn npm_package(prefix: &Path, package: &str, file: &str, command: &str, says: &str) {
-    let dir = prefix.join("lib/node_modules").join(package);
-    let at = dir.join(file);
-    fs::create_dir_all(at.parent().unwrap()).unwrap();
-    crate::common::write_executable(&at, format!("#!/bin/sh\n{says}\n"));
-    fs::create_dir_all(prefix.join("bin")).unwrap();
-    std::os::unix::fs::symlink(
-        format!("../lib/node_modules/{package}/{file}"),
-        prefix.join("bin").join(command),
-    )
-    .unwrap();
-}
-
 /// Publish a fixture CLI version into the depot the way a fill does after its check, test it
 /// through the real check namespace, and return its entry name. Its binary answers `--version` the
 /// way the real one does: `<version> (Claude Code)`.
@@ -67,28 +53,6 @@ fn publish_cli(root: &Path, runtime: &str, version: &str) -> String {
         tested.ok,
         "the fixture {entry} failed its own test: {tested:?}"
     );
-    entry
-}
-
-/// Publish a fixture CLI version, as [`publish_cli`] does, without testing it.
-pub(super) fn stage_cli(root: &Path, runtime: &str, version: &str) -> String {
-    let entry = format!("{runtime}@{version}");
-    let out = root.join(format!("staged-{entry}"));
-    assert_eq!(runtime, "claude", "skein manages one CLI");
-    let (package, file, says) = (
-        "@anthropic-ai/claude-code",
-        "bin/claude.exe",
-        format!("{version} (Claude Code)"),
-    );
-    npm_package(
-        &out.join(&entry),
-        package,
-        file,
-        runtime,
-        &format!("echo '{says}'"),
-    );
-    let staged = depot::verify(&out, &AGENT_CLI).expect("a fixture prefix passes the check");
-    depot::publish(&out, &depot::kind_dir(&AGENT_CLI), &staged).expect("published");
     entry
 }
 

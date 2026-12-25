@@ -24,6 +24,7 @@
 //! - `Sending::cancel` answering `true` without changing the state, so the stream goes on: "Cancel
 //!   before the target has it whole …".
 
+use super::pair::let_in;
 use super::*;
 
 /// The source's repo: a few files in its store, and one large enough that packing it and sending
@@ -82,6 +83,7 @@ fn mover(
     if let Some(at) = machine_port {
         let _ = std::fs::remove_file(home.join("private/machine/port"));
         cmd.env("SKEIN_MACHINE_ADDR", at);
+        let_in(home);
     }
     let (child, addr) = serving(&mut cmd);
     (Kid(child), addr)

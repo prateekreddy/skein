@@ -1714,11 +1714,11 @@ pub struct Offers {
     pub machines: Vec<Offer>,
 }
 
-/// The paired machines a job here could go to at `now` (Unix seconds): heard from within
-/// `look::FRESH_FOR`, taking jobs, of this architecture and protocol, with cores free, and that
-/// this machine can reach: one that paired with a code made here is heard from when it asks, and
-/// has no address here until it makes a code itself. The same checks a send makes, so a machine is
-/// never offered that the send would refuse.
+/// The paired machines a job here could go to at `now` (Unix seconds): taking jobs, of this
+/// architecture and protocol, with cores free, and that answered this machine within
+/// `look::FRESH_FOR`. One that only asks this machine is heard from and is not reached, so it is
+/// not offered. The same checks a send makes, so a machine is never offered that the send would
+/// refuse.
 pub fn offerable(home: &Path, now: u64) -> Vec<Offer> {
     let fresh = crate::machine::look::FRESH_FOR.as_secs();
     crate::machine::pair::peers(home)
@@ -1726,7 +1726,9 @@ pub fn offerable(home: &Path, now: u64) -> Vec<Offer> {
         .filter(|p| crate::machine::pair::reach_of(p).is_ok())
         .filter_map(|p| {
             let heard = crate::machine::look::heard(&p.fleet_id)?;
-            let at = heard.at.filter(|at| now.saturating_sub(*at) < fresh)?;
+            let at = heard
+                .answered_at
+                .filter(|at| now.saturating_sub(*at) < fresh)?;
             let s = heard.status?;
             let ok = s.takes_jobs
                 && s.arch == std::env::consts::ARCH
@@ -2438,8 +2440,14 @@ mod tests {
                 cores_free: Some(6),
                 holds_repos: true,
                 takes_jobs: true,
+                ..Default::default()
             };
-            crate::machine::look::heard_from(&p.fleet_id, status, 100);
+            crate::machine::look::heard_from(
+                &p.fleet_id,
+                status,
+                crate::machine::look::Came::Answered,
+                100,
+            );
         }
         let offered: Vec<String> = offerable(&home, 101).into_iter().map(|o| o.name).collect();
         for p in &peers {

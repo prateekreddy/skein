@@ -45,6 +45,7 @@ mod fleet;
 mod ghbroker;
 mod git;
 mod health;
+mod letin;
 mod memories;
 mod pairing;
 mod reconcilers;
@@ -406,9 +407,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             }
         },
     ));
-    // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
-    // machine, on a listener of its own that serves none of the cockpit's routes.
-    start_machine_port(skein::config::skein_home());
+    // The machine port, when its switch is on (SKEIN-2087): other machines, on a listener of its own
+    // that serves none of the cockpit's routes. Not waited for: the cockpit does not depend on it.
+    tokio::spawn(async { letin::settle(&skein::config::skein_home()).await });
     // The GitHub broker (SKEIN-2002): a box whose switch is on holds placeholders and this process
     // swaps its tokens in at GitHub's door.
     start_gh_broker(skein::config::skein_home());
@@ -518,6 +519,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/machine/status", get(api_machine_status))
         // Pairing with another machine (SKEIN-1740): a code opened here, or one typed here from
         // the other machine's page, and the machines this one is paired with.
+        .route(
+            "/api/machine/let-in",
+            get(letin::api_let_in).post(letin::api_turn_let_in),
+        )
         .route("/api/machine/pair/offer", post(api_pair_offer))
         .route("/api/machine/pair/join", post(api_pair_join))
         .route("/api/machine/peers", get(api_machine_peers))
