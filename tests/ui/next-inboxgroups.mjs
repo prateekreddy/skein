@@ -47,6 +47,7 @@ const BOXES = [
   box("docs-intro", "waiting", { tier: 1, headline: "The model refused this turn." }),
   box("infra-dns", "not-reporting", { tier: 4, headline: "Checking the zone file", engine_seen: ago(47 * MIN) }),
   box("infra-backup", "not-reporting", { tier: 4, engine_seen: ago(20 * MIN) }),
+  box("infra-old", "ended", { tier: 4, headline: "Its session has ended: open the box's terminal to start it again.", engine_seen: ago(5 * MIN) }),
   box("mobile-login", "working", { task: "Moving the login screen to the new form", working_since: ago(12 * MIN) }),
   box("mobile-push", "working", { headline: "Reading the push notification code", working_since: ago(3 * MIN) }),
   box("data-export", "working", { headline: "Writing the export query" }),
@@ -120,10 +121,10 @@ console.log("\nthe groups");
 await check("four groups in order, each box in one of them, and both counts on the rail", async () => {
   await until(async () => (await page.locator("#inboxworking .brow").count()) === 3);
   const heads = (await page.locator("#inboxlist .igroup .ibhead").allInnerTexts()).map(t => t.replace(/\s+/g, " ").toLowerCase());
-  same(heads, ["needs you 3", "finished, waiting for you 3", "silent 1", "working now 3"], "the groups");
+  same(heads, ["needs you 3", "finished, waiting for you 3", "silent 2", "working now 3"], "the groups");
   same(await page.locator("#inboxneeds .qrow .from").allInnerTexts(), ["api-billing · api", "data-export · data", "mobile-login · mobile"], "needs you");
   same(await inGroup("inboxfinished"), ["api-limits", "web-checkout", "docs-intro"], "finished");
-  same(await inGroup("inboxsilent"), ["infra-dns"], "silent");
+  same(await inGroup("inboxsilent"), ["infra-dns", "infra-old"], "silent");
   same(await inGroup("inboxworking"), ["web-search", "infra-backup", "mobile-push"], "working");
   same([await page.locator("#inboxcount").innerText(), await page.locator("#inboxdone").innerText()], ["3", "3"], "the rail's counts");
   same(await page.locator("#inboxsub").innerText(), "3 need you · 3 finished", "the headline");

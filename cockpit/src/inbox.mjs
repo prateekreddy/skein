@@ -154,7 +154,8 @@ export function inboxItems(rows) {
 //   beside what needs you, never in it or in the tab title.
 // * `silent`: its agent has stopped reporting (`not-reporting`: no heartbeat for a minute and a half
 //   of the sandbox's own running time, `ENGINE_FRESH_SECS` in src/signals.rs). A long turn is not
-//   silence: its agent goes on reporting. Nor is a box with a heavy job queued or running.
+//   silence: its agent goes on reporting. Nor is a box with a heavy job queued or running. A box
+//   whose session has ended (`ended`) reports nothing either, and its item says how it ended.
 // * `working`: the boxes the rail draws working, and the ones a job alone keeps from being silent.
 //
 // `from` is `{ rows, rowsAt, boxes, boxesAt, jobs, needs, dotOf, labelOf, now }`: the queue's rows
@@ -205,10 +206,17 @@ export function inboxBoxes(from) {
   const silent = [], working = [];
   for (const b of boxes) {
     if (taken.has(b.name)) continue;
-    const quiet = b.state === "not-reporting";
+    const over = b.state === "ended";
+    const quiet = over || b.state === "not-reporting";
     const job = jobs.get(b.name);
     const doing = String(b.task || "").trim() || String(b.headline || "").trim();
-    if (quiet && !job) {
+    if (over && !job) {
+      // Its headline is skein's line of how the session ended and what starts one (`board::outcome_line`).
+      const said = String(b.headline || "").trim() || "Its session has ended: open the box's terminal to start it again.";
+      silent.push(item("silent", "Silent", b.name, b.repo, {
+        text: said, note: said, stamp: b.engine_seen || "", secs: since(b.engine_seen),
+      }));
+    } else if (quiet && !job) {
       silent.push(item("silent", "Silent", b.name, b.repo, {
         text: doing, note: "Its agent has stopped reporting. The box is up, but skein cannot tell what it is doing.",
         stamp: b.engine_seen || "", secs: since(b.engine_seen),

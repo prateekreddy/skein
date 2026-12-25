@@ -420,7 +420,7 @@ function ibTurnHtml(item) {
     html += item.last ? `<div class="idwhy idlast"><span class="lab">Its last words</span>${ibMd(item.last)}</div>` : item.note ? "" : `<div class="dim">${esc(item.text)}</div>`;
   } else if (item.group === "silent") {
     html += `<div class="idwhy"><span class="lab">What skein knows</span><span>${esc(item.note)} Open it to look; Restart is there too.</span></div>`;
-    if (item.text) html += `<div class="idwhy"><span class="lab">What it was doing</span><span>${esc(item.text)}</span></div>`;
+    if (item.text !== item.note && item.text) html += `<div class="idwhy"><span class="lab">What it was doing</span><span>${esc(item.text)}</span></div>`;
   }
   return html;
 }
