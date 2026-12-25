@@ -599,8 +599,8 @@ mod tests {
     /// SKEIN-756 deleted the arm that read one, so a person sent to Settings by this row found a
     /// name sitting in the field.
     ///
-    /// **This is the arm, and that was measured rather than assumed.** `seam::doing_nothing`
-    /// substitutes `sh -c :`, so the measuring command succeeds with empty output,
+    /// **This is the arm, and that was measured rather than assumed.** The measuring command is
+    /// stood in for by one that does nothing, so it succeeds with empty output,
     /// `parse_resources` finds no `mem_total`, and `fleet_resources` answers `None` — which is
     /// `disk_health`'s own arm and not `disk_verdict`'s `disk_total == 0` one.
     /// `a_missing_tool_is_one_fault_and_not_five` had been taking this same route while its comment
@@ -624,7 +624,7 @@ mod tests {
         // a machine that was merely full (SKEIN-1632).
         env.set(crate::util::TEST_DISK, "1000000 500000 480000");
         // Succeeds having done nothing, which is what drives `fleet_resources` to `None`.
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
 
         let blind = disk_health();
         assert_eq!(blind.level, Level::Unknown, "{}", blind.detail);
