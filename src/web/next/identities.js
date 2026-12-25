@@ -19,8 +19,8 @@
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
 // Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
 // the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
-// gave for authorising a token for an organisation (`sso_url`, or the `x-skein-sso-url` header of
-// a refused write) is drawn as a link the owner opens; the page never fetches it.
+// gave for authorising a token for an organisation (`sso_url`, on a credential and on a
+// refused write) is drawn as a link the owner opens; the page never fetches it.
 // The identity's own writes (SKEIN-1668): `POST /api/fleet/identities` makes one,
 // `POST /api/fleet/identities/<id>` renames it or changes its committer, sending only what changed,
 // `POST /api/fleet/identities/<id>/app` puts the App under it, and `POST /api/repos/<id>/settings`
@@ -427,7 +427,7 @@ async function idsSend(url, opts, token) {
     if (!e.status) throw e;
     // GitHub's address for authorising the token, when the refusal came with one. Read here and
     // drawn as a link; never fetched.
-    const sso = idnSsoUrl(e.answer.sso_url || e.sso);
+    const sso = idnSsoUrl(e.answer.sso_url);
     throw Object.assign(new Error(idnRefusal(e.message, sso, token)), { link: idnSsoLink(e.message, sso, "", Date.now()) });
   }
 }

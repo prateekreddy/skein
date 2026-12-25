@@ -524,7 +524,7 @@ console.log("\nRestart");
 // The two restart routes are faked: a real one ends this fixture's session. What is under test is
 // which one the page picks for a row, whether it asks first, and what it does with the terminals.
 const restarts = [];
-let restartAnswer = { ok: true };
+let restartAnswer = null;
 const browserDialogs = [];
 page.on("dialog", d => { browserDialogs.push(d.message()); d.dismiss().catch(() => {}); });
 for (const what of ["restart", "restart-agent"]) {
@@ -532,7 +532,7 @@ for (const what of ["restart", "restart-agent"]) {
     // Which terminals were still open when the request went: a whole-box restart closes both first.
     const open = await page.evaluate(n => ({ agent: terms.has(n), shell: shells.has(n) }), BOX);
     restarts.push({ what, body: JSON.parse(route.request().postData() || "null"), open });
-    route.fulfill(json(restartAnswer));
+    route.fulfill(restartAnswer ? { ...json(restartAnswer), status: 409 } : { status: 204 });
   });
 }
 const rowIs = async over => {
@@ -602,7 +602,7 @@ await check("a box under an older cover restarts whole, says why, and closes its
 // the whole-box restart without asking.
 await check("a row that did not know the box is out of date: the server ends nothing, and the page asks about the whole box", async () => {
   restarts.length = 0;
-  restartAnswer = { ok: false, stale: ["launcher"], error: "alpha-main started before the last update" };
+  restartAnswer = { stale: ["launcher"], error: "alpha-main started before the last update" };
   await rowIs({ state: "idle" });
   await page.locator("#boxrestartbtn").click();
   if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 1))) throw new Error(`no question: ${await text("#boxhead")}`);
@@ -610,18 +610,18 @@ await check("a row that did not know the box is out of date: the server ends not
   if (!ask.includes("Restart alpha-main?") || !ask.includes("started before the last update") || !ask.includes("stops everything running in it")) throw new Error(`it asks ${JSON.stringify(ask)}`);
   if ((await page.evaluate(() => document.activeElement?.id)) !== "boxrestartno") throw new Error("Cancel does not have the focus");
   if (JSON.stringify(restarts.map(r => r.what)) !== JSON.stringify(["restart-agent"])) throw new Error(`sent ${JSON.stringify(restarts)}`);
-  restartAnswer = { ok: true };
+  restartAnswer = null;
   await page.locator("#boxrestartyes").click();
   if (!(await until(async () => (await page.locator("#boxrestartsaid").count()) && (await text("#boxrestartsaid")) === "alpha-main restarted."))) throw new Error(`the header says ${await text("#boxhead")}`);
   if (JSON.stringify(restarts.map(r => r.what)) !== JSON.stringify(["restart-agent", "restart"])) throw new Error(`sent ${JSON.stringify(restarts)}`);
 });
 await check("a refused restart says the server's reason, and a stopped box has nothing to restart", async () => {
   restarts.length = 0;
-  restartAnswer = { ok: false, error: "the box would not stop" };
+  restartAnswer = { error: "the box would not stop" };
   await rowIs({ state: "idle" });
   await page.locator("#boxrestartbtn").click();
   if (!(await until(async () => (await page.locator("#boxrestartsaid.bad").count()) && (await text("#boxrestartsaid")) === "Claude not restarted in alpha-main: the box would not stop"))) throw new Error(`the header says ${await text("#boxhead")}`);
-  restartAnswer = { ok: true };
+  restartAnswer = null;
   await rowIs({ state: "stale" });
   if (!(await until(async () => (await page.locator("#boxrestartwhy").count()) && (await text("#boxrestartwhy")) === "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left."))) throw new Error(`a stopped box's header says ${await text("#boxhead")}`);
   if (await page.locator("#boxdetail").count()) throw new Error(`a stopped box's header says it twice: ${await text("#boxhead")}`);
@@ -667,13 +667,13 @@ await check("two boxes restarting at once each keep their terminals closed, thei
     const doing = n => `Restarting ${n}…`;
     await says(BOX, doing(BOX));
     await says(TWO, doing(TWO));
-    await going.get(TWO).fulfill(json({ ok: true }));
+    await going.get(TWO).fulfill(json({}));
     await says(TWO, "alpha-two restarted.");
     await says(BOX, doing(BOX));
     await page.waitForTimeout(500);
     if (opened.includes(BOX)) throw new Error("a terminal was opened onto a box still restarting");
     if (!(await until(() => opened.includes(TWO)))) throw new Error("the restarted box's terminal did not come back");
-    await going.get(BOX).fulfill(json({ ok: true }));
+    await going.get(BOX).fulfill(json({}));
     await says(BOX, "alpha-main restarted.");
     if (!(await until(() => opened.filter(n => n === BOX).length === 1))) throw new Error(`terminals opened: ${opened}`);
     await says(TWO, "alpha-two restarted.");
@@ -682,7 +682,7 @@ await check("two boxes restarting at once each keep their terminals closed, thei
   } finally {
     page.off("websocket", onSocket);
     // One left unanswered would hold its box's terminals closed for the rest of the suite.
-    for (const route of going.values()) await route.fulfill(json({ ok: true })).catch(() => {});
+    for (const route of going.values()) await route.fulfill(json({})).catch(() => {});
     for (const n of [BOX, TWO]) await page.unroute(`**/api/boxes/${n}/restart`, hold);
     await page.unroute("**/api/boxes", list);
     fs.rmSync(path.join(home, "places", `${TWO}.json`));
@@ -701,7 +701,7 @@ await page.route(`**/api/boxes/${BOX}/upload`, route => {
   const h = route.request().headers();
   const name = decodeURIComponent(h["x-skein-name"] || "");
   uploads.push({ name, type: h["content-type"], size: (route.request().postDataBuffer() || Buffer.alloc(0)).length });
-  route.fulfill(json({ ok: true, path: `/tmp/skein-drop-${h["x-skein-drop"]}/${name}`, ms: { chose: 0, body: 1, verdict: 0, total: 1 } }));
+  route.fulfill(json({ path: `/tmp/skein-drop-${h["x-skein-drop"]}/${name}`, ms: { chose: 0, body: 1, verdict: 0, total: 1 } }));
 });
 const attachSays = async (pathEnd) => until(async () => {
   const el = page.locator("#boxattach");
@@ -905,15 +905,15 @@ page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {});
 await page.route(`**/api/boxes/${BOX}/unpushed`, route => { seen(route); route.fulfill(json(loss)); });
 await page.route(`**/api/boxes/${BOX}/destroy`, route => {
   destroys.push(JSON.parse(route.request().postData() || "null"));
-  if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: refuseDestroy }) });
-  route.fulfill(json(destroyWarning ? { ok: true, warning: destroyWarning } : { ok: true }));
+  if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: refuseDestroy }) });
+  route.fulfill(json({ warning: destroyWarning || null }));
 });
 // A stop answers when `stopHeld` is released, so what the panel says while one runs can be read.
 let stopHeld = null;
 await page.route(`**/api/boxes/${BOX}/stop`, async route => {
   stops.push(route.request().method());
   if (stopHeld) await stopHeld.promise;
-  route.fulfill(json({ ok: true }));
+  route.fulfill(json({}));
 });
 // Stop, through its question when the box's agent is at work (tests/ui/next-inboxgroups.mjs).
 const pressStop = async () => {
@@ -1060,7 +1060,7 @@ await check("what came of a Stop or a Delete is said of its own box, and the pan
     await panelOf(TWO);
     await openDelete();
     await page.locator("#bstyped").fill("alpha-thr");
-    await held.fulfill(json({ ok: false, error: "its session would not end" }));
+    await held.fulfill({ ...json({ error: "its session would not end" }), status: 500 });
     held = null;
     await noticed("alpha-main: Not stopped: its session would not end");
     await untouched("after the stop");
@@ -1078,7 +1078,7 @@ await check("what came of a Stop or a Delete is said of its own box, and the pan
     await panelOf(TWO);
     await openDelete();
     await page.locator("#bstyped").fill("alpha-thr");
-    await held.fulfill(json({ ok: true, warning: "its token was not revoked" }));
+    await held.fulfill(json({ warning: "its token was not revoked" }));
     await noticed("alpha-main is deleted, but its token was not revoked");
     await untouched("after the delete");
   } finally {
@@ -1112,7 +1112,7 @@ await check("after a delete the page moves to another box, and what is typed nex
   await page.route("**/api/boxes", list);
   await page.route(`**/api/boxes/${GONE}/settings`, route => route.fulfill(json({ ...settings, name: GONE })));
   await page.route(`**/api/boxes/${GONE}/unpushed`, route => route.fulfill(json({ known: true, commits: 0, changes: 0, stashes: 0, from: "box" })));
-  await page.route(`**/api/boxes/${GONE}/destroy`, route => { names = [BOX]; route.fulfill(json({ ok: true })); });
+  await page.route(`**/api/boxes/${GONE}/destroy`, route => { names = [BOX]; route.fulfill(json({})); });
   const typedNowhere = async (words, how) => {
     if (!(await until(async () => (await page.evaluate(() => NX.place === "box" && NX.box)) === BOX))) throw new Error(`${how}: the page did not move to ${BOX}`);
     await page.waitForTimeout(300);

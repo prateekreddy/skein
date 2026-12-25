@@ -6730,8 +6730,6 @@ const UPD_WORDS = {
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
   askRollBackToBefore: "Roll back to the build that was installed before this one? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.",
   askRollForward: b => `Roll forward to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself.`,
-  rollMoved: "Not rolled: the builds changed after this page read them, so nothing was done. The pane now shows them as they are.",
-  rollNothing: "Not rolled: there is no other build to go to.",
   rollFailed: why => `Could not roll: ${why}`,
   // The sealing rule (TARGET.md 1c): an update that changes how skein keeps its data holds the
   // change back until the person seals it, so the build before can still open the data. From
@@ -6741,7 +6739,6 @@ const UPD_WORDS = {
   seal: "Seal update",
   askSeal: "Seal this update? It is one way: skein makes the changes above, and from then on the build before cannot open your data, so rolling back to it stops working.",
   sealed: "Sealed. The build before can no longer open your data.",
-  sealMoved: "Not sealed: the build changed after this page read it, so nothing was done. The pane now shows it as it is.",
   sealFailed: why => `Could not seal: ${why}`,
   rows: {
     running: "the binary answering this page",
@@ -6782,7 +6779,6 @@ const UPD_WORDS = {
   restarting: "Restarting…",
   waiting: want => `Restarting on ${want}. Waiting for it to answer…`,
   nowRunning: build => `Now running ${build}.`,
-  nothingNewer: "Nothing to restart: the build answering this page is already the installed one.",
   noDoorway: h => h && h.doorway
     ? `Not restarted: the doorway (pid ${h.doorway}) holds port ${h.port}, but this server (pid ${h.server}) is not the one behind it, so a reload would replace a different process. Stopping this one takes this page down until something starts the installed build in its place:`
     : `Not restarted: no skein doorway holds port ${h && h.port}, so this server (pid ${h && h.server}) was started some other way and a reload would not replace it. Stopping it takes this page down until something starts the installed build in its place:`,
@@ -6927,14 +6923,19 @@ function updRoll(u) {
   return { to: p.name, label: UPD_WORDS.rollBack, ask };
 }
 
+// A refused press's `{ tone, text }`. One with a `code` is the server's whole sentence, and quiet when
+// there was nothing to do; any other is a failure, whose reason `failed` puts in words.
+function updSaidWhy(r, failed) {
+  const quiet = r.code === "nothing-newer" || r.code === "nothing-to-roll-to";
+  return { tone: quiet ? "" : "warn", text: r.code ? r.error : failed(r.error || "no reason given") };
+}
+
 // What a refused roll says, as `updRestartRefused` does for a restart: `{ tone, text, cmd, declined }`.
 // A refusal for want of a doorway is the restart's, for the restart's reason.
 function updRollRefused(r) {
   r = r || {};
-  if (r.why === "no-doorway") return updRestartRefused(r);
-  if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.rollMoved, cmd: "", declined: "" };
-  if (r.why === "nothing-to-roll-to") return { tone: "", text: UPD_WORDS.rollNothing, cmd: "", declined: "" };
-  return { tone: "warn", text: UPD_WORDS.rollFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
+  if (r.code === "no-doorway") return updRestartRefused(r);
+  return { ...updSaidWhy(r, UPD_WORDS.rollFailed), cmd: "", declined: "" };
 }
 
 // The seal card, from `/api/update`'s `seal` (`{to, changes}` or null): `{ to, text, why, ask }`,
@@ -6948,8 +6949,7 @@ function updSeal(seal) {
 function updSealSaid(r) {
   r = r || {};
   if (r.ok) return { tone: "ok", text: UPD_WORDS.sealed };
-  if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.sealMoved };
-  return { tone: "warn", text: UPD_WORDS.sealFailed(r.error || r.why || "no reason given") };
+  return updSaidWhy(r, UPD_WORDS.sealFailed);
 }
 
 // A revision cut to twelve characters by cutting the sha, never the string: `git describe --dirty`
@@ -6975,12 +6975,11 @@ function updStalledMinutes(quiet) {
 // is one and `declined` what leaving it unrun leaves, "" when there is no command.
 function updRestartRefused(r) {
   r = r || {};
-  if (r.why === "no-doorway") {
+  if (r.code === "no-doorway") {
     const cmd = r.holder ? `kill ${r.holder.server}` : "";
     return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd, declined: cmd ? UPD_WORDS.noDoorwayDeclined(r.holder) : "" };
   }
-  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "", declined: "" };
-  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
+  return { ...updSaidWhy(r, UPD_WORDS.restartFailed), cmd: "", declined: "" };
 }
 
 // One version's state, in words.

@@ -626,9 +626,8 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
         ),
         body.as_bytes(),
     );
-    assert_eq!(st, 200, "the upload route answered {st}: {reply}");
-    assert!(
-        reply.contains("\"ok\":true"),
+    assert_eq!(
+        st, 200,
         "the write into the box did not run to completion, so every capture below is whatever was \
          at that path beforehand — which is nothing: {reply}"
     );

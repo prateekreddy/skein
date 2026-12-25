@@ -2,6 +2,7 @@
 //! guarded, a slow fleet not starving other requests, settings saved field by field, and the
 //! repo list naming the repository the host will mint for.
 
+use super::movestream::{json_of, why_of};
 use super::*;
 
 #[test]
@@ -235,7 +236,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     // The whole sentence, not "invalid box name": the cockpit's routes answered that and nothing
     // else while the CLI said what a name may hold and where the names are (SKEIN-752).
     assert!(
-        body.ends_with(
+        why_of(&body).ends_with(
             "invalid box name \"x..y\": a box name is at most 128 letters, digits, `.`, `_` and \
              `-`, and may not begin with `-` or `.` or hold `..`. The rail lists the boxes there are"
         ),
@@ -250,7 +251,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         let (st, body) = http_get(&addr, route);
         assert_eq!(st, 404, "{route}: {body}");
         assert!(
-            body.ends_with(
+            why_of(&body).ends_with(
                 "no repo with id \"no-such-repo\": the rail lists the ones this machine holds"
             ),
             "{route}: an unknown repo names where the repos are listed: {body}"
@@ -273,7 +274,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         .collect::<Vec<_>>()
         .join(", ");
     assert!(
-        body.ends_with(&format!(
+        why_of(&body).ends_with(&format!(
             "unsupported runtime \"no-such-runtime\"; available: {available}"
         )),
         "an unknown runtime names the ones there are: {body}"
@@ -287,9 +288,9 @@ fn server_serves_ui_vendor_and_guards_routes() {
         "Content-Type: video/mp4\r\nX-Skein-Name: clip.mp4\r\nX-Skein-Drop: b1\r\n",
         b"\0\0not-really-a-video",
     );
-    assert_eq!(st, 200);
+    assert_eq!(st, 400);
     assert!(
-        body.contains("invalid box name"),
+        why_of(&body).starts_with("invalid box name"),
         "upload must guard the name: {body}"
     );
 
@@ -1006,8 +1007,7 @@ fn dating_and_refusing_github(expires: &'static str, sso: &'static str) -> Strin
 /// `GET /api/fleet/git-grants` without anything being pressed. No token is in either answer.
 ///
 /// What makes this fail: the tick not calling `gitgate::recheck_expiry` (the date never appears
-/// and the wait runs out); the refusal dropping the header (`x-skein-sso-url` is not in the
-/// reply).
+/// and the wait runs out); the refusal dropping the address (`sso_url` is not in the reply).
 #[test]
 fn a_tokens_expiry_is_served_as_github_said_it_and_an_sso_refusal_names_githubs_address() {
     use std::os::unix::fs::PermissionsExt;
@@ -1077,15 +1077,15 @@ fn a_tokens_expiry_is_served_as_github_said_it_and_an_sso_refusal_names_githubs_
         tick,
     );
     assert_eq!(st, 400, "{raw}");
-    let (head, said) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let said = why_of(&raw);
     assert!(
         said.starts_with("acme/api was not ticked: ") && said.contains("SAML enforcement"),
         "{said}"
     );
-    assert!(
-        head.lines()
-            .any(|l| l.eq_ignore_ascii_case(&format!("x-skein-sso-url: {SSO}"))),
-        "the address GitHub gave is beside the reason: {head}"
+    assert_eq!(
+        json_of(&raw)["sso_url"],
+        SSO,
+        "the address GitHub gave is beside the reason: {raw}"
     );
     assert!(!raw.contains("skein-test-work-token"), "a token was served");
     assert_eq!(
@@ -1574,12 +1574,11 @@ fn the_seal_route_is_served_and_seals_nothing_this_build_did_not_hold() {
         "Content-Type: application/json\r\n",
         br#"{"to":2}"#,
     );
-    assert_eq!(status, 200, "POST /api/update/seal is not served: {body}");
+    assert_eq!(status, 409, "POST /api/update/seal is not served: {body}");
     let said: serde_json::Value =
         serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
     assert_eq!(
-        (said["ok"].clone(), said["why"].clone()),
-        (serde_json::json!(false), serde_json::json!("moved")),
+        said["code"], "moved",
         "a seal this build did not hold was made: {body}"
     );
 }
@@ -1628,14 +1627,13 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
         br#"{"to":"aaaa111"}"#,
     );
     assert_eq!(
-        status, 200,
+        status, 409,
         "POST /api/update/rollback is not served: {body}"
     );
     let said: serde_json::Value =
         serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
     assert_eq!(
-        (said["ok"].clone(), said["why"].clone()),
-        (serde_json::json!(false), serde_json::json!("no-doorway")),
+        said["code"], "no-doorway",
         "a server no doorway started rolled back: {body}"
     );
     let link = |name: &str| std::fs::read_link(skein.join(name)).unwrap();

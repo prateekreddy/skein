@@ -404,7 +404,7 @@ await page.click('.setnav [data-setting="update"]');
     let rolled = false;
     await page.route("**/api/update", passed(u => ({ ...u, skein: { ...u.skein, previous: { name: "r-1", build: "1234567" }, release: null } })));
     await page.route("**/api/health", passed(h => (rolled ? { ...h, build: "1234567" } : h)));
-    await page.route("**/api/update/rollback", r => { rolled = true; return r.fulfill({ json: { ok: true } }); });
+    await page.route("**/api/update/rollback", r => { rolled = true; return r.fulfill({ json: { rolled: "back" } }); });
     await page.evaluate(() => { window.__stayed = true; go("settings"); showSetting("update"); });
     await page.click("#updroll");
     await page.click("#updrollgo");

@@ -100,6 +100,30 @@ impl<S: Send + Sync> FromRequestParts<S> for BoxName {
     }
 }
 
+/// What a handler answers, run to its end for a test: the status and the body.
+#[cfg(test)]
+pub(super) fn answer_of<R: IntoResponse>(
+    handler: impl std::future::Future<Output = R>,
+) -> (StatusCode, String) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a tokio runtime for this test's body")
+        .block_on(async {
+            let answer = handler.await.into_response();
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            let body = String::from_utf8_lossy(&body.unwrap()).into_owned();
+            (status, body)
+        })
+}
+
+/// A name a test knows is a box's, as a handler takes it.
+#[cfg(test)]
+pub(super) fn boxed(name: &str) -> BoxName {
+    BoxName(skein::util::Name::new(name).expect("a box name"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +191,56 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// **Every route of one box refuses a name that is no box, and nothing is touched**
+    /// (SKEIN-1841, SKEIN-1844): `../x` would otherwise reach the paths, sockets and scripts behind
+    /// it. The routes are read from the router's own text, so one added later is asked too. What
+    /// would make it fail: a route that takes the name as the text it was sent.
+    #[test]
+    fn a_climbing_box_name_is_refused_at_every_route_and_nothing_is_touched() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("1841");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_WARDEN", "127.0.0.1:1");
+        let paths: Vec<String> = include_str!("main.rs")
+            .split("\"/api/boxes/:name")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap_or_default())
+            .map(|rest| format!("/api/boxes/..%2Fx{rest}"))
+            .collect();
+        assert!(paths.len() > 20, "{paths:?}");
+        let refusal = skein::util::box_name_refusal("../x");
+        for path in paths {
+            let mut taken = 0;
+            for method in ["GET", "POST", "PUT", "DELETE"] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(&path)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap();
+                let mut app = super::super::routes();
+                let (status, said) = answer_of(async { app.call(request).await.unwrap() });
+                if status == StatusCode::METHOD_NOT_ALLOWED {
+                    continue;
+                }
+                taken += 1;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {said}");
+                // The create still says it in words alone.
+                if !path.ends_with("/create") {
+                    let form = serde_json::json!({ "error": refusal }).to_string();
+                    assert_eq!(said, form, "{method} {path}");
+                }
+                assert!(said.contains("../x"), "{method} {path}: {said}");
+            }
+            assert!(taken > 0, "{path} takes no method asked");
+        }
+        let left: Vec<_> = std::fs::read_dir(&home).unwrap().flatten().collect();
+        assert!(left.is_empty(), "a refused name left {left:?}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Work that panics is a 500 that says so, without what it panicked on. What would make it

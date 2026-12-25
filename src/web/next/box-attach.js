@@ -152,12 +152,11 @@ async function uploadOne(box, batch, rel, file, say) {
     `still uploading ${rel} — ${Math.round((Date.now() - began) / 1000)}s with no answer from ${box} yet; attaching it again will not make this one faster`
   ), ATTACH_SLOW_MS);
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(box)}/upload`, {
-      method: "POST",
+    const d = await askEither(`/api/boxes/${encodeURIComponent(box)}/upload`, {
+      method: "POST", line: true,
       headers: { "Content-Type": file.type || "application/octet-stream",
                  "X-Skein-Drop": batch, "X-Skein-Name": encodeURIComponent(rel) },
       body: file });
-    const d = await r.json();
     d.waited = Date.now() - began;
     return d;
   } finally { clearInterval(watch); }
@@ -179,25 +178,20 @@ async function attachFiles(box, files, dropped) {
   for (let i = 0; i < files.length; i++) {
     const { rel, file } = files[i];
     if (many && i && i % 10 === 0) say(`uploading ${i}/${files.length}…`);
-    try {
-      const d = await uploadOne(box, batch, rel, file, say);
-      // Summed over the drop, both of them, so the comparison compares one journey.
-      waited += d.waited || 0;
-      served += (d.ms && d.ms.total) >= 0 ? d.ms.total : -Infinity;
-      if (d.ok) paths.push(d.path);
-      else {
-        failed++;
-        // A refusal names its own delay too: the same words after eight minutes and after eight
-        // milliseconds are different bugs.
-        if (failed === 1) {
-          firstRefusal = "attach failed: " + (d.error || "").split("\n")[0]
-            + attachWaitWord(d.waited || 0, (d.ms && d.ms.total) >= 0 ? d.ms.total : -1, ATTACH_SLOW_MS);
-          say(firstRefusal, "bad");
-        }
-      }
-    } catch (e) {
+    const d = await uploadOne(box, batch, rel, file, say);
+    // Summed over the drop, both of them, so the comparison compares one journey.
+    waited += d.waited || 0;
+    served += (d.ms && d.ms.total) >= 0 ? d.ms.total : -Infinity;
+    if (d.ok) paths.push(d.path);
+    else {
       failed++;
-      if (failed === 1) { firstRefusal = `attach failed: ${e.message}`; say(firstRefusal, "bad"); }
+      // A refusal names its own delay too: the same words after eight minutes and after eight
+      // milliseconds are different bugs.
+      if (failed === 1) {
+        firstRefusal = "attach failed: " + d.error
+          + attachWaitWord(d.waited || 0, (d.ms && d.ms.total) >= 0 ? d.ms.total : -1, ATTACH_SLOW_MS);
+        say(firstRefusal, "bad");
+      }
     }
   }
   if (!paths.length) { say(firstRefusal || "attach failed", "bad"); return; }

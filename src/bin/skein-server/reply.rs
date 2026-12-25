@@ -106,7 +106,12 @@ pub(super) async fn api_queue_answer(
             }
             body.insert("id".into(), entry.id.into());
             match parsed(body) {
-                Ok(change) => api_change_box_rules(Path(entry.box_name), Json(change)).await,
+                Ok(change) => match skein::util::Name::checked(&entry.box_name) {
+                    Ok(name) => api_change_box_rules(BoxName(name), Json(change))
+                        .await
+                        .into_response(),
+                    Err(why) => bad(why).into_response(),
+                },
                 Err(refused) => *refused,
             }
         }

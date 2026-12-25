@@ -421,7 +421,12 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // tailnet IPs, so either the `tailscale serve` hostname or a raw off-loopback bind works with no
     // per-host config; the tailnet is the auth boundary in both cases (see README "Remote access").
     let addr = listen_addr();
-    let app = Router::new()
+    listen(guarded(routes()), handed, addr).await
+}
+
+/// Every route the cockpit's port serves.
+fn routes() -> Router {
+    Router::new()
         .route("/", get(index))
         .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
         .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
@@ -651,8 +656,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/update/rollback", post(api_rollback))
         .route("/api/update/seal", post(api_seal))
         .route("/api/login/:runtime/terminal", get(login_terminal))
-        .route("/api/boxes/:name/terminal", get(terminal));
+        .route("/api/boxes/:name/terminal", get(terminal))
+}
 
+/// `app` behind the check on who may drive it, with the headers every answer carries.
+fn guarded(app: Router) -> Router {
     // Everything above is routed; this decides who may drive it.
     //
     // A layer over the whole router rather than a check per handler, because the failure mode of
@@ -680,9 +688,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // Dropping `'unsafe-inline'` is the security half of the front-end extraction the audit
     // recommends: every function lifted into `cockpit/src/` is a line of inline script that stops
     // needing it.
-    let app = app.layer(axum::middleware::from_fn(security_headers));
-
-    listen(app, handed, addr).await
+    app.layer(axum::middleware::from_fn(security_headers))
 }
 
 /// The name a destructive press carries, `{"name": <typed>}`, or `None` for a body without one

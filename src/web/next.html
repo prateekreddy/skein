@@ -6110,12 +6110,11 @@ async function uploadOne(box, batch, rel, file, say) {
     `still uploading ${rel} — ${Math.round((Date.now() - began) / 1000)}s with no answer from ${box} yet; attaching it again will not make this one faster`
   ), ATTACH_SLOW_MS);
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(box)}/upload`, {
-      method: "POST",
+    const d = await askEither(`/api/boxes/${encodeURIComponent(box)}/upload`, {
+      method: "POST", line: true,
       headers: { "Content-Type": file.type || "application/octet-stream",
                  "X-Skein-Drop": batch, "X-Skein-Name": encodeURIComponent(rel) },
       body: file });
-    const d = await r.json();
     d.waited = Date.now() - began;
     return d;
   } finally { clearInterval(watch); }
@@ -6137,25 +6136,20 @@ async function attachFiles(box, files, dropped) {
   for (let i = 0; i < files.length; i++) {
     const { rel, file } = files[i];
     if (many && i && i % 10 === 0) say(`uploading ${i}/${files.length}…`);
-    try {
-      const d = await uploadOne(box, batch, rel, file, say);
-      // Summed over the drop, both of them, so the comparison compares one journey.
-      waited += d.waited || 0;
-      served += (d.ms && d.ms.total) >= 0 ? d.ms.total : -Infinity;
-      if (d.ok) paths.push(d.path);
-      else {
-        failed++;
-        // A refusal names its own delay too: the same words after eight minutes and after eight
-        // milliseconds are different bugs.
-        if (failed === 1) {
-          firstRefusal = "attach failed: " + (d.error || "").split("\n")[0]
-            + attachWaitWord(d.waited || 0, (d.ms && d.ms.total) >= 0 ? d.ms.total : -1, ATTACH_SLOW_MS);
-          say(firstRefusal, "bad");
-        }
-      }
-    } catch (e) {
+    const d = await uploadOne(box, batch, rel, file, say);
+    // Summed over the drop, both of them, so the comparison compares one journey.
+    waited += d.waited || 0;
+    served += (d.ms && d.ms.total) >= 0 ? d.ms.total : -Infinity;
+    if (d.ok) paths.push(d.path);
+    else {
       failed++;
-      if (failed === 1) { firstRefusal = `attach failed: ${e.message}`; say(firstRefusal, "bad"); }
+      // A refusal names its own delay too: the same words after eight minutes and after eight
+      // milliseconds are different bugs.
+      if (failed === 1) {
+        firstRefusal = "attach failed: " + d.error
+          + attachWaitWord(d.waited || 0, (d.ms && d.ms.total) >= 0 ? d.ms.total : -1, ATTACH_SLOW_MS);
+        say(firstRefusal, "bad");
+      }
     }
   }
   if (!paths.length) { say(firstRefusal || "attach failed", "bad"); return; }
@@ -7900,8 +7894,8 @@ arEl.addEventListener("change", e => {
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
 // Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
 // the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
-// gave for authorising a token for an organisation (`sso_url`, or the `x-skein-sso-url` header of
-// a refused write) is drawn as a link the owner opens; the page never fetches it.
+// gave for authorising a token for an organisation (`sso_url`, on a credential and on a
+// refused write) is drawn as a link the owner opens; the page never fetches it.
 // The identity's own writes (SKEIN-1668): `POST /api/fleet/identities` makes one,
 // `POST /api/fleet/identities/<id>` renames it or changes its committer, sending only what changed,
 // `POST /api/fleet/identities/<id>/app` puts the App under it, and `POST /api/repos/<id>/settings`
@@ -8308,7 +8302,7 @@ async function idsSend(url, opts, token) {
     if (!e.status) throw e;
     // GitHub's address for authorising the token, when the refusal came with one. Read here and
     // drawn as a link; never fetched.
-    const sso = idnSsoUrl(e.answer.sso_url || e.sso);
+    const sso = idnSsoUrl(e.answer.sso_url);
     throw Object.assign(new Error(idnRefusal(e.message, sso, token)), { link: idnSsoLink(e.message, sso, "", Date.now()) });
   }
 }
@@ -10743,7 +10737,7 @@ async function ask(url, init) {
 }
 // The same for an answer that is not JSON: the response itself.
 async function askFor(url, { json, line, away, ...init } = {}) {
-  if (json !== undefined) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
+  if (json != null) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
   let r;
   try { r = await fetch(url, init); } catch (e) { throw away ? new Error(away) : e; }
   if (r.ok) return r;

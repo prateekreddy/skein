@@ -1242,7 +1242,7 @@ fn a_take_over_from_a_stale_page_is_refused() {
         &offer(&shown),
     );
     assert_eq!(status, 409, "{body}");
-    assert!(body.contains("\"why\":\"stale\""), "{body}");
+    assert!(body.contains("\"code\":\"stale\""), "{body}");
     assert!(body.contains("fleet-newer"), "names the new owner: {body}");
     assert_eq!(v.owner(), newer, "a stale page took the volume");
 }

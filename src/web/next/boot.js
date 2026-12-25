@@ -15,7 +15,7 @@ async function ask(url, init) {
 }
 // The same for an answer that is not JSON: the response itself.
 async function askFor(url, { json, line, away, ...init } = {}) {
-  if (json !== undefined) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
+  if (json != null) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
   let r;
   try { r = await fetch(url, init); } catch (e) { throw away ? new Error(away) : e; }
   if (r.ok) return r;
