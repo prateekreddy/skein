@@ -949,7 +949,10 @@ mod tests {
         // A stand-in for the crossing, because what is asserted below is the decision in FRONT
         // of it: `Place::spawning` refuses a test process that installed none rather than
         // running a fleet-scope command on this machine for real (SKEIN-530).
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[
+            crate::testutil::crossings::FLEET,
+            crate::testutil::crossings::INSTALL,
+        ]);
         let home = crate::testutil::tempdir();
         let root = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1445,7 +1448,13 @@ mod tests {
         let seen = spawned.clone();
         let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
             seen.lock().unwrap().push(argv.join(" "));
-            Some(vec!["true".to_string()])
+            crate::place::seam::nothing(
+                argv,
+                &[
+                    crate::testutil::crossings::FLEET,
+                    crate::testutil::crossings::INSTALL,
+                ],
+            )
         }));
 
         // A sandbox that is not the one this process is standing in: unseeable from in here, so it
