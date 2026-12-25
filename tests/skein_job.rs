@@ -1993,6 +1993,59 @@ fn a_followed_job_whose_machine_goes_quiet_ends_75_with_its_output_so_far() {
     assert!(err.contains("may still be running on mini-01"), "{err}");
 }
 
+/// **A job that was being sent when skein here stopped answering is not run here, since the other
+/// machine may have it: it ends 75, saying so, and is cancelled, which is what has skein stop it
+/// there; and what skein does not know of a send is said while it lasts** (SKEIN-2076).
+///
+/// What would make it fail: the wrapper running the command after 30 s without skein, as it does
+/// for a job that was never being sent (`ran-here` is printed), or its request left asking.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_being_sent_when_skein_goes_quiet_is_not_run_here_as_well() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let mut fleet = Fleet::new(
+        "skein-job-quiet-send",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let child = fleet
+        .wrapper()
+        .current_dir(a_checkout(&fleet))
+        .env("SKEIN_JOB_UNANSWERED_SECONDS", "4")
+        .args(["run", "--on", "mini-01", "--", "echo", "ran-here"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = job_in(&fleet, "sending").id;
+    let notes = skein::jobs::remote::results_dir(&fleet.places).join(&fleet.name);
+    fs::create_dir_all(&notes).unwrap();
+    let note = notes.join(format!("{id}{}", skein::jobs::remote::UNSURE));
+    fs::write(note, "mini-01 may have it: asking again").unwrap();
+    let state = fleet.places.states.join(&fleet.name);
+    eventually(Duration::from_secs(10), "the note is not shown", || {
+        let view = skein::jobs::read_view(&state)?;
+        view.jobs
+            .iter()
+            .any(|j| j.reason.contains("may have it"))
+            .then_some(())
+    });
+    // Long enough for the wrapper, which looks once a second, to say it.
+    std::thread::sleep(Duration::from_secs(2));
+    fleet.stop_ticking();
+    let (code, err) = ended(child, Duration::from_secs(30));
+    assert_eq!(code, Some(75), "{err}");
+    assert!(
+        err.contains("mini-01 may have it: asking again")
+            && err.contains("it may be running there, so it was not run here"),
+        "{err}"
+    );
+    let request = fleet.places.requests.join(&fleet.name);
+    let request = fs::read_to_string(request.join(format!("{id}.json"))).unwrap();
+    assert!(request.contains("cancelled"), "{request}");
+}
+
 /// **`--id ID --keep-output`, as skein starts a job in a visiting box, runs under that id in the
 /// queue, keeps every line, the wrapper's and the command's on both streams, in `<id>.out` in its
 /// drop-box, and writes the status to `<id>.exit` only after the output** (SKEIN-1744). What would

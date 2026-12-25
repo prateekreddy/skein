@@ -357,7 +357,8 @@ def stopped_by_owner(job_id, look=0.0):
 def wait_for_send(path, body):
     """File a job asked onto another machine, and wait until skein says where it runs: the job as
     the view shows it once it runs there, "here" when it is to run here (the reason said), False
-    when skein is not answering, None when skein ended it first, "stopped" when the owner did.
+    when skein is not answering and never took it in, None when skein ended it first or stopped
+    answering once it was being sent, "stopped" when the owner did.
 
     It is filed as waiting for this box's own lock, which it does not hold: a job sent away takes
     nothing of this box's, and one sent back is granted nothing until that lock is taken and the job
@@ -371,10 +372,13 @@ def wait_for_send(path, body):
         return False
     said = None
     quiet_since = None
+    # Whether skein ever said it was sending it: from then on the other machine may have it.
+    sending = False
     while True:
         view = read_view()
         job = view_job(body["id"])
         state = job.get("state") if job is not None else None
+        sending = sending or state == "sending"
         if state == "stopped":
             say("%s while it was being sent to %s: it was not run here, and if it arrived there "
                 "skein stops it there" % (STOPPED_BY_OWNER, on))
@@ -391,7 +395,9 @@ def wait_for_send(path, body):
         age = view_age(view) if isinstance(view, dict) else None
         if job is not None and not unread and age is not None and age <= UNANSWERED_SECONDS:
             quiet_since = None
-            line = "sending this job to %s" % on if state == "sending" else wait_line(job, [])
+            line = wait_line(job, [])
+            if state == "sending":
+                line = job.get("reason") or "sending this job to %s" % on
             if line != said:
                 say(line)
                 said = line
@@ -399,9 +405,16 @@ def wait_for_send(path, body):
             if quiet_since is None:
                 quiet_since = time.monotonic()
                 if unread:
-                    say("%s. Waiting %ds for it, then running outside the queue, under this box's "
-                        "lock alone" % (unread, UNANSWERED_SECONDS))
+                    say("%s. Waiting %ds for it%s" % (unread, UNANSWERED_SECONDS,
+                        "" if sending else ", then running outside the queue, under this box's "
+                        "lock alone"))
             elif time.monotonic() - quiet_since > UNANSWERED_SECONDS:
+                if sending:
+                    say("skein here has not answered for %ds while it was sending this job to %s; "
+                        "it may be running there, so it was not run here; skein stops it there once "
+                        "it answers again" % (UNANSWERED_SECONDS, on))
+                    cancel(path, body)
+                    return None
                 say("skein has not answered for %ds, so this job was not sent to %s; running here "
                     "under this box's lock alone" % (UNANSWERED_SECONDS, on))
                 return False
@@ -660,6 +673,8 @@ def said_sent(job):
     """Say what crossed and where the job runs; answer the machine's name."""
     sent = job.get("sent") if isinstance(job.get("sent"), dict) else {}
     machine = sent.get("machine") or job.get("on") or "the other machine"
+    if sent.get("unsure"):
+        return machine
     mb = (sent.get("bytes") or 0) / 1e6
     say("sent %s files (%s MB, %s changed%s) to %s" % (
         "{:,}".format(sent.get("files") or 0), ("%.0f" % mb) if mb >= 1 else ("%.1f" % mb),

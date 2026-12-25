@@ -220,7 +220,7 @@ pub struct Hello {
 /// numbers see each other's rows and can forget each other, and no job or repo crosses between
 /// them. [`super::call::call`] says it on each request in [`PROTOCOL_HEADER`], the machine port
 /// refuses another one before the route runs, and an answer that does not say it is refused here.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The header that carries [`PROTOCOL`] on every job and repo request and on its answer.
 pub const PROTOCOL_HEADER: &str = "x-skein-protocol";

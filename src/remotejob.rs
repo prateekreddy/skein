@@ -14,6 +14,8 @@
 //! 2. **Send.** The files are read out of the box's checkout and compared by path, size and time
 //!    ([`crate::volume::jobfiles`]); only what the other machine lacks crosses, as a tar, with the
 //!    job and the whole list, so it deletes what is gone.
+//! 3. **Once.** A send that ends without an answer is asked about by the job's id, and the job runs
+//!    here only when the other machine says it never will there ([`send`]).
 //!
 //! # The receiving machine
 //!
@@ -21,7 +23,8 @@
 //! sending box's visiting box (`crate::repos::visiting`), started first if it is not running, and
 //! opens a new window in that box's own session running `skein-job run -- <argv>`
 //! (`fleet::open_window`), so the wrapper is in that box's cgroup and files into this machine's
-//! own queue, which grants it cores and measures it as for any box here.
+//! own queue, which grants it cores and measures it as for any box here. It keeps what became of
+//! each id ([`Taken`]), so a job sent twice is started once.
 //!
 //! # Output, status and stop (SKEIN-1744, build item 7)
 //!
@@ -95,6 +98,8 @@ const MAX_LIST_BYTES: u64 = 16 << 20;
 pub const MAX_HEADER_BYTES: u64 = 64 << 20;
 /// How long an offer may take to be answered: past this the machine is not answering now.
 const OFFER_WAIT: Duration = Duration::from_secs(30);
+/// How long a stop waits for its job to have arrived: within the [`OFFER_WAIT`] it is answered in.
+const STOP_WAIT: Duration = Duration::from_secs(20);
 /// How long a send may take to be answered: the far side unpacks and may start a box first.
 const SEND_WAIT: Duration = Duration::from_secs(300);
 
@@ -141,6 +146,16 @@ pub fn dispatch(
             }
             continue;
         }
+        // Sent already, and the tick has still to read how that went.
+        let told = results_dir(places)
+            .join(&job.box_name)
+            .join(format!("{}.json", job.id));
+        if !job.follow && told.exists() {
+            if let Ok(mut g) = going.lock() {
+                g.remove(&job);
+            }
+            continue;
+        }
         let going = going.clone();
         let places = places.clone();
         if job.follow {
@@ -154,11 +169,16 @@ pub fn dispatch(
         }
         std::thread::spawn(move || {
             let outcome = send(&places, &crate::config::skein_home(), &job);
-            if let Err(e) = write_outcome(&results_dir(&places), &job.box_name, &job.id, &outcome) {
-                eprintln!(
+            match write_outcome(&results_dir(&places), &job.box_name, &job.id, &outcome) {
+                // Only now: a skein that stops before this sends the job again, by its id.
+                Ok(()) => {
+                    let drop = places.requests.join(&job.box_name);
+                    let _ = std::fs::remove_file(drop.join(format!("{}.files", job.id)));
+                }
+                Err(e) => eprintln!(
                     "skein: the outcome of sending {}'s job {} was not kept: {e}",
                     job.box_name, job.id
-                );
+                ),
             }
             if let Ok(mut g) = going.lock() {
                 g.remove(&job);
@@ -170,6 +190,8 @@ pub fn dispatch(
 /// What the receiving machine is asked first: which of these it lacks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfferAsk {
+    /// The job's id: what makes asking again, and sending again, safe.
+    pub id: String,
     pub from_box: String,
     pub from_repo: String,
     pub files: Vec<Entry>,
@@ -182,6 +204,12 @@ pub struct OfferAnswer {
     pub arch: String,
     pub takes_jobs: bool,
     pub lacking: Vec<String>,
+    /// The job is here already: nothing is to be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub already: Option<Started>,
+    /// The job is arriving, or being started, now: ask again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taking: bool,
 }
 
 /// The job itself, ahead of its tar.
@@ -204,7 +232,7 @@ pub struct SendJob {
 }
 
 /// What the receiving machine answers once the job is running there.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Started {
     pub visiting_box: String,
     pub window: String,
@@ -217,127 +245,337 @@ pub struct Started {
 
 /// Send one job, or say why it runs here. Never fails otherwise: every way a send can go wrong
 /// before its command starts is a reason to run it here (the wrapper never strands its caller).
+///
+/// **It runs here only when it is certain that it does not run there.** Once all of a job's bytes
+/// have gone, no answer leaves that open, so the other machine is asked again by the job's id: it
+/// answers with the job it has, or takes it, or says it gave the job up ([`GIVEN_UP`]), after which
+/// it never runs there. The person is told meanwhile, through the note ([`unsure_path`]), which is
+/// on disk before the first byte so that a skein started again asks too. With no such answer in
+/// [`LOST_AFTER`] the job ends [`NOT_FOLLOWED`], saying so, and does not run here.
 pub fn send(places: &Places, home: &Path, job: &ToSend) -> Outcome {
+    send_within(places, home, job, LOST_AFTER, Duration::from_secs(2))
+}
+
+/// [`send`], asking again every `poll` for `lost_after`.
+fn send_within(
+    places: &Places,
+    home: &Path,
+    job: &ToSend,
+    lost_after: Duration,
+    poll: Duration,
+) -> Outcome {
     let here = |why: String| Outcome::Here(format!("{why}; running here"));
-    let drop = places.requests.join(&job.box_name);
-    let list_path = drop.join(format!("{}.files", job.id));
-    let list = crate::boxfile::read(&list_path, MAX_LIST_BYTES);
-    let _ = std::fs::remove_file(&list_path);
-    let Some(req) = crate::boxfile::read_text(
-        &drop.join(format!("{}.json", job.id)),
+    let note = unsure_path(places, &job.box_name, &job.id);
+    let mut unsure = note.exists();
+    let ready = ready(places, home, job);
+    let peer = match (&ready, crate::machine::call::peer_named(home, &job.on)) {
+        (Err(why), _) if !unsure => return here(why.clone()),
+        (_, Some(peer)) => peer,
+        (_, None) => return not_known(places, job),
+    };
+    let far = Live {
+        home,
+        peer: &peer,
+        from_box: &job.box_name,
+        id: &job.id,
+    };
+    let mut heard = std::time::Instant::now();
+    // What the other machine last said against the job: why it runs here, once it is given up there.
+    let mut refusal = None;
+    let mut changed = 0;
+    loop {
+        if unsure && stopped_here(places, job).unwrap_or(false) {
+            // Its follower tells the other machine to stop it.
+            return Outcome::Sent(Sent {
+                machine: peer.name.clone(),
+                unsure: true,
+                ..Sent::default()
+            });
+        }
+        match ask_offer(&far, ready.as_ref().ok()) {
+            Asked::Has(started) => return went(&peer.name, ready.ok(), changed, started),
+            Asked::Taking => heard = std::time::Instant::now(),
+            Asked::GaveUp(said) => return here(refusal.unwrap_or(said)),
+            Asked::No(said) if !unsure => return here(said),
+            Asked::No(said) => refusal = Some(said),
+            Asked::Lacks(answer) => match &ready {
+                Ok(with) => {
+                    if !unsure && !still_asked(places, job) {
+                        return here(format!("no longer asked onto {}", peer.name));
+                    }
+                    let lacking: BTreeSet<&String> = answer.lacking.iter().collect();
+                    let crossing: Vec<Entry> = with
+                        .listed
+                        .entries
+                        .iter()
+                        .filter(|e| lacking.contains(&e.path))
+                        .cloned()
+                        .collect();
+                    changed = crossing.len() as u64;
+                    // Noted already while unsure, and then nothing here may have it run here.
+                    if !unsure {
+                        if let Err(e) = write_note(&note, "") {
+                            return here(format!("the send could not be noted here ({e})"));
+                        }
+                    }
+                    match send_files(&far, with, &crossing) {
+                        Went::Taken(started) => {
+                            return went(&peer.name, ready.ok(), changed, started)
+                        }
+                        Went::No(said) if !unsure => return here(said),
+                        Went::No(said) => refusal = Some(said),
+                        Went::Unknown(why) => {
+                            if !unsure {
+                                heard = std::time::Instant::now();
+                                refusal = Some(why.clone());
+                            }
+                            unsure = true;
+                            let said = format!(
+                                "{why}, after this job's files had gone, so {} may have it: asking \
+                                 again, and not running it here meanwhile",
+                                peer.name
+                            );
+                            let _ = write_note(&note, &said);
+                        }
+                    }
+                }
+                // Nothing to send it with again, so it is given up there, which the next ask says.
+                Err(why) => {
+                    refusal = Some(why.clone());
+                    let _ = far.ask(STOP_PATH, 0, 64 << 10);
+                }
+            },
+        }
+        if heard.elapsed() >= lost_after {
+            return not_known(places, job);
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// The outcome of a send the other machine has the job of.
+fn went(machine: &str, ready: Option<Ready>, changed: u64, started: Started) -> Outcome {
+    let listed = ready.map(|r| r.listed).unwrap_or_default();
+    Outcome::Sent(Sent {
+        machine: machine.to_string(),
+        files: listed.entries.len() as u64,
+        bytes: listed.bytes(),
+        changed,
+        deleted: started.deleted,
+        not_deleted: started.not_deleted,
+        left_out: listed.left_out,
+        visiting_box: started.visiting_box,
+        window: started.window,
+        unsure: false,
+    })
+}
+
+/// The note that a job's bytes may have reached the other machine, kept while its send has no
+/// outcome: beside where the outcome goes ([`results_dir`]). It holds what the person is told, once
+/// there is something to tell, which the tick puts in the box's view and which it removes.
+fn unsure_path(places: &Places, box_name: &str, id: &str) -> PathBuf {
+    results_dir(places)
+        .join(box_name)
+        .join(format!("{id}{}", crate::jobs::remote::UNSURE))
+}
+
+fn write_note(note: &Path, said: &str) -> Result<(), String> {
+    let dir = note.parent().ok_or("it has no directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(note, dir, said.as_bytes())
+}
+
+/// The end of a job that may run on the other machine and that nothing more can be learnt of: it
+/// ends here, and is not run here.
+fn not_known(places: &Places, job: &ToSend) -> Outcome {
+    let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
+    let end = End {
+        exit: NOT_FOLLOWED,
+        said: Some(format!(
+            "lost touch with {} while this job was being sent; it may be running there, so it was \
+             not run here",
+            job.on
+        )),
+        size: 0,
+    };
+    if let Err(e) = crate::jobs::write_json(&dir.join(format!("{}.end", job.id)), &end) {
+        eprintln!(
+            "skein: the end of {}'s job {} was not kept: {e}",
+            job.box_name, job.id
+        );
+    }
+    Outcome::Sent(Sent {
+        machine: job.on.clone(),
+        unsure: true,
+        ..Sent::default()
+    })
+}
+
+/// A job as its request asks for it now.
+fn request_of(places: &Places, job: &ToSend) -> Option<Request> {
+    crate::boxfile::read_text(
+        &places
+            .requests
+            .join(&job.box_name)
+            .join(format!("{}.json", job.id)),
         crate::jobs::MAX_REQUEST_BYTES,
     )
     .ok()
-    .and_then(|t| serde_json::from_str::<Request>(&t).ok()) else {
-        return here("its request could not be read again".into());
-    };
+    .and_then(|t| serde_json::from_str::<Request>(&t).ok())
+}
+
+/// Whether its wrapper still asks for the job on that machine: one that heard nothing of its send
+/// runs it here, and files it so.
+fn still_asked(places: &Places, job: &ToSend) -> bool {
+    request_of(places, job).is_some_and(|r| r.on.trim() == job.on && r.state == "waiting")
+}
+
+/// What a send needs from this machine.
+struct Ready {
+    req: Request,
+    repo_id: String,
+    tree: PathBuf,
+    listed: jobfiles::Listed,
+}
+
+/// Read what a send needs, or why the job runs here: everything this machine can tell without
+/// asking the other one.
+fn ready(places: &Places, home: &Path, job: &ToSend) -> Result<Ready, String> {
+    let list_path = places
+        .requests
+        .join(&job.box_name)
+        .join(format!("{}.files", job.id));
+    let req = request_of(places, job).ok_or("its request could not be read again")?;
     let repo = crate::repos::repo_for_box(&job.box_name);
     let repo_id = repo
         .as_ref()
         .map(|r| r.id.clone())
         .unwrap_or_else(|| job.box_name.clone());
     if !repo.as_ref().is_some_and(|r| r.jobs_may_leave) {
-        return here(format!(
+        return Err(format!(
             "jobs of {repo_id} may not leave this machine (its page has the switch)"
         ));
     }
-    let Some(peer) = crate::machine::call::peer_named(home, &job.on) else {
-        return here(format!(
+    if crate::machine::call::peer_named(home, &job.on).is_none() {
+        return Err(format!(
             "{} is not a machine this one is paired with",
             job.on
         ));
-    };
-    let Ok(list) = list else {
-        return here("this box sent no list of its files".into());
-    };
-    let Some(name) = crate::util::Name::new(&job.box_name) else {
-        return here(crate::util::box_name_refusal(&job.box_name));
-    };
+    }
+    let list = crate::boxfile::read(&list_path, MAX_LIST_BYTES)
+        .map_err(|_| "this box sent no list of its files")?;
+    let name = crate::util::Name::new(&job.box_name)
+        .ok_or_else(|| crate::util::box_name_refusal(&job.box_name))?;
     let tree = PathBuf::from(format!("{}/tree", crate::fleet::box_root(&name)));
-    let listed = match jobfiles::listed(&tree, &list) {
-        Ok(l) => l,
-        Err(e) => return here(format!("this box's checkout could not be read ({e})")),
-    };
+    let listed = jobfiles::listed(&tree, &list)
+        .map_err(|e| format!("this box's checkout could not be read ({e})"))?;
+    Ok(Ready {
+        req,
+        repo_id,
+        tree,
+        listed,
+    })
+}
+
+/// What the other machine says of a job it is offered.
+enum Asked {
+    /// It has the job.
+    Has(Started),
+    /// The job is on its way in.
+    Taking,
+    /// It does not have it, and lacks these files.
+    Lacks(OfferAnswer),
+    /// It will never run it.
+    GaveUp(String),
+    /// Anything else: a refusal, or no answer.
+    No(String),
+}
+
+/// Offer the job, or with nothing `ready` only ask after it.
+fn ask_offer(far: &Live, ready: Option<&Ready>) -> Asked {
     let ask = OfferAsk {
-        from_box: job.box_name.clone(),
-        from_repo: repo_id.clone(),
-        files: listed.entries.clone(),
+        id: far.id.to_string(),
+        from_box: far.from_box.to_string(),
+        from_repo: ready.map(|r| r.repo_id.clone()).unwrap_or_default(),
+        files: ready.map(|r| r.listed.entries.clone()).unwrap_or_default(),
     };
     let Ok(body) = serde_json::to_vec(&ask) else {
-        return here("its list could not be written".into());
+        return Asked::No("its list could not be written".into());
     };
-    let reply = crate::machine::call::call(
-        home,
-        &peer,
-        "POST",
-        OFFER_PATH,
-        crate::machine::call::Body {
-            content_type: "application/json",
-            len: body.len() as u64,
-            write: &mut |w| w.write_all(&body),
-        },
-        crate::machine::call::Wait {
-            for_answer: OFFER_WAIT,
-            max_reply: MAX_HEADER_BYTES,
-        },
-    );
-    let answer = match reply {
-        Err(why) => return here(format!("{} did not answer: {why}", peer.name)),
-        Ok(r) if r.status != 200 => return here(r.said()),
-        Ok(r) => match serde_json::from_slice::<OfferAnswer>(&r.body) {
-            Ok(a) => a,
-            Err(_) => {
-                return here(format!(
-                    "{} answered, but not as this skein does: it runs a different skein, which \
-                     updates itself when idle",
-                    peer.name
-                ))
-            }
-        },
+    let machine = &far.peer.name;
+    let reply = match far.post(OFFER_PATH, &body, MAX_HEADER_BYTES) {
+        Err(why) => return Asked::No(format!("{machine} did not answer: {why}")),
+        Ok(r) if r.status == GIVEN_UP => return Asked::GaveUp(r.said()),
+        Ok(r) if r.status != 200 => return Asked::No(r.said()),
+        Ok(r) => r,
     };
-    if let Some(why) = refuses(&peer.name, &answer, std::env::consts::ARCH) {
-        return here(why);
+    match serde_json::from_slice::<OfferAnswer>(&reply.body) {
+        Err(_) => Asked::No(format!("{machine} answered the offer unreadably")),
+        Ok(OfferAnswer {
+            already: Some(started),
+            ..
+        }) => Asked::Has(started),
+        Ok(answer) if answer.taking => Asked::Taking,
+        Ok(answer) => match refuses(machine, &answer, std::env::consts::ARCH) {
+            Some(why) => Asked::No(why),
+            None => Asked::Lacks(answer),
+        },
     }
-    let lacking: BTreeSet<&String> = answer.lacking.iter().collect();
-    let crossing: Vec<Entry> = listed
-        .entries
-        .iter()
-        .filter(|e| lacking.contains(&e.path))
-        .cloned()
-        .collect();
+}
+
+/// How sending a job's files went.
+enum Went {
+    /// The other machine has the job.
+    Taken(Started),
+    /// It does not: it refused, or the bytes stopped short, and it starts nothing on part of them.
+    No(String),
+    /// Every byte went, and what became of them is not known.
+    Unknown(String),
+}
+
+/// Send the job with the files `crossing`.
+fn send_files(far: &Live, ready: &Ready, crossing: &[Entry]) -> Went {
+    let req = &ready.req;
     let cwd = Path::new(&req.cwd)
-        .strip_prefix(&tree)
+        .strip_prefix(&ready.tree)
         .ok()
         .and_then(|p| p.to_str())
         .unwrap_or("")
         .to_string();
     let header = SendJob {
-        id: job.id.clone(),
-        from_box: job.box_name.clone(),
-        from_repo: repo_id,
+        id: far.id.to_string(),
+        from_box: far.from_box.to_string(),
+        from_repo: ready.repo_id.clone(),
         class: req.class.clone(),
         cores: req.cores,
         min: req.min,
         argv: req.argv.clone(),
         cwd,
-        files: listed.entries.iter().map(|e| e.path.clone()).collect(),
+        files: ready
+            .listed
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect(),
     };
     let Ok(head) = serde_json::to_vec(&header) else {
-        return here("the job could not be written".into());
+        return Went::No("the job could not be written".into());
     };
-    let len = 8 + head.len() as u64 + jobfiles::tar_len(&crossing);
+    let mut all_went = false;
     let reply = crate::machine::call::call(
-        home,
-        &peer,
+        far.home,
+        far.peer,
         "POST",
         SEND_PATH,
         crate::machine::call::Body {
             content_type: "application/octet-stream",
-            len,
+            len: 8 + head.len() as u64 + jobfiles::tar_len(crossing),
             write: &mut |w| {
                 w.write_all(&(head.len() as u64).to_be_bytes())?;
                 w.write_all(&head)?;
-                jobfiles::write_tar(&tree, &crossing, w)
+                let written = jobfiles::write_tar(&ready.tree, crossing, w);
+                all_went = written.is_ok();
+                written
             },
         },
         crate::machine::call::Wait {
@@ -345,25 +583,18 @@ pub fn send(places: &Places, home: &Path, job: &ToSend) -> Outcome {
             max_reply: 1 << 20,
         },
     );
-    let started = match reply {
-        Err(why) => return here(format!("sending to {} failed: {why}", peer.name)),
-        Ok(r) if r.status != 200 => return here(r.said()),
-        Ok(r) => match serde_json::from_slice::<Started>(&r.body) {
-            Ok(s) => s,
-            Err(_) => return here(format!("{} answered the job unreadably", peer.name)),
+    let machine = &far.peer.name;
+    match reply {
+        Err(why) if all_went => Went::Unknown(format!("sending to {machine} failed: {why}")),
+        Err(why) => Went::No(format!("sending to {machine} failed: {why}")),
+        Ok(r) if r.status == 200 => match serde_json::from_slice(&r.body) {
+            Ok(started) => Went::Taken(started),
+            Err(_) => Went::Unknown(format!("{machine} answered the job unreadably")),
         },
-    };
-    Outcome::Sent(Sent {
-        machine: peer.name.clone(),
-        files: listed.entries.len() as u64,
-        bytes: listed.bytes(),
-        changed: crossing.len() as u64,
-        deleted: started.deleted,
-        not_deleted: started.not_deleted,
-        left_out: listed.left_out,
-        visiting_box: started.visiting_box,
-        window: started.window,
-    })
+        // Not an answer of the route's own, which has always decided when it answers.
+        Ok(r) if matches!(r.status, 426 | 500) => Went::Unknown(r.said()),
+        Ok(r) => Went::No(r.said()),
+    }
 }
 
 /// Why a machine's answer to an offer means the job runs here, or `None` when it may go: the
@@ -381,6 +612,48 @@ fn refuses(machine: &str, answer: &OfferAnswer, ours: &str) -> Option<String> {
 
 /// A refusal on the receiving side: the status to answer with and the sentence.
 pub type Refused = (u16, String);
+
+/// The status of a refusal that is for good: this machine gave the job up, and whatever of it
+/// still arrives here is never run.
+pub const GIVEN_UP: u16 = 410;
+
+/// What this machine keeps of a job another one sent, for [`KEEP_OUTPUT`], so that it answers for
+/// that id the same way every time and starts it once: `private/machine/visiting-sent/<box>/<id>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Taken {
+    /// Its window was opened, or was about to be when this was written.
+    Started(Started),
+    GivenUp,
+}
+
+/// What is kept of job `id`; one that cannot be read is of a job that may have been started.
+fn taken(home: &Path, box_name: &str, id: &str) -> Option<Taken> {
+    match crate::util::read_json_or_why::<Taken>(&sent_mark(home, box_name, id)) {
+        Ok(kept) => kept,
+        Err(_) => Some(Taken::Started(Started {
+            visiting_box: box_name.to_string(),
+            ..Started::default()
+        })),
+    }
+}
+
+fn keep(home: &Path, box_name: &str, id: &str, what: &Taken) -> Result<(), Refused> {
+    crate::jobs::write_json(&sent_mark(home, box_name, id), what)
+        .map_err(|e| (500, format!("the job could not be recorded here: {e}")))
+}
+
+fn given_up(machine: &str) -> Refused {
+    (
+        GIVEN_UP,
+        format!("{machine} gave this job up, and did not run it"),
+    )
+}
+
+/// What [`Held`] is held by while a job is taken, stopped, or answered for.
+fn one_job(peer: &crate::machine::pair::Peer, from_box: &str, id: &str) -> String {
+    format!("{}/{from_box}/{id}", peer.fleet_id)
+}
 
 fn not_taking(machine: &str) -> Refused {
     (
@@ -406,15 +679,67 @@ fn tree_of(v: &crate::repos::visiting::Visiting) -> Result<PathBuf, (u16, String
 }
 
 /// Answer the paired machine `peer` which of its files the visiting box of its box lacks, with
-/// this machine's status read now.
+/// this machine's status read now; or, of a job it asked about or sent before, what became of it.
+/// A job refused here is given up, so one that was sent and arrives late is not run.
 pub fn offer(
     home: &Path,
     peer: &crate::machine::pair::Peer,
     ask: &OfferAsk,
 ) -> Result<OfferAnswer, Refused> {
+    if !crate::jobs::id_is_nameable(&ask.id) {
+        return Err((400, "that is not a job's id".into()));
+    }
     let status = crate::machine::status();
+    let answer = OfferAnswer {
+        machine: status.machine.clone(),
+        arch: status.arch.to_string(),
+        takes_jobs: true,
+        lacking: Vec::new(),
+        already: None,
+        taking: false,
+    };
+    let Some(_one) = Held::within(&one_job(peer, &ask.from_box, &ask.id), Duration::ZERO) else {
+        return Ok(OfferAnswer {
+            taking: true,
+            ..answer
+        });
+    };
+    let known = visiting_of(home, peer, &ask.from_box).ok();
+    if let Some(v) = &known {
+        match taken(home, &v.box_name, &ask.id) {
+            Some(Taken::Started(started)) => {
+                return Ok(OfferAnswer {
+                    already: Some(started),
+                    ..answer
+                })
+            }
+            Some(Taken::GivenUp) => return Err(given_up(&status.machine)),
+            None => {}
+        }
+    }
+    let lacking = lacks(home, peer, ask, &status);
+    if let (Err(_), Some(v)) = (&lacking, &known) {
+        let _ = keep(home, &v.box_name, &ask.id, &Taken::GivenUp);
+    }
+    Ok(OfferAnswer {
+        lacking: lacking?,
+        ..answer
+    })
+}
+
+/// The files of a job new here that its visiting box lacks, or why it is refused.
+fn lacks(
+    home: &Path,
+    peer: &crate::machine::pair::Peer,
+    ask: &OfferAsk,
+    status: &crate::machine::Status,
+) -> Result<Vec<String>, Refused> {
     if !status.takes_jobs {
         return Err(not_taking(&status.machine));
+    }
+    // Asked after with nothing to send, by a machine that cannot send it again.
+    if ask.from_repo.is_empty() {
+        return Ok(Vec::new());
     }
     let v = crate::repos::visiting::ensure(
         home,
@@ -437,15 +762,10 @@ pub fn offer(
         .filter(|e| wanted.contains(&e.path))
         .map(|e| e.size)
         .sum();
-    if let Some(why) = no_room(&status.machine, &tree, need) {
-        return Err((507, why));
+    match no_room(&status.machine, &tree, need) {
+        Some(why) => Err((507, why)),
+        None => Ok(lacking),
     }
-    Ok(OfferAnswer {
-        machine: status.machine,
-        arch: status.arch.to_string(),
-        takes_jobs: true,
-        lacking,
-    })
 }
 
 /// Why `need` bytes of a job's files will not fit where the visiting box's checkout `tree` is, or
@@ -485,12 +805,21 @@ static LET_GO: std::sync::Condvar = std::sync::Condvar::new();
 
 impl Held {
     fn wait(name: &str) -> Held {
+        loop {
+            if let Some(held) = Held::within(name, Duration::from_secs(60)) {
+                return held;
+            }
+        }
+    }
+
+    /// `None` when something else had it for all of `within`.
+    fn within(name: &str, within: Duration) -> Option<Held> {
         let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let mut held = LET_GO
-            .wait_while(held, |held| held.contains(name))
+        let (mut held, _) = LET_GO
+            .wait_timeout_while(held, within, |held| held.contains(name))
             .unwrap_or_else(|e| e.into_inner());
-        held.insert(name.to_string());
-        Held(name.to_string())
+        held.insert(name.to_string())
+            .then(|| Held(name.to_string()))
     }
 }
 
@@ -504,16 +833,13 @@ impl Drop for Held {
 
 /// Take a job from `peer`: its header and its tar, read from `body` to its end; start the visiting
 /// box of its box if need be; put the files in its checkout; delete what is gone; open the job's
-/// window.
+/// window. A job sent again is answered with what became of it the first time, and one refused is
+/// given up.
 pub fn receive(
     home: &Path,
     peer: &crate::machine::pair::Peer,
     body: &mut dyn std::io::Read,
 ) -> Result<Started, Refused> {
-    let status = crate::machine::status();
-    if !status.takes_jobs {
-        return Err(not_taking(&status.machine));
-    }
     let mut len = [0u8; 8];
     body.read_exact(&mut len)
         .map_err(|_| (400, "the job ended before its header".to_string()))?;
@@ -529,6 +855,21 @@ pub fn receive(
     if job.argv.is_empty() || !crate::jobs::id_is_nameable(&job.id) {
         return Err((400, "a job with no command or no usable id".into()));
     }
+    let _one = Held::wait(&one_job(peer, &job.from_box, &job.id));
+    let status = crate::machine::status();
+    let known = visiting_of(home, peer, &job.from_box).ok();
+    match known.and_then(|v| taken(home, &v.box_name, &job.id)) {
+        Some(Taken::Started(started)) => {
+            // Read to its end, so the answer finds the sender listening.
+            let _ = std::io::copy(body, &mut std::io::sink());
+            return Ok(started);
+        }
+        Some(Taken::GivenUp) => return Err(given_up(&status.machine)),
+        None => {}
+    }
+    if !status.takes_jobs {
+        return Err(not_taking(&status.machine));
+    }
     let v = crate::repos::visiting::ensure(
         home,
         &peer.fleet_id,
@@ -537,12 +878,24 @@ pub fn receive(
         &job.from_box,
     )
     .map_err(|e| (400, e))?;
+    start_sent(home, &v, &job, body).inspect_err(|_| {
+        let _ = keep(home, &v.box_name, &job.id, &Taken::GivenUp);
+    })
+}
+
+/// Take in and start a job that is new here. An error is one that did not start and never will.
+fn start_sent(
+    home: &Path,
+    v: &crate::repos::visiting::Visiting,
+    job: &SendJob,
+    body: &mut dyn std::io::Read,
+) -> Result<Started, Refused> {
     let staged = jobfiles::stage(&incoming(home, &v.box_name).join(&job.id), body)
         .map_err(|e| (422, format!("its files were refused: {e}")))?;
-    crate::fleet::start_visiting_box(&v)
+    crate::fleet::start_visiting_box(v)
         .map_err(|e| (503, format!("its visiting box would not start: {e}")))?;
     let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
-    let tree = tree_of(&v)?;
+    let tree = tree_of(v)?;
     // One job's files at a time, until its window is open: the checkout is every job's of that box.
     let _placing = Held::wait(&v.box_name);
     let placed = staged
@@ -559,28 +912,36 @@ pub fn receive(
         .then(|| tree.join(&job.cwd))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| tree.clone());
-    // Before the window: a job whose output is asked for has its mark, so a wrapper that never
-    // starts is found out (SKEIN-1830). Without it nothing opens, and the job runs on the sending
-    // machine instead.
-    let mark = sent_mark(home, &v.box_name, &job.id);
-    mark.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|_| std::fs::write(&mark, b""))
-        .map_err(|e| (500, format!("the job could not be recorded here: {e}")))?;
-    let window = crate::fleet::open_window(
-        &name,
-        &format!("job-{}", job.id),
-        &cwd.to_string_lossy(),
-        &wrapper_argv(&job),
-    )
-    .map_err(|e| (500, e))?;
-    Ok(Started {
-        visiting_box: v.box_name,
-        window,
+    let mut started = Started {
+        visiting_box: v.box_name.clone(),
+        window: String::new(),
         placed,
         deleted,
         not_deleted,
-    })
+    };
+    // Before the window: from here on a repeat of this send is answered with the job rather than
+    // started, and a wrapper that never starts is found out (SKEIN-1830). Without it nothing opens,
+    // and the job runs on the sending machine instead.
+    keep(home, &v.box_name, &job.id, &Taken::Started(started.clone()))?;
+    match crate::fleet::open_window(
+        &name,
+        &format!("job-{}", job.id),
+        &cwd.to_string_lossy(),
+        &wrapper_argv(job),
+    ) {
+        Ok(window) => {
+            started.window = window;
+            let _ = keep(home, &v.box_name, &job.id, &Taken::Started(started.clone()));
+        }
+        // Opened or not is not known, so it did not start only if it can be given up.
+        Err(e) => {
+            let drop = crate::jobs::box_requests_dir(&v.box_name);
+            if give_up(Path::new(&drop), &job.id) == Ok(true) {
+                return Err((500, e));
+            }
+        }
+    }
+    Ok(started)
 }
 
 /// Delete from the visiting box's checkout `tree` what its last job had and this one's `files` do
@@ -704,9 +1065,9 @@ fn read_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
         .join(id)
 }
 
-/// The mark that a job's window was opened here: its modification time is when, and what
-/// [`START_WITHIN`] counts from. Written before the window opens, so a job whose output is asked
-/// for always has it.
+/// Where [`Taken`] is kept for a job: its modification time is when its window was opened here, and
+/// what [`START_WITHIN`] counts from. Written before the window opens, so a job whose output is
+/// asked for always has it.
 fn sent_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
     crate::state::home::machine(home)
         .join("visiting-sent")
@@ -787,6 +1148,14 @@ pub fn output(
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(&mark, b"");
+    if taken(home, &v.box_name, &ask.id) == Some(Taken::GivenUp) {
+        let never = OutputHead {
+            from: ask.from,
+            not_started: true,
+            ..OutputHead::default()
+        };
+        return Ok((never, Vec::new()));
+    }
     read_sent_output(
         Path::new(&crate::jobs::box_requests_dir(&v.box_name)),
         &ask.id,
@@ -882,13 +1251,23 @@ pub fn parse_output_reply(body: &[u8]) -> Option<(OutputHead, Vec<u8>)> {
 
 /// Stop the job `peer` sent here, as this machine's own cockpit's Stop does: its wrapper says it
 /// was stopped and exits [`STOPPED`], and that is what the sending machine reads next. A job whose
-/// wrapper has not started is given up instead ([`give_up`]), and reads as never started.
+/// wrapper has not started is given up instead ([`give_up`]), and reads as never started; so is one
+/// that has not arrived, which is then not run if it does. One on its way in is waited for.
 pub fn stop(home: &Path, peer: &crate::machine::pair::Peer, ask: &Follow) -> Result<(), Refused> {
     if !crate::jobs::id_is_nameable(&ask.id) {
         return Err((400, "that is not a job's id".into()));
     }
     let v = visiting_of(home, peer, &ask.from_box)?;
+    let _one = Held::within(&one_job(peer, &ask.from_box, &ask.id), STOP_WAIT)
+        .ok_or_else(|| (409, "the job is still arriving here".to_string()))?;
     let drop = crate::jobs::box_requests_dir(&v.box_name);
+    match taken(home, &v.box_name, &ask.id) {
+        Some(Taken::GivenUp) => return Ok(()),
+        None if !Path::new(&drop).join(format!("{}.out", ask.id)).exists() => {
+            return keep(home, &v.box_name, &ask.id, &Taken::GivenUp)
+        }
+        _ => {}
+    }
     if give_up(Path::new(&drop), &ask.id).map_err(|e| (500, e))? {
         return Ok(());
     }
@@ -1046,14 +1425,13 @@ struct Live<'a> {
 }
 
 impl Live<'_> {
-    fn ask(&self, path: &str, from: u64, max_reply: u64) -> Result<Vec<u8>, String> {
-        let body = serde_json::to_vec(&Follow {
-            from_box: self.from_box.to_string(),
-            id: self.id.to_string(),
-            from,
-        })
-        .map_err(|e| e.to_string())?;
-        let reply = crate::machine::call::call(
+    fn post(
+        &self,
+        path: &str,
+        body: &[u8],
+        max_reply: u64,
+    ) -> Result<crate::machine::call::Reply, String> {
+        crate::machine::call::call(
             self.home,
             self.peer,
             "POST",
@@ -1061,13 +1439,23 @@ impl Live<'_> {
             crate::machine::call::Body {
                 content_type: "application/json",
                 len: body.len() as u64,
-                write: &mut |w| w.write_all(&body),
+                write: &mut |w| w.write_all(body),
             },
             crate::machine::call::Wait {
                 for_answer: OFFER_WAIT,
                 max_reply,
             },
-        )?;
+        )
+    }
+
+    fn ask(&self, path: &str, from: u64, max_reply: u64) -> Result<Vec<u8>, String> {
+        let body = serde_json::to_vec(&Follow {
+            from_box: self.from_box.to_string(),
+            id: self.id.to_string(),
+            from,
+        })
+        .map_err(|e| e.to_string())?;
+        let reply = self.post(path, &body, max_reply)?;
         match reply.status {
             200 => Ok(reply.body),
             _ => Err(reply.said()),
@@ -2132,10 +2520,6 @@ mod tests {
                     .into()
             )
         );
-        assert!(
-            !places.requests.join("demo-one/j-1.files").exists(),
-            "the box's list is read once and removed"
-        );
         crate::repos::save_repos(&[crate::repos::Repo {
             jobs_may_leave: true,
             ..repo
@@ -2158,6 +2542,8 @@ mod tests {
             arch: arch.into(),
             takes_jobs,
             lacking: vec![],
+            already: None,
+            taking: false,
         };
         assert_eq!(
             refuses("mini-01", &answer(true, "aarch64"), "aarch64"),
@@ -2193,6 +2579,7 @@ mod tests {
             ssh: None,
         };
         let ask = |size: u64| OfferAsk {
+            id: format!("j-{size}"),
             from_box: "synapse-amber".into(),
             from_repo: "synapse".into(),
             files: vec![Entry {
@@ -2238,6 +2625,7 @@ mod tests {
             ssh: None,
         };
         let ask = OfferAsk {
+            id: "j-1".into(),
             from_box: "synapse-amber".into(),
             from_repo: "synapse".into(),
             files: vec![Entry {
@@ -2259,6 +2647,234 @@ mod tests {
         assert_eq!(answer.arch, std::env::consts::ARCH);
         assert_eq!(answer.lacking, ["Cargo.toml"]);
         assert!(crate::repos::visiting::for_box("visiting-f1ee7abc-synapse-amber").is_some());
+    }
+
+    /// A box `demo-one` with a checkout of one file, a job of it asked onto `mini-01`, and leave for
+    /// it to go.
+    fn one_to_send(home: &Path) -> (Places, ToSend) {
+        let places = places(home);
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "demo".into(),
+            jobs_may_leave: true,
+            ..Default::default()
+        }])
+        .unwrap();
+        let name = crate::util::Name::new("demo-one").unwrap();
+        let tree = PathBuf::from(format!("{}/tree", crate::fleet::box_root(&name)));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("Cargo.toml"), "[package]\n").unwrap();
+        file_request(&places, "demo-one", "j-1");
+        let job = ToSend {
+            box_name: "demo-one".into(),
+            id: "j-1".into(),
+            on: "mini-01".into(),
+            pid: 1,
+            started: None,
+            follow: false,
+        };
+        (places, job)
+    }
+
+    /// **A job whose send ended without an answer runs here only once the other machine says it
+    /// never will there; with no word of it, it ends here saying it may run there; and a skein
+    /// started again in the middle asks rather than runs it.**
+    ///
+    /// The far machine is a stand-in on loopback that takes the job's bytes and closes, and then
+    /// answers the next offers as each case says.
+    ///
+    /// What would make it fail: a send with no answer taken as one that did not arrive (`Here`, and
+    /// the job runs on both), the job sent a second time where the first arrived, or the note not
+    /// written, or not read, before anything else is decided.
+    #[test]
+    fn a_job_whose_send_had_no_answer_runs_here_only_if_it_never_will_there() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Then {
+            HasIt,
+            GaveUp,
+            Silent,
+        }
+        for then in [Then::HasIt, Then::GaveUp, Then::Silent] {
+            let (_g, _env, home) = pinned();
+            let (places, job) = one_to_send(&home);
+            let note = unsure_path(&places, "demo-one", "j-1");
+            let sends = std::sync::Arc::new(AtomicU32::new(0));
+            let took = sends.clone();
+            let answer = |already: Option<Started>| OfferAnswer {
+                machine: "mini-01".into(),
+                arch: std::env::consts::ARCH.into(),
+                takes_jobs: true,
+                lacking: vec!["Cargo.toml".into()],
+                already,
+                taking: false,
+            };
+            let lacks = serde_json::to_vec(&answer(None)).unwrap();
+            let has = serde_json::to_vec(&answer(Some(Started {
+                visiting_box: "visiting-one".into(),
+                window: "@4".into(),
+                ..Started::default()
+            })))
+            .unwrap();
+            let noted = note.clone();
+            crate::machine::call::tests::stand_in(
+                &home,
+                Some(crate::machine::pair::PROTOCOL),
+                Box::new(move |path, _| {
+                    if path == SEND_PATH {
+                        assert!(noted.exists(), "sent before it was noted");
+                        took.fetch_add(1, Ordering::SeqCst);
+                        return None;
+                    }
+                    assert_eq!(path, OFFER_PATH);
+                    match (took.load(Ordering::SeqCst), then) {
+                        (0, _) => Some((200, lacks.clone())),
+                        (_, Then::HasIt) => Some((200, has.clone())),
+                        (_, Then::GaveUp) => Some((GIVEN_UP, br#"{"error":"no"}"#.to_vec())),
+                        (_, Then::Silent) => None,
+                    }
+                }),
+            );
+            let send = || {
+                let (lost, poll) = (Duration::from_millis(500), Duration::from_millis(20));
+                send_within(&places, &home, &job, lost, poll)
+            };
+            let outcome = send();
+            assert_eq!(sends.load(Ordering::SeqCst), 1, "{then:?}: sent twice");
+            let end = crate::jobs::remote::remote_dir(&places, "demo-one").join("j-1.end");
+            match then {
+                Then::HasIt => {
+                    let Outcome::Sent(sent) = &outcome else {
+                        panic!("it runs there and here: {outcome:?}");
+                    };
+                    assert_eq!((sent.window.as_str(), sent.files), ("@4", 1));
+                    // As a skein started again finds it, the box's list gone and its repo's jobs
+                    // no longer let out: it is asked after all the same.
+                    crate::repos::save_repos(&[]).unwrap();
+                    let list = places.requests.join("demo-one/j-1.files");
+                    std::fs::remove_file(list).unwrap();
+                    assert!(matches!(send(), Outcome::Sent(s) if s.window == "@4"));
+                    assert_eq!(sends.load(Ordering::SeqCst), 1);
+                }
+                Then::GaveUp => assert!(
+                    matches!(&outcome, Outcome::Here(why) if why.starts_with("sending to mini-01")
+                        && why.ends_with("; running here")),
+                    "{outcome:?}"
+                ),
+                Then::Silent => {
+                    assert!(
+                        matches!(&outcome, Outcome::Sent(s) if s.unsure),
+                        "it may run there, and runs here: {outcome:?}"
+                    );
+                    let end: End =
+                        serde_json::from_str(&std::fs::read_to_string(&end).unwrap()).unwrap();
+                    assert_eq!(end.exit, NOT_FOLLOWED);
+                    assert!(end.said.unwrap().contains("it may be running there"));
+                }
+            }
+            let kept = std::fs::read_to_string(&note).unwrap();
+            assert!(
+                kept.contains("mini-01 may have it") && kept.contains("not running it here"),
+                "the person is not told: {kept:?}"
+            );
+        }
+    }
+
+    /// **This machine starts a job once and answers for it the same way each time it is asked: with
+    /// the job it has, or that it gave it up, which a stop of a job not yet here does, and a
+    /// refusal; and one still arriving is said to be.** No box can start here, so a job that were
+    /// taken anew would be refused with 503.
+    ///
+    /// What would make it fail: a repeat of a send started again, the switch asked before the job
+    /// is looked for, a stop or a refusal of a job that then arrives forgotten, or a second request
+    /// for one id let in beside the first.
+    #[test]
+    fn a_job_sent_again_is_answered_with_what_became_of_it() {
+        let (_g, _env, home) = pinned();
+        let _no_box = crate::place::seam::install(Box::new(|_: &[String]| {
+            Some(vec!["sh".into(), "-c".into(), "exit 1".into()])
+        }));
+        let takes = |on: bool| {
+            let said = format!(r#"{{"takes_jobs":{on}}}"#);
+            std::fs::write(crate::state::home::config(&home), said).unwrap();
+        };
+        takes(true);
+        let peer = crate::machine::pair::Peer {
+            fleet_id: "f1ee7abc".into(),
+            name: "m3-max".into(),
+            address: None,
+            paired_at: 0,
+            fingerprint: "ab".repeat(32),
+            ssh: None,
+        };
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        let send = |id: &str| {
+            let head = serde_json::to_vec(&SendJob {
+                id: id.into(),
+                from_box: "web-amber".into(),
+                from_repo: "web".into(),
+                class: "test".into(),
+                cores: None,
+                min: None,
+                argv: vec!["true".into()],
+                cwd: String::new(),
+                files: vec![],
+            })
+            .unwrap();
+            let mut body = (head.len() as u64).to_be_bytes().to_vec();
+            body.extend(head);
+            jobfiles::write_tar(&home, &[], &mut body).unwrap();
+            receive(&home, &peer, &mut body.as_slice())
+        };
+        let ask = |id: &str| OfferAsk {
+            id: id.into(),
+            from_box: "web-amber".into(),
+            from_repo: "web".into(),
+            files: vec![],
+        };
+        let status = |r: Result<OfferAnswer, Refused>| r.map(|_| ()).map_err(|(status, _)| status);
+        let follow = |id: &str| Follow {
+            from_box: "web-amber".into(),
+            id: id.into(),
+            from: 0,
+        };
+
+        let has = Started {
+            visiting_box: v.box_name.clone(),
+            window: "@7".into(),
+            ..Started::default()
+        };
+        keep(&home, &v.box_name, "j-has", &Taken::Started(has.clone())).unwrap();
+        takes(false);
+        assert_eq!(send("j-has"), Ok(has.clone()));
+        let answer = offer(&home, &peer, &ask("j-has")).unwrap();
+        assert_eq!(answer.already, Some(has));
+        takes(true);
+        std::fs::write(sent_mark(&home, &v.box_name, "j-has"), b"").unwrap();
+        assert!(
+            send("j-has").is_ok(),
+            "a record not read is a job not known"
+        );
+
+        stop(&home, &peer, &follow("j-stopped")).unwrap();
+        assert_eq!(send("j-stopped").unwrap_err().0, GIVEN_UP);
+        let (head, _) = output(&home, &peer, &follow("j-stopped")).unwrap();
+        assert!(head.not_started, "{head:?}");
+
+        assert_eq!(send("j-refused").unwrap_err().0, 503);
+        assert_eq!(
+            status(offer(&home, &peer, &ask("j-refused"))),
+            Err(GIVEN_UP)
+        );
+        takes(false);
+        assert_eq!(status(offer(&home, &peer, &ask("j-off"))), Err(503));
+        takes(true);
+        assert_eq!(send("j-off").unwrap_err().0, GIVEN_UP);
+
+        assert_eq!(status(offer(&home, &peer, &ask("j-new"))), Ok(()));
+        let arriving = Held::wait(&one_job(&peer, "web-amber", "j-new"));
+        assert!(offer(&home, &peer, &ask("j-new")).unwrap().taking);
+        std::mem::drop(arriving);
     }
 
     /// **Two jobs of one box that arrive together each have all their own files, and only one at a
