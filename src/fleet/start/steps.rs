@@ -228,6 +228,8 @@ pub(crate) struct Start<'a> {
     pub(in crate::fleet) not_restarted: bool,
     /// `(checkout, session)`: what there is of the box, once looked at.
     pub(in crate::fleet) found: Option<(bool, bool)>,
+    /// The box has been stopped, looked at and given its disk project: what follows is done to it.
+    pub(in crate::fleet) settled: bool,
     pub(in crate::fleet) starting: Starting,
     pub(in crate::fleet) refresh: Option<MirrorRefresh>,
     /// Whether the box was given tokens for a route behind the broker.
@@ -259,6 +261,7 @@ impl<'a> Start<'a> {
             stopped: None,
             not_restarted: false,
             found: None,
+            settled: false,
             starting: Starting::unrecorded(),
             refresh: None,
             broker: None,
@@ -386,8 +389,12 @@ impl<'a> Start<'a> {
             if step.not_for.iter().any(|(kind, _)| *kind == self.kind) {
                 continue;
             }
-            if !step.before_stop && self.found.is_none() {
-                self.stop_and_look()?;
+            if !step.before_stop && !self.settled {
+                if self.found.is_none() {
+                    self.stop_and_look()?;
+                }
+                self.adopt_disk();
+                self.settled = true;
             }
             self.starting.reached(self.name, step);
             (step.run)(self)?;
@@ -423,6 +430,19 @@ impl<'a> Start<'a> {
         }
         self.found = Some((tree, session));
         Ok(())
+    }
+
+    /// Put the box in its own disk project (SKEIN-1521), whichever way it is started: a new box
+    /// before anything is written in it, so its clone is charged to it as it lands, and one made
+    /// before its volume kept projects, or moved to another, while nothing in it writes. A box whose
+    /// session is kept is left for the next start that finds it stopped. No answer stops the start.
+    fn adopt_disk(&mut self) {
+        if self.found.is_some_and(|(_, session)| session) {
+            return;
+        }
+        if let Some(why) = adopt_disk(self.name) {
+            (self.tell)(&why);
+        }
     }
 
     fn fleet(&self) -> Place {
@@ -585,11 +605,6 @@ fn clone(s: &mut Start) -> Result<(), String> {
         return Ok(());
     }
     let base = s.base(repo)?;
-    // The box's disk project before anything is written in it, so the clone is charged to the box as
-    // it lands (SKEIN-1521).
-    if let Some(why) = adopt_disk(name) {
-        eprintln!("skein: {why}");
-    }
     let script = clone_script(name, &source, &base, s.branch, &upstream);
     s.fleet()
         .exec(
@@ -670,11 +685,6 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
         // asleep then.
         if let Err(e) = install_launcher(&s.sandbox) {
             (s.tell)(&launcher_not_refreshed(&s.sandbox, name, &e));
-        }
-        // Before the session, while nothing in the box writes: a box made before its volume kept
-        // projects, or moved to a new volume, is put in its own project here (SKEIN-1521).
-        if let Some(why) = adopt_disk(name) {
-            (s.tell)(&why);
         }
     }
     forget_turn_state(name);
