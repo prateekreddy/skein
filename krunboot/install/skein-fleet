@@ -16,6 +16,7 @@
 #   skein-fleet migrate --back [--sandbox NAME]   move the fleet back to that sbx sandbox
 #   skein-fleet run                           what the service runs: boot the VM in the foreground
 #   skein-fleet halt                          what the service runs to stop: power off, and wait
+#   skein-fleet service                       write the service that runs the fleet, and no more
 #   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
 #
 # Every command prints each command it runs, prefixed with `+`, before running it, so what it does
@@ -326,6 +327,16 @@ use_release() {
     run ln -sfn "$current/skein-fleet" "$link"
 }
 
+# Take away the releases that are neither the one in use nor the one a rollback goes back to.
+prune() {
+    for d in "$releases"/*; do
+        [ -d "$d" ] || continue
+        if [ "$d" != "$(readlink "$current")" ] && [ "$d" != "$(readlink "$previous")" ]; then
+            run rm -rf "$d"
+        fi
+    done
+}
+
 # ## The service
 
 # The whole VM is in the Linux service's own cgroup (Delegate, `run --service`), so systemd runs
@@ -355,14 +366,13 @@ WantedBy=default.target
 EOF
         say "wrote $unit"
         run systemctl --user daemon-reload
-        run systemctl --user enable skein-fleet.service
     else
         mkdirs userdir "$(dirname "$plist")"
         mkdirs userdir "$HOME/Library/Logs"
         cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- skein's fleet VM, written by skein-fleet create. Started at login; started again if it fails. -->
+<!-- skein's fleet VM, written by skein-fleet service. Started at login; started again if it fails. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$label</string>
@@ -388,6 +398,7 @@ cmd_create() {
     fi
     mkdirs userdir "$state"
     write_service
+    if [ "$os" = Linux ]; then service_enable; fi
     cmd_start
 }
 
@@ -688,7 +699,10 @@ cmd_update() {
     host_setup "$rel"
     run ln -sfn "$old" "$previous"
     use_release "$rel"
+    # The new release's own skein-fleet writes the service it is run by.
+    run sh "$current/skein-fleet" service
     cmd_start
+    prune
     say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
 }
 
@@ -701,6 +715,7 @@ cmd_rollback() {
     host_setup "$back"
     run ln -sfn "$old" "$previous"
     use_release "$back"
+    run sh "$current/skein-fleet" service
     cmd_start
     say "rolled back from $(basename "$old") to $(basename "$back")"
 }
@@ -943,6 +958,7 @@ cmd=${1:-}
 case $cmd in
     install) cmd_install "$@" ;;
     create) cmd_create ;;
+    service) write_service ;;
     start) cmd_start ;;
     stop) cmd_stop ;;
     status) cmd_status ;;
@@ -956,5 +972,5 @@ case $cmd in
     run) cmd_run "$@" ;;
     halt) cmd_halt ;;
     sign) sign "$1" ;;
-    *) sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

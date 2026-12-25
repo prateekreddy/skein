@@ -52,7 +52,8 @@ answers recorded in own-the-vm.md §12.
   manager 120 s, in a drop-in of its own.
 
 - *A release has its name only once it is whole* (SKEIN-2078). It is unpacked beside the others and
-  renamed.
+  renamed. An update has the new release write the service it is run by, and keeps two releases: the
+  one in use and the one `rollback` goes back to.
 
 - *A move from sbx is one command, and moves only the boxes* (SKEIN-2021). `skein-fleet migrate`
   runs `skein migrate send --stop` inside the sbx sandbox (its boxes stop once idle and their

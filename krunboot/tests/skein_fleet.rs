@@ -451,6 +451,34 @@ fn a_release_cut_off_half_way_is_fetched_again() {
     assert_eq!(r.releases(), ["1", "2"], "{said}");
 }
 
+/// **An update writes the service the new release wants, and keeps that release and the one before
+/// it**; a rollback goes back to both the release and its service.
+///
+/// What would make it fail: the unit written only by `create`; the old release's script writing
+/// it; every release kept, or the one a rollback needs taken away.
+#[test]
+fn an_update_writes_the_service_again_and_keeps_two_releases() {
+    let r = Rig::installed("update", "1");
+    for v in ["2", "3"] {
+        r.serve(v);
+        let (out, said) = r.run(&["update", "--release-url", "http://127.0.0.1:8765"]);
+        assert!(out.status.success(), "{said}");
+        assert!(
+            r.unit().contains(&format!("release {v}, written by")),
+            "{}",
+            r.unit()
+        );
+    }
+    assert_eq!(r.releases(), ["2", "3"]);
+    let (out, said) = r.run(&["rollback"]);
+    assert!(out.status.success(), "{said}");
+    assert!(r.unit().contains("release 2, written by"), "{}", r.unit());
+    assert_eq!(
+        fs::read_link(r.data().join("current")).unwrap(),
+        r.data().join("releases/2")
+    );
+}
+
 /// **The fleet goes on after a logout and has time to power off**: the install has the person's
 /// manager linger and lengthens its stop, both undone by the uninstall, and where it cannot make it
 /// linger it says so and gives the command.
