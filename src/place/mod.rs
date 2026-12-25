@@ -278,12 +278,14 @@ mod crossing;
 mod record;
 mod run;
 mod session;
+mod way;
 
 pub use address::*;
 pub use crossing::*;
 pub use record::*;
 pub use run::*;
 pub use session::*;
+pub use way::*;
 
 #[cfg(test)]
 mod tests {

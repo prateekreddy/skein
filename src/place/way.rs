@@ -1,0 +1,446 @@
+//! The three ways a fleet runs: an sbx sandbox, an Incus container, and skein's own VM. One record
+//! of each, [`Way`], with what a person is told that differs between them.
+//!
+//! skein is inside the machine in all three, so nothing here runs anything on the host: each
+//! command is one for the person to run there, and each exists. sbx's are the README's and
+//! `docs/sbx-flags.toml`'s, Incus's the README's ("Linux without virtualisation"), and the VM's
+//! the verbs of `krunboot/install/skein-fleet`, which a test here reads them against.
+
+use super::*;
+
+/// A size to give the fleet's machine, in what each way's command takes. Empty or `None` is a part
+/// nobody gave a size for, and is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Size {
+    /// As typed: Incus takes a number, a range or a list.
+    pub cpus: String,
+    /// As typed: `26g`.
+    pub memory: String,
+    /// `memory`, read; `None` when it is not a size.
+    pub memory_mib: Option<u64>,
+    pub disk_gib: Option<u64>,
+}
+
+/// What a person is told when a box or skein cannot reach GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocked {
+    pub why: String,
+    /// What to do, for the person: [`Blocked::command`] with who runs it, or words.
+    pub fix: String,
+}
+
+/// The words around the fleet's size in Settings → Fleet, which that page draws as they are.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SizePage {
+    pub title: &'static str,
+    pub sub: &'static str,
+    /// When a new memory or CPU count applies.
+    pub when: &'static str,
+    /// When a new disk size applies.
+    pub disk_when: &'static str,
+    /// When "Docker shares the fleet disk" applies.
+    pub one_disk_when: &'static str,
+    pub memory_hint: &'static str,
+    /// What a blank CPU count gives.
+    pub cpus_hint: &'static str,
+    /// The row that carries the host's line, and why the line is the host's to run.
+    pub host_title: &'static str,
+    pub host_why: &'static str,
+    /// What the line is sized by (SKEIN-688).
+    pub sized_by: &'static str,
+}
+
+/// One way to run a fleet. `fleet` in the functions below is skein's name for it
+/// ([`fleet_sandbox`]), which is also sbx's name for the sandbox; Incus's container is named by
+/// [`incus_container`], and there is one VM, which has no name.
+pub struct Way {
+    /// Its name in skein's own answers.
+    pub key: &'static str,
+    /// What it is called in a sentence.
+    pub machine: &'static str,
+    /// The host command that changes its size with every box's work kept, or `None` where the size
+    /// is fixed when it is made.
+    pub resize: Option<fn(&Size) -> String>,
+    /// The host command that runs `command`, a shell command line, inside it as the fleet's user, or
+    /// `None` where the host has no way in.
+    pub exec: Option<fn(fleet: &str, command: &str) -> String>,
+    /// The host command that stops it and starts it again. Everything running in it ends.
+    pub restart: fn(fleet: &str) -> String,
+    /// The host command that says whether it is running.
+    pub status: &'static str,
+    /// How a directory of the host's outside skein's home is made visible in it, as a sentence, or
+    /// `None` where that takes making it again.
+    pub show_dir: Option<fn(dir: &str) -> String>,
+    /// What GitHub being out of reach means, and what to do about it.
+    pub github_blocked: fn(fleet: &str) -> Blocked,
+    /// The host command that sets the `$GH_TOKEN` skein's server gets, where there is one.
+    pub set_gh_token: Option<fn(fleet: &str) -> String>,
+    pub size_page: SizePage,
+}
+
+/// A Docker sandbox made by `sbx create`.
+pub static SBX: Way = Way {
+    key: "sbx",
+    machine: "sandbox",
+    resize: None,
+    exec: Some(|fleet, command| format!("sbx exec {fleet} {command}")),
+    restart: |fleet| {
+        format!("sbx stop {fleet} && sbx run -d --name {fleet} --kit \"$HOME/.skein/fleet-kit\"")
+    },
+    status: "sbx ls",
+    show_dir: None,
+    github_blocked: |fleet| Blocked {
+        why: "GitHub is blocked by the sandbox's network policy".into(),
+        fix: match fleet {
+            // A half-written `--sandbox ` reads as a finished command and is not one (SKEIN-1529).
+            "" => {
+                "skein was never told its sandbox's name, so it cannot finish the command. It is \
+                   for the owner to run on their host: 'sbx ls' for the name, then: sbx policy \
+                   allow network --sandbox THAT-NAME github.com,api.github.com"
+                    .into()
+            }
+            fleet => format!(
+                "It is a command for the owner to run on their host:  sbx policy allow network \
+                 --sandbox {fleet} github.com,api.github.com"
+            ),
+        },
+    },
+    set_gh_token: Some(|fleet| format!("sbx secret set github --sandbox {fleet}")),
+    size_page: SizePage {
+        title: "The next sandbox",
+        sub: "What the sandbox is made with. The one running now keeps its size until it is made \
+              again.",
+        when: "When the sandbox is next made.",
+        disk_when: "When the sandbox is next made.",
+        one_disk_when: "When the sandbox is next made.",
+        memory_hint: "Box ceilings are shares of what the sandbox has, so this reaches them only \
+                      once a sandbox is made at it.",
+        cpus_hint:
+            "Blank, the sandbox takes every core of the host, which then answers slowly while \
+                    the fleet compiles. One fewer than the host has leaves it one.",
+        host_title: "Making it again is a job for the host",
+        host_why: "Its size is fixed when it is made, and skein runs inside it, so this page \
+                   cannot remake it.",
+        sized_by: "This line creates the sandbox at the size in Settings → Fleet. Change the size \
+                   there first, or edit the size flags in the line before you run it.",
+    },
+};
+
+/// The Incus system container the README makes by hand, on a host with no hypervisor.
+pub static INCUS: Way = Way {
+    key: "incus",
+    machine: "Incus container",
+    resize: Some(incus_resize),
+    // Through `su -`, which gives it `agent`'s groups, as the README's own lines do.
+    exec: Some(|_, command| {
+        format!(
+            "incus exec {} -- su - agent -c {}",
+            incus_container(),
+            sh_quote(command)
+        )
+    }),
+    restart: |_| format!("incus restart {}", incus_container()),
+    status: "incus list",
+    show_dir: Some(|dir| {
+        format!(
+            "Mount it into the running Incus container from the host, without a restart: `incus \
+             config device add {} <name> disk source={dir} path={dir}`",
+            incus_container()
+        )
+    }),
+    github_blocked: |_| Blocked {
+        why: "GitHub cannot be reached from the fleet's Incus container".into(),
+        fix: "It is for the owner to look at on their host: whether the host itself reaches \
+              github.com, and whether its firewall forwards the container's traffic (README.md, \
+              \"Linux without virtualisation\")"
+            .into(),
+    },
+    set_gh_token: None,
+    size_page: SizePage {
+        title: "The container's size",
+        sub: "What the line below gives the Incus container on the host.",
+        when: "When you run the line below on the host.",
+        disk_when: "Not used: the disk is the Incus storage pool's.",
+        one_disk_when: "When Docker next starts in the container.",
+        memory_hint: "Box ceilings are shares of what the container has.",
+        cpus_hint: "Blank, the line leaves the CPU count as it is.",
+        host_title: "Changing its size is a job for the host",
+        host_why: "skein runs inside the container, so this page cannot change it.",
+        sized_by: "The incus config set line sets the running container to the size in Settings → \
+                   Fleet. Change the size there first, or edit limits.cpu and limits.memory in \
+                   the line before you run it.",
+    },
+};
+
+/// skein's own VM, which `skein-fleet` runs on the host (docs/decisions/the-host-runs-skein-fleet.md).
+pub static OWN_VM: Way = Way {
+    key: "vm",
+    machine: "VM",
+    resize: Some(vm_resize),
+    exec: None,
+    restart: |_| "skein-fleet stop && skein-fleet start".into(),
+    status: "skein-fleet status",
+    show_dir: Some(|dir| {
+        format!(
+            "The VM sees only ~/.skein of the host: move {dir} into ~/.skein there, and in \
+             ~/.skein/repos.json change the repo's `store` to where the VM sees it, under {}",
+            skein_home().display()
+        )
+    }),
+    github_blocked: |_| Blocked {
+        why: "GitHub cannot be reached from skein's VM".into(),
+        fix:
+            "It is for the owner to look at on their host, whose network the VM uses: whether the \
+              host itself reaches github.com. If it does, `skein-fleet log` there shows what the \
+              VM's network said"
+                .into(),
+    },
+    set_gh_token: None,
+    size_page: SizePage {
+        title: "The VM's size",
+        sub: "What the line below gives the VM on the host.",
+        when: "When you run the line below on the host.",
+        disk_when: "When you run the line below on the host. A disk only grows.",
+        one_disk_when: "When Docker next starts in the VM.",
+        memory_hint: "Box ceilings are shares of what the VM has.",
+        cpus_hint: "Blank, the line leaves the CPU count as it is.",
+        host_title: "Changing its size is a job for the host",
+        host_why: "skein runs inside the VM, and the VM restarts to change size, so this page \
+                   cannot do it.",
+        sized_by: "This line carries the sizes saved in Settings → Fleet, and what it leaves out \
+                   stays as it is. Change them there first, or edit the line before you run it: \
+                   memory is in MiB, disk in GiB.",
+    },
+};
+
+/// Every way there is.
+pub static WAYS: [&Way; 3] = [&SBX, &INCUS, &OWN_VM];
+
+impl Way {
+    /// The way this fleet runs.
+    pub fn here() -> &'static Way {
+        Way::under(&machine_root())
+    }
+
+    /// The way of the machine whose files are under `root` ([`machine_root`] outside tests).
+    ///
+    /// The container first: the VM's image is also published as a tree for an Incus container. The
+    /// VM is known by the program its image starts the cockpit with, which only that image has.
+    /// Everything else is an sbx sandbox, which leaves no mark of its own.
+    pub fn under(root: &std::path::Path) -> &'static Way {
+        if is_lxc_container(root) {
+            &INCUS
+        } else if root.join("usr/lib/skein/skein-cockpit").is_file() {
+            &OWN_VM
+        } else {
+            &SBX
+        }
+    }
+
+    /// What the `git` in a box adds when it cannot reach GitHub, for the agent there: what is wrong,
+    /// and that the owner is the one to ask.
+    pub fn github_blocked_in_a_box(&self, fleet: &str) -> String {
+        let Blocked { why, fix } = (self.github_blocked)(fleet);
+        format!(
+            "skein: {why}. This is a wall, not a fault, and nothing in this box can lift it: ask \
+             the owner with skein_ask_person. {fix}"
+        )
+    }
+}
+
+/// `incus config set`, which gives the running container its size. sbx's `26g` is spelled as Incus
+/// reads it, `26GiB`. The disk is the storage pool's, and no part of it.
+fn incus_resize(size: &Size) -> String {
+    let mut line = format!("incus config set {}", incus_container());
+    if !size.cpus.trim().is_empty() {
+        line.push_str(&format!(" limits.cpu={}", size.cpus.trim()));
+    }
+    if !size.memory.trim().is_empty() {
+        line.push_str(&format!(
+            " limits.memory={}",
+            incus_memory(size.memory.trim())
+        ));
+    }
+    if !line.contains(" limits.") {
+        line.push_str(" limits.cpu=N limits.memory=NGiB");
+    }
+    line
+}
+
+/// `26g` → `26GiB`, `512m` → `512MiB`: sbx's binary suffixes in the spelling Incus takes. Anything
+/// else (`26GiB` already, a percentage) is passed through for Incus to judge.
+fn incus_memory(memory: &str) -> String {
+    let digits = memory.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = &memory[digits.len()..];
+    let binary = match unit.to_ascii_lowercase().as_str() {
+        "g" | "gb" => "GiB",
+        "m" | "mb" => "MiB",
+        "k" | "kb" => "KiB",
+        _ => return memory.to_string(),
+    };
+    match !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        true => format!("{digits}{binary}"),
+        false => memory.to_string(),
+    }
+}
+
+/// `skein-fleet resize`, with a flag for each part that has a size it can take, or as its own usage
+/// writes it when none has.
+fn vm_resize(size: &Size) -> String {
+    let mut line = "skein-fleet resize".to_string();
+    let cpus = size.cpus.trim().parse::<u32>().ok().filter(|n| *n > 0);
+    if let Some(n) = cpus {
+        line.push_str(&format!(" --cpus {n}"));
+    }
+    if let Some(mib) = size.memory_mib.filter(|n| *n > 0) {
+        line.push_str(&format!(" --memory {mib}"));
+    }
+    if let Some(gib) = size.disk_gib.filter(|n| *n > 0) {
+        line.push_str(&format!(" --disk {gib}"));
+    }
+    match line.as_str() {
+        "skein-fleet resize" => "skein-fleet resize --cpus N --memory MIB --disk GIB".into(),
+        _ => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A root with the marks of each way, by its key.
+    fn root_of(key: &str) -> crate::testutil::TempDir {
+        let root = crate::testutil::tempdir();
+        crate::testutil::mark_way(&root, key);
+        root
+    }
+
+    /// **Each way is known by its own marks, and by nobody else's.** What would make it fail: the
+    /// VM taken for sbx, which is how its cockpit came to give `sbx` commands (SKEIN-2079); or the
+    /// VM's image run as an Incus container taken for the VM.
+    #[test]
+    fn each_way_is_known_by_its_own_marks() {
+        for way in WAYS {
+            assert_eq!(Way::under(&root_of(way.key)).key, way.key);
+        }
+        let both = root_of("vm");
+        std::fs::create_dir_all(both.join("dev/.lxc")).unwrap();
+        assert_eq!(Way::under(&both).key, "incus");
+    }
+
+    /// **Every command a way gives is one of its own.** What would make it fail: any fact of one
+    /// way filled with another's program.
+    #[test]
+    fn every_command_of_a_way_runs_that_ways_own_program() {
+        let _env = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let size = Size {
+            cpus: "6".into(),
+            memory: "12g".into(),
+            memory_mib: Some(12288),
+            disk_gib: Some(100),
+        };
+        for way in WAYS {
+            let mut lines = vec![way.status.to_string(), (way.restart)("a-fleet")];
+            lines.extend(way.resize.map(|f| f(&size)));
+            lines.extend(way.exec.map(|f| f("a-fleet", "docker ps")));
+            lines.extend(way.set_gh_token.map(|f| f("a-fleet")));
+            let mut words = lines.clone();
+            words.extend(way.show_dir.map(|f| f("/srv/store")));
+            let blocked = (way.github_blocked)("a-fleet");
+            words.extend([blocked.why, blocked.fix]);
+            words.push(serde_json::to_string(&way.size_page).unwrap());
+            let program = |key: &str| match key {
+                "vm" => "skein-fleet ",
+                "incus" => "incus ",
+                _ => "sbx ",
+            };
+            for line in &lines {
+                assert!(line.starts_with(program(way.key)), "{}: {line}", way.key);
+            }
+            for other in WAYS.iter().filter(|o| o.key != way.key) {
+                // An Incus container may itself be called `skein-fleet`, so that program is known
+                // by its verbs too.
+                let marks = match other.key {
+                    "vm" => vec!["skein-fleet st", "skein-fleet resize", "skein-fleet log"],
+                    key => vec![program(key)],
+                };
+                for said in &words {
+                    for mark in &marks {
+                        assert!(!said.contains(mark), "{}: {said}", way.key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// **The VM's lines are ones `skein-fleet` takes**: each verb is a case of its dispatch, and
+    /// each flag of `resize` one that `cmd_resize` reads. What would make it fail: a verb or flag
+    /// made up here, or renamed there.
+    #[test]
+    fn the_vms_commands_are_skein_fleets_own() {
+        let program = include_str!("../../krunboot/install/skein-fleet");
+        let dispatch = &program[program.rfind("\ncase $cmd in").expect("its dispatch")..];
+        let resize = &program[program.find("\ncmd_resize() {").expect("cmd_resize")..];
+        let resize = &resize[..resize.find("\n}\n").unwrap()];
+        let line = vm_resize(&Size {
+            cpus: "6".into(),
+            memory: "12g".into(),
+            memory_mib: Some(12288),
+            disk_gib: Some(100),
+        });
+        assert_eq!(
+            line,
+            "skein-fleet resize --cpus 6 --memory 12288 --disk 100"
+        );
+        let said = [
+            line,
+            vm_resize(&Size::default()),
+            (OWN_VM.restart)(""),
+            OWN_VM.status.to_string(),
+            (OWN_VM.github_blocked)("").fix,
+        ]
+        .join(" ; ");
+        let words: Vec<&str> = said.split([' ', '`']).collect();
+        let mut verbs = 0;
+        for (i, _) in words
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.ends_with("skein-fleet"))
+        {
+            verbs += 1;
+            assert!(
+                dispatch.contains(&format!("\n    {}) cmd_", words[i + 1])),
+                "skein-fleet has no {:?}",
+                words[i + 1]
+            );
+        }
+        assert_eq!(verbs, 6, "{said}");
+        for flag in words.iter().filter(|w| w.starts_with("--")) {
+            assert!(
+                resize.contains(&format!(" {flag}) ")),
+                "resize takes no {flag}"
+            );
+        }
+    }
+
+    /// A size the VM cannot take is left out, and with none left the line is the usage. What would
+    /// make it fail: `--memory` with nothing after it, which `skein-fleet` would write to its
+    /// settings.
+    #[test]
+    fn a_part_with_no_size_is_left_out_of_the_vms_line() {
+        let mut size = Size {
+            cpus: "all".into(),
+            memory: "lots".into(),
+            ..Size::default()
+        };
+        assert_eq!(
+            vm_resize(&size),
+            "skein-fleet resize --cpus N --memory MIB --disk GIB"
+        );
+        size.memory_mib = Some(8192);
+        assert_eq!(vm_resize(&size), "skein-fleet resize --memory 8192");
+    }
+}

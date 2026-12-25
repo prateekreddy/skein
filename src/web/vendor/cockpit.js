@@ -1855,7 +1855,7 @@ function fleetSandbox(view) {
       title: "The sandbox is not answering",
       text: `skein looks at the sandbox every 2 seconds to start and end heavy jobs, and its last look has not come back for ${fleetSpan(s.stalled_secs)}. `
         + "Until it does, no job starts or ends, and what this page shows may be out of date.",
-      todo: "If it lasts more than a few minutes, check on your computer that the sandbox is still running (sbx ls).",
+      todo: `If it lasts more than a few minutes, check on your computer that the sandbox is still running${typeof v.status === "string" && v.status ? ` (${v.status})` : ""}.`,
     };
   }
   if (v.answered === false) {
@@ -1932,7 +1932,8 @@ function fleetTelemetrySaid(before, after) {
 }
 
 // The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
-// empty field saves as, where the server's own default is not what blank means.
+// empty field saves as, where the server's own default is not what blank means. An empty `when` or
+// `hint` is one the server words (`fleetSizeSaid`).
 const FLEETSET_ROWS = [
   // The two switches (docs/designs/jobs-on-another-machine.md, SKEIN-1739). This machine's only:
   // other machines' rows come with pairing.
@@ -1949,24 +1950,22 @@ const FLEETSET_ROWS = [
   {
     key: "fleet_memory", group: "next", kind: "text", label: "Memory",
     placeholder: "26g",
-    when: "When the sandbox is next made.",
-    hint: "Box ceilings are shares of what the sandbox has, so this reaches them only once a sandbox is made at it.",
+    when: "", hint: "",
   },
   {
     key: "fleet_cpus", group: "next", kind: "text", label: "CPUs",
-    placeholder: "every core",
-    when: "When the sandbox is next made.",
-    hint: "Blank, the sandbox takes every core of the host, which then answers slowly while the fleet compiles. One fewer than the host has leaves it one.",
+    placeholder: "not set",
+    when: "", hint: "",
   },
   {
     key: "fleet_disk", group: "next", kind: "text", label: "Disk",
     placeholder: "20g",
-    when: "When the sandbox is next made.",
+    when: "",
     hint: "One filesystem every box shares.",
   },
   {
     key: "fleet_one_disk", group: "next", kind: "switch", label: "Docker shares the fleet disk",
-    when: "When the sandbox is next made.",
+    when: "",
     hint: "On, Docker keeps its data beside the boxes and Disk sizes both. Off, Docker has a disk of its own, and a runaway docker build cannot fill the boxes'.",
   },
   {
@@ -2022,7 +2021,8 @@ const FLEETSET_ROWS = [
 
 const FLEETSET_GROUPS = [
   { key: "machine", title: "This machine", sub: "" },
-  { key: "next", title: "The next sandbox", sub: "What the sandbox is made with. The one running now keeps its size until it is made again." },
+  // Its words are the server's, by how the fleet runs (`fleetSizeSaid`).
+  { key: "next", title: "Size", sub: "" },
   { key: "boxes", title: "Every box", sub: "Shared by every box, unless a box has its own." },
   { key: "browsers", title: "Shared browsers", sub: "" },
   { key: "agents", title: "Agents", sub: "" },
@@ -2090,28 +2090,38 @@ function fleetLimitsApplied(res) {
   };
 }
 
-// What the create line is sized by, said beside it (SKEIN-688). The line renders the size this
-// installation is configured for, which is this page's "The next sandbox" rows, so somebody who came
-// to make the sandbox bigger and copies it as it is gets the same size back. `skein resize` says the
-// same in its own words (`cmd_resize`); the route's refusal cannot, because it does not know which
-// page it is shown on.
-const FLEETSET_HOST_SIZE = "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.";
-// An Incus fleet's line resizes the running container rather than creating one (`incus` in the
-// plan, true when the fleet is an Incus container).
-const FLEETSET_HOST_SIZE_INCUS = "The incus config set line sets the running container to the size in Settings → Fleet. Change the size there first, or edit limits.cpu and limits.memory in the line before you run it.";
-
 // The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
-// which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
-// and what skein would have run cannot drift; `size` is what that line is sized by, said only when
-// there is a line, in an Incus fleet's words when the plan says it is one. Each is "" when the
-// plan has none.
+// which carries the lines to run on the host, shown as it is so what somebody is told to type and
+// what skein would have run cannot drift. `size` is the server's words about the fleet's size
+// (`place::SizePage`), since what the line does differs by how the fleet runs: `title` and `why` are
+// the row's, and `sizedBy` what the line is sized by, said only when there is a line (SKEIN-688).
+// Each is "" when the plan has none.
 function fleetHostLine(plan) {
   const p = plan || {};
+  const w = fleetSizeWords(p);
   const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
-  const said = p.incus === true ? FLEETSET_HOST_SIZE_INCUS : FLEETSET_HOST_SIZE;
+  return { line, title: w.host_title, why: w.host_why, sizedBy: line ? w.sized_by : "" };
+}
+
+// The plan's words about the size, each "" before it has answered.
+function fleetSizeWords(plan) {
+  const s = (plan && plan.size) || {};
+  const word = k => (typeof s[k] === "string" ? s[k] : "");
+  return Object.fromEntries(["title", "sub", "when", "disk_when", "one_disk_when", "memory_hint", "cpus_hint", "host_title", "host_why", "sized_by"].map(k => [k, word(k)]));
+}
+
+// The groups and rows as they are drawn: the size's own take their words from the plan.
+function fleetSizeSaid(plan, groups, rows) {
+  const w = fleetSizeWords(plan);
+  const own = {
+    fleet_memory: { when: w.when, hint: w.memory_hint },
+    fleet_cpus: { when: w.when, hint: w.cpus_hint },
+    fleet_disk: { when: w.disk_when },
+    fleet_one_disk: { when: w.one_disk_when },
+  };
   return {
-    line,
-    size: line ? said : "",
+    groups: groups.map(g => (g.key === "next" ? { ...g, title: w.title || g.title, sub: w.sub } : g)),
+    rows: rows.map(r => ({ ...r, ...(own[r.key] || {}) })),
   };
 }
 
@@ -6389,8 +6399,9 @@ const UPD_WORDS = {
   unknown: "unknown",
   // GitHub refused the token the check ran on, and the check asked again without it (SKEIN-1172);
   // by where that token came from (SKEIN-1179), because only some are replaced in the cockpit.
-  tokenRefused: source => ({
-    env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
+  // `set` is the host command that sets $GH_TOKEN, from `/api/update`, or nothing where there is none.
+  tokenRefused: (source, set) => ({
+    env: `GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment${set ? ` (${set} on your host)` : ""}, then restart skein.`,
     repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
     read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
     gh: "GitHub refused the gh login of the fleet sandbox skein runs in, so the check asked without it. Run gh auth login again in that sandbox's own shell (not in a box, whose home is its own), then restart skein.",

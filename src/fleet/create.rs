@@ -126,8 +126,12 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
     // is on and the answer is the line to run out there. A `String` since SKEIN-788: it was an
     // `Option` with one exit, a `Some`, and every caller carried a fallback sentence for a `None`
     // that no input could produce — [`create_line`] cannot fail either (SKEIN-787).
-    if crate::place::is_lxc_container(&crate::place::lxc_probe_root()) {
+    let way = crate::place::Way::here();
+    if way.key == crate::place::INCUS.key {
         return incus_lifecycle_refusal(what, replacing, &crate::place::incus_container());
+    }
+    if let Some(resize) = way.resize {
+        return resized_in_place(what, way, &resize(&size_from_settings()));
     }
     let sandbox = crate::place::fleet_sandbox();
     let mut why = format!(
@@ -179,13 +183,15 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
 /// than retyped; what the destroy costs is [`destroy_costs`]'s, as for sbx.
 fn incus_lifecycle_refusal(what: &str, replacing: bool, container: &str) -> String {
     let config = load_config();
-    let mut why =
-        format!(
+    let mut why = format!(
         "skein is running inside the fleet's Incus container, so it cannot {what} it from here: \
          the container is the machine this process is on. Fleet lifecycle lives on the host \
          (docs/architecture.md \u{a7}7.5).\n\nTo change its size, nothing has to be destroyed: \
          Incus resizes a running container. On the host: `{}`.",
-        incus_resize_line(container, config.fleet_memory.trim(), config.fleet_cpus.trim())
+        crate::place::INCUS
+            .resize
+            .map(|line| line(&asked_size(&config.fleet_memory, &config.fleet_cpus, "")))
+            .unwrap_or_default()
     );
     if replacing {
         let destroy = format!("incus delete --force {container}");
@@ -206,34 +212,52 @@ fn incus_lifecycle_refusal(what: &str, replacing: bool, container: &str) -> Stri
     why
 }
 
-/// The host's `incus config set` that gives the fleet container `memory` and `cpus`, either of
-/// which may be empty and is then left out. sbx's `26g` is spelled as Incus reads it, `26GiB`.
-pub fn incus_resize_line(container: &str, memory: &str, cpus: &str) -> String {
-    let mut line = format!("incus config set {container}");
-    if !cpus.trim().is_empty() {
-        line.push_str(&format!(" limits.cpu={}", cpus.trim()));
-    }
-    if !memory.trim().is_empty() {
-        line.push_str(&format!(" limits.memory={}", incus_memory(memory.trim())));
-    }
-    line
+/// [`fleet_lifecycle_refusal`] for a machine whose own command changes its size and that nothing
+/// needs to be made again: skein's VM. No destroy is offered: what would take the VM away is an
+/// uninstall, and its size, its release and its programs all change without one.
+fn resized_in_place(what: &str, way: &crate::place::Way, line: &str) -> String {
+    let machine = way.machine;
+    format!(
+        "skein is running inside its own {machine}, so it cannot {what} it from here: the \
+         {machine} is the machine this process is on. Fleet lifecycle lives on the host \
+         (docs/architecture.md \u{a7}7.5).\n\nTo change its size, nothing has to be destroyed: \
+         the {machine} stops, takes the new size and starts again, with every box's work kept. \
+         What is running in the boxes ends with the stop. On the host: `{line}`.\n\nIf you \
+         don't: the {machine} keeps the size it has, and nothing stops."
+    )
 }
 
-/// `26g` → `26GiB`, `512m` → `512MiB`: sbx's binary suffixes in the spelling Incus takes. Anything
-/// else (`26GiB` already, a percentage) is passed through for Incus to judge.
-fn incus_memory(memory: &str) -> String {
-    let digits = memory.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = &memory[digits.len()..];
-    let binary = match unit.to_ascii_lowercase().as_str() {
-        "g" | "gb" => "GiB",
-        "m" | "mb" => "MiB",
-        "k" | "kb" => "KiB",
-        _ => return memory.to_string(),
-    };
-    match !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
-        true => format!("{digits}{binary}"),
-        false => memory.to_string(),
+/// The host command that gives the fleet's machine this size, each part as typed and any of them
+/// empty; `None` where no command does, in an sbx sandbox.
+pub fn resize_line(memory: &str, cpus: &str, disk: &str) -> Option<String> {
+    let resize = crate::place::Way::here().resize?;
+    Some(resize(&asked_size(memory, cpus, disk)))
+}
+
+fn asked_size(memory: &str, cpus: &str, disk: &str) -> crate::place::Size {
+    crate::place::Size {
+        cpus: cpus.trim().into(),
+        memory: memory.trim().into(),
+        memory_mib: parse_mib(memory),
+        disk_gib: parse_mib(disk).map(|mib| mib.div_ceil(1024)),
     }
+}
+
+/// The size Settings → Fleet holds, less what nobody chose. The build's own `26g` is written by any
+/// save of any setting, so it is no choice, and as a VM's memory it can be more than the host has.
+/// The disk only when it is larger than the one here: a disk only grows, and `skein-fleet resize`
+/// refuses the whole line over a smaller one, which is what an sbx fleet's size is after a move.
+fn size_from_settings() -> crate::place::Size {
+    let set = |key: &str| crate::config::configured_field(key).unwrap_or_default();
+    let memory = Some(set("fleet_memory"))
+        .filter(|m| *m != crate::state::settings::default_fleet_memory())
+        .unwrap_or_default();
+    let mut size = asked_size(&memory, &set("fleet_cpus"), &set("fleet_disk"));
+    let here = super::quota::volume_bytes(std::path::Path::new(&fleet_root()));
+    size.disk_gib = size
+        .disk_gib
+        .filter(|gib| here.is_some_and(|bytes| *gib > bytes.div_ceil(1 << 30)));
+    size
 }
 
 /// What `<destroy> <sandbox>` costs, in boxes, and the step that would make it safe. `destroy` is
@@ -1680,6 +1704,52 @@ mod tests {
             sbx.contains("sbx") && !sbx.contains("incus config") && !sbx.contains("incus delete"),
             "an sbx fleet is handed Incus lines: {sbx}"
         );
+    }
+
+    /// **skein's own VM is told its own command, with a size it can take** (SKEIN-2079).
+    ///
+    /// What would make it fail: the VM taken for sbx, whose lines destroy the machine for a size
+    /// `skein-fleet resize` changes in place; a destroy offered or priced; the build's own `26g`,
+    /// which nobody chose, given as the VM's memory; or a disk no larger than the one here, over
+    /// which `skein-fleet resize` refuses the whole line.
+    #[test]
+    fn a_vm_fleets_lifecycle_lines_are_skein_fleet_commands() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = tempdir();
+        let vm = tempdir();
+        crate::testutil::mark_way(&vm, "vm");
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home)
+            .set("SKEIN_FLEET_ROOT", &*root)
+            .set("SKEIN_LXC_PROBE_ROOT", &*vm);
+        let set = |json: &str| std::fs::write(crate::state::home::config(&home), json).unwrap();
+        placed("web-main");
+
+        set(r#"{"fleet_memory":"12g","fleet_cpus":"6","fleet_disk":"1g"}"#);
+        let said = fleet_lifecycle_refusal("rebuild", true);
+        assert!(
+            said.contains("`skein-fleet resize --cpus 6 --memory 12288`"),
+            "{said}"
+        );
+        for other in ["sbx", "incus", "destroy it", "unpushed", "uninstall"] {
+            assert!(!said.contains(other), "the VM is told {other:?}: {said}");
+        }
+
+        set(r#"{"fleet_memory":"26g","fleet_disk":"900000g"}"#);
+        let said = fleet_lifecycle_refusal("rebuild", true);
+        assert!(
+            said.contains("`skein-fleet resize --disk 900000`"),
+            "{said}"
+        );
+
+        assert_eq!(
+            resize_line("26g", "", "").as_deref(),
+            Some("skein-fleet resize --memory 26624"),
+            "a size typed for `skein resize` is given as it was typed"
+        );
+        env.set("SKEIN_LXC_PROBE_ROOT", &*tempdir());
+        assert_eq!(resize_line("26g", "", ""), None, "sbx has no resize");
     }
 
     /// **A census that could not be taken is not a fleet with nothing to lose** (SKEIN-347 again,

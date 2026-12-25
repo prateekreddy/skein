@@ -458,6 +458,23 @@ impl AsRef<std::ffi::OsStr> for TempDir {
 /// **`--lib`, not `--workspace`**: `tests/isolation_bwrap/` cannot build a namespace through a
 /// symlinked temp root, which is an artefact of this trick rather than anything macOS does — a Mac
 /// runs no `bwrap` at all. What this reproduces is path comparison, and it reproduces it exactly.
+/// Leave under `root` the marks `place::Way` knows a way to run a fleet by, for a test that points
+/// `$SKEIN_LXC_PROBE_ROOT` there. An sbx sandbox has none.
+pub(crate) fn mark_way(root: &std::path::Path, key: &str) {
+    match key {
+        "sbx" => {}
+        "incus" => {
+            std::fs::create_dir_all(root.join("run/systemd")).unwrap();
+            std::fs::write(root.join("run/systemd/container"), "lxc\n").unwrap();
+        }
+        "vm" => {
+            std::fs::create_dir_all(root.join("usr/lib/skein")).unwrap();
+            std::fs::write(root.join("usr/lib/skein/skein-cockpit"), "").unwrap();
+        }
+        other => panic!("no way to run a fleet is called {other}"),
+    }
+}
+
 pub(crate) fn tempdir() -> TempDir {
     sweep_stale_runs();
     let d = env::temp_dir().join(format!(

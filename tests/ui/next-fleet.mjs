@@ -420,10 +420,11 @@ await check("a quiet sandbox gets no notice", async () => {
 await check("a sandbox that is not answering is said over the boxes, with what to check", async () => {
   jobs.sandbox = { stalled_secs: 95, recent: [] };
   jobs.answered = true;
+  jobs.status = "skein-fleet status";   // the server's, by how the fleet runs (SKEIN-2079)
   await page.evaluate(() => loadFleet());
   if (!(await until(async () => (await pulseText()).includes("The sandbox is not answering")))) throw new Error(`the page says ${JSON.stringify(await pulseText())}`);
   const t = await pulseText();
-  for (const want of ["has not come back for 2 min", "sbx ls"]) {
+  for (const want of ["has not come back for 2 min", "(skein-fleet status)"]) {
     if (!t.includes(want)) throw new Error(`the notice has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
   }
   if (await pulse.getAttribute("class") !== "fpulse attn") throw new Error(`drawn as ${await pulse.getAttribute("class")}`);

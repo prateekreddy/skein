@@ -573,7 +573,7 @@ export function fleetSandbox(view) {
       title: "The sandbox is not answering",
       text: `skein looks at the sandbox every 2 seconds to start and end heavy jobs, and its last look has not come back for ${fleetSpan(s.stalled_secs)}. `
         + "Until it does, no job starts or ends, and what this page shows may be out of date.",
-      todo: "If it lasts more than a few minutes, check on your computer that the sandbox is still running (sbx ls).",
+      todo: `If it lasts more than a few minutes, check on your computer that the sandbox is still running${typeof v.status === "string" && v.status ? ` (${v.status})` : ""}.`,
     };
   }
   if (v.answered === false) {

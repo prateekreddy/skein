@@ -1881,7 +1881,7 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
             of.box_name,
             &binds::asks_through(of.fleet_root),
             of.root,
-            of.fleet_name,
+            &crate::place::Way::here().github_blocked_in_a_box(of.fleet_name),
             super::kit::GIT_SHIM_SH,
         );
         words.extend(shim("git", &real, &behind("skein_git", &real, 4), &text)?);
@@ -3243,7 +3243,10 @@ esac
                         ("skein_box", "web-main".into()),
                         ("skein_asks", asks.clone()),
                         ("skein_git", real("git")),
-                        ("skein_fleet", "o'fleet".into()),
+                        (
+                            "skein_blocked",
+                            crate::place::Way::here().github_blocked_in_a_box("o'fleet"),
+                        ),
                     ],
                     super::super::kit::GIT_SHIM_SH,
                 ),

@@ -1373,7 +1373,7 @@ fn cmd_doctor() -> Result<(), String> {
     };
     println!("{mark} fleet owner   {DIM}{owner}{RESET}");
     // Second, because it is about every line below: what stands between this fleet and the host.
-    if let Some(warning) = skein::health::shared_kernel_warning(&skein::place::lxc_probe_root()) {
+    if let Some(warning) = skein::health::shared_kernel_warning(&skein::place::machine_root()) {
         println!("{WARN} boundary      {warning}");
         if let Some(rules) = skein::health::incus_bridge_rules_line() {
             println!("{DIM}·{RESET} firewall      {rules}");
@@ -1766,14 +1766,13 @@ fn cmd_doctor() -> Result<(), String> {
         // Always printed: `create_line` is a `String` (SKEIN-787), since its only fallible call,
         // `ensure_fleet_kit`, is said rather than propagated.
         //
-        // Not in an Incus container, where there is no sbx create to run and a mount can be added
-        // to the running container instead: that command is printed there.
-        if skein::place::is_lxc_container(&skein::place::lxc_probe_root()) {
+        // Only where a create is what gives the machine its mounts: elsewhere what shows it a
+        // directory is printed instead.
+        let way = skein::place::Way::here();
+        if let Some(show) = way.show_dir {
             println!(
-                "{DIM}·{RESET} mounts        a repo registered from outside ~/.skein is mounted \
-                 into this Incus container from the host, without a restart: `incus config device \
-                 add {} <name> disk source=<dir> path=<dir>`",
-                skein::place::incus_container()
+                "{DIM}·{RESET} mounts        a repo whose store is outside ~/.skein: {}",
+                show("<dir>")
             );
         } else {
             println!(
@@ -1786,9 +1785,10 @@ fn cmd_doctor() -> Result<(), String> {
             );
         }
 
-        // Memory and CPUs are fixed at create and sbx has no resize, so this is the one setting a
-        // person cannot fix once they notice it — which makes "did anybody choose this?" worth
-        // answering out loud rather than only at the next install. Omitted flags are not an error:
+        // Where the machine's size can be changed, what it has is what matters, with the command
+        // that changes it. In an sbx sandbox memory and CPUs are fixed at create, so there this is
+        // the one setting a person cannot fix once they notice it — which makes "did anybody choose
+        // this?" worth answering out loud rather than only at the next install. Omitted flags are not an error:
         // sbx takes half the host's memory and all of its cores, and says nothing.
         //
         // In-fleet only. `/proc/meminfo` and `nproc` are the SANDBOX's here, which is exactly the
@@ -1799,6 +1799,16 @@ fn cmd_doctor() -> Result<(), String> {
                 .map(|n| n.get().to_string())
                 .unwrap_or_else(|_| "?".into());
             match skein::fleet::recorded_fleet_size() {
+                _ if way.resize.is_some() => {
+                    println!(
+                        "{DIM}·{RESET} fleet size    {}",
+                        size_can_change(
+                            way,
+                            &cpus,
+                            &skein::fleet::resize_line("", "", "").unwrap_or_default()
+                        )
+                    );
+                }
                 Some((memory, stated_cpus)) => {
                     println!("{DIM}·{RESET} fleet size    {memory}, {stated_cpus} CPUs — stated at install");
                     if stated_cpus != cpus {
@@ -1929,6 +1939,10 @@ fn cmd_doctor() -> Result<(), String> {
             }
         );
         for (path, seen) in rows {
+            let rebuild = match way.show_dir {
+                Some(show) => show(&path),
+                None => rebuild.clone(),
+            };
             let (mark, note) = if seen == skein::fleet::MountSeen::Mounted {
                 (OK, String::new())
             } else if seen == skein::fleet::MountSeen::Absent {
@@ -2053,6 +2067,15 @@ fn renamed_while_asking(asked: &str, now: &str) -> String {
     format!(
         "{asked} is not the name the settings give now ({now}): they changed while this ran, so \
          run `skein doctor` again to ask about the one they name"
+    )
+}
+
+/// The doctor's size line where a host command changes the size: what the machine has, and that
+/// command (`line`).
+fn size_can_change(way: &skein::place::Way, cpus: &str, line: &str) -> String {
+    format!(
+        "the {} has {cpus} CPUs; `{line}` on the host changes its size",
+        way.machine
     )
 }
 
@@ -2553,11 +2576,12 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
         .map(|(what, v)| format!("{what} {}", v.trim()))
         .collect::<Vec<_>>()
         .join(", ");
-    if skein::place::is_lxc_container(&skein::place::lxc_probe_root()) {
-        // An Incus fleet is resized in place, so the size asked for can be the line itself; disk
-        // is the one thing `limits.*` does not carry.
-        let line = skein::fleet::incus_resize_line(&skein::place::incus_container(), memory, cpus);
+    if let Some(line) = skein::fleet::resize_line(memory, cpus, disk) {
+        // Resized in place, so the size asked for can be the line itself; disk is the one thing
+        // Incus's `limits.*` does not carry.
+        let incus = skein::place::Way::here().key == skein::place::INCUS.key;
         let disk = match disk.trim() {
+            _ if !incus => String::new(),
             "" => String::new(),
             _ => " The disk is the storage pool's, not a limit on the container, so it is not in \
                   that line."

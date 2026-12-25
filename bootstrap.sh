@@ -509,9 +509,25 @@ if [ -z "$skein_home" ]; then
   fi
 fi
 
-# ---- the size, which nothing can change afterwards -----------------------------------------------
+# ---- how this fleet runs -------------------------------------------------------------------------
 
-# Memory and CPUs are fixed for the life of this sandbox. sbx sets both at create and has no resize,
+# sbx's sandbox, an Incus container or skein's own VM: `place::Way` in the source tells them apart by
+# the same marks, and says what differs. The LXC facts are what LXC shows the container itself:
+# systemd's `run/systemd/container` says `lxc`, and LXC makes `dev/.lxc` with or without systemd. The
+# VM is the one image that has `skein-cockpit`. `$SKEIN_LXC_PROBE_ROOT` is the test seam, as
+# `$SKEIN_MOUNTINFO` is above.
+lxc_root="${SKEIN_LXC_PROBE_ROOT:-}"
+if [ "$(cat "$lxc_root/run/systemd/container" 2>/dev/null)" = lxc ] || [ -d "$lxc_root/dev/.lxc" ]; then
+  way=incus machine=container
+elif [ -f "$lxc_root/usr/lib/skein/skein-cockpit" ]; then
+  way=vm machine=VM
+else
+  way=sbx machine=sandbox
+fi
+
+# ---- the size, which nothing can change afterwards in an sbx sandbox -----------------------------
+
+# Memory and CPUs are fixed for the life of an sbx sandbox. sbx sets both at create and has no resize,
 # so changing either means destroying the sandbox — and with it every box's checkout, which lives on
 # its disk. They are the least revisitable decisions in the install and they were the only ones
 # nothing asked about: omit the flags and sbx takes half the host's memory and EVERY one of its
@@ -530,31 +546,6 @@ fi
 declared_mem="${SKEIN_FLEET_MEMORY:-}"
 declared_cpus="${SKEIN_FLEET_CPUS:-}"
 
-# Three sources, most specific first, because "state it" must not mean "state it again every time".
-#
-# `fleet-size` is what a previous run of THIS gate recorded after checking it, so it is a decision
-# that was already made and verified — which is what makes an upgrade silent. The Update button
-# (`build_script_for_update`) re-runs this file to upgrade a fleet and passes no size, so without
-# this every upgrade would be refused for a question that was answered at install.
-#
-# It is still checked against the sandbox below, so a recorded number does not become permission to
-# skip the check: a fleet rebuilt at a different size is caught on its next run rather than carrying
-# the old answer forward.
-size_file="$skein_dir/fleet-size"
-if [ -f "$size_file" ]; then
-  [ -n "$declared_mem" ] || declared_mem=$(sed -n 's/^memory=//p' "$size_file" | head -n1)
-  [ -n "$declared_cpus" ] || declared_cpus=$(sed -n 's/^cpus=//p' "$size_file" | head -n1)
-fi
-
-# `config.json` last: it is where a person or the cockpit writes an intention, and `fleet_cpus` is
-# empty on every fleet made before this gate existed. Same `sed` shape `skein-startup.sh` uses on the
-# launch spec — no `jq` on the critical path of an install whose whole job is to run before skein.
-conf="$skein_home/config.json"
-if [ -f "$conf" ]; then
-  [ -n "$declared_mem" ] || declared_mem=$(sed -n 's/.*"fleet_memory"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | head -n1)
-  [ -n "$declared_cpus" ] || declared_cpus=$(sed -n 's/.*"fleet_cpus"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | head -n1)
-fi
-
 # `nproc` when the image has it, `awk` over `/proc/cpuinfo` when it does not — and the fallback is
 # `awk` rather than `grep -c` because this file already needs `awk` for the volume discovery above,
 # so the fallback adds no dependency the install did not already have. An install that stopped over
@@ -570,6 +561,39 @@ actual_cpus=$(nproc 2>/dev/null \
 # the same as not exercising it.
 actual_mem_mib=$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' "${SKEIN_MEMINFO:-/proc/meminfo}" 2>/dev/null || echo 0)
 
+# Three sources, most specific first, because "state it" must not mean "state it again every time".
+#
+# `fleet-size` is what a previous run of THIS gate recorded after checking it, so it is a decision
+# that was already made and verified — which is what makes an upgrade silent. The Update button
+# (`build_script_for_update`) re-runs this file to upgrade a fleet and passes no size, so without
+# this every upgrade would be refused for a question that was answered at install.
+#
+# It is still checked against the sandbox below, so a recorded number does not become permission to
+# skip the check: a fleet rebuilt at a different size is caught on its next run rather than carrying
+# the old answer forward.
+#
+# Where a host command changes the size of the machine as it is (Incus, and skein's own VM), a
+# recorded size is only what it was at the last install, and the answer to who changed it is the
+# person who ran that command. So a record there is measured again rather than checked; a size
+# stated for this run still is.
+size_file="$skein_dir/fleet-size"
+if [ -f "$size_file" ] && [ "$way" != sbx ] && [ -z "$declared_mem$declared_cpus" ]; then
+  declared_mem="${actual_mem_mib}m"
+  declared_cpus="$actual_cpus"
+elif [ -f "$size_file" ]; then
+  [ -n "$declared_mem" ] || declared_mem=$(sed -n 's/^memory=//p' "$size_file" | head -n1)
+  [ -n "$declared_cpus" ] || declared_cpus=$(sed -n 's/^cpus=//p' "$size_file" | head -n1)
+fi
+
+# `config.json` last: it is where a person or the cockpit writes an intention, and `fleet_cpus` is
+# empty on every fleet made before this gate existed. Same `sed` shape `skein-startup.sh` uses on the
+# launch spec — no `jq` on the critical path of an install whose whole job is to run before skein.
+conf="$skein_home/config.json"
+if [ -f "$conf" ]; then
+  [ -n "$declared_mem" ] || declared_mem=$(sed -n 's/.*"fleet_memory"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | head -n1)
+  [ -n "$declared_cpus" ] || declared_cpus=$(sed -n 's/.*"fleet_cpus"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | head -n1)
+fi
+
 # sbx's own spelling — `26g`, `8G`, `1024m` — into MiB. An unparseable value is 0, which fails the
 # comparison below rather than passing it.
 to_mib() {
@@ -584,17 +608,37 @@ to_mib() {
 size_refusal() {
   say "$1"
   say ""
-  say "  this sandbox has   $actual_cpus CPUs, $(awk -v m="$actual_mem_mib" 'BEGIN{printf "%.1f GiB", m/1024}')"
-  say "  it was created as  memory=${declared_mem:-(not stated)} cpus=${declared_cpus:-(not stated)}"
+  say "  this $machine has   $actual_cpus CPUs, $(awk -v m="$actual_mem_mib" 'BEGIN{printf "%.1f GiB", m/1024}')"
+  say "  it was asked for   memory=${declared_mem:-(not stated)} cpus=${declared_cpus:-(not stated)}"
   say ""
-  say "Nothing is installed yet. If those are the numbers you want, say so and re-run:"
-  say ""
-  say "    sbx exec -i <sandbox> env SKEIN_FLEET_MEMORY=$(awk -v m="$actual_mem_mib" 'BEGIN{printf "%dg", int((m+1023)/1024)}') SKEIN_FLEET_CPUS=$actual_cpus bash < bootstrap.sh"
-  say ""
-  say "If they are NOT what you want, destroy this sandbox and create it again with -m and --cpus."
-  say "sbx fixes both at creation, so there is no other way to change them:"
-  say ""
-  say "    sbx rm <sandbox>"
+  has="SKEIN_FLEET_MEMORY=$(awk -v m="$actual_mem_mib" 'BEGIN{printf "%dg", int((m+1023)/1024)}') SKEIN_FLEET_CPUS=$actual_cpus"
+  case "$way" in
+    vm)
+      say "Nothing is installed yet. On the host, this gives the VM another size and starts it again,"
+      say "which runs this install again:"
+      say ""
+      say "    skein-fleet resize --cpus N --memory MIB"
+      ;;
+    incus)
+      say "Nothing is installed yet. If those are the numbers you want, say so and re-run, on the host:"
+      say ""
+      say "    incus exec $(uname -n) -- su - agent -c 'env $has bash' < bootstrap.sh"
+      say ""
+      say "If they are NOT what you want, change them first, which the running container takes at once:"
+      say ""
+      say "    incus config set $(uname -n) limits.cpu=N limits.memory=NGiB"
+      ;;
+    *)
+      say "Nothing is installed yet. If those are the numbers you want, say so and re-run:"
+      say ""
+      say "    sbx exec -i <sandbox> env $has bash < bootstrap.sh"
+      say ""
+      say "If they are NOT what you want, destroy this sandbox and create it again with -m and --cpus."
+      say "sbx fixes both at creation, so there is no other way to change them:"
+      say ""
+      say "    sbx rm <sandbox>"
+      ;;
+  esac
   say ""
   say "What your machine has:  sysctl -n hw.memsize hw.ncpu   (macOS)"
   say "                        free -g; nproc                 (Linux)"
@@ -602,7 +646,8 @@ size_refusal() {
 }
 
 if [ -z "$declared_mem" ] || [ -z "$declared_cpus" ]; then
-  size_refusal "this fleet's memory and CPUs were never stated, and they cannot be changed later."
+  if [ "$way" = sbx ]; then later=", and they cannot be changed later"; else later=""; fi
+  size_refusal "this fleet's memory and CPUs were never stated$later."
 fi
 
 if [ "$declared_cpus" != "$actual_cpus" ]; then
@@ -619,7 +664,7 @@ if [ "$declared_mib" -le 0 ] \
   size_refusal "this fleet was asked for $declared_mem and has $(awk -v m="$actual_mem_mib" 'BEGIN{printf "%.1f GiB", m/1024}')."
 fi
 
-say "size: $actual_cpus CPUs, $declared_mem — stated, and matches what this sandbox got"
+say "size: $actual_cpus CPUs, $declared_mem — stated, and matches what this $machine got"
 # Recorded for `skein doctor`, which otherwise has no way to tell a size somebody chose from one
 # sbx picked. Beside the binaries and in the same shape as `skein-home`, for the same reason: the
 # CLI reads it without needing a JSON parser or the volume to be mounted where it expects.
@@ -1841,13 +1886,10 @@ say "the cockpit is listening on :$port inside the sandbox, and answers as $answ
 [ "$from" = update ] && exit 0
 
 # An Incus system container rather than an sbx microVM: the fleet on a Linux host with no
-# hypervisor (README.md, "Linux without virtualisation"). Read from what LXC shows the
-# container itself: systemd's `run/systemd/container` says `lxc`, and LXC makes `dev/.lxc` with or
-# without systemd. There is no detached start to do there; systemd starts the container's services,
-# and the install's `skein-door.service` runs start-door.sh among them. `$SKEIN_LXC_PROBE_ROOT` is
-# the test seam, as `$SKEIN_MOUNTINFO` is above.
-lxc_root="${SKEIN_LXC_PROBE_ROOT:-}"
-if [ "$(cat "$lxc_root/run/systemd/container" 2>/dev/null)" = lxc ] || [ -d "$lxc_root/dev/.lxc" ]; then
+# hypervisor (README.md, "Linux without virtualisation"). There is no detached start to do there;
+# systemd starts the container's services, and the install's `skein-door.service` runs start-door.sh
+# among them.
+if [ "$way" = incus ]; then
   if [ -f "$lxc_root/etc/systemd/system/skein-door.service" ]; then
     restarts="skein-door.service puts the cockpit back each time this container starts."
   else
@@ -1868,6 +1910,24 @@ publishes:
     xdg-open "http://127.0.0.1:$port/?t=\$(cat $skein_home/private/api-token)"
 
 Your browser keeps what the link gives it, so this is a one-time step for each
+address you open the cockpit at.
+EOF
+  exit 0
+fi
+
+# skein's own VM, which runs this install itself at its first start: `skein-fleet` on the host keeps
+# it running, so there is nothing left to do there but open the cockpit.
+if [ "$way" = vm ]; then
+  cat >&2 <<EOF
+
+skein: the install is done. On the host, "skein-fleet stop" stops the fleet and "skein-fleet start"
+starts it again, with the cockpit.
+
+Open the cockpit from the host with its token:
+
+    open "http://127.0.0.1:$port/?t=\$(cat ~/.skein/private/api-token)"
+
+(xdg-open on Linux.) Your browser keeps what the link gives it, so this is a one-time step for each
 address you open the cockpit at.
 EOF
   exit 0

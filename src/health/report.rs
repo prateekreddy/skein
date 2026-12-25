@@ -451,26 +451,39 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
     )
 }
 
-/// The memory check when the fleet's total is unset: no ceiling anywhere. Its fix REBUILDS the
-/// sandbox — sbx has no resize, so changing the size means a new sandbox — so it is marked
-/// destructive, and nothing may drive it on its own. Settings → Fleet holds the size and shows the
+/// The memory check when the fleet's total is unset: no ceiling anywhere. In an sbx sandbox its fix
+/// REBUILDS it — sbx has no resize, so changing the size means a new sandbox — so it is marked
+/// destructive there, and nothing may drive it on its own. Settings → Fleet holds the size and shows the
 /// host lines that rebuild at it; nothing in the cockpit copies a box's work out first, so the
 /// person is told to (SKEIN-1939: it said `skein save` and `skein resize`, which no shell the
 /// person has can run).
-fn no_memory_ceiling() -> HealthCheck {
-    HealthCheck::unsatisfied(
+pub(super) fn no_memory_ceiling() -> HealthCheck {
+    let in_place = crate::place::Way::here().resize.is_some();
+    let check = HealthCheck::unsatisfied(
         "no memory ceiling anywhere: not per box, not on the boxes together, not on Docker. \
          One build can reach the VM's memory, and with no swap the kernel picks a victim by \
          badness rather than by blame",
-        "set a size in Settings → Fleet → Memory, such as 26g, then run on the host the lines \
-         Settings → Fleet shows, which rebuild the sandbox at it — skein changes nothing itself. \
-         The rebuild takes every box's checkout with the old sandbox, so push or copy out first \
-         any work that matters",
+        match in_place {
+            true => {
+                "set a size in Settings → Fleet → Memory, such as 26g, then run on the host the \
+                 line Settings → Fleet shows, which gives the fleet that size and keeps every \
+                 box's work"
+            }
+            false => {
+                "set a size in Settings → Fleet → Memory, such as 26g, then run on the host the \
+                 lines Settings → Fleet shows, which rebuild the sandbox at it — skein changes \
+                 nothing itself. The rebuild takes every box's checkout with the old sandbox, so \
+                 push or copy out first any work that matters"
+            }
+        },
         "nothing stops one box's build from taking all of the VM's memory, and when it does \
          the kernel kills whatever it scores worst — another box's agent, or the Docker daemon \
-         every box shares. That stays possible for as long as this sandbox is the fleet",
-    )
-    .destroys()
+         every box shares. That stays possible until the fleet has a size skein can read",
+    );
+    match in_place {
+        true => check,
+        false => check.destroys(),
+    }
 }
 
 pub fn health_report() -> HealthReport {

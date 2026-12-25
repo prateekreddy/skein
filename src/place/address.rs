@@ -118,9 +118,9 @@ pub fn fleet_sandbox() -> String {
     load_config().fleet_sandbox.trim().to_string()
 }
 
-/// Where [`is_lxc_container`] looks: `/`, or `$SKEIN_LXC_PROBE_ROOT` when a test points it at a
-/// tree of its own — the same seam bootstrap.sh and the doorway read.
-pub fn lxc_probe_root() -> std::path::PathBuf {
+/// Where [`Way::here`] and [`is_lxc_container`] look: `/`, or `$SKEIN_LXC_PROBE_ROOT` when a test
+/// points it at a tree of its own — the same seam bootstrap.sh and the doorway read.
+pub fn machine_root() -> std::path::PathBuf {
     match std::env::var_os("SKEIN_LXC_PROBE_ROOT") {
         Some(root) if !root.is_empty() => root.into(),
         _ => "/".into(),
@@ -128,7 +128,7 @@ pub fn lxc_probe_root() -> std::path::PathBuf {
 }
 
 /// Whether the fleet's sandbox is an LXC system container (Incus), read under `root`
-/// ([`lxc_probe_root`] outside tests).
+/// ([`machine_root`] outside tests).
 ///
 /// On a Linux host with no hypervisor the fleet is an Incus container rather than an sbx microVM
 /// (README.md, "Linux without virtualisation"). Read from what an LXC container shows itself:

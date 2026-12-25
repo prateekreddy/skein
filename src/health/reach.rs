@@ -27,23 +27,25 @@ pub(crate) fn github_reach_line(reach: GithubReach, fleet: &str) -> HealthCheck 
             "available — GitHub is reachable directly, so the token skein holds is the one GitHub \
              sees",
         ),
-        // The approved wording (SKEIN-548), split across the diagnosis and its recipe. `{fleet}` is
-        // the real sandbox name, derived from config on the host where this runs.
+        // The approved wording (SKEIN-548), split across the diagnosis and its recipe, which are
+        // the record's for how this fleet runs (`place::Way`). `{fleet}` is the real sandbox name.
         //
         // The recipe says whose command it is and where it runs (SKEIN-1707), as the box-side shim's
         // `skein_reach_hint` does: a health line is read in the cockpit and by agents alike, and a
         // bare "on your host run" left an agent free to try it in the sandbox, where it cannot work.
-        GithubReach::Blocked => HealthCheck::unsatisfied(
-            "GitHub is blocked by the sandbox's network policy",
-            format!(
-                "this is a wall, not a fault, and nothing inside the sandbox can lift it. It is a \
-                 command for the owner to run on their host:  sbx policy allow network --sandbox \
-                 {fleet} github.com,api.github.com"
-            ),
-            "every GitHub call skein makes with its own tokens fails — a box's push with its \
-             scoped token, and the Inbox's reads of pull requests and CI — for as long as the \
-             policy blocks GitHub",
-        ),
+        GithubReach::Blocked => {
+            let crate::place::Blocked { why, fix } =
+                (crate::place::Way::here().github_blocked)(fleet);
+            HealthCheck::unsatisfied(
+                why,
+                format!(
+                    "this is a wall, not a fault, and nothing inside the fleet can lift it. {fix}"
+                ),
+                "every GitHub call skein makes with its own tokens fails — a box's push with its \
+                 scoped token, and the Inbox's reads of pull requests and CI — for as long as \
+                 GitHub is out of reach",
+            )
+        }
     }
 }
 
@@ -179,13 +181,19 @@ pub(crate) fn proxy_injection_line(seen: ProxyCredential, fleet: &str) -> Health
                  that routes through $HTTPS_PROXY reaches every repository the account can, \
                  whatever token that box holds"
             ),
-            format!(
-                "on your HOST, set what this sandbox injects — `sbx secret set github --sandbox \
-                 {fleet}` — to a token bounded to the repositories the fleet should reach, or to a \
-                 dummy value, which turns injection off and leaves each box on the token skein \
-                 gives it. Set it again after any fleet rebuild: `sbx rm` deletes a sandbox-scoped \
-                 secret along with the sandbox"
-            ),
+            match crate::place::Way::here().set_gh_token {
+                Some(set) => format!(
+                    "on your HOST, set what this sandbox injects — `{}` — to a token bounded to \
+                     the repositories the fleet should reach, or to a dummy value, which turns \
+                     injection off and leaves each box on the token skein gives it. Set it again \
+                     after any fleet rebuild: `sbx rm` deletes a sandbox-scoped secret along with \
+                     the sandbox",
+                    set(fleet)
+                ),
+                None => "skein set no proxy here: take the GitHub credential out of the one \
+                         $HTTPS_PROXY names, or stop skein's server using it"
+                    .into(),
+            },
             "any box can go on reading and pushing to every repository the account reaches, \
              whatever token skein gave it, until what the sandbox injects is changed on the host",
         ),
@@ -341,6 +349,38 @@ pub(super) fn proxy_injection_health(fleet: &str) -> HealthCheck {
 mod tests {
     use super::*;
     use crate::health::testkit::*;
+
+    /// **A fleet that is not an sbx sandbox is given no `sbx` command by any Health line**
+    /// (SKEIN-2079): GitHub out of reach, a token to renew, a proxy that adds a credential, and no
+    /// memory ceiling, whose fix destroys the fleet only in an sbx sandbox.
+    ///
+    /// What would make it fail: any of the four written for sbx alone.
+    #[test]
+    fn health_gives_an_incus_or_vm_fleet_no_sbx_command() {
+        let _env = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        for way in ["incus", "vm", "sbx"] {
+            let marks = crate::testutil::tempdir();
+            crate::testutil::mark_way(&marks, way);
+            env.set("SKEIN_LXC_PROBE_ROOT", &marks);
+            let blocked = github_reach_line(GithubReach::Blocked, "a-fleet");
+            let injected =
+                proxy_injection_line(ProxyCredential::Injected { ceiling: 5000 }, "a-fleet");
+            let memory = crate::health::report::no_memory_ceiling();
+            let renew =
+                crate::health::token::renew_recipe(crate::gitgate::GhToken::Environment, "a-fleet");
+            assert!(blocked.is_fault() && injected.is_fault() && memory.is_fault());
+            assert_eq!(memory.destructive, way == "sbx", "{way}");
+            for said in [
+                format!("{} {}", blocked.detail, blocked.fix),
+                injected.fix,
+                renew,
+            ] {
+                assert_eq!(said.contains("sbx"), way == "sbx", "{way}: {said}");
+            }
+            assert_eq!(memory.fix.contains("rebuild"), way == "sbx", "{way}");
+        }
+    }
 
     /// **The blocked-egress message, and the rule that a 401/403 is not a block (SKEIN-548).** The
     /// user-visible half: only a genuine failure to reach GitHub prints the `sbx policy allow

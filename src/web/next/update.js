@@ -111,7 +111,7 @@ function drawUpdate() {
     + (old ? `<div class="updnote warn" id="updboxesold"><span id="updboxesoldline">${esc(old.text)}</span>`
       + `<span class="dim">${esc(old.why)}</span></div>` : "")
     + rstUpdateHtml(old)
-    + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
+    + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source, s.set_gh_token))}</div>` : "")
     + `<table class="updrevs"><tbody>`
     + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
     + row("source", "checkout", u.source, esc(UPD_WORDS.rows.source))
