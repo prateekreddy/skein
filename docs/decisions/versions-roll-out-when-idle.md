@@ -105,7 +105,7 @@ a box is told about a pending version and may choose its own moment.
 
 **Why.** The agent-CLI update command skein had before this rewrote the npm prefix every box runs
 from in place, so an update changed what running agents executed half-way through a session, with
-no record of which box ran which version (the box-environment design, §3.1). skein's plugin is becoming a Claude Code mod
+no record of which box ran which version. skein's plugin is becoming a Claude Code mod
 (SKEIN-1358), and a mod has to be tested against the exact CLI the boxes run, which needs that CLI to
 be one known version rather than whatever the prefix holds today. Restarting a box mid-turn loses
 work, and an agent between tasks knows better than a heuristic when it is free.

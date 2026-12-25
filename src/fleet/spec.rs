@@ -1,6 +1,5 @@
 //! A box as a value: everything skein decides about one box's start, decided once, in Rust, and
-//! rendered to the command that runs it, `skein box-start --launch` (SKEIN-1518,
-//! `docs/designs/box-spec.md`).
+//! rendered to the command that runs it, `skein box-start --launch` (SKEIN-1518).
 //!
 //! The spec carries every input the start is handed, and what the box is born as follows from it:
 //! its cover ([`Exposure`], [`BoxSpec::walls`]), its telemetry setting, its versions, the
@@ -162,8 +161,8 @@ impl BoxSpec {
     ///   and called every box stale.
     /// * `SANDBOX_VM_ID`: the same name (SKEIN-329, the owner's option A of 2026-12-14), for hooks
     ///   skein did not write that still spell the box `vmid="${SANDBOX_VM_ID:-$(hostname)}"` and
-    ///   shard their files by it: with the sandbox's value every box wrote one fused file
-    ///   (docs/delivery.md section 4.1b). The sandbox's own value is not on the inherited list,
+    ///   shard their files by it: with the sandbox's value every box wrote one fused file.
+    ///   The sandbox's own value is not on the inherited list,
     ///   so nothing in a box sees it. The hostname is left alone.
     /// * `SKEIN_STATE`: the host state directory, bound read-only into the box, which is what
     ///   makes a message skein puts in its `inbox` one no box can have written (docs/decisions/a-box-is-covered-not-enumerated.md,

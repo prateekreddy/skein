@@ -46,7 +46,7 @@ page allows it."
 1. On mini-01: Fleet, **Add a machine**, then **Let another machine pair with this one**. The
    page shows a pairing code, good for 10 minutes, and asks for the address other Macs reach this
    one at: an IP address, or a name if your network resolves one. The sandbox cannot see the Mac's name
-   (`src/fence.rs:295` reads the sandbox's own hostname).
+   (`src/fence.rs` reads the sandbox's own hostname).
 2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's address and
    the code. Both cockpits then show the other's row.
 
@@ -99,12 +99,12 @@ status, so the others draw them and never offer a machine that would refuse.
 
 ### Finding and trusting each other without a hub
 
-Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs:43`
+Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs`
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
-(`src/apiauth.rs:59`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:795`): under `private/`, only what
-`src/volume.rs:807` names travels (SKEIN-1152). The peer pairs again.
+(`src/apiauth.rs`), and never in a box. A whole-skein move must not carry it, any more than it
+carries the warden's pairing secret (`src/volume.rs`): under `private/`, only what
+`src/volume.rs` names travels (SKEIN-1152). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -136,7 +136,7 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published by the create line, `-p 7878:7878`
-  (`src/fleet/create.rs:28`). The machine port needs a mapping other Macs reach. That is a host
+  (`src/fleet/create.rs`). The machine port needs a mapping other Macs reach. That is a host
   act, so it is one command the person runs (`docs/decisions/warden-audits-and-observes.md`;
   question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
@@ -208,27 +208,27 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
    the caller and runs under the box's lock when the queue cannot (`src/plugin/bin/skein-job:298`).
 3. **Send.** The server reads the listed files straight out of the box's checkout, refusing a path
-   that leaves the tree (`src/volume/plan.rs:307`) and leaving out what never travels in a bundle
-   (`src/volume/plan.rs:120`); the leftovers are named in the job's first line. It sends a list of
+   that leaves the tree (`src/volume/plan.rs`) and leaving out what never travels in a bundle
+   (`src/volume/plan.rs`); the leftovers are named in the job's first line. It sends a list of
    paths, sizes and modification times; mini-01 answers which it lacks; only those cross, as a tar,
    and files gone since the last job are deleted there. Modification times are kept, so cargo's
    freshness checks hold and a second run is incremental. Ignored files, build output among them,
    are never sent.
 4. **Unpack.** mini-01 unpacks into the checkout of a **visiting box**, one per sending box, kept
    between jobs so its build output stays warm. The bundle's extractor already trusts nothing it
-   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:788`)
-   and no set-uid bit is restored (`src/volume/bundle.rs:39`).
+   reads (`src/volume/bundle.rs`): nothing is created through a link (`src/volume/bundle.rs`)
+   and no set-uid bit is restored (`src/volume/bundle.rs`).
 5. **Run.** mini-01 starts `skein-job run -- <argv>` in a new window of the visiting box's own
    session, so the wrapper is a child of the box's tmux server and inside the box's cgroup **[U]**:
    nothing in skein opens a window in a box today, so item 5 proves the cgroup by reading it. That is the condition the
-   queue rests on today (`src/jobs.rs:23`): a job is in the box's cgroup by birth, and a crossing
+   queue rests on today (`src/jobs.rs`): a job is in the box's cgroup by birth, and a crossing
    only joins it where the write is allowed (SKEIN-1902). The wrapper files into mini-01's own queue, which grants cores, gives the job its own
-   cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1368`) changes but one rule: visiting jobs rank after the machine's own
+   cgroup and measures it (`src/jobs/cgroup.rs`), exactly as for a local box. Nothing in the
+   scheduler (`src/jobs.rs`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:182`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is

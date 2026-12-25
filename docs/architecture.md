@@ -42,7 +42,7 @@ tools rather than a pipeline that polices it
 
 **The volume is the only thing that persists**; everything else can be rebuilt. It is `$SKEIN_HOME`,
 and it carries a `VERSION`. A volume that a newer skein wrote is refused, and an older one is
-adopted (`volume::schema_of`, `src/volume.rs:157`).
+adopted (`volume::schema_of`, `src/volume.rs`).
 
 State comes in four kinds, and each has its own rule:
 
@@ -58,7 +58,7 @@ State comes in four kinds, and each has its own rule:
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
 is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
-(`src/state/access.rs:214`) says it only for a token that is in the box and unexpired, and
+(`src/state/access.rs`) says it only for a token that is in the box and unexpired, and
 `access::reconcile` says which tokens a box should hold, serving a grant only while its expiry has
 not passed; the `tokens` reconciler carries that out. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
@@ -79,7 +79,7 @@ twice.
 **A box asks through its outbox and hears back through its inbox.** One envelope per request, one
 file, `<id>.json`, in `<fleet root>/.skein/outbox/<box>/`. The launcher binds that directory writable
 into that box alone, so the directory is who asked. The kinds an envelope may name are
-`outbox::KINDS` (`src/outbox.rs:38`): a question, a permission prompt, a rule, a package, a write
+`outbox::KINDS` (`src/outbox.rs`): a question, a permission prompt, a rule, a package, a write
 grant, disk, a restart, a measurement, more time before a restart, and a withdrawal.
 
 - **skein copies each envelope once** into its own record on the host and acts only on that copy
@@ -100,7 +100,7 @@ grant, disk, a restart, a measurement, more time before a restart, and a withdra
 ### 2.3 Signal
 
 **Turn state** is what a box is doing and whether it waits on you (`src/signals.rs`). It has one
-writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs:152`)
+writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs`)
 reads three things in order: the launch record, where the shell that ran the agent says its process
 is gone; the engine file skein's mod writes, which hears the moments a hook misses (a prompt
 answered, a dialog dismissed, a turn interrupted); and last the plugin's command-hook edge, exactly
@@ -128,7 +128,7 @@ changed every `stream::TICK` (`src/stream.rs`). Why these rules are what they ar
 ### 2.4 Act
 
 An act has no desired state and no check: doing it twice is doing it twice. There are four,
-`act::Act` (`src/act.rs:75`): **say** (send a message, or answer the question an agent stopped on),
+`act::Act` (`src/act.rs`): **say** (send a message, or answer the question an agent stopped on),
 **interrupt**, **upload** and **attach**. Every act reports its outcome.
 
 `act::begin` keeps a bounded transcript of something running that any surface can watch, reload
@@ -428,7 +428,7 @@ answers is fenced, the verb runs in-process, as it did before (SKEIN-1519, check
 
 Four verbs are standalone and never ask the server: `doctor`, `migrate`, `repoint` and `attach`. The
 server still runs `skein start` and the repo-move verbs as its own children (`skein_cli`,
-`src/sandbox.rs:161`), and those run in-process. Declared files are still written under a lock
+`src/sandbox.rs`), and those run in-process. Declared files are still written under a lock
 (§2.1), for the writes the server makes on behalf of several tabs at once.
 
 ---

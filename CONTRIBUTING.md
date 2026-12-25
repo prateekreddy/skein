@@ -553,7 +553,7 @@ argue with — a prohibition on its own is just something to route around.
 
 5. **Commit by explicit path, and do not stage early.** `git add -A` from the repo root once swept a
    whole scaffolded store into an unrelated commit — `settings.json` and 28 files under `skein/`,
-   none of them the author's — and `.gitignore:18-25` is the block written because of it. It
+   none of them the author's — and the block in `.gitignore` was written because of it. It
    happened again to work in progress rather than to generated files: an `add -A` swept seven of
    another author's half-written test files into a commit about something else entirely.
 

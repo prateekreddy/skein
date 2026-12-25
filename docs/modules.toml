@@ -890,7 +890,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:83` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs` has `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -899,8 +899,8 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # a test's reach says nothing about the design.
 #
 # It reached `place` and `registry` here until SKEIN-905, and that was the gate misreading, not the
-# code changing: `src/testutil.rs:15` is `use crate::place::{record_place, PlaceRecord};` and
-# `src/testutil.rs:16` is `use crate::registry::Sandbox;`, and both were counted as architecture
+# code changing: `src/testutil.rs` has `use crate::place::{record_place, PlaceRecord};` and
+# `src/testutil.rs` has `use crate::registry::Sandbox;`, and both were counted as architecture
 # because the cutter looked
 # for `#[cfg(test)]` INSIDE the file and this file's attribute is in its parent. The two edges are
 # still made, and `python3 tools/module-check.py --tests` still prints them, beside `util` — which
@@ -908,7 +908,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:83`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 

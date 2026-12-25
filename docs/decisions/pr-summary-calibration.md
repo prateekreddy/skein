@@ -13,7 +13,7 @@ detail wanted.
 
 **Why.** The calibration was confirmed in use. The failure direction behind it is the module's own
 rule: AI may only add scrutiny, never remove it, so a pull request skein has not actually read stays
-at full attention and says so (`src/review/mod.rs:9-16`).
+at full attention and says so (`src/review/mod.rs`).
 
 **Rules out.**
 
@@ -24,9 +24,9 @@ at full attention and says so (`src/review/mod.rs:9-16`).
 
 **Enforced at.**
 
-- `src/review/summary.rs:35` — `Depth`: a line, an expanded brief, or not read.
-- `src/review/summary.rs:51-54` — the one-sentence line, and the fuller brief kept for `Expanded`.
-- `src/review/summary.rs:71-75` — the diff's signals are kept beside the brief, as a different kind
+- `src/review/summary.rs` — `Depth`: a line, an expanded brief, or not read.
+- `src/review/summary.rs` — the one-sentence line, and the fuller brief kept for `Expanded`.
+- `src/review/summary.rs` — the diff's signals are kept beside the brief, as a different kind
   of claim.
-- `src/review/asking.rs:153` — a diff cut for size says how many files were not shown, and names
+- `src/review/asking.rs` — a diff cut for size says how many files were not shown, and names
   them.

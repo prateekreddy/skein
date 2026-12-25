@@ -20,9 +20,8 @@
 //! [`crate::config::tests`] and [`tests::a_fleet_always_has_a_name_so_this_module_need_not_ask`]
 //! assert it from the two ends.
 //!
-//! Six of those seventeen returned the same four words, *no fleet sandbox configured*, which
-//! `docs/recovery-survey.md` ranked the second-worst message in the tree — a refusal that reads as
-//! something a person can act on and that no person can reach. **One statement of an invariant is a
+//! Six of those seventeen returned the same four words, *no fleet sandbox configured*, a
+//! refusal that reads as something a person can act on and that no person can reach. **One statement of an invariant is a
 //! tripwire; seventeen are a fiction with a maintenance cost.** The one that stays is `skein
 //! doctor`'s (`src/bin/skein.rs`), whose whole job is reporting on invariants and which says so in
 //! those words.

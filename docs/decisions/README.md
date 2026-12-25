@@ -18,13 +18,13 @@ Every record has the same fields, in this order:
 - **Why** — the incident or the argument that settled it. The incident is the part a reader can
   argue with; a rule without one is just something to route around.
 - **Rules out** — what a contributor must not do because of it.
-- **Enforced at** — the `file:line`, test or command where the code holds it. Where nothing
+- **Enforced at** — the file and symbol, test or command where the code holds it. Where nothing
   enforces it yet, the record says so rather than leaving the field out.
 
 A record follows the project's first rule, *derive, do not assert*, which
-[`CONTRIBUTING.md`](../../CONTRIBUTING.md) states: a claim about the code cites the file and line or
-gives the command. The `path:line` citations here are held to what they named when
-they were written by `tools/line-cite-check.py`, which reads every file under `docs/`.
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md) states: a claim about the code names the file and the
+symbol or gives the command. `tools/docs-check.py` holds that the files, tests and commands named
+here exist.
 
 A record is changed when the decision changes, in the same commit as the code that changes it. It is
 not deleted: a reversed decision says what replaced it and why.
