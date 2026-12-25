@@ -366,12 +366,12 @@ await check("Forget removes the record and the secret file here, and says the ot
 // answer, and Dismiss is the real DELETE against a real note on disk.
 const NOTE = { fleet_id: "fleet-mini01", name: "mini-01", at: 1_765_000_100 };
 await check("a paired machine's line carries its status with its age, and a machine that forgot this one is said and dismissed", async () => {
-  const status = { fleet_id: "fleet-air", machine: "air", protocol: 1, arch: "aarch64", cores: 8, cores_free: 6, holds_repos: true, takes_jobs: true };
+  const status = { fleet_id: "fleet-air", machine: "air", arch: "aarch64", cores: 8, cores_free: 6, holds_repos: true, takes_jobs: true };
   fs.writeFileSync(path.join(machineDir, "forgotten-by.json"), JSON.stringify([NOTE]));
   await page.route("**/api/machine/peers", async route => {
     if (route.request().method() !== "GET") return route.fallback();
     const real = JSON.parse(await (await route.fetch()).text());
-    route.fulfill(json({ ...real, peers: [{ fleet_id: "fleet-air", name: "air", address: "10.0.0.3:7879", paired_at: 1_765_000_000, fingerprint: "ab", heard: { at: 1_765_000_200, ago: 4, status, missed_at: null, missed: null } }] }));
+    route.fulfill(json({ ...real, peers: [{ fleet_id: "fleet-air", name: "air", address: "10.0.0.3:7879", paired_at: 1_765_000_000, fingerprint: "ab", heard: { at: 1_765_000_200, ago: 4, status: { ...status, protocol: real.protocol }, missed_at: null, missed: null } }] }));
   });
   await page.locator('.setnav [data-setting="cost"]').click();
   await page.locator('.setnav [data-setting="fleet"]').click();

@@ -43,6 +43,9 @@ pub struct Sent {
     /// The visiting box it runs in there, and its window: what build item 7 follows.
     pub visiting_box: String,
     pub window: String,
+    /// Whether it arrived there at all is not known, so none of the rest is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 /// How a send ended: sent, or to run here for the reason given.
@@ -52,6 +55,10 @@ pub enum Outcome {
     Sent(Sent),
     Here(String),
 }
+
+/// The ending of the note a send leaves beside where its outcome goes, `<box>/<id>.unsure`, while
+/// the other machine may have its job and has not said so (`crate::remotejob`).
+pub const UNSURE: &str = ".unsure";
 
 /// Where sends leave their outcome for the tick: beside the queue, on the host, `<box>/<id>.json`.
 pub fn results_dir(places: &Places) -> PathBuf {
@@ -69,7 +76,13 @@ pub fn write_outcome(
     write_json(&dir.join(format!("{id}.json")), outcome)
 }
 
-/// Apply every send's outcome to its job, if the job is still being sent, and remove it.
+/// Apply every send's outcome to its job, if the job is still being sent, and remove it. A job
+/// stopped or cancelled while it was being sent keeps its state and is given only where it went,
+/// so [`to_send`] has a follower tell that machine to stop it.
+///
+/// A send's note is shown as its job's reason while the job is being sent. A job stopped meanwhile
+/// is taken as gone there, so that machine is told even when this skein has started since and
+/// nothing sends the job any more. The note goes once its job is no longer being sent.
 pub fn apply_results(queue: &mut Queue, dir: &Path) {
     let Ok(boxes) = std::fs::read_dir(dir) else {
         return;
@@ -83,6 +96,35 @@ pub fn apply_results(queue: &mut Queue, dir: &Path) {
         };
         for f in files.flatten() {
             let path = f.path();
+            let noted = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(UNSURE));
+            if let Some(id) = noted {
+                let job = queue
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.box_name == name && j.id == id);
+                match job {
+                    Some(job) if job.state == "sending" => {
+                        job.reason = std::fs::read_to_string(&path).unwrap_or_default();
+                        continue;
+                    }
+                    Some(job)
+                        if job.sent.is_none()
+                            && matches!(job.state.as_str(), "stopped" | "cancelled") =>
+                    {
+                        job.sent = Some(Sent {
+                            machine: job.on.clone(),
+                            unsure: true,
+                            ..Sent::default()
+                        });
+                    }
+                    _ => {}
+                }
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
             let Some(id) = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -96,14 +138,16 @@ pub fn apply_results(queue: &mut Queue, dir: &Path) {
                 .and_then(|t| serde_json::from_str::<Outcome>(&t).ok());
             let _ = std::fs::remove_file(&path);
             let Some(outcome) = outcome else { continue };
-            let Some(job) = queue
-                .jobs
-                .iter_mut()
-                .find(|j| j.box_name == name && j.id == id && j.state == "sending")
-            else {
+            let Some(job) = queue.jobs.iter_mut().find(|j| {
+                j.box_name == name
+                    && j.id == id
+                    && matches!(j.state.as_str(), "sending" | "stopped" | "cancelled")
+            }) else {
                 continue;
             };
             match outcome {
+                Outcome::Sent(sent) if job.state != "sending" => job.sent = Some(sent),
+                Outcome::Here(_) if job.state != "sending" => {}
                 Outcome::Sent(sent) => {
                     // Not ended: it runs there, and ends when its wrapper says the status.
                     job.state = "sent".into();
@@ -258,12 +302,75 @@ pub(crate) mod tests {
         let followed = to_send(&queue);
         assert_eq!(followed.len(), 1);
         assert!(followed[0].follow && followed[0].id == "j-2");
-        // A late outcome for a job no longer being sent changes nothing.
+        // A late outcome for a job sent back to run here changes nothing.
         write_outcome(&dir, "demo-one", "j-1", &Outcome::Sent(sent)).unwrap();
         apply_results(&mut queue, &dir);
         assert_eq!(
             queue.jobs.iter().find(|j| j.id == "j-1").unwrap().state,
             "waiting"
         );
+    }
+
+    /// **What a send does not know is the reason its job shows while it is being sent, and a job
+    /// stopped meanwhile is followed, so the other machine is told.** The note goes with neither
+    /// before that. What would make it fail: the note not read (nobody is told), or a stopped job
+    /// left without `sent` (a skein started since tells that machine nothing).
+    #[test]
+    fn a_send_that_is_not_known_to_have_arrived_is_said_and_its_stop_is_told() {
+        let (_g, _env, home) = pinned();
+        let dir = results_dir(&places(&home));
+        let note = dir.join("demo-one").join(format!("j-1{UNSURE}"));
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "mini-01 may have it").unwrap();
+        let mut queue = Queue::default();
+        queue.jobs.push(Job {
+            id: "j-1".into(),
+            box_name: "demo-one".into(),
+            state: "sending".into(),
+            on: "mini-01".into(),
+            ..Job::default()
+        });
+        apply_results(&mut queue, &dir);
+        assert_eq!(queue.jobs[0].reason, "mini-01 may have it");
+        assert!(note.exists(), "a skein started again would not know");
+        queue.jobs[0].state = "cancelled".into();
+        apply_results(&mut queue, &dir);
+        assert!(to_send(&queue).iter().any(|j| j.follow), "{queue:#?}");
+        assert!(!note.exists());
+    }
+
+    /// **A job stopped or cancelled while it was being sent stays so, and once its send says it
+    /// went, is followed, which is what tells the other machine to stop it.** One whose send came
+    /// back is not. What would make it fail: `apply_results` dropping the outcome of a job no
+    /// longer `sending` (nobody is told, and the job runs on there), or making it `sent` again.
+    #[test]
+    fn a_job_stopped_while_it_was_being_sent_is_followed_once_it_arrived() {
+        let (_g, _env, home) = pinned();
+        let dir = results_dir(&places(&home));
+        let mut queue = Queue::default();
+        for (id, state) in [("j-stop", "stopped"), ("j-ctrlc", "cancelled")] {
+            queue.jobs.push(Job {
+                id: id.into(),
+                box_name: "demo-one".into(),
+                state: state.into(),
+                on: "mini-01".into(),
+                ..Job::default()
+            });
+        }
+        let write = |id: &str, outcome| write_outcome(&dir, "demo-one", id, &outcome).unwrap();
+        write("j-stop", Outcome::Here("no; running here".into()));
+        apply_results(&mut queue, &dir);
+        assert_eq!(to_send(&queue), []);
+        for id in ["j-stop", "j-ctrlc"] {
+            write(id, Outcome::Sent(Sent::default()));
+        }
+        apply_results(&mut queue, &dir);
+        let told: Vec<_> = to_send(&queue)
+            .into_iter()
+            .map(|j| (j.id, j.follow))
+            .collect();
+        assert_eq!(told, [("j-stop".into(), true), ("j-ctrlc".into(), true)]);
+        let states: Vec<_> = queue.jobs.iter().map(|j| j.state.as_str()).collect();
+        assert_eq!(states, ["stopped", "cancelled"]);
     }
 }

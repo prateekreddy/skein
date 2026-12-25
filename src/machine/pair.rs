@@ -217,8 +217,21 @@ pub struct Hello {
 }
 
 /// The machine routes' protocol. One number, and no older one is spoken: two machines on different
-/// numbers see each other's rows, and nothing else crosses between them.
-pub const PROTOCOL: u32 = 1;
+/// numbers see each other's rows and can forget each other, and no job or repo crosses between
+/// them. [`super::call::call`] says it on each request in [`PROTOCOL_HEADER`], the machine port
+/// refuses another one before the route runs, and an answer that does not say it is refused here.
+pub const PROTOCOL: u32 = 2;
+
+/// The header that carries [`PROTOCOL`] on every job and repo request and on its answer.
+pub const PROTOCOL_HEADER: &str = "x-skein-protocol";
+
+/// What is said when the machine `named` speaks another [`PROTOCOL`].
+pub fn other_protocol(named: &str) -> String {
+    format!(
+        "{named} runs a different skein from the machine asking it, so no job or repo goes between \
+         them until both are updated"
+    )
+}
 
 /// The machine port's route a paired machine calls when it forgets this one (SKEIN-1777), pinned
 /// like [`HELLO_PATH`]: the certificate that calls is the peer that forgot.

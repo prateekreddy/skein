@@ -870,6 +870,60 @@ fn a_second_job_in_a_box_is_filed_before_it_waits_for_the_boxs_lock() {
     finish_within(first, Duration::from_secs(10)).unwrap();
 }
 
+/// **A job filed past its box's limit is told that is why it waits, and runs once one of the box's
+/// jobs ends** (SKEIN-2076). The box's other jobs are requests held by this test's own process.
+///
+/// What would make it fail: the job left out of the box's view (its wrapper hears nothing of it,
+/// says after 30 s that the queue is not running, and runs the command outside it).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_past_its_boxs_limit_waits_and_is_told_why() {
+    let most = skein::jobs::PER_BOX;
+    let fleet = Fleet::new(
+        "skein-job-limit",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2 * most as u32,
+    );
+    let file = |n: usize, state: &str| {
+        let id = format!("j-{n:02}");
+        let request = serde_json::json!({
+            "id": id, "argv": ["true"], "cwd": "/", "pid": std::process::id(), "cores": 1,
+            "state": state,
+        });
+        let path = fleet.places.requests.join(&fleet.name);
+        fs::write(path.join(format!("{id}.json")), request.to_string()).unwrap();
+    };
+    (0..most).for_each(|n| file(n, "waiting"));
+    eventually(
+        Duration::from_secs(10),
+        "the box is not at its limit",
+        || (fleet.queue().jobs.len() == most).then_some(()),
+    );
+    let child = fleet
+        .wrapper()
+        .args(["run", "--id", "j-over", "--cores", "1", "--", "echo", "ran"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let state = fleet.places.states.join(&fleet.name);
+    let told = eventually(Duration::from_secs(10), "it is not told", || {
+        let view = skein::jobs::read_view(&state)?;
+        view.jobs.into_iter().find(|j| j.id == "j-over")
+    });
+    assert_eq!(told.state, "waiting");
+    let why = format!("this box already has {most} jobs waiting or running");
+    assert!(told.reason.starts_with(&why), "{}", told.reason);
+    assert_eq!(fleet.queue().jobs.len(), most, "it was queued all the same");
+    // Long enough for the wrapper, which looks once a second, to say it.
+    std::thread::sleep(Duration::from_secs(3));
+    file(0, "done");
+    let (out, err) = finish_within(child, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "ran\n", "{err}");
+    assert!(err.contains(&why), "{err}");
+    let ran = fleet.queue().jobs.into_iter().find(|j| j.id == "j-over");
+    assert!(ran.is_some_and(|j| j.granted_cores == 1), "{err}");
+}
+
 /// **A job ends with one line saying what it asked for and what it used, as skein measured it
 /// from the job's own cgroup** (SKEIN-1421).
 ///
@@ -1713,6 +1767,135 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
     );
 }
 
+/// **A job sent to another machine does not wait for this box's own heavy job; one that comes back
+/// to run here does, and is granted no cores until it has this box's lock** (SKEIN-2076). The first
+/// job holds the lock all along.
+///
+/// What would make it fail: the box's lock taken before the job is sent (nothing is held as
+/// `sending`), or a job sent back filed as if it had the lock (it is `granted` cores here while the
+/// first job runs).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_sent_away_does_not_wait_for_this_boxs_own_job() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let fleet = Fleet::new(
+        "skein-job-on-busy",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let tree = a_checkout(&fleet);
+    let gate = fleet.dir.path().join("gate");
+    let first = fleet
+        .wrapper()
+        .args(["run", "--cores", "1", "--", "sh", "-c"])
+        .arg(format!(
+            "while [ ! -e {} ]; do sleep 0.1; done",
+            gate.display()
+        ))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let away = || {
+        fleet
+            .wrapper()
+            .current_dir(&tree)
+            .args([
+                "run", "--cores", "1", "--on", "mini-01", "--", "echo", "ran-here",
+            ])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+
+    let sent = away();
+    let there = skein::jobs::remote::Sent {
+        machine: "mini-01".into(),
+        ..Default::default()
+    };
+    let (id, _) = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Sent(there));
+    bring_back(
+        &fleet,
+        &id,
+        b"ran-there\n",
+        &skein::remotejob::End {
+            exit: 0,
+            said: None,
+            size: 10,
+        },
+    );
+    let (out, err) = finish_within(sent, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "ran-there\n", "{err}");
+
+    let back = away();
+    let why = "mini-01 does not take jobs from other machines now; running here";
+    let (id, _) = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Here(why.into()));
+    let mine = || fleet.queue().jobs.into_iter().find(|j| j.id == id).unwrap();
+    eventually(Duration::from_secs(10), "it was not sent back", || {
+        (!mine().on_said.is_empty()).then_some(())
+    });
+    for _ in 0..20 {
+        let job = mine();
+        assert_eq!(
+            (job.state.as_str(), job.box_lock),
+            ("waiting", true),
+            "{job:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    fs::write(&gate, "").unwrap();
+    let (out, err) = finish_within(back, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "ran-here\n", "{err}");
+    assert!(
+        err.contains(&format!("not sent to mini-01: {why}")),
+        "{err}"
+    );
+    finish_within(first, Duration::from_secs(10)).unwrap();
+}
+
+/// **A job the owner stops while it is being sent says that it may have arrived there, ends 137,
+/// and is told to stop there once its send says it went** (SKEIN-2076). What would make it fail:
+/// the wrapper saying the command did not run, which it cannot know, or the send's outcome dropped
+/// because the job is no longer being sent (`sent` stays empty, so nobody tells that machine).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_stopped_while_it_is_being_sent_is_stopped_there_too() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let fleet = Fleet::new(
+        "skein-job-stop-sending",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let child = fleet
+        .wrapper()
+        .current_dir(a_checkout(&fleet))
+        .args(["run", "--on", "mini-01", "--", "true"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = job_in(&fleet, "sending").id;
+    skein::jobs::ask_owner_stop(&fleet.places, &fleet.name, &id).unwrap();
+    let (code, err) = ended(child, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    assert!(
+        err.contains("while it was being sent to mini-01")
+            && err.contains("if it arrived there skein stops it there"),
+        "{err}"
+    );
+    let went = skein::jobs::remote::Outcome::Sent(skein::jobs::remote::Sent::default());
+    let sent = skein::jobs::remote::results_dir(&fleet.places);
+    skein::jobs::remote::write_outcome(&sent, &fleet.name, &id, &went).unwrap();
+    let told = eventually(Duration::from_secs(10), "nobody tells mini-01", || {
+        let told = skein::jobs::remote::to_send(&fleet.queue());
+        (!told.is_empty()).then_some(told)
+    });
+    assert!(told[0].follow && told[0].id == id, "{told:?}");
+}
+
 /// A checkout with one tracked file, for a job asked onto another machine to list.
 fn a_checkout(fleet: &Fleet) -> PathBuf {
     let tree = fleet.dir.path().join("tree");
@@ -1810,6 +1993,59 @@ fn a_followed_job_whose_machine_goes_quiet_ends_75_with_its_output_so_far() {
     assert!(err.contains("may still be running on mini-01"), "{err}");
 }
 
+/// **A job that was being sent when skein here stopped answering is not run here, since the other
+/// machine may have it: it ends 75, saying so, and is cancelled, which is what has skein stop it
+/// there; and what skein does not know of a send is said while it lasts** (SKEIN-2076).
+///
+/// What would make it fail: the wrapper running the command after 30 s without skein, as it does
+/// for a job that was never being sent (`ran-here` is printed), or its request left asking.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_being_sent_when_skein_goes_quiet_is_not_run_here_as_well() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let mut fleet = Fleet::new(
+        "skein-job-quiet-send",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let child = fleet
+        .wrapper()
+        .current_dir(a_checkout(&fleet))
+        .env("SKEIN_JOB_UNANSWERED_SECONDS", "4")
+        .args(["run", "--on", "mini-01", "--", "echo", "ran-here"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = job_in(&fleet, "sending").id;
+    let notes = skein::jobs::remote::results_dir(&fleet.places).join(&fleet.name);
+    fs::create_dir_all(&notes).unwrap();
+    let note = notes.join(format!("{id}{}", skein::jobs::remote::UNSURE));
+    fs::write(note, "mini-01 may have it: asking again").unwrap();
+    let state = fleet.places.states.join(&fleet.name);
+    eventually(Duration::from_secs(10), "the note is not shown", || {
+        let view = skein::jobs::read_view(&state)?;
+        view.jobs
+            .iter()
+            .any(|j| j.reason.contains("may have it"))
+            .then_some(())
+    });
+    // Long enough for the wrapper, which looks once a second, to say it.
+    std::thread::sleep(Duration::from_secs(2));
+    fleet.stop_ticking();
+    let (code, err) = ended(child, Duration::from_secs(30));
+    assert_eq!(code, Some(75), "{err}");
+    assert!(
+        err.contains("mini-01 may have it: asking again")
+            && err.contains("it may be running there, so it was not run here"),
+        "{err}"
+    );
+    let request = fleet.places.requests.join(&fleet.name);
+    let request = fs::read_to_string(request.join(format!("{id}.json"))).unwrap();
+    assert!(request.contains("cancelled"), "{request}");
+}
+
 /// **`--id ID --keep-output`, as skein starts a job in a visiting box, runs under that id in the
 /// queue, keeps every line, the wrapper's and the command's on both streams, in `<id>.out` in its
 /// drop-box, and writes the status to `<id>.exit` only after the output** (SKEIN-1744). What would
@@ -1877,6 +2113,57 @@ fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box(
         Some(2),
         "an id that is a path was taken"
     );
+}
+
+/// **A job whose output is kept reads as running while its wrapper runs and as lost once it is
+/// killed, and a second wrapper of its id does not run its command** (SKEIN-2076): the shipped
+/// wrapper against what the machine that sent the job is answered.
+///
+/// What would make it fail: the output's lock not taken by the wrapper (lost while it runs), let
+/// go of before it exits, or held by its command (never lost); or `<id>.out` opened again by the
+/// second one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_job_whose_wrapper_is_killed_reads_as_lost_and_never_runs_twice() {
+    let fleet = Fleet::new(
+        "skein-job-lost",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let run = |command: &str| {
+        fleet
+            .wrapper()
+            .args(["run", "--id", "j-kept0002", "--keep-output", "--"])
+            .args(["sh", "-c", command])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    let drop = fleet.places.requests.join(&fleet.name);
+    let read = || skein::remotejob::read_output(&drop, "j-kept0002", 0).unwrap();
+    let mut first = run("echo begun; exec sleep 60");
+    eventually(Duration::from_secs(20), "it did not start", || {
+        let (head, bytes) = read();
+        assert!(!head.lost, "lost while its wrapper runs");
+        String::from_utf8_lossy(&bytes)
+            .contains("begun")
+            .then_some(())
+    });
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let (head, _) = read();
+    assert!(head.lost && head.ended.is_none(), "{head:?}");
+    // SAFETY: the group this test made for the wrapper and its command.
+    unsafe { libc::kill(-(first.id() as i32), libc::SIGKILL) };
+
+    let (_, err) = finish_within(run("echo again"), Duration::from_secs(20)).unwrap();
+    assert!(
+        err.contains("was started here already; not run again"),
+        "{err}"
+    );
+    let (head, bytes) = read();
+    let kept = String::from_utf8_lossy(&bytes);
+    assert!(head.lost && !kept.contains("again"), "{head:?}: {kept}");
 }
 
 /// **The wait line offers the paired machine with the most free cores, when one has the cores the

@@ -100,6 +100,18 @@ fn machine_req(
     path: &str,
     body: &str,
 ) -> (u16, String) {
+    machine_req_saying(port, identity_dir, method, path, "", body)
+}
+
+/// [`machine_req`] with `headers`, each ending in a line break.
+fn machine_req_saying(
+    port: &str,
+    identity_dir: &Path,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> (u16, String) {
     std::fs::create_dir_all(identity_dir).unwrap();
     let id = skein::machine::tls::identity_in(identity_dir).unwrap();
     let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
@@ -110,7 +122,7 @@ fn machine_req(
     write!(
         tls,
         "{method} {path} HTTP/1.1\r\nHost: {port}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         Content-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -1012,6 +1024,133 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
             .unwrap_or("")
             .contains(&format!("{mac}:1")),
         "the prompt does not say the warden was asked first: {gone}"
+    );
+}
+
+/// **A job and a repo's first question reach a machine paired through SSH**, through its tunnel's
+/// near end as its status does: each is answered by that machine's own refusal, with its two
+/// switches off. The job is filed as a box's wrapper files one and sent by the server's own queue.
+///
+/// What would make it fail: `machine::call::call` dialling the peer's `address`, which for this
+/// peer is the `ssh://` text (both then say mini-01 did not answer).
+#[test]
+fn a_job_and_a_repos_first_question_go_through_the_tunnel() {
+    let (mini_home, max_home) = (token_home("ssh-job-mini"), token_home("ssh-job-max"));
+    std::fs::write(
+        mini_home.join("config.json"),
+        r#"{"takes_jobs":false,"holds_repos":false}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        max_home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.invalid/acme/web.git",
+            "store": max_home.join("store/web"), "jobs_may_leave": true}])
+        .to_string(),
+    )
+    .unwrap();
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let mac = the_macs_loopback("127.0.0.4");
+    let (_max, max) = machine_asking(&max_home, "m3-max", None, &format!("{mac}:1"));
+    let port = machine_port(&mini_home);
+    let far = port.rsplit(':').next().unwrap();
+    let typed = format!("ssh://agent@mini-01.example.net/{far}");
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": "mini-01.example.net" }),
+    );
+    let ask = serde_json::json!({
+        "address": typed, "code": json_body(&offered)["code"].as_str().unwrap()
+    });
+    let (_, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    let line = json_body(&raw)["tunnel"]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _tunnel = forward(mac, local_port_in(&line), port.clone());
+    let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    assert_eq!(status, 200, "{raw}");
+
+    let (status, raw) = post_json(
+        &max,
+        "/api/repos/web/move-to-machine",
+        &serde_json::json!({ "machine": "mini-01" }),
+    );
+    assert_eq!(status, 409, "{raw}");
+    assert!(
+        raw.contains("mini-01 is set to hold no repos"),
+        "the repo's first question was not answered by mini-01: {raw}"
+    );
+
+    let fleet = fleet_root_in(&max_home);
+    std::fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
+    std::fs::write(fleet.join("web-main/tree/a.rs"), "\n").unwrap();
+    let drop = fleet.join(".skein/jobs/requests/web-main");
+    std::fs::create_dir_all(&drop).unwrap();
+    std::fs::write(drop.join("j-1.files"), b"a.rs\0").unwrap();
+    // Its wrapper is this test's process, so the job stays while the test runs.
+    let request = serde_json::json!({
+        "id": "j-1", "argv": ["true"], "cwd": "/", "pid": std::process::id(),
+        "state": "waiting", "on": "mini-01",
+    });
+    std::fs::write(drop.join("j-1.json"), request.to_string()).unwrap();
+    let queue = skein::state::home::jobs_queue(max_home.path());
+    let mut said = String::new();
+    until("the job never came back from its send", || {
+        said = skein::jobs::read_queue(&queue)
+            .ok()
+            .and_then(|q| q.jobs.into_iter().find(|j| j.id == "j-1"))
+            .map(|j| j.on_said)
+            .unwrap_or_default();
+        !said.is_empty()
+    });
+    assert_eq!(
+        said,
+        "mini-01 does not take jobs from other machines now; running here"
+    );
+}
+
+/// **Every job and repo route refuses a paired machine that speaks another protocol, or does not
+/// say which it speaks, before the route runs; the status is still answered.**
+///
+/// What would make it fail: a route left out of `same_protocol`'s layer (its own answer to `{}`
+/// comes back), or the hello put under it (a machine could not learn that the other's differs).
+#[test]
+fn a_machine_of_another_protocol_is_refused_on_every_job_and_repo_route() {
+    use skein::machine::pair::{PROTOCOL, PROTOCOL_HEADER};
+    use skein::{machine::repo, remotejob};
+    let (mini_home, max_home) = (token_home("proto-mini"), token_home("proto-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let identity = max_home.join("private/machine");
+    let other = format!("{PROTOCOL_HEADER}: {}\r\n", PROTOCOL + 1);
+    let same = format!("{PROTOCOL_HEADER}: {PROTOCOL}\r\n");
+    for path in [
+        remotejob::OFFER_PATH,
+        remotejob::SEND_PATH,
+        remotejob::OUTPUT_PATH,
+        remotejob::STOP_PATH,
+        repo::ROOM_PATH,
+        repo::SEND_PATH,
+        repo::START_PATH,
+    ] {
+        for says in ["", other.as_str()] {
+            let (status, raw) = machine_req_saying(&port, &identity, "POST", path, says, "{}");
+            assert_eq!(status, 426, "{path} was served to {says:?}: {raw}");
+            assert!(
+                raw.contains("mini-01 runs a different skein from the machine asking it"),
+                "{raw}"
+            );
+        }
+        let (status, raw) = machine_req_saying(&port, &identity, "POST", path, &same, "{}");
+        assert!(status != 426 && status != 0, "{path}: {raw}");
+    }
+    assert_eq!(
+        hello_from(&port, &identity, &fleet_id(&max_home)).0,
+        200,
+        "a status was refused for its protocol"
     );
 }
 

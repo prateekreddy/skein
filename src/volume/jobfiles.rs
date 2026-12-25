@@ -12,8 +12,8 @@
 //!
 //! **Receiving.** The tar is unpacked by the bundle's own extractor ([`super::bundle`]), which
 //! trusts nothing it reads: nothing is created through a link and no set-uid or set-gid bit is
-//! restored. It unpacks into a stage no box can see, and each file is then put into the visiting
-//! box's checkout ([`unpack`]) and the files gone since the last job are deleted there
+//! restored. It unpacks into a stage no box can see ([`stage`]), and each file is then put into the visiting
+//! box's checkout ([`Staged::place`]) and the files gone since the last job are deleted there
 //! ([`delete`]).
 //!
 //! **Every path in a box's checkout is walked one name at a time, never followed.** The checkout
@@ -252,29 +252,52 @@ fn zeros(out: &mut dyn Write, mut n: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Unpack a job's tar into the checkout at `tree`, through `stage`, a directory no box can see
-/// that this makes and removes. Answers how many files were put in place.
-pub fn unpack(tree: &Path, stage: &Path, tar: &mut dyn Read) -> Result<u64, String> {
-    let _ = std::fs::remove_dir_all(stage);
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(stage)
-            .map_err(|e| format!("making {}: {e}", stage.display()))?;
+/// A job's files as they arrived, in a directory of their own that no box can see, which goes with
+/// this.
+#[derive(Debug)]
+pub struct Staged(PathBuf);
+
+/// Unpack the whole of a job's tar into `at`, a directory this makes. A tar that is cut short
+/// anywhere, its last bytes included, is refused.
+pub fn stage(at: &Path, tar: &mut dyn Read) -> Result<Staged, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let _ = std::fs::remove_dir_all(at);
+    let top = at.join(TOP);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&top)
+        .map_err(|e| format!("making {}: {e}", top.display()))?;
+    let staged = Staged(at.to_path_buf());
+    extract(&mut ReadRef(tar), at, "the job's files").map_err(|stop| match stop {
+        Stop::Cut(why) | Stop::Bad(why) => why,
+    })?;
+    // The extractor stops at the first of the tar's two closing blocks.
+    let mut rest = Vec::new();
+    ReadRef(tar)
+        .take(513)
+        .read_to_end(&mut rest)
+        .map_err(|e| format!("the job's files ended early: {e}"))?;
+    match rest.len() {
+        512 => Ok(staged),
+        _ => Err("the job's files did not end where they should".into()),
     }
-    let placed = (|| {
-        extract(&mut ReadRef(tar), stage, "the job's files").map_err(|stop| match stop {
-            Stop::Cut(why) | Stop::Bad(why) => why,
-        })?;
+}
+
+impl Staged {
+    /// Put every file into the checkout at `tree`. Answers how many.
+    pub fn place(&self, tree: &Path) -> Result<u64, String> {
         let root = Beneath::root(tree).map_err(|e| format!("opening the checkout: {e}"))?;
         let mut placed = 0;
-        place_all(&root, &stage.join("fleet"), "", &mut placed)?;
+        place_all(&root, &self.0.join(TOP), "", &mut placed)?;
         Ok(placed)
-    })();
-    let _ = std::fs::remove_dir_all(stage);
-    placed
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 struct ReadRef<'a>(&'a mut dyn Read);
@@ -288,10 +311,9 @@ impl Read for ReadRef<'_> {
 /// Put every file and link under `staged` (the stage's own, made by the extractor and seen by no
 /// box) into the checkout at the same relative path.
 fn place_all(root: &Beneath, staged: &Path, rel: &str, placed: &mut u64) -> Result<(), String> {
-    let Ok(read) = std::fs::read_dir(staged) else {
-        return Ok(());
-    };
-    for item in read.flatten() {
+    let unread = |e| format!("reading what arrived: {e}");
+    for item in std::fs::read_dir(staged).map_err(unread)? {
+        let item = item.map_err(unread)?;
         let Ok(name) = item.file_name().into_string() else {
             return Err("an unpacked name is not UTF-8".into());
         };
@@ -444,7 +466,11 @@ mod tests {
             tar_len(&send),
             "the announced length is the tar's"
         );
-        let refused = unpack(&to, &stage, &mut tar.as_slice());
+        let unpack = |mut tar: &[u8]| super::stage(&stage, &mut tar)?.place(&to);
+        for cut in [tar.len() - 1, tar.len() - 512, tar.len() / 2] {
+            assert!(unpack(&tar[..cut]).is_err(), "taken cut at {cut}");
+        }
+        let refused = unpack(&tar);
         assert!(
             refused.is_err(),
             "a link on the way in the receiving checkout is refused"
@@ -454,7 +480,7 @@ mod tests {
             "nothing was written through the link"
         );
         std::fs::remove_file(to.join("src")).unwrap();
-        assert_eq!(unpack(&to, &stage, &mut tar.as_slice()).unwrap(), 4);
+        assert_eq!(unpack(&tar).unwrap(), 4);
         assert!(!stage.exists(), "the stage goes once used");
         assert_eq!(
             std::fs::read_to_string(to.join("src/deep/lib.rs")).unwrap(),
