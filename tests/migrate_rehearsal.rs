@@ -1700,6 +1700,80 @@ mod linux {
         );
     }
 
+    /// **A rollback counts the files changed on the new fleet and not committed, says which boxes
+    /// have them, and sets those boxes aside** (SKEIN-2075). `box-one` arrives with uncommitted
+    /// files of its own, which are not counted: only what changed since. It then has one tracked
+    /// file edited, one removed and one new in a worktree; a file git ignores is not counted.
+    /// `box-two` has nothing.
+    ///
+    /// Fails if a rollback judges a box by its refs and stashes alone (it says nothing changed and
+    /// writes no bundle), if it counts what arrived uncommitted or what git ignores, or if it does
+    /// not look in the worktrees.
+    #[test]
+    fn a_rollback_counts_and_sets_aside_files_that_were_not_committed() {
+        let Some(rig) = rig("rollback-uncommitted") else {
+            return;
+        };
+        rig.arrive();
+        let old_id = rig.id_of(&rig.old);
+        let claimed = rig.claim_from(NEW, &old_id);
+        assert!(claimed.status.success(), "{}", said(&claimed));
+        let aside = || {
+            rig.volume.join(format!(
+                "rollback/{}-epoch-{}.bundle",
+                rig.id_of(&rig.new),
+                rig.owner().epoch
+            ))
+        };
+        let bundle = aside();
+        let roll_back = ["migrate".to_string(), "rollback".into(), old_id.clone()];
+
+        // Untouched since it arrived, so what came uncommitted is no change made here.
+        let calm = rig.must(NEW, &roll_back);
+        assert!(calm.contains("nothing was set aside"), "{calm}");
+        assert!(!calm.contains("not committed:"), "{calm}");
+        assert!(!bundle.exists());
+        rig.reset_ownership();
+        let claimed = rig.claim_from(NEW, &old_id);
+        assert!(claimed.status.success(), "{}", said(&claimed));
+        let bundle = aside();
+
+        let tree = rig.new.join("box-one/tree");
+        write(&tree.join("src.txt"), "edited on the new fleet\n");
+        fs::remove_file(tree.join(".gitignore")).unwrap();
+        write(
+            &tree.join(".git/info/exclude"),
+            ".env\n.worktrees/\nlarge.bin\nserver.pem\n",
+        );
+        write(&tree.join(".env"), "ignored\n");
+        write(&tree.join(".worktrees/lane/more.txt"), "in the worktree\n");
+
+        let out = rig.must(NEW, &roll_back);
+        assert!(
+            out.contains("Files changed here since the move and not committed: 3 in box box-one."),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "Set aside what changed on this fleet since the move arrived, in box box-one,"
+            ),
+            "{out}"
+        );
+        let back = rig.base.join("brought-back");
+        rig.must(OLD, &Rig::receive_args(&bundle, &back));
+        for (rel, was) in [
+            ("src.txt", "edited on the new fleet\n"),
+            (".worktrees/lane/more.txt", "in the worktree\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(back.join("fleet/box-one/tree").join(rel)).unwrap(),
+                was,
+                "{rel} is not in what was set aside"
+            );
+        }
+        assert!(!back.join("fleet/box-two").exists());
+    }
+
     /// SKEIN-1946: a move's cutover takes the volume only once the source has stopped its boxes and
     /// the new fleet holds the backup written after that stop, so a box's write after an earlier
     /// backup is carried or refused in a sentence, never left behind on the old fleet unsaid.

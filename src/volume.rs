@@ -34,6 +34,7 @@ mod repo;
 mod rollback;
 mod seal;
 mod send;
+mod uncommitted;
 pub use carry::{
     move_plan, move_refusal, moves_dir, outgoing_bundle, receive_repo_file, send_repo_sealed,
     sweep_moves, BoxPart, MovePlan, Part, WRONG_PASSPHRASE,
