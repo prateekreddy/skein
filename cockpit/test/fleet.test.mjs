@@ -418,6 +418,9 @@ test("each box's row carries its own jobs: running with cores and time, waiting 
   assert.deepEqual(rows["calm-heron"].map(l => l.text), ["3 cores, 0.0 used · idle 7 min, its cores lent · 0.3 GB · running 15 min"]);
   assert.deepEqual(rows.main.map(l => l.text), ["2nd in the queue · wants 2–4 cores · waiting 30s"]);
   assert.deepEqual(rows["synapse-amber"].map(l => [l.kind, l.text]), [["sent", "running on mini-01 · 4 min"]]);
+  // Its machine silent: the row says so and for how long, and no longer once it answers.
+  const quiet = fleetBoxJobs({ jobs: [{ box: "b", id: "j", state: "sent", on: "mini-01", secs: 250, quiet_secs: 40 }] });
+  assert.equal(quiet.b[0].text, "running on mini-01 · no answer from it for 40s · 4 min");
   const visiting = fleetQueue({ jobs: [{ box: "visiting-f1-amber", id: "v", state: "waiting", from: "from m3-max · synapse/amber", cores: 1, secs: 5 }] });
   assert.match(visiting.lines[0].head, /^from m3-max · synapse\/amber · /);
 });

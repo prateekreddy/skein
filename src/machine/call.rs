@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::io::{ErrorKind, Read, Write};
 use std::net::ToSocketAddrs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Whom a route serves. A certificate nobody paired with reaches [`Who::Anyone`]'s routes only.
@@ -96,17 +96,17 @@ pub fn peer_named(home: &Path, name: &str) -> Option<Peer> {
 
 /// This machine's way to one paired machine. Its connection is kept between two asks, and made
 /// again when it has ended.
-pub struct Link<'a> {
-    home: &'a Path,
-    pub peer: &'a Peer,
+pub struct Link {
+    home: PathBuf,
+    pub peer: Peer,
     kept: Option<Open>,
 }
 
-impl<'a> Link<'a> {
-    pub fn to(home: &'a Path, peer: &'a Peer) -> Link<'a> {
+impl Link {
+    pub fn to(home: &Path, peer: &Peer) -> Link {
         Link {
-            home,
-            peer,
+            home: home.into(),
+            peer: peer.clone(),
             kept: None,
         }
     }
@@ -158,15 +158,15 @@ impl<'a> Link<'a> {
     }
 }
 
-impl Link<'_> {
+impl Link {
     /// Connect where the peer is recorded to be reached, or else at another address it is known by
     /// ([`find_way`]). Nothing has been asked yet, so a second try asks nothing twice.
     fn open(&self) -> Result<Open, String> {
-        let id = identity(self.home)?;
+        let id = identity(&self.home)?;
         let at = |at: Address| Open::to(&id, &at, Pin::Exactly(self.peer.fingerprint.clone()));
-        reach_of(self.peer).and_then(at).or_else(|why| {
+        reach_of(&self.peer).and_then(at).or_else(|why| {
             let said = super::look::heard(&self.peer.fleet_id).and_then(|h| h.status);
-            match find_way(self.home, self.peer, &said.unwrap_or_default().reached_at) {
+            match find_way(&self.home, &self.peer, &said.unwrap_or_default().reached_at) {
                 Ok(Some(other)) => at(parse_address(&other)?),
                 Ok(None) => Err(why),
                 Err(e) => Err(format!(
