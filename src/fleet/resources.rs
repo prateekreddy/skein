@@ -531,13 +531,13 @@ b idle 5000000 4 1048576 1048576
                 6,
                 "a sample line is not six fields, so the parser is reading one out of step: {line}"
             );
-            // The relationship that makes the split meaningful: `anon` is part of the charge, never
-            // more than it. If this ever inverts, the two fields have been read in the wrong order.
-            assert!(
-                load.mem_anon <= load.mem_anon + load.mem_cache,
-                "{} holds more than it is charged: {line}",
-                load.name
-            );
+            // What each box was given above: the anonymous part, and the rest of the charge. Read in
+            // the wrong order, the busy box holds the whole 4 GiB it is charged.
+            let (anon, cache) = match load.name.as_str() {
+                "busy" => (1 << 30, 3 << 30),
+                _ => (0, 0),
+            };
+            assert_eq!((load.mem_anon, load.mem_cache), (anon, cache), "{line}");
         }
     }
 

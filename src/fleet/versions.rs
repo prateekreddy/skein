@@ -1989,8 +1989,9 @@ pub trait Boxes {
     fn others(&self, name: &str) -> Result<Vec<String>, String>;
     /// What the box's engine holds in the background, one line each (`board::engine_watchers`).
     fn watchers(&self, name: &str) -> Vec<String>;
-    /// The whole-box restart, then its agent reopened on its conversation.
-    fn restart(&self, name: &str) -> Result<(), String>;
+    /// The whole-box restart, then its agent reopened on its conversation. `Ok(Some)` is a box that
+    /// was restarted and whose agent was not reopened (`sandbox::restart_box_and_reopen`).
+    fn restart(&self, name: &str) -> Result<Option<String>, String>;
     /// Put a note in the box's own inbox (`mailbox::send_message`, kind [`RESTARTED_KIND`]).
     fn tell(&self, name: &str, note: &str) -> Result<(), String>;
 }
@@ -2103,7 +2104,7 @@ pub fn restart_onto_rollouts(
         // Before the restart: the new session's signal starts with none.
         let watchers = fleet.watchers(&b.name);
         match fleet.restart(&b.name) {
-            Ok(()) => {
+            Ok(not_reopened) => {
                 if let Some(n) = Name::new(&b.name) {
                     super::self_asks::restarted(&n);
                 }
@@ -2116,6 +2117,7 @@ pub fn restart_onto_rollouts(
                         "after it was idle"
                     }
                 ));
+                said.extend(not_reopened.map(|why| format!("{}: {why}", b.name)));
                 if let Some(note) = restarted_note(&watchers) {
                     match fleet.tell(&b.name, &note) {
                         Ok(()) => said.push(format!(
@@ -2132,8 +2134,8 @@ pub fn restart_onto_rollouts(
                     }
                 }
             }
-            // The log is then the only record of what it ran: nothing is told to a box that may
-            // not have been restarted.
+            // The log is then the only record of what it ran: nothing is told to a box that was not
+            // restarted.
             Err(e) => said.push(match watchers.is_empty() {
                 true => format!("could not restart {} onto the rollout: {e}", b.name),
                 false => format!(
@@ -3543,7 +3545,7 @@ mod tests {
                 return vec![];
             }
             match n {
-                "watchers" | "restart-fails" => {
+                "watchers" | "restart-fails" | "not-reopened" => {
                     vec![
                         "shell: npm run dev".to_string(),
                         "monitor: the log".to_string(),
@@ -3552,12 +3554,12 @@ mod tests {
                 _ => vec![],
             }
         }
-        fn restart(&self, n: &str) -> Result<(), String> {
+        fn restart(&self, n: &str) -> Result<Option<String>, String> {
             if n == "restart-fails" {
                 return Err("no".to_string());
             }
             self.restarted.borrow_mut().push(n.to_string());
-            Ok(())
+            Ok((n == "not-reopened").then(|| "up, with no agent".to_string()))
         }
         fn tell(&self, n: &str, note: &str) -> Result<(), String> {
             self.told
@@ -3653,6 +3655,8 @@ mod tests {
     ///     or sending one to a box that ran nothing;
     ///   * `restart-fails` not told: telling a box it was restarted when it was not, and its
     ///     watchers missing from the log, which is then their only record;
+    ///   * `not-reopened` told, and its ask answered: taking a box that is up without its agent for
+    ///     one that was not restarted;
     ///   * the grace: restarting a box that did not ask at its first idle reading.
     #[test]
     fn only_an_idle_box_behind_on_a_version_is_restarted() {
@@ -3684,6 +3688,7 @@ mod tests {
             ("process-at-press", "waiting", AT_REST),
             ("watchers", "waiting", AT_REST),
             ("restart-fails", "waiting", AT_REST),
+            ("not-reopened", "waiting", AT_REST),
         ]
         .into_iter()
         .map(|(n, s, exact)| BoxNow {
@@ -3709,9 +3714,14 @@ mod tests {
         let fleet = Fake::default();
         let t0 = std::time::Instant::now();
         let said = restart_onto_rollouts(&boxes, t0, &memory, &fleet);
-        assert_eq!(*fleet.restarted.borrow(), ["idle-asked", "watchers"]);
+        assert_eq!(
+            *fleet.restarted.borrow(),
+            ["idle-asked", "watchers", "not-reopened"]
+        );
         assert!(
-            !restart_requested("idle-asked") && restart_requested("restart-fails"),
+            !restart_requested("idle-asked")
+                && !restart_requested("not-reopened")
+                && restart_requested("restart-fails"),
             "the ask was not consumed by the restart, or was consumed by one that failed"
         );
         let told = std::fs::read_dir(crate::mailbox::owner_inbox(&asked))
@@ -3737,7 +3747,7 @@ mod tests {
                     need:\n> shell: npm run dev\n> monitor: the log";
         assert_eq!(
             *fleet.told.borrow(),
-            [("watchers".to_string(), note.to_string())]
+            ["watchers", "not-reopened"].map(|n| (n.to_string(), note.to_string()))
         );
         assert_eq!(
             said,
@@ -3748,6 +3758,10 @@ mod tests {
                  dev; monitor: the log",
                 "could not restart restart-fails onto the rollout: no (in the background it ran: \
                  shell: npm run dev; monitor: the log)",
+                "restarted not-reopened onto the rolled-out versions, as it asked",
+                "not-reopened: up, with no agent",
+                "told not-reopened what it ran in the background before the restart: shell: npm \
+                 run dev; monitor: the log",
             ]
         );
         restart_onto_rollouts(
@@ -3758,17 +3772,17 @@ mod tests {
         );
         assert_eq!(
             *fleet.restarted.borrow(),
-            ["idle-asked", "watchers"],
+            ["idle-asked", "watchers", "not-reopened"],
             "the grace was not waited out"
         );
         restart_onto_rollouts(&boxes, t0 + IDLE_GRACE, &memory, &fleet);
         assert_eq!(
             *fleet.restarted.borrow(),
-            ["idle-asked", "watchers", "idle-not-asked"]
+            ["idle-asked", "watchers", "not-reopened", "idle-not-asked"]
         );
         assert_eq!(
             fleet.told.borrow().len(),
-            1,
+            2,
             "a box that ran nothing was told"
         );
     }

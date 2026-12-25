@@ -1174,15 +1174,15 @@ fn it_speaks_mcp_over_stdio() {
 ///
 /// The server runs under a Python audit hook (`sys.addaudithook`) that records every socket the
 /// process makes or uses and every program it starts. Every tool it lists is called once with no
-/// arguments and once with arguments that reach its work: a question, a package and a write
-/// request, a disk ask, a withdrawal, a restart, a measure, the listings, a clean, a lane. The log
-/// is read back: no socket event at all, and every program started is `du`, the fleet's own
+/// arguments, which most refuse, and once with arguments that do its work, on a box that has what
+/// each works on: a question, a package and a write request, a disk ask, a withdrawal, a restart, a
+/// measure, the listings, a clean, a lane. None of those may answer an error. The log is read back: no socket event at all, and every program started is `du`, the fleet's own
 /// `skein box-request`, or `git` with a subcommand that stays in the box.
 ///
 /// What would make it fail: any network module used by any tool (`socket`, `urllib`, `http`,
 /// whatever imports them); a subprocess other than those three; a `git fetch`, `push`, `pull`,
-/// `clone` or `ls-remote`. A tool added later is called by name from `tools/list`, so it is covered
-/// without a line here.
+/// `clone` or `ls-remote`; and a tool stopped at an error before its work, or one added without a
+/// call here that does it.
 #[test]
 fn it_makes_no_network_call_and_runs_only_du_the_request_verb_and_local_git() {
     let b = Box_::new("skein-tools-audit");
@@ -1209,7 +1209,35 @@ runpy.run_path({shipped:?}, run_name="__main__")
         ),
     )
     .unwrap();
-    b.put("checkout/target/debug/x", "built\n");
+    b.with_skein();
+    b.put(
+        "state/signals/repo.json",
+        r#"{"schema":1,"repo":"acme/web"}"#,
+    );
+    let fixture = Cleanable::plant(&b);
+    fixture.listed(&b, &fixture.root, (0, 0), None);
+    // A version rolled out that a restart would give the box, or it refuses to ask for one.
+    let signals = fs::read_to_string(b.at("state/signals/resources.json")).unwrap();
+    let mut signals: Value = serde_json::from_str(&signals).unwrap();
+    signals["updates"] = json!([{"component": "claude-code", "have": "2.1.300",
+        "new": "2.1.320", "applies": "restart", "restart_requested": false}]);
+    b.put("state/signals/resources.json", &signals.to_string());
+    b.file(
+        "web-main",
+        json!({"schema": 1, "id": "q-3f9a2c1d", "kind": "question", "at": stamp_ago(60),
+               "body": {"question": "drop it?", "options": ["Drop it"]}}),
+    );
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(b.at("checkout"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
 
     let listed = b.talk(
         "web-main",
@@ -1226,6 +1254,7 @@ runpy.run_path({shipped:?}, run_name="__main__")
         "listed too few tools to say anything: {names:?}"
     );
     let mut calls: Vec<(String, Value)> = names.iter().map(|n| (n.clone(), json!({}))).collect();
+    let bare = calls.len();
     calls.extend([
         (
             "skein_ask_person".into(),
@@ -1243,14 +1272,22 @@ runpy.run_path({shipped:?}, run_name="__main__")
             "skein_request_disk".into(),
             json!({"size": "20g", "why": "the index"}),
         ),
-        ("skein_withdraw".into(), json!({"id": "q-00000000"})),
+        ("skein_withdraw".into(), json!({"id": "q-3f9a2c1d"})),
         ("skein_resources".into(), json!({"by": "disk"})),
         ("skein_resources".into(), json!({"restart": "when-idle"})),
         ("skein_resources".into(), json!({"measure": "disk"})),
         ("skein_requests".into(), json!({})),
-        ("skein_clean".into(), json!({"paths": ["target"]})),
+        ("skein_repo".into(), json!({})),
+        ("skein_top".into(), json!({"by": "disk"})),
+        ("skein_clean".into(), json!({"paths": [fixture.pip()]})),
         ("skein_lane".into(), json!({"action": "list"})),
     ]);
+    for name in &names {
+        assert!(
+            calls[bare..].iter().any(|(called, _)| called == name),
+            "{name} is not called with arguments that do its work"
+        );
+    }
     let messages: Vec<Value> = calls
         .iter()
         .enumerate()
@@ -1265,15 +1302,30 @@ runpy.run_path({shipped:?}, run_name="__main__")
         calls.len(),
         "a call went unanswered: {replies:?}"
     );
+    for ((name, args), reply) in calls.iter().zip(&replies).skip(bare) {
+        let said = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        let answer: Value = serde_json::from_str(said).unwrap_or_default();
+        assert!(
+            answer.is_object()
+                && !said.contains("\"error\"")
+                && reply["result"]["isError"] != json!(true),
+            "{name} {args} stopped before its work: {reply}"
+        );
+    }
 
     let events: Vec<Value> = fs::read_to_string(&log)
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    // `subprocess` starts a program it is given by its whole path with `posix_spawn`, which the hook
+    // hears of as well; each names the program and its arguments in the same place.
+    const STARTS: [&str; 2] = ["subprocess.Popen", "os.posix_spawn"];
     let started: Vec<Vec<String>> = events
         .iter()
-        .filter(|e| e[0] == "subprocess.Popen")
+        .filter(|e| STARTS.contains(&e[0].as_str().unwrap_or_default()))
         .map(|e| {
             e[1][1]
                 .as_array()
@@ -1297,8 +1349,8 @@ runpy.run_path({shipped:?}, run_name="__main__")
             !event.starts_with("socket."),
             "a tool used the network: {e}"
         );
-        assert_eq!(
-            event, "subprocess.Popen",
+        assert!(
+            STARTS.contains(&event),
             "a tool started a program another way: {e}"
         );
     }

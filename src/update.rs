@@ -127,16 +127,15 @@ pub fn available(token: Option<crate::secret::Secret>) -> Available {
         Ok(sha) => (sha, String::new()),
         Err(why) => (String::new(), why),
     };
-    let known = |a: &str, b: &str| !a.is_empty() && !b.is_empty();
     let installed = installed_revision();
     Available {
         restartable: differs(&installed, &running),
         token_refused,
         installed,
-        behind: known(&remote, &source) && !same_revision(&remote, &source),
+        behind: another_revision(&remote, &source),
         // The stamp is `git describe --always --dirty`, so it is the source revision with a suffix
         // when the tree was clean. Compared by prefix for that reason, and only when both are known.
-        unbuilt: known(&running, &source) && !same_revision(&running, &source),
+        unbuilt: another_revision(&running, &source),
         dirty: running.ends_with("-dirty"),
         running,
         source,
@@ -326,6 +325,12 @@ fn available_restartable() -> bool {
 /// [`Available::restartable`]'s rule: both known, and not the same stamp.
 fn differs(installed: &str, running: &str) -> bool {
     !installed.is_empty() && !running.is_empty() && installed != running
+}
+
+/// Whether both revisions are known and name different commits: [`Available::behind`]'s rule and
+/// [`Available::unbuilt`]'s. One that is not known is no difference.
+fn another_revision(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && !same_revision(a, b)
 }
 
 /// Whether two revisions name the same commit, one of which may be abbreviated.
@@ -1533,31 +1538,15 @@ mod tests {
     /// rebuild for nothing and learn to ignore the light.
     #[test]
     fn a_remote_that_could_not_be_asked_is_never_reported_as_an_update() {
-        let unknown = Available {
-            running: "8236e7a".into(),
-            source: "8236e7a".into(),
-            remote: String::new(),
-            why: "not asked yet".into(),
-            ..Default::default()
-        };
-        let behind = |a: &Available| {
-            !a.remote.is_empty() && !a.source.is_empty() && !same_revision(&a.remote, &a.source)
-        };
-        assert!(!behind(&unknown), "an unanswered check read as an update");
-        // The same for a checkout that is not there, which is a fleet whose source was never
-        // cloned: nothing to compare, and nothing to claim.
-        assert!(!behind(&Available {
-            source: String::new(),
-            remote: "abc1234".into(),
-            ..unknown.clone()
-        }));
-        // And when both are known and differ, it IS an update — or the test above passes by
-        // asserting nothing ever lights up.
-        assert!(behind(&Available {
-            source: "8236e7a".into(),
-            remote: "ffffffff".into(),
-            ..unknown.clone()
-        }));
+        assert!(
+            !another_revision("", "8236e7a"),
+            "an unanswered check read as an update"
+        );
+        // The same for a checkout that is not there: nothing to compare, and nothing to claim.
+        assert!(!another_revision("abc1234", ""));
+        // And when both are known, it is one exactly when they are different commits.
+        assert!(another_revision("ffffffff", "8236e7a"));
+        assert!(!another_revision("8236e7af00d", "8236e7a-dirty"));
     }
 
     /// The reading hands back an offset a later call can resume from, and never a negative slice.

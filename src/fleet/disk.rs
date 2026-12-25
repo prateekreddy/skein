@@ -856,9 +856,8 @@ pub struct OrphanedBuild {
     pub built_from: String,
     /// How many of its dependency-file references name [`built_from`]…
     pub naming: usize,
-    /// …out of this many that name anything inside the box at all. The pair is reported because a
-    /// build directory can have been pointed at a second tree after the first went, and a reader
-    /// deciding whether to delete 5.88 GiB should see that rather than be told a verdict.
+    /// …out of this many that name anything inside the box at all. The rest name other trees that
+    /// are gone too: a build directory that names a tree on disk is not reported.
     pub of: usize,
 }
 
@@ -872,9 +871,9 @@ pub(super) const DEP_FILE_CAP: u64 = 16 << 20;
 /// to the shared toolchain says nothing about which tree this build was for; and each is reduced to
 /// its first component under `inside`, which is the worktree, not the file.
 ///
-/// **A reference to the build directory's own ancestry is dropped.** `<box>/tree/target` names
-/// `<box>/tree`, and a build directory cannot be orphaned by the tree it lives in — that tree is
-/// there, or the build directory would not be either.
+/// **A path inside the build directory itself is dropped**: an output, or a source a build script
+/// wrote there. The tree the build directory lives in is counted like any other, and is there, so a
+/// `<box>/tree/target` built from `<box>/tree` names a tree in use.
 fn build_sources(
     build: &std::path::Path,
     inside: &std::path::Path,
@@ -904,21 +903,21 @@ fn build_sources(
                 let Some(rest) = word.strip_prefix(&prefix) else {
                     continue;
                 };
+                if std::path::Path::new(word).starts_with(build) {
+                    continue; // the build directory's own output
+                }
                 let Some(first) = rest.split('/').next().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let root = format!("{prefix}{first}");
-                if build.starts_with(&root) {
-                    continue; // the tree this build directory lives in
-                }
-                *counts.entry(root).or_default() += 1;
+                *counts.entry(format!("{prefix}{first}")).or_default() += 1;
             }
         }
     }
     counts
 }
 
-/// Build directories inside live boxes whose dependency files name a source tree that is gone.
+/// Build directories inside live boxes whose dependency files name source trees that are all gone.
+/// One that also names a tree still on disk is that tree's build output too, and is not offered.
 ///
 /// **`Err` rather than an empty answer whenever a derivation came up empty**, which is
 /// [`substrate_strays`]'s discipline and is here for the same reason: a sweep that reports nothing
@@ -960,19 +959,19 @@ pub fn orphaned_builds() -> Result<Vec<OrphanedBuild>, String> {
         for build in builds {
             let sources = build_sources(&build, &box_dir);
             let of: usize = sources.values().sum();
-            let mut gone: Vec<(&String, &usize)> = sources
-                .iter()
-                .filter(|(tree, _)| !std::path::Path::new(tree).exists())
-                .collect();
-            gone.sort_by(|a, b| b.1.cmp(a.1));
-            let Some((tree, naming)) = gone.first() else {
+            // A tree skein cannot look at is not known to be gone.
+            let gone = |tree: &String| matches!(std::path::Path::new(tree).try_exists(), Ok(false));
+            if !sources.keys().all(gone) {
+                continue;
+            }
+            let Some((tree, naming)) = sources.iter().max_by_key(|(_, naming)| **naming) else {
                 continue;
             };
             stranded.push(OrphanedBuild {
                 bytes: tree_bytes(&build, on_disk),
                 path: build.display().to_string(),
-                built_from: (*tree).clone(),
-                naming: **naming,
+                built_from: tree.clone(),
+                naming: *naming,
                 of,
             });
         }
@@ -986,8 +985,7 @@ pub fn orphaned_builds() -> Result<Vec<OrphanedBuild>, String> {
 ///
 /// The evidence is in the sentence and not only in the struct: a reader is told which tree the
 /// build was for, that it is not on disk, and how much of the directory says so — because
-/// `naming` short of `of` means the directory was pointed at something else afterwards, and that
-/// is the reader's call rather than this function's.
+/// `naming` short of `of` means the directory was built from other trees too, all of them gone.
 ///
 /// The command is spelled out and **not run**, and every path in it is shell-quoted: the fleet
 /// root comes from `$SKEIN_FLEET_ROOT`, an operator sets it, and this string is meant to be
@@ -3171,6 +3169,62 @@ mod tests {
             vec![box_dir.join("target-private").display().to_string()],
             "the same directory is still unnamed after the tree it was built from was removed, so \
              the silence above proved nothing: {once_gone:?}"
+        );
+    }
+
+    /// **A build directory that names a tree in use is not offered, whatever else it names**
+    /// (SKEIN-2082): one built from two trees, and one that lives in the tree it is built from.
+    /// Each is named once no tree of it is left.
+    ///
+    /// **What would make this fail**: `orphaned_builds` calling a build directory dead at the first
+    /// tree of it that is gone, or `build_sources` leaving out the tree the directory lives in.
+    #[test]
+    fn a_build_directory_with_one_tree_still_in_use_is_not_offered() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let box_dir = root.join("web-main");
+        let second = |build: &str, tree: &str| {
+            let source = box_dir.join(tree).join("src/lib.rs");
+            std::fs::write(
+                box_dir
+                    .join(build)
+                    .join("debug/deps/other-0123456789abcdef.d"),
+                format!("out: {}\n", source.display()),
+            )
+            .unwrap();
+        };
+        std::fs::create_dir_all(box_dir.join("wt-live/src")).unwrap();
+        plant_build(&box_dir, "target-shared", "wt-gone", 9);
+        second("target-shared", "wt-live");
+        std::fs::create_dir_all(box_dir.join("tree/src")).unwrap();
+        plant_build(&box_dir, "tree/target", "wt-gone", 9);
+        second("tree/target", "tree");
+
+        let offered = || -> Vec<(String, usize, usize)> {
+            let mut found: Vec<_> = orphaned_builds()
+                .expect("a fleet with a box is answerable")
+                .into_iter()
+                .map(|b| (b.path, b.naming, b.of))
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(
+            offered(),
+            [],
+            "a build directory was offered for `rm -rf` while a tree it is built from is on disk"
+        );
+
+        std::fs::remove_dir_all(box_dir.join("wt-live")).unwrap();
+        second("tree/target", "wt-gone");
+        let at = |build: &str| box_dir.join(build).display().to_string();
+        assert_eq!(
+            offered(),
+            [(at("target-shared"), 9, 10), (at("tree/target"), 10, 10)],
+            "with every tree gone the same directories are still unnamed, so the silence above \
+             proved nothing"
         );
     }
 

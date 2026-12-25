@@ -886,16 +886,6 @@ mod tests {
         );
     }
 
-    /// Both crates agree on the port a client asks by default.
-    ///
-    /// They do not depend on each other, on purpose, so this is the only thing keeping the two
-    /// constants in step — and if they drifted the symptom would be a warden that starts on the
-    /// port skein is not asking, saying nothing about it.
-    #[test]
-    fn the_default_port_is_the_one_the_warden_says_skein_looks_at() {
-        assert_eq!(DEFAULT_PORT, 7879);
-    }
-
     /// The default address names the machine the warden is on, which is not the one skein is on.
     ///
     /// **What would make this fail**: spelling `default_host` as `127.0.0.1`. From inside the

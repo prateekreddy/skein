@@ -432,8 +432,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// The port skein's client asks when `$SKEIN_WARDEN` says nothing.
 ///
 /// Here as well as in `warden_client` because the two crates deliberately do not depend on each
-/// other (`tools/module-check.py` asserts it) — they agree by a constant each, and by the test below
-/// that would fail if they stopped.
+/// other (`tools/module-check.py` asserts it) — they agree by a constant each, and by
+/// tests/warden_roundtrip.rs, which reads what this one says of it.
 pub const WHERE_SKEIN_LOOKS: u16 = 7879;
 
 /// Whether an interface is a bridge a sandbox reaches the host on, by name: Docker's `docker0` and

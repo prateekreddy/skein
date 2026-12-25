@@ -69,8 +69,8 @@ when the box is first seen idle and again at the moment of the restart
   background still at work. So a box whose mod writes no facts (a session started before the mod
   wrote them), or could not count its agents, is not known to be idle, and waits for a person's
   "restart to apply".
-- **Nothing it asked of the owner waits**: a question, a package, a GitHub write, more disk or a
-  permission prompt, read through the Inbox's own filters (`queue::waits_on_owner`). A queue skein
+- **Nothing it asked of the owner waits**: a question, a package, a GitHub write, more disk, a
+  change to its rules or a permission prompt, read through the Inbox's own filters (`queue::waits_on_owner`). A queue skein
   cannot read counts as waiting.
 - **No process runs in it but the agent's** (`fleet::idle::others`). The box's cgroup is read from
   `/proc`, and every process counts except its session (the tmux server and its windows' shells),

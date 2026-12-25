@@ -457,17 +457,37 @@ for p; do : >"$HAVE/$p"; done"#,
         assert_eq!(packages_not_installed(), []);
     }
 
-    /// The approved list reaches the script as one quoted value, whatever is in it.
+    /// **The approved lists reach the script as values, whatever is in them**: they come out of an
+    /// ordinary file on the host, and the script runs as root. The assignments are run, and what
+    /// they assigned is read back.
+    ///
+    /// What makes it fail: either list put into [`substrate_script`] without `sh_quote`.
     #[test]
     fn the_approved_packages_cannot_break_out_of_the_assignment() {
-        // `sh_quote` is what stands between the manifest — an ordinary file on the host — and a
-        // root command line, so this asserts the join is quoted rather than interpolated bare.
-        let quoted = sh_quote("libnss3 libatk1.0-0");
-        assert!(
-            quoted.starts_with('\'') && quoted.ends_with('\''),
-            "{quoted}"
+        let dir = crate::testutil::tempdir();
+        let (apt, npm) = ("libnss3 a'; touch ran; '", "$(touch ran) `touch ran`");
+        // What follows the assignments is the same whatever the lists are, and is not run here.
+        let whole = script_for_stubs("", "");
+        let body = whole
+            .strip_prefix("SKEIN_APPROVED_APT=''; SKEIN_APPROVED_NPM=''; ")
+            .expect("the script begins with the two lists");
+        let hostile = script_for_stubs(apt, npm);
+        let assigns = hostile.strip_suffix(body).expect("the same script");
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "{assigns} printf '%s|%s' \"$SKEIN_APPROVED_APT\" \"$SKEIN_APPROVED_NPM\""
+            ))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{apt}|{npm}"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(sh_quote("a'; rm -rf /; '"), r#"'a'\''; rm -rf /; '\'''"#);
+        assert!(!dir.join("ran").exists(), "a package's name was run");
     }
 
     /// [`substrate_script`] whole, for a test that runs it with nothing but stubs to install with.

@@ -156,7 +156,7 @@ impl skein::fleet::versions::Boxes for Live {
     fn watchers(&self, name: &str) -> Vec<String> {
         skein::board::engine_watchers(name)
     }
-    fn restart(&self, name: &str) -> Result<(), String> {
+    fn restart(&self, name: &str) -> Result<Option<String>, String> {
         let _held =
             Restarting::take(name).ok_or_else(|| format!("{name} is already being restarted"))?;
         // The whole box, through `skein restart`'s own path (SKEIN-1326), so it starts on what a
@@ -166,7 +166,6 @@ impl skein::fleet::versions::Boxes for Live {
         // Nobody pressed anything, so the log is where a start's warning goes (SKEIN-1937); the
         // Inbox names an uncapped box meanwhile.
         skein::sandbox::restart_box_and_reopen(name, skein::reports::StopReason::Rollout)
-            .map(|_| ())
     }
     fn tell(&self, name: &str, note: &str) -> Result<(), String> {
         skein::mailbox::send_message(name, skein::fleet::versions::RESTARTED_KIND, note)

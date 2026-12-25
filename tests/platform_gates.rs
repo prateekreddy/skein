@@ -285,17 +285,6 @@ fn every_platform_gated_test_is_declared_with_its_reason() {
     }
 }
 
-/// On Linux everything runs, and this says so where the skip notice would otherwise be.
-#[cfg(target_os = "linux")]
-#[test]
-fn box_side_tests_all_run_on_this_platform() {
-    assert!(
-        !GATED.is_empty(),
-        "nothing is gated any more, so this pair of tests has nothing left to report — delete them \
-         rather than leaving a notice about an empty set"
-    );
-}
-
 /// The notice. Its **name** is the message, because `cargo test` hides the output of a passing test.
 ///
 /// Not a failure: demanding Linux to run the suite would be a worse answer than saying what was

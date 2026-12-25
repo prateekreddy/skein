@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn the_comparison_does_not_stop_at_the_first_difference() {
+    fn a_guess_is_refused_whatever_it_shares_with_the_secret() {
         let home = scratch("cmp");
         let secret = Secret::kept_in(&home);
         let known = std::fs::read_to_string(home.join("secret")).unwrap();
@@ -345,8 +345,8 @@ mod tests {
         );
         assert!(!secret.matches(&format!("{known}x")));
         assert!(!secret.matches(""));
-        // The property itself, asserted where it can be: every byte is looked at, so a guess that
-        // shares a long prefix is no closer than one that shares none.
+        // Wrong in its first byte, then in its last. How long each refusal took is what the
+        // comparison is written for, and no assertion here can see it.
         let mut wrong = known.clone().into_bytes();
         wrong[0] ^= 1;
         assert!(!secret.matches(&String::from_utf8(wrong).unwrap()));

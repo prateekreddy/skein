@@ -1254,11 +1254,12 @@ mod tests {
              the orphan sentence and once in that sentence's command, and nowhere else): {}",
             v.fix
         );
+        let (_, by_age) = v
+            .fix
+            .split_once("find ")
+            .unwrap_or_else(|| panic!("the age offer has no command: {}", v.fix));
         assert!(
-            !v.fix.contains("find ")
-                || v.fix
-                    .split_once("find ")
-                    .is_some_and(|(_, c)| !c.contains(&dead)),
+            by_age.contains(&live) && !by_age.contains(&dead),
             "the age offer's command still names the directory the orphan offer already took: {}",
             v.fix
         );

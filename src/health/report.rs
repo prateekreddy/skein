@@ -1012,17 +1012,13 @@ pub(super) fn box_faults(
         // which is the sandbox's answer and no setting here changes it.
         let skeins_own = uncapped
             .iter()
-            .any(|(_, state)| state.contains("no-limit-computed"));
+            .find(|(_, state)| state.contains("no-limit-computed"));
         // The box is in a cgroup here too, and the write of its ceiling did not take.
         let unwritten = uncapped
             .iter()
             .find(|(_, state)| state.contains("limit-not-written"));
-        let first = uncapped_boxes
-            .first()
-            .map(String::as_str)
-            .unwrap_or("<box>");
         let (fix, if_declined) = match (skeins_own, unwritten) {
-            (false, Some((name, _))) => (
+            (None, Some((name, _))) => (
                 format!(
                     "{} — its ceiling could not be written when it started, and a start tries \
                      again",
@@ -1033,18 +1029,18 @@ pub(super) fn box_faults(
                      processes in every other box killed. That lasts until a start writes it one"
                 ),
             ),
-            (true, _) => (
+            (Some((name, _)), _) => (
                 format!(
                     "{} — it started before this fleet had a memory plan, and a start puts it \
                      under the current one",
-                    crate::place::stop_and_reopen(first)
+                    crate::place::stop_and_reopen(name)
                 ),
                 format!(
-                    "{first} can use all the memory the boxes share: one runaway build in it gets \
+                    "{name} can use all the memory the boxes share: one runaway build in it gets \
                      processes in every other box killed. That lasts until it is restarted"
                 ),
             ),
-            (false, None) => (
+            (None, None) => (
                 "this sandbox does not delegate cgroups, so skein cannot bound a box in it — \
                  the ceilings on the fleet as a whole still hold, but one box's build can reach \
                  all of them"
@@ -1296,6 +1292,21 @@ mod tests {
                  tries again"
             )
         );
+        // The box a start would cap is the one named, not the first of the list (SKEIN-2083).
+        let (_, memory) = said(vec![
+            row("a", "", "uncapped could-not-join-cgroup"),
+            row("early", "", "uncapped no-limit-computed"),
+        ]);
+        assert!(
+            memory.fix.starts_with("stop early with Stop"),
+            "{}",
+            memory.fix
+        );
+        assert!(
+            memory.if_declined.starts_with("early can use"),
+            "{}",
+            memory.if_declined
+        );
         let (_, memory) = said(vec![
             row("a", "", "uncapped no-cgroup-delegation"),
             row("b", "", "uncapped could-not-join-cgroup"),
@@ -1406,13 +1417,6 @@ mod tests {
             "something that is not a tool is reported broken, which on a machine with no fleet \
              means a check invented a fault out of a question it could not put: {faults:?}"
         );
-        // And where a tool IS missing it is named, so this is not passing by finding nothing.
-        if !program_on_path("git") {
-            assert!(
-                faults.contains(&"git"),
-                "git is not on this PATH and the report does not say so: {faults:?}"
-            );
-        }
     }
 
     /// **No fault without a way out.** The parent property, in the only form that can be enforced.

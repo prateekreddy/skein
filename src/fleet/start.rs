@@ -2611,13 +2611,6 @@ mod tests {
             why.contains("Starting it again is what would place it."),
             "no way forward: {why}"
         );
-        // And it does not claim to have asked something it cannot ask. The refusal used to be able
-        // to cite `sbx ls`; a sentence offering evidence skein never gathered is the kind of
-        // confident wrong answer this function exists to replace.
-        assert!(
-            !why.contains("sbx has no sandbox by that name"),
-            "the refusal cites an `sbx ls` that was never run: {why}"
-        );
 
         // Placed: a fleet box attaches through its placement.
         record_place(
@@ -3556,12 +3549,8 @@ mod tests {
         // A box with no placement record: the failed-start case this refusal exists for. It used to
         // return `None` here, which the caller reads as "go ahead and try" — and the terminal then
         // reconnected for ever behind the real error.
-        let said = absent_box_reason("never-placed")
+        absent_box_reason("never-placed")
             .expect("in-fleet, a box with no placement got no refusal at all");
-        assert!(
-            !said.contains("sbx has no sandbox by that name"),
-            "the refusal cites an `sbx ls` that was never run: {said}"
-        );
 
         // The host arm used to sit here: with `sbx` unable to answer, `None` had to survive, or a
         // wedged daemon would read as "absent" and skein would try to create a sandbox that already
@@ -4096,7 +4085,7 @@ mod tests {
     ///
     /// What would make it fail: quoting every recorded reason whatever step it stopped at (the
     /// first half); judging by anything but the step, so a failure before the placement loses its
-    /// reason (the second half); the `sbx create` warning back (the last line).
+    /// reason (the second half).
     #[test]
     fn an_absent_box_is_never_also_said_to_be_running() {
         let _g = env_lock();
@@ -4124,7 +4113,6 @@ mod tests {
             said.contains("Its last start failed: clone: fatal: Remote branch feat/x not found"),
             "{said}"
         );
-        assert!(!said.contains("sbx create"), "{said}");
         drop(pins);
     }
 

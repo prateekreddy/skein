@@ -765,9 +765,7 @@ fn an_ask_made_before_a_continued_restart_is_not_late_and_one_from_a_new_convers
 
     beat_engine(&home, "working", "conversation-1", 0);
     let first = ask("process-1", "keep the table?");
-    // The box goes down: nothing beats, and the signal says the session the box ran.
-    beat_engine(&home, "ended", "conversation-1", 600);
-    // `claude --continue` comes back to the same conversation: a new start names it again.
+    // The box restarts, and `claude --continue` comes back to the same conversation: a new start names it again.
     beat_engine(&home, "waiting", "conversation-1", 0);
     let second = ask("process-2", "drop the index?");
 

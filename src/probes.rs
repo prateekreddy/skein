@@ -1763,8 +1763,11 @@ mod tests {
         // per-VM model went (SKEIN-1513); now it is only a process that cannot say which box it is.
         //
         // What would make it fail: box-self.sh's per-VM arm put back (`SANDBOX_VM_ID` taken for the
-        // name where no launcher is installed), which files `status/old-style-box.json`.
+        // name where no launcher is installed), which files `old-style-box/turn.json`. The directory is
+        // made here, since a probe files nothing where there is none.
         let elsewhere = tempdir();
+        let not_a_box = elsewhere.join(".skein/reports/old-style-box");
+        fs::create_dir_all(&not_a_box).unwrap();
         let out = box_shell(&store_tmp)
             .arg(&script)
             .arg("waiting")
@@ -1776,8 +1779,9 @@ mod tests {
             .output()
             .expect("run box-status.sh");
         assert!(out.status.success());
-        assert!(
-            !store.join("status").join("old-style-box.json").exists(),
+        assert_eq!(
+            fs::read_dir(&not_a_box).unwrap().count(),
+            0,
             "a process with no SKEIN_BOX reported under the sandbox's name"
         );
         std::env::remove_var("SKEIN_HOME");
@@ -1961,6 +1965,7 @@ mod tests {
                 let rel = p
                     .strip_prefix(&store)
                     .or_else(|_| p.strip_prefix(&fleet_root))
+                    .or_else(|_| p.strip_prefix(&vm_root))
                     .unwrap_or(p)
                     .to_string_lossy();
                 assert!(
@@ -1976,12 +1981,19 @@ mod tests {
         };
 
         // What a probe writes: the store, and since SKEIN-1896 and SKEIN-1948 the box's own reports,
-        // which the launcher makes for `alpha` and nobody else.
+        // which the launcher makes. A probe files nothing where that directory is missing, so each
+        // name a probe could take for the box's has one here too, in both roots: with none, six of
+        // the eight scripts wrote nothing below whatever name they had settled on.
         let reports = fleet_root.join(".skein").join("reports");
-        fs::create_dir_all(reports.join("alpha")).unwrap();
+        let vm_reports = vm_root.join(".skein").join("reports");
+        for name in ["alpha", "skein-fleet", "old-style-box", host.as_str()] {
+            fs::create_dir_all(reports.join(name)).unwrap();
+            fs::create_dir_all(vm_reports.join(name)).unwrap();
+        }
         let written = || {
             let mut all = files(&store);
             all.extend(files(&reports));
+            all.extend(files(&vm_reports));
             all
         };
         for (script, args, stdin) in probes {

@@ -184,12 +184,31 @@ fn take_asks(name: &str, now: DateTime<Utc>) -> Result<Vec<String>, String> {
     Ok(said)
 }
 
-/// A box's restart is over: record how it ended, and take its notice away.
-pub fn finished(name: &Name, result: Result<(), String>, now: DateTime<Utc>) -> Result<(), String> {
+/// A box's restart is over: tell the box what it lost, record how it ended, and take its notice
+/// away. `Ok(Some)` is a box that was restarted and whose agent was not reopened: it lost what it
+/// ran like any other, and the person is told that its agent is not up. `cut_off` and `background`
+/// are [`back_note`]'s.
+pub fn finished(
+    name: &Name,
+    result: Result<Option<String>, String>,
+    cut_off: bool,
+    background: &[String],
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    if result.is_ok() {
+        self_asks::restarted(name);
+        if let Some(note) = back_note(cut_off, background) {
+            if let Err(e) =
+                crate::mailbox::send_message(name, super::versions::RESTARTED_KIND, &note)
+            {
+                eprintln!("skein: {name} was not told it was restarted: {e}");
+            }
+        }
+    }
     crate::state::notice::change_box(&crate::config::skein_home(), name.as_str(), now, |n| {
         n.end = Some(match result {
-            Ok(()) => End::Restarted,
-            Err(why) => End::Failed(why.trim().to_string()),
+            Ok(None) => End::Restarted,
+            Ok(Some(why)) | Err(why) => End::Failed(why.trim().to_string()),
         });
     })?;
     crate::state::notice::tell(&crate::config::skein_home(), name.as_str(), None).map(|_| ())
@@ -255,7 +274,7 @@ mod tests {
         fn back(&self, name: &str, now: DateTime<Utc>) {
             let pid = self.boxes.borrow()[name].0;
             self.put(name, pid + 100, false);
-            finished(&Name::new(name).unwrap(), Ok(()), now).unwrap();
+            finished(&Name::new(name).unwrap(), Ok(None), false, &[], now).unwrap();
             self.held.borrow_mut().remove(name);
         }
     }
@@ -322,7 +341,7 @@ mod tests {
         assert_eq!(fleet.begun(), ["a", "b", "c"]);
 
         let b = Name::new("b").unwrap();
-        finished(&b, Err("no disk".into()), at(3)).unwrap();
+        finished(&b, Err("no disk".into()), true, &[], at(3)).unwrap();
         fleet.stopped.borrow_mut().insert("b".into());
         fleet.held.borrow_mut().remove("b");
         pass(at(4), &fleet).unwrap();
@@ -405,6 +424,54 @@ mod tests {
         pass(at(602), &fleet).unwrap();
         assert_eq!(fleet.begun().len(), 1);
         assert!(!notice::restarting(&state), "its notice was left behind");
+    }
+
+    /// **A box that was restarted is told what it lost, though its agent was not reopened**, and the
+    /// person is told that it was not (SKEIN-2082). One that was not restarted is told nothing.
+    ///
+    /// What would make it fail: a box that is up without its agent taken for one that was not
+    /// restarted, or for one whose restart ended well.
+    #[test]
+    fn a_box_up_without_its_agent_is_told_what_its_restart_ended() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_HOME", home.join("home"));
+        let home = home.join("home");
+        let fleet = Fake::default();
+        for n in ["up", "down"] {
+            fleet.put(n, 1, true);
+        }
+        begin(&home, &fleet);
+        let told = |name: &str| -> Vec<String> {
+            std::fs::read_dir(crate::mailbox::owner_inbox(&Name::new(name).unwrap()))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .collect()
+        };
+        let ran = ["shell: npm run dev".to_string()];
+        for (name, result) in [
+            ("up", Ok(Some("its agent was not reopened".to_string()))),
+            ("down", Err("no disk".to_string())),
+        ] {
+            finished(&Name::new(name).unwrap(), result, true, &ran, at(3)).unwrap();
+        }
+        let up = told("up");
+        assert!(
+            up.len() == 1 && up[0].contains("> shell: npm run dev"),
+            "the box was not told what its restart ended: {up:?}"
+        );
+        assert!(
+            told("down").is_empty(),
+            "a box still down was told it is back"
+        );
+        assert_eq!(
+            end_of(&home, "up"),
+            Some(End::Failed("its agent was not reopened".into()))
+        );
     }
 
     /// **What counts as work**: a turn, a prompt on the screen, a subagent, a background shell or

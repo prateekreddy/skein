@@ -980,10 +980,22 @@ fn first_task_marker(task: &str) -> String {
 /// has. The marker is written in the session's own shell, after the attach has found the CLI and
 /// just before the agent is started with the task, the one point that knows the task is being
 /// given, so a first shell that never got there leaves the task for the next.
-fn first_task_command(task: &str, first: &str, otherwise: &str) -> String {
+///
+/// An agent that fails within [`FIRST_TASK_TAKES_SECS`] did not start, so its marker goes again and
+/// `kept` is said (SKEIN-2082). One that fails later was at work on the task and is not given it
+/// twice. Either way this ends with the agent's own status, which the launch guard reads.
+fn first_task_command(task: &str, first: &str, otherwise: &str, kept: &str) -> String {
     let marker = first_task_marker(task);
-    format!("if [ -e {marker} ]; then {otherwise}; else : >{marker}; {first}; fi")
+    format!(
+        "if [ -e {marker} ]; then {otherwise}; else : >{marker}; skein_at=$(date +%s); {first}; \
+         skein_first=$?; if [ \"$skein_first\" != 0 ] && \
+         [ $(($(date +%s) - skein_at)) -lt {FIRST_TASK_TAKES_SECS} ]; then rm -f {marker}; \
+         {kept}; fi; (exit \"$skein_first\"); fi"
+    )
 }
+
+/// How soon an agent given a first task must have failed for the task to count as not given.
+const FIRST_TASK_TAKES_SECS: u32 = 10;
 
 pub(crate) fn agent_attach_argv(
     name: &Name,
@@ -1051,6 +1063,9 @@ fn agent_session_shell(
     // the agent in, which the box records ([`first_task_command`], SKEIN-1694), so a shell that
     // never started the agent leaves it for the next.
     let task = pending_first_task(name);
+    let kept = format!(
+        "echo 'skein: the first task this box was given has not reached {agent} yet. It is kept, and {agent} opens on it the next time it starts here.'"
+    );
     let otherwise = crate::runtime::for_box_with(command, name, &plugin);
     let command = match &task {
         Some(task) => first_task_command(
@@ -1058,13 +1073,14 @@ fn agent_session_shell(
             &crate::runtime::for_box_with(runtime.interactive_first_task, name, &plugin)
                 .replace("{prompt}", &sh_quote(task)),
             &otherwise,
+            &kept,
         ),
         None => otherwise,
     };
     // A box that drops to bash with its first task not yet given says so, and that it is kept.
     let task_kept = match &task {
         Some(task) => format!(
-            "[ -e {marker} ] || echo 'skein: the first task this box was given has not reached {agent} yet. It is kept, and {agent} opens on it the next time it starts here.'; ",
+            "[ -e {marker} ] || {kept}; ",
             marker = first_task_marker(task)
         ),
         None => String::new(),
@@ -1280,22 +1296,24 @@ pub fn restart_box(
 /// [`restart_box`] on the branch the box was on, then its agent reopened on its conversation
 /// ([`reopen_agent_session`]), for a restart nobody has a terminal waiting on. Under the one hold:
 /// a terminal let in between the two would start the agent itself, and the reopen would end it.
+///
+/// `Err` is a box that was not restarted. `Ok(Some)` is one that was, and is up without its agent,
+/// saying why and what to do: its restart ended whatever it was running all the same.
 pub fn restart_box_and_reopen(
     name: &Name,
     why: crate::reports::StopReason,
-) -> Result<Restarted, String> {
+) -> Result<Option<String>, String> {
     let _one =
         crate::fleet::hold_start_unless_deleted(name, &mut |said| eprintln!("skein: {said}"))?;
     let restarted = restart_box_held(name, None, why)?;
     for warning in &restarted.warnings {
         eprintln!("{warning}");
     }
-    reopen_agent_session(name).map_err(|why| {
+    Ok(reopen_agent_session(name).err().map(|why| {
         format!(
             "the box is up, but its agent was not reopened ({why}). Open its Agent tab to start it"
         )
-    })?;
-    Ok(restarted)
+    }))
 }
 
 /// [`restart_box`] for a caller holding [`crate::fleet::hold_start`].
@@ -1587,10 +1605,6 @@ mod tests {
             cmd.contains(" start 'thing-feat-auth' --branch 'feat/auth' --agent 'claude' --attach"),
             "the launcher carries the real branch and the runtime: {cmd}"
         );
-        assert!(
-            !cmd.contains("sbx create"),
-            "there is no sandbox to create for a box: {cmd}"
-        );
         // the launch spec carries the real branch (feat/auth) for the kit to check out — not the slug
         let spec = crate::repos::launch_spec_path("thing-feat-auth");
         let txt = fs::read_to_string(&spec).unwrap();
@@ -1626,7 +1640,7 @@ mod tests {
             "the fix printed to the terminal must not offer a local path: {cmd}"
         );
         assert!(
-            cmd.contains("exit 1") && !cmd.contains("sbx create"),
+            cmd.contains("exit 1") && !cmd.contains(" start "),
             "and nothing may be created: {cmd}"
         );
 
@@ -1665,10 +1679,6 @@ mod tests {
         assert!(
             fleet.contains(" start 'web-feat-x' --branch 'feat/x' --agent 'claude'"),
             "a box is brought up by skein, not by `sbx create`: {fleet}"
-        );
-        assert!(
-            !fleet.contains("sbx create"),
-            "there is no sandbox to create for a box: {fleet}"
         );
         // Runnable, not merely correct. The cockpit is normally run straight out of a build, where
         // nothing called `skein` is on $PATH — creating a box died on `sh: skein: command not found`
@@ -2484,6 +2494,8 @@ mod tests {
         unseen: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, a stop fails and ends nothing.
         unstoppable: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// While set, no agent session can be made.
+        agentless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         _crossing: crate::place::seam::Installed,
         _env: crate::testutil::EnvPins,
         _home: TempDir,
@@ -2527,9 +2539,16 @@ mod tests {
         let unstoppable = Arc::new(AtomicBool::new(false));
         let (by, blind) = (launched_by.clone(), unseen.clone());
         let stuck = unstoppable.clone();
+        let agentless = Arc::new(AtomicBool::new(false));
+        let no_agent = agentless.clone();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
-            let answer = if all.contains("tree=0; sess=0") {
+            // First, since a crossing into the box also names its anchor's `/proc/<pid>/stat`.
+            let answer = if all.contains("new-session -d -s skein-agent")
+                && no_agent.load(Ordering::SeqCst)
+            {
+                "echo 'no agent here' >&2; exit 1".into()
+            } else if all.contains("tree=0; sess=0") {
                 let seen = session.lock().unwrap().is_some() && !blind.load(Ordering::SeqCst);
                 format!("echo 1{}", u8::from(seen))
             } else if all.contains("cgroup.kill") {
@@ -2582,6 +2601,7 @@ mod tests {
             launched_by,
             unseen,
             unstoppable,
+            agentless,
             _crossing: crossing,
             _env: env,
             _home: home,
@@ -2635,12 +2655,34 @@ mod tests {
             vec![std::thread::current().id()],
             "the box was not started once, by its restart; the terminal was told {told:?}"
         );
-        restarted.expect("the restart");
+        assert_eq!(restarted, Ok(None));
         opened.expect("the terminal");
         assert_eq!(
             crate::fleet::last_start_failure("thing-x"),
             None,
             "a restart that worked left a failed start on the board"
+        );
+    }
+
+    /// **A restart whose agent did not reopen is a restart, and says so** (SKEIN-2082): its callers
+    /// tell a restarted box what the restart ended, and tell one that was not restarted nothing.
+    ///
+    /// What would make it fail: `restart_box_and_reopen` answering `Err` for a box that is up, or
+    /// dropping why its agent is not.
+    #[test]
+    fn a_restart_whose_agent_did_not_reopen_is_still_a_restart() {
+        let _g = env_lock();
+        let fleet = one_box(true, || {});
+        fleet
+            .agentless
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let why = restart_box_and_reopen(&fleet.name, crate::reports::StopReason::Restart)
+            .expect("the box was restarted")
+            .expect("its agent was not reopened");
+        assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
+        assert!(
+            why.contains("the box is up") && why.contains("no agent here"),
+            "{why}"
         );
     }
 
@@ -2885,10 +2927,10 @@ mod tests {
     /// placement asked for (the box whose start failed is refused).
     #[test]
     fn a_restart_of_a_deleted_box_does_not_make_it_again() {
-        type Restart = fn(&crate::util::Name) -> Result<Restarted, String>;
+        type Restart = fn(&crate::util::Name) -> Result<(), String>;
         const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
-        let whole: Restart = |name| restart_box(name, None, WHY);
-        let reopened: Restart = |name| restart_box_and_reopen(name, WHY);
+        let whole: Restart = |name| restart_box(name, None, WHY).map(drop);
+        let reopened: Restart = |name| restart_box_and_reopen(name, WHY).map(drop);
         let _g = env_lock();
         for restart in [whole, reopened] {
             let fleet = one_box(true, || {
@@ -3220,11 +3262,6 @@ mod tests {
             assert!(
                 why.contains("box web-main does not exist"),
                 "the refusal does not say the box is not there: {why}"
-            );
-            assert!(
-                !why.contains("stop failed") && !why.contains("teardown failed"),
-                "an `sbx` command was run for a box skein never placed, and its exit code is being \
-                 reported as though the box were real: {why}"
             );
         }
 
@@ -3607,8 +3644,12 @@ mod tests {
         }
     }
 
+    /// **A box whose run cannot be filed is destroyed all the same**: its teardown is done by then,
+    /// and a failure would leave a box that is gone on the board.
+    ///
+    /// What would make it fail: `destroy_box_inner` handing on what `delist_box` could not keep.
     #[test]
-    fn destroy_succeeds_even_when_registry_is_unparseable() {
+    fn a_box_no_repo_keeps_a_record_for_is_destroyed_all_the_same() {
         let _g = env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
@@ -3624,14 +3665,15 @@ mod tests {
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        let reg = dir.join("sandboxes.json");
-        // a registry too broken to even self-heal: delist will fail, but the sandbox is already gone.
-        fs::write(&reg, "{ not json at all").unwrap();
-        register_store(&dir, &["thing"]);
+        let name = crate::util::Name::new("thing-x").unwrap();
+        assert!(
+            delist_box(&name).is_err(),
+            "a repo keeps this box's record, so the destroy below has nothing to fail on"
+        );
         placed("thing-x");
         let (_crossing, _) = crossing_answering("true"); // teardown "succeeds"
-                                                         // destroy must still report success so the cockpit closes the tab over the removed box.
-        assert!(destroy_box(&crate::util::Name::new("thing-x").unwrap()).is_ok());
+        assert_eq!(destroy_box(&name), Ok(None));
+        assert!(shared_record("thing-x").is_none());
     }
 
     // A box in a shared sandbox is attached to through its namespace, and every tmux call names its
@@ -4850,18 +4892,6 @@ mod tests {
         assert!(first_task_fits(&"é".repeat(FIRST_TASK_MAX_CHARS + 1)).is_err());
     }
 
-    /// **A first task survives a first session that never started the agent** (SKEIN-1694).
-    ///
-    /// Runs the real shell [`agent_session_shell`] builds three times on one box home, with a stub
-    /// `tmux` that runs the command it is given and a stub `sleep` so the CLI wait is instant:
-    /// first with no `claude` on `PATH` (the shell drops out, as a box whose CLI is missing does),
-    /// then with a stub `claude` that writes down every argv it is started with, then once more.
-    /// The second start opens on the task, exactly once; the third does not.
-    ///
-    /// Planted and watched to fail it, one at a time: `pending_first_task` removing the file as it
-    /// reads it, as it did before (the second start opens idle); the marker written by the
-    /// outer shell before it checks for the CLI (the same); and `task_kept` empty (nothing in the
-    /// box says the task is kept).
     /// **A refused box name or runtime says what to do next** (SKEIN-752): the name's grammar and
     /// `skein ls`, and the runtimes there are.
     ///
@@ -4889,6 +4919,21 @@ mod tests {
         );
     }
 
+    /// **A first task survives a first session that never started the agent** (SKEIN-1694).
+    ///
+    /// Runs the real shell [`agent_session_shell`] builds four times on one box home, with a stub
+    /// `tmux` that runs the command it is given, a stub `sleep` so the CLI wait is instant and a stub
+    /// `date`: first with no `claude` on `PATH` (the shell drops out, as a box whose CLI is missing
+    /// does), then with a stub `claude` that fails a second after it was started (SKEIN-2082), then
+    /// with one that fails a minute after, twice. The third start opens on the task, exactly once;
+    /// the fourth does not.
+    ///
+    /// Planted and watched to fail it, one at a time: `pending_first_task` removing the file as it
+    /// reads it, as it did before (the second start opens idle); the marker written by the
+    /// outer shell before it checks for the CLI (the same); and `task_kept` empty (nothing in the
+    /// box says the task is kept). Also: [`first_task_command`] keeping the marker of an agent that
+    /// failed at once (the third start opens idle), or removing it however long the agent ran (the
+    /// fourth opens on the task again).
     #[test]
     fn a_first_task_is_kept_until_an_agent_starts_with_it() {
         let _g = env_lock();
@@ -4908,6 +4953,9 @@ mod tests {
             "case \"$1\" in\n  has-session) exit 1 ;;\n  new-session) sh -c \"$5\" ;;\n  *) exit 0 ;;\nesac",
         );
         script(&bin.join("sleep"), "exit 0");
+        let clock = dir.join("clock");
+        fs::write(&clock, "1000").unwrap();
+        script(&bin.join("date"), &format!("cat '{}'", clock.display()));
         let argv = dir.join("claude-argv");
         let run = |shell: &str| {
             let out = Command::new("bash")
@@ -4964,13 +5012,31 @@ mod tests {
             "a box whose first task was not given does not say it is kept: {said}"
         );
 
-        script(
-            &bin.join("claude"),
-            &format!(
-                "printf '%s\\0' \"$@\" >>'{0}'; printf '\\n' >>'{0}'",
-                argv.display()
-            ),
+        // It fails after `secs` on that clock.
+        let claude_fails_after = |secs: u32| {
+            script(
+                &bin.join("claude"),
+                &format!(
+                    "printf '%s\\0' \"$@\" >>'{0}'; printf '\\n' >>'{0}'; \
+                     echo $(($(cat '{1}') + {secs})) >'{1}.new'; mv '{1}.new' '{1}'; exit 3",
+                    argv.display(),
+                    clock.display()
+                ),
+            );
+        };
+        claude_fails_after(1);
+        let said = run(&shell());
+        assert!(
+            starts().iter().flatten().any(|a| a == task) && said.contains("could not start"),
+            "the agent was meant to fail at once on the task, so this tested nothing: {said}"
         );
+        assert!(
+            said.contains("has not reached claude yet. It is kept"),
+            "a box whose agent failed at once does not say its first task is kept: {said}"
+        );
+
+        fs::remove_file(&argv).unwrap();
+        claude_fails_after(60);
         let said = run(&shell());
         let second = starts();
         let given = second
@@ -4980,7 +5046,7 @@ mod tests {
             .count();
         assert_eq!(
             given, 1,
-            "the start after one that never ran the agent did not open on the first task exactly \
+            "the start after one whose agent failed at once did not open on the first task exactly \
              once. claude was started with {second:?}; the shell said:\n{said}"
         );
 

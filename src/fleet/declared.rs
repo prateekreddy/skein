@@ -568,7 +568,7 @@ mod tests {
             .expect("a sound box is a no-op");
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
-            !argv.contains("kill-server") && !argv.contains("SKEIN_FLEET_LIMITS"),
+            !argv.contains("cgroup.kill") && !argv.contains("SKEIN_FLEET_LIMITS"),
             "a sound box was restarted for being checked:\n{argv}"
         );
 
@@ -578,7 +578,7 @@ mod tests {
             .expect("an unprovable record is left to the guard");
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
-            !argv.contains("kill-server"),
+            !argv.contains("cgroup.kill") && !argv.contains("SKEIN_FLEET_LIMITS"),
             "a box that predates anchor stamps was killed on a guess:\n{argv}"
         );
 

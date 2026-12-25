@@ -3185,6 +3185,66 @@ mod tests {
         }
     }
 
+    /// **A job's request file is deleted ten minutes after the job ended, and an active job's never
+    /// is.** A file that says it is done and names no job in the queue is left as long from its last
+    /// write.
+    ///
+    /// What would make it fail: `tick` not deleting (the box's directory grows with every job it
+    /// ever ran), deleting a job's file as it ends, or deleting the file of one that still waits.
+    #[test]
+    fn a_request_file_is_deleted_once_its_job_is_long_over() {
+        let f = Fleet::new(&["alpha"]);
+        let there = || {
+            let mut names: Vec<String> = std::fs::read_dir(f.places.requests.join("alpha"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        f.submit("alpha", "j-over", 100, serde_json::json!({}));
+        f.submit("alpha", "j-runs", 200, serde_json::json!({}));
+        // Two whose jobs the queue does not hold: one just written, one from an hour ago.
+        for (id, ago) in [("j-new", 0), ("j-old", 3600)] {
+            let path = f.places.requests.join("alpha").join(format!("{id}.json"));
+            let done = serde_json::json!({"id": id, "class": "test", "argv": ["cargo", "test"],
+                "cwd": "/w", "pid": 300, "state": "done", "cores": 2});
+            std::fs::write(&path, done.to_string()).unwrap();
+            let then = std::time::SystemTime::now() - Duration::from_secs(ago);
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+        }
+        f.tick(0, machine(8), &[]);
+        assert_eq!(
+            there(),
+            ["j-new.json", "j-over.json", "j-runs.json"],
+            "the first tick"
+        );
+        f.live("alpha", 100, false);
+        let queue = f.tick(10, machine(8), &[]);
+        assert!(
+            queue
+                .jobs
+                .iter()
+                .any(|j| j.id == "j-over" && !j.is_active())
+                && queue.jobs.iter().any(|j| j.id == "j-runs" && j.is_active()),
+            "{:?}",
+            queue.jobs
+        );
+        let shown = SHOW_FINISHED.as_secs() as i64;
+        f.tick(10 + shown - 1, machine(8), &[]);
+        assert_eq!(
+            there(),
+            ["j-new.json", "j-over.json", "j-runs.json"],
+            "just before its time"
+        );
+        f.tick(10 + shown, machine(8), &[]);
+        assert_eq!(there(), ["j-new.json", "j-runs.json"], "at its time");
+    }
+
     /// **A queue that is there and cannot be read is never read as empty and written back**: the
     /// tick grants nothing and leaves the file, every view says why with its jobs as they were, a
     /// stop is refused in the same words, and the job that was running still is once the file reads.

@@ -105,6 +105,11 @@ pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
     let Some(first) = uncovered.first() else {
         return HealthCheck::satisfied("every running box is as its next start would make it");
     };
+    // The box the fix and its cost speak of: one that may be less isolated, when there is one, so
+    // that no box waiting for something else hides it.
+    let less_isolated = uncovered
+        .iter()
+        .find(|b| b.stale.is_empty() || b.stale.iter().any(|k| ISOLATION.contains(&k.as_str())));
     let mut by_reason: Vec<(String, Vec<&str>)> = Vec::new();
     for b in uncovered {
         let said = crate::fleet::restart_reasons_said(&b.stale);
@@ -117,7 +122,7 @@ pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
         .iter()
         .map(|(why, names)| format!("{} (started before {why})", names.join(", ")))
         .collect();
-    let name = &first.name;
+    let name = &less_isolated.unwrap_or(first).name;
     HealthCheck::unsatisfied(
         format!(
             "waiting for a restart to pick up what changed: {}",
@@ -131,8 +136,7 @@ pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
              would now, isolation included. Its checkout and its branch are untouched; whatever \
              the agent was part-way through is not, so pick the moment"
         ),
-        match first.stale.is_empty() || first.stale.iter().any(|k| ISOLATION.contains(&k.as_str()))
-        {
+        match less_isolated.is_some() {
             false => format!(
                 "{name} runs on as it was started, without that change, until its next start; its \
                  isolation is the current one"
@@ -689,7 +693,8 @@ mod tests {
     ///
     /// What would make it fail: the boxes named without their reasons, as this line once did; one
     /// sentence for every reason, which told a box waiting on a new CLI that its isolation was old;
-    /// or a box under no reason at all reading as current.
+    /// a box under no reason at all reading as current; or the first box speaking for the rest, so
+    /// that one on older isolation behind it is not said, and is not the one to restart (SKEIN-2083).
     #[test]
     fn the_isolation_line_says_what_each_box_started_before() {
         let row = |name: &str, cover: &str, stale: &[&str]| crate::board::BoxView {
@@ -712,11 +717,19 @@ mod tests {
             "api-main (started before a new agent CLI version was rolled out)",
             "web-main (started before the last update and before where its repository is kept was changed)",
             "web-two (started before the last update)",
-            "its isolation is the current one",
+            "Restart, on web-main's page",
+            "web-main keeps the isolation it was started with",
         ] {
             assert!(said.contains(words), "no {words:?} in {said}");
         }
+        assert!(!said.contains("isolation is the current one"), "{said}");
         assert!(!said.contains("fresh"), "{said}");
+        let only = line(std::slice::from_ref(&cli));
+        assert!(
+            only.contains("api-main runs on as it was started")
+                && only.contains("its isolation is the current one"),
+            "{only}"
+        );
         let older = line(&[row("web-main", "older", &["mounts"]), cli]);
         assert!(
             older.contains("keeps the isolation it was started with"),

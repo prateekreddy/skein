@@ -1309,10 +1309,6 @@ mod tests {
             Some(format!("docker={}M", plan.plumbing / 2).as_str()),
             "the guarantee is not half the plumbing share: {said}"
         );
-        assert!(
-            plan.plumbing / 2 < plan.plumbing,
-            "a guarantee the size of the whole share leaves the rest of the plumbing nothing"
-        );
     }
 
     /// Every box's floor together is the gap between one box's ceiling and the fleet's throttle
@@ -1705,15 +1701,13 @@ mod tests {
             std::fs::create_dir_all(root.join("cgroup").join(cgroup)).unwrap();
         }
         std::fs::write(root.join("meminfo"), "MemTotal:       27262976 kB\n").unwrap();
-        // Reaching the end is the call returning: nothing in `fleet::boxcgroup` can end the run the
-        // way `set -u` ended the launcher's.
-        let run = |spec: &str| -> (String, bool) {
+        let run = |spec: &str| -> String {
             let said = super::super::boxcgroup::testing::ceilings(
                 root,
                 &format!("total=26624M,skein=15975M/14377M,{spec}"),
                 "",
             );
-            (said.join("\n"), true)
+            said.join("\n")
         };
         let wrote = |cgroup: &str, file: &str| -> Option<String> {
             std::fs::read_to_string(root.join("cgroup").join(cgroup).join(file))
@@ -1722,11 +1716,7 @@ mod tests {
         };
 
         // A word no launcher of this vintage knows — `max` was one of these once.
-        let (said, finished) = run("docker=somethingnew/somethingnew");
-        assert!(
-            finished,
-            "the launcher died on a ceiling it could not read, so no box in this fleet starts"
-        );
+        let said = run("docker=somethingnew/somethingnew");
         assert!(
             said.contains("somethingnew"),
             "a skipped ceiling has to name itself, or the fleet runs unbounded and silently: {said}"
@@ -1750,8 +1740,7 @@ mod tests {
                 let _ = std::fs::remove_file(root.join("cgroup").join(cgroup).join(file));
             }
         }
-        let (_, finished) = run("docker=notasize/7188M");
-        assert!(finished, "still not fatal when only one half is unreadable");
+        run("docker=notasize/7188M");
         assert_eq!(
             wrote("docker", "memory.high"),
             None,

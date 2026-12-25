@@ -64,7 +64,7 @@ pub struct More {
 pub enum End {
     /// It runs on another start than the one the run found, whoever restarted it.
     Restarted,
-    /// Its restart did not bring it back, and why.
+    /// Its restart did not bring it back, or brought it back without its agent, and why.
     Failed(String),
     /// It was stopped or removed before its restart, which is then not skein's to undo.
     Stopped,
