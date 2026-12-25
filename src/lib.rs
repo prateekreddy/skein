@@ -71,6 +71,7 @@ pub mod sandbox;
 pub mod sbx;
 pub mod scope;
 pub mod secret;
+pub mod seen;
 pub mod sharedhome;
 pub mod signal;
 pub mod signals;

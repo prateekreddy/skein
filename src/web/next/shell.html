@@ -30,7 +30,7 @@
       <button type="button" class="kb" id="palbtn" title="Command palette (⌘K)" aria-label="Command palette" data-keys>⌘K</button>
     </div>
     <nav class="rnav">
-      <button type="button" class="navi" id="nav-inbox" data-place="inbox"><span class="t">Inbox</span><span class="count" id="inboxcount" hidden></span></button>
+      <button type="button" class="navi" id="nav-inbox" data-place="inbox"><span class="t">Inbox</span><span class="count" id="inboxcount" title="Needs you" hidden></span><span class="count more" id="inboxdone" title="Finished, waiting for you" hidden></span></button>
       <button type="button" class="navi" id="nav-setup" data-place="setup" hidden><span class="t">Set up</span><span class="dim" style="font-size:11px"></span></button>
       <button type="button" class="navi" id="nav-fleet" data-place="fleet"><span class="t">Fleet</span><span class="dim" id="fleetnote" style="font-size:11px"></span></button>
       <button type="button" class="navi" id="nav-memories" data-place="memories" hidden title="Rules every box keeps, and the memory files each repo's agents share"><span class="t">Memory</span><span class="dim" id="memorynote" style="font-size:11px"></span></button>
@@ -54,11 +54,12 @@
           <div class="ilist">
             <div class="phead"><h1>Inbox</h1><span class="dim" id="inboxsub"></span></div>
             <div id="inboxrestarts" aria-live="off" hidden></div>
-            <div class="ikeys" id="inboxkeys"><span><kbd>j</kbd> <kbd>k</kbd> move</span><span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> answer</span><span><kbd>r</kbd> reply</span><span><kbd>↵</kbd> open box</span></div>
+            <div class="ikeys" id="inboxkeys"></div>
             <div class="pbody" id="inboxlist"></div>
           </div>
           <div class="idetail" id="inboxdetail" aria-label="The selected item"></div>
         </div>
+        <div class="isent" id="inboxsent" role="status" aria-label="What was sent last" hidden></div>
       </section>
       <section class="place" id="place-setup" aria-label="Set up skein"><div class="rpwrap" id="setup"></div></section>
       <section class="place" id="place-fleet" aria-label="Fleet">

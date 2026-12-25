@@ -6,8 +6,27 @@ ranked by what each row waits for, not a dashboard. Nothing needing you is a cal
 A problem is never shown without the action that resolves it. The cockpit's page functions are
 leaf modules under `cockpit/src`, built into one committed bundle with no dependency.
 
+The Inbox is home, and its list has four groups (the owner, 2026-12-25, SKEIN-2085): **Needs you**;
+**Finished, waiting for you**; **Silent**; and **Working now**, always shown. A box is in one of them
+at most.
+
+- Only Needs you is counted in the headline's standing and the tab title. The finished boxes have
+  their own count beside it, quieter: a turn that ended asks nothing, and most of them never did
+  (SKEIN-1569), but its box does nothing more until its owner writes to it.
+- A finished box leaves its group when it is answered from the Inbox, dismissed, or at work again,
+  and is back at its next finish.
+- Silent is a box whose agent has stopped reporting, and no heavy job of its is queued or running. A
+  long turn whose agent still reports is working.
+- Every item about a box takes the owner's words. Where the ask takes free text they are its answer;
+  anywhere else they go to the box as a message, the ask stays open, and the page says which.
+- What came since the last visit is marked new. A visit is while the Inbox is on a screen, and
+  leaving it for less than five minutes does not end one. There is one mark, on disk and stamped by
+  the server, for the reasons §11.3 below gives.
+- The first answer key is the narrowest yes. A gauge or a key hint is shown when it matters.
+
 **Date.** Designed in August 2026 with the in-fleet rewrite. The change view it planned was
-withdrawn by the owner on 2026-11-24 (SKEIN-1607).
+withdrawn by the owner on 2026-11-24 (SKEIN-1607). The Inbox's groups were approved by the owner on
+2026-12-25.
 
 **Decided by.** The design of the in-fleet rewrite, and the project owner.
 
@@ -24,6 +43,8 @@ string matches.
 
 **Enforced at.** `queue::Need` and `queue::Standing` in `src/queue.rs`, which is the Inbox's
 headline and counts what the Inbox lists (`cockpit::tests::the_headline_counts_what_the_inbox_lists`,
-SKEIN-1961); `cockpit/build.mjs` and its `--check`; the node suites over `cockpit/src`.
+SKEIN-1961); `inboxBoxes` in `cockpit/src/inbox.mjs`, which puts each box in its group, and
+`src/seen.rs`, which keeps the visit and the dismissals, with `tests/ui/next-inboxgroups.mjs` over
+the page and `tests/server/reply.rs` over the routes; `cockpit/build.mjs` and its `--check`; the node suites over `cockpit/src`.
 
 **The design text behind this record** is in `git show 1de8092f:docs/architecture.md`.

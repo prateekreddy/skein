@@ -103,6 +103,7 @@ function takeQueue(body) {
 async function loadJobs() {
   try { const jobs = await readJson("/api/fleet/jobs"); if (jobs) NX.jobs = jobs; } catch { return; /* keeps the last count */ }
   renderRail();
+  renderInbox();   // a box with a job queued or running is not silent
   renderFleet();
   repoMoveWaitTick();
 }

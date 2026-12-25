@@ -137,9 +137,17 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked: String,
     /// A box's last message while it waits on you ([`crate::board::BoxView::last_said`],
-    /// SKEIN-2028), for the Inbox's row of a box it cannot answer for. Empty on every other row.
+    /// SKEIN-2028), or once its turn is over (SKEIN-2085). Empty on every other row.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_said: String,
+    /// Which finish a box whose turn is over is at ([`crate::board::BoxView::finish`]): what the
+    /// Inbox sends back when it answers or dismisses the box. Empty on every other row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub finish: String,
+    /// Whether that finish was answered or dismissed already (`crate::seen`), so the Inbox does not
+    /// list the box as waiting for its owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
     /// The box's own reason for a request, in its own words. Shown escaped, as plain text, and
     /// never as the cockpit's: nothing checked it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -260,9 +268,10 @@ pub fn standing(rows: &[Row]) -> Standing {
 
 /// Whether `row` is one of the Inbox's items: whether it waits on you, said once.
 ///
-/// - A box only when it [`Need::You`]: a box that ended its turn ([`Need::YourAttention`]) or is
-///   working, done or gone is on the rail and the Fleet page, and the Inbox lists it nowhere
-///   (SKEIN-1589: "without boxes that are only working or finished").
+/// - A box only when it [`Need::You`]. A box that ended its turn ([`Need::YourAttention`]) or is
+///   working is listed too, in a group of its own under these with a count of its own
+///   (SKEIN-2085, `inboxBoxes` in cockpit/src/inbox.mjs): nothing has stopped on it, so it is not
+///   in this count or the tab title's.
 /// - A box blocked on a permission prompt is not counted beside the prompt's own row: it is the
 ///   same ask, which the prompt's row answers. Only its terminal does when the plugin's copy is
 ///   missing, and then the box row is the item. The same for a box blocked on its own question
@@ -347,6 +356,8 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             if_declined: check.if_declined.clone(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             disk: None,
             permission: None,
             rule: None,
@@ -372,7 +383,20 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
         .iter()
         .map(|v| (v.name.clone(), v.repo.clone()))
         .collect();
-    rows.extend(views.iter().map(box_row));
+    let aside = crate::seen::aside(
+        &views
+            .iter()
+            .map(|v| crate::seen::Finish {
+                name: &v.name,
+                finish: &v.finish,
+                working: matches!(v.state.as_str(), "working" | "compacting"),
+            })
+            .collect::<Vec<_>>(),
+    );
+    rows.extend(views.iter().map(|v| Row {
+        aside: aside.contains(&v.name),
+        ..box_row(v)
+    }));
     // The decision inbox: every request a box made of you, in the same list and ranked by the same
     // comparator. Each queue is read by the `list` its own panel's reader wraps, so the inbox and
     // the panel cannot disagree about what is waiting; but here a read that fails is kept as the
@@ -656,6 +680,8 @@ pub(crate) fn unread_rows(unread: Vec<Unread>) -> Vec<Row> {
                     .into(),
                 blocked: String::new(),
                 last_said: String::new(),
+                finish: String::new(),
+                aside: false,
                 why: String::new(),
                 id: String::new(),
                 asked: String::new(),
@@ -691,6 +717,8 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             if_declined: String::new(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             why: a.why,
             id: a.id.clone(),
             asked: a.asked,
@@ -729,6 +757,8 @@ pub(crate) fn permission_decisions(
             if_declined: String::new(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             why: String::new(),
             disk: None,
             permission: Some(PermissionRef {
@@ -773,6 +803,8 @@ pub(crate) fn rule_decisions(
                 if_declined: String::new(),
                 blocked: String::new(),
                 last_said: String::new(),
+                finish: String::new(),
+                aside: false,
                 why: p.reason,
                 disk: None,
                 permission: None,
@@ -903,6 +935,8 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
             if_declined: String::new(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -937,6 +971,8 @@ pub(crate) fn identity_rows(asked: Vec<crate::gitgate::IdentityQuestion>) -> Vec
                 .into(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             why: String::new(),
             id: q.repo.clone(),
             name: q.repo,
@@ -984,6 +1020,8 @@ pub(crate) fn refused_tracker_rows(refused: Vec<crate::tracking::RefusedRevocati
                 if_declined: format!("The old {tokens} can still claim work at that tracker"),
                 blocked: String::new(),
                 last_said: String::new(),
+                finish: String::new(),
+                aside: false,
                 why: String::new(),
                 id: String::new(),
                 asked: String::new(),
@@ -1014,6 +1052,8 @@ pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
         if_declined: String::new(),
         blocked: String::new(),
         last_said: String::new(),
+        finish: String::new(),
+        aside: false,
         disk: None,
         permission: None,
         rule: None,
@@ -1044,7 +1084,7 @@ pub(crate) fn stale_login_row(runtime: &str, says: &str, worked_until: &str) -> 
 /// **A box row is never sent outside the cockpit** (SKEIN-1569): it gets no `ref` (a box is not
 /// [`answerable`]) and no `says`, which are what a surface with no card to draw sends. A box that
 /// ended its turn is the commonest row there is, 83 a day across the fleet with about 6% followed by
-/// a prompt, so the cockpit draws it as one quiet row per box and nothing carries it to a phone.
+/// a prompt, so the cockpit lists it under what needs its owner and nothing carries it to a phone.
 pub(crate) fn box_row(view: &BoxView) -> Row {
     Row {
         source: Source::Box,
@@ -1062,6 +1102,8 @@ pub(crate) fn box_row(view: &BoxView) -> Row {
         if_declined: String::new(),
         blocked: view.blocked_kind.clone(),
         last_said: view.last_said.clone(),
+        finish: view.finish.clone(),
+        aside: false,
         disk: None,
         permission: None,
         rule: None,
@@ -1115,6 +1157,8 @@ pub(crate) fn decisions(
                 if_declined: String::new(),
                 blocked: String::new(),
                 last_said: String::new(),
+                finish: String::new(),
+                aside: false,
                 disk: None,
                 permission: None,
                 rule: None,
@@ -1151,6 +1195,8 @@ pub(crate) fn decisions(
                 if_declined: String::new(),
                 blocked: String::new(),
                 last_said: String::new(),
+                finish: String::new(),
+                aside: false,
                 disk: None,
                 permission: None,
                 rule: None,
@@ -1174,6 +1220,8 @@ pub(crate) fn decisions(
         if_declined: String::new(),
         blocked: String::new(),
         last_said: String::new(),
+        finish: String::new(),
+        aside: false,
         disk: None,
         permission: None,
         rule: None,
@@ -1254,6 +1302,8 @@ mod tests {
             if_declined: String::new(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             disk: None,
             permission: None,
             rule: None,

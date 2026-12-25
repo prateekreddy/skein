@@ -803,3 +803,93 @@ fn an_ask_made_before_a_continued_restart_is_not_late_and_one_from_a_new_convers
     expected.sort();
     assert_eq!(bodies, expected);
 }
+
+/// **A finished box leaves the Inbox's list once its owner writes to it or dismisses it, and is back
+/// at its next finish** (SKEIN-2085). The words are in the box's read-only inbox, as the owner's.
+///
+/// **What would make it fail**: the box's last message or which finish it is at not on its row; the
+/// words not delivered, or under a kind that wakes nobody; `aside` not set by either route, or set
+/// for a finish other than the one the page showed.
+#[test]
+fn a_finished_box_is_listed_until_it_is_answered_or_dismissed() {
+    let home = fresh_home("reply-finished");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::write(
+        home.join("places/web-main.json"),
+        r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
+    )
+    .unwrap();
+    let engine = engine_report(&home, "web-main");
+    let finishes = |ts: &str, said: &str| {
+        let now = chrono::Utc::now().to_rfc3339();
+        std::fs::write(
+            &engine,
+            serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
+                "state": "waiting", "at": now, "seen": now, "session": "s1"})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            engine.with_file_name("session.json"),
+            serde_json::json!({"box": "web-main", "ts": ts, "kind": "stop", "lastMessage": said})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    finishes("2026-12-25T10:00:00Z", "The tests pass.\nPush it?");
+    let (_kid, addr) = serve(&home);
+    let row = || {
+        let body = body_of(&http_get(&addr, "/api/queue").1);
+        body["waiting"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["source"] == "box").cloned())
+            .unwrap_or_else(|| panic!("the box has no row: {body}"))
+    };
+    let post = |path: &str, body: serde_json::Value| {
+        http_post(
+            &addr,
+            path,
+            "Content-Type: application/json\r\n",
+            body.to_string().as_bytes(),
+        )
+    };
+
+    let first = row();
+    assert_eq!(first["state"], "waiting", "{first}");
+    assert_eq!(first["last_said"], "The tests pass.\nPush it?", "{first}");
+    assert!(first["aside"].is_null(), "{first}");
+    let (code, raw) = post(
+        "/api/boxes/web-main/say",
+        serde_json::json!({"text": " Yes, push it. ", "finish": first["finish"]}),
+    );
+    assert_eq!(code, 200, "{raw}");
+    let sent: Vec<serde_json::Value> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .filter_map(|f| serde_json::from_slice(&std::fs::read(f.unwrap().path()).unwrap()).ok())
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        (&sent[0]["kind"], &sent[0]["body"], &sent[0]["from"]),
+        (&"message".into(), &"Yes, push it.".into(), &"skein".into())
+    );
+    assert_eq!(row()["aside"], true, "an answered box is still listed");
+
+    finishes("2026-12-25T10:05:00Z", "Pushed.");
+    let next = row();
+    assert!(next["aside"].is_null(), "its next finish is hidden: {next}");
+    let set_aside = "/api/boxes/web-main/set-aside";
+    let (code, raw) = post(set_aside, serde_json::json!({"finish": first["finish"]}));
+    assert_eq!(code, 200, "{raw}");
+    assert!(
+        row()["aside"].is_null(),
+        "dismissing an earlier finish hid this one"
+    );
+    let (code, raw) = post(set_aside, serde_json::json!({"finish": next["finish"]}));
+    assert_eq!(code, 200, "{raw}");
+    assert_eq!(row()["aside"], true, "a dismissed box is still listed");
+
+    let (code, raw) = post("/api/boxes/web-main/say", serde_json::json!({"text": "  "}));
+    assert_eq!(code, 400, "{raw}");
+    let (code, raw) = post("/api/boxes/no-such/say", serde_json::json!({"text": "hi"}));
+    assert_eq!(code, 404, "{raw}");
+}

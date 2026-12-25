@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
+  boxCanStop, boxStopAsk, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
@@ -534,4 +534,15 @@ test("each thing a start is given is named when it changed", () => {
     assert.equal(said(key),
       `It started before ${words}, which only a restart of the whole box picks up: Restart does that.`);
   }
+});
+
+// SKEIN-2085. What would make it fail: a box at work stopped on one press, a box with no turn to cut
+// off asked about, or Stop and Restart disagreeing about which that is.
+test("Stop asks first of the boxes Restart asks first of", () => {
+  for (const state of ["working", "live", "compacting", "waiting", "idle", "needs-input", "not-reporting", "ended"]) {
+    assert.equal(!!boxStopAsk({ name: "a", state }, groupOf), boxRestartPlan({ name: "a", state }, groupOf).ask, state);
+  }
+  assert.equal(boxStopAsk({ name: "a", state: "working" }, groupOf).question, "Stop a?");
+  assert.equal(boxStopAsk({ name: "a", state: "waiting" }, groupOf), null);
+  assert.equal(boxStopAsk(null, groupOf), null);
 });

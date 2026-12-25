@@ -450,6 +450,8 @@ try {
       }
       const dots = await page.locator("#railstrip [data-strip-box]").evaluateAll(els => els.map(e => e.dataset.stripBox));
       if (JSON.stringify(dots) !== JSON.stringify(open)) throw new Error(`the dots are ${JSON.stringify(dots)}`);
+      // The strip shows the gauges the rail does: the high ones, or all of them once asked for.
+      await page.evaluate(() => { NX.gaugesAll = true; renderGauges(); renderRail(); });
       const gauges = await page.locator("#railstrip .sgauge").allInnerTexts();
       if (gauges.length !== 3 || !gauges.every(g => /^(\d{1,3}%|–)$/.test(g))) throw new Error(`the gauges read ${JSON.stringify(gauges)}`);
       await hitAll(page, ['#railstrip [data-strip-place="inbox"]', '#railstrip [data-strip-place="fleet"]', '#railstrip [data-strip-place="memories"]', '#railstrip [data-strip-place="settings"]',

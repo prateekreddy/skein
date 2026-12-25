@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
-  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWorkingNow, inboxWriteBlocked, inboxYourTurn,
+  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
 
@@ -172,15 +172,15 @@ test("a request whose record has not been read has nothing to press", () => {
   assert.deepEqual(inboxAnswers(item, null).choices, []);
 });
 
-// What would make it fail: a denial that records ("remember"), an approval that forgets, or the
+// SKEIN-2085: the first key is the narrowest yes. What would make it fail: a denial that records ("remember"), an approval that forgets, or the
 // packages taken from the headline rather than the record.
 test("a package's three answers, and a denial never records", () => {
   const [item] = inboxItems([row("package", { id: "p-1", headline: "apt: libnss3" })]);
   const a = inboxAnswers(item, { id: "p-1", box: "web-main", kind: "apt", packages: ["libnss3", "libvips"] });
   const shown = { kind: "apt", packages: ["libnss3", "libvips"] };
   assert.deepEqual(a.choices.map(c => [c.label, c.send.body]), [
-    ["Approve", { approve: true, remember: true, ...shown }],
     ["Approve once", { approve: true, remember: false, ...shown }],
+    ["Approve", { approve: true, remember: true, ...shown }],
     ["Deny", { approve: false, remember: false, ...shown }],
   ]);
   assert.equal(a.reply, false);
@@ -686,52 +686,122 @@ test("answered today lists a question the box withdrew, and not one it replaced"
   assert.deepEqual(decided.map(d => [d.what, d.text, d.box]), [["Withdrawn by web-main", "keep it?", "web-main"]]);
 });
 
-// SKEIN-1569. A box that ended its turn is one quiet row per box, in its own lane, however many
-// times it ends a turn; it is no Inbox item, so it adds nothing to the count or the tab title; and
-// nothing about it can leave the cockpit, since what a surface outside it sends is a row's `ref`
-// and `says`. What would make it fail: the collapse by box dropped (box-a would be three rows), a
-// second box folded into the first, a working box or an asking one drawn as a turn-end, a turn-end
-// counted as an Inbox item, or its row given anything a chat could send.
-test("turn-ends are one quiet row per box, never an item and never sent on", () => {
-  const ended = (name, extra = {}) => ({
-    source: "box", need: "your-attention", repo: "web", name, headline: "Tests pass.",
-    state: "waiting", waiting_secs: 30, url: `/#box=${name}`, ...extra,
-  });
-  const rows = [
-    ended("box-a", { waiting_secs: 300 }),
-    ended("box-a", { headline: "Pushed it." }),
-    ended("box-b", { repo: "api", headline: "" }),
-    ended("box-a"),
-    ended("box-c", { state: "working", need: "machine" }),
-    ended("box-d", { state: "needs-input", need: "you", blocked: "question" }),
-  ];
-  const turns = inboxYourTurn(rows);
-  assert.deepEqual(turns, [
-    { box: "box-a", repo: "web", text: "Tests pass.", secs: 300 },
-    { box: "box-b", repo: "api", text: "", secs: 30 },
-  ]);
-  assert.deepEqual(inboxItems(rows).map(i => i.box), ["box-d"]);
-  for (const t of turns) {
-    assert.ok(!("ref" in t) && !("says" in t) && !("send" in t), `a turn-end row carries something to send: ${JSON.stringify(t)}`);
-  }
-  assert.deepEqual(inboxYourTurn(undefined), []);
-});
-
-// Screen 14. What would make it fail: a box waiting on the owner or stopped listed as working, the
-// box's own words replaced by its state, a box with no words left blank, or a missing age made 0.
-test("working now lists each working box with what it is doing in its own words", async () => {
+// SKEIN-2085. The three groups under what needs you.
+const NOW = Date.parse("2026-12-25T12:00:00Z");
+const grouped = async (rows, boxes, more = {}) => {
   const { groupOf, labelOf } = await import("../src/groups.mjs");
   const { railDot } = await import("../src/rail.mjs");
-  const boxes = [
-    { name: "alpha-main", repo: "alpha", state: "working", headline: "  Running the migration tests  ", age_secs: 720 },
-    { name: "alpha-spike", repo: "alpha", state: "needs-input", headline: "Which port?" },
-    { name: "beta-main", repo: "beta", state: "working" },
-    { name: "beta-old", repo: "beta", state: "stale" },
+  return inboxBoxes({ rows, rowsAt: NOW, boxes, boxesAt: NOW, jobs: null, needs: inboxItems(rows), dotOf: s => railDot(s, groupOf), labelOf, now: NOW, ...more });
+};
+const ended = (name, extra = {}) => ({
+  source: "box", need: "your-attention", repo: "web", name, headline: "Tests pass.",
+  state: "waiting", waiting_secs: 30, url: `/#box=${name}`, last_said: "Tests **pass**.\nNothing is pushed.", finish: "t1", ...extra,
+});
+
+// What would make it fail: a turn-end counted as an item that needs you (SKEIN-1569) or given what a
+// chat could send, a box listed twice, one answered or dismissed still listed, one already at work
+// again still listed, or skein's own line about a turn lost behind the box's last words.
+test("a finished box is one row under Finished, with its last words, until it is answered or works again", async () => {
+  const rows = [
+    ended("box-a", { waiting_secs: 300 }), ended("box-a"),
+    ended("box-b", { aside: true }),
+    ended("box-c"),
+    ended("box-d", { state: "needs-input", need: "you", blocked: "question" }),
+    ended("box-e", { headline: "The model refused this turn." }),
+    ended("box-f", { headline: "", last_said: "", finish: "" }),
   ];
-  assert.deepEqual(inboxWorkingNow(boxes, s => railDot(s, groupOf), labelOf), [
-    { box: "alpha-main", repo: "alpha", what: "Running the migration tests", secs: 720 },
-    { box: "beta-main", repo: "beta", what: labelOf("working"), secs: null },
+  const g = await grouped(rows, [{ name: "box-c", state: "working", headline: "On it" }, { name: "box-d", state: "needs-input" }]);
+  assert.deepEqual(g.finished.map(i => [i.box, i.text, i.note, i.secs]), [
+    ["box-a", "Tests pass. Nothing is pushed.", "", 300],
+    ["box-e", "The model refused this turn.", "The model refused this turn.", 30],
+    ["box-f", "It has said nothing yet.", "", 30],
   ]);
+  assert.deepEqual(inboxItems(rows).map(i => i.box), ["box-d"]);
+  assert.deepEqual(g.working.map(i => i.box), ["box-c"]);
+  for (const i of g.finished) assert.ok(!i.ref && !("says" in i), `a finished row carries something to send on: ${JSON.stringify(i)}`);
+  // Finished by the board, with the queue's row still the one of its work: listed at once.
+  const soon = await grouped([ended("box-a", { state: "working" })], [{ name: "box-a", state: "waiting", headline: "Done.", last_said: "Done.", finish: "t2", waiting_since: "2026-12-25T11:59:00Z" }]);
+  assert.deepEqual(soon.finished.map(i => [i.box, i.text, i.finish, i.secs]), [["box-a", "Done.", "t2", 60]]);
+  assert.deepEqual(await grouped(undefined, undefined), { finished: [], silent: [], working: [] });
+});
+
+// What would make it fail: a box that stopped reporting drawn as working, one with a heavy job queued
+// or running called silent, the time taken from anything but its last heartbeat, a stopped box in
+// either group, or a box that needs you listed again below.
+test("a box that stopped reporting is silent, unless a heavy job of its is queued or running", async () => {
+  const quiet = name => ({ name, state: "not-reporting", task: "building", engine_seen: "2026-12-25T11:13:00Z" });
+  const boxes = [quiet("box-a"), { ...quiet("box-b"), age_secs: 2820 }, quiet("box-c"), quiet("box-d"), { name: "box-e", state: "stale" },
+    { name: "box-f", state: "working", task: "", headline: " Running the tests ", age_secs: 5, working_since: "2026-12-25T11:48:00Z" },
+    { name: "box-g", state: "working", age_secs: 720 }];
+  const jobs = { jobs: [{ box: "box-b", state: "waiting", short: "cargo test", reason: "needs 4 cores, 1 free" }, { box: "box-c", state: "granted", short: "cargo build" }] };
+  const g = await grouped([ended("box-d", { state: "error", need: "you" })], boxes, { jobs });
+  assert.deepEqual(g.silent.map(i => [i.box, i.text, i.secs]), [["box-a", "building", 47 * 60]]);
+  assert.deepEqual(g.working.map(i => [i.box, i.text, i.secs]), [
+    ["box-b", "Waiting to run cargo test: needs 4 cores, 1 free", null],
+    ["box-c", "Running cargo build", null],
+    ["box-f", "Running the tests", 720],
+    ["box-g", "working", 720],
+  ]);
+});
+
+// What would make it fail: an item about a box with no field, a message taking the place of an
+// answer an ask takes in the owner's words, a field on an item with no box, one shown before its
+// request is read, or a message that does not say which finish it answers.
+test("every item about a box takes the owner's words, as its answer where it takes one and as a message where not", async () => {
+  const words = (item, record, typed = " Go on. ") => {
+    const send = inboxReply(inboxAnswers(item, record), typed);
+    return send && [send.url, send.body];
+  };
+  const rows = [
+    row("question", { id: "q-1", ref: "abcde" }), row("package", { id: "p-1", ref: "fghjk" }), row("disk", { ref: "mnpqr", disk: { id: "d-1", mb: 1024 } }),
+    row("box", { name: "web-two", blocked: "permission" }), row("setup", { name: "hooks" }),
+  ];
+  const [q, p, d, b, s] = inboxItems(rows);
+  const say = (box, text = "Go on.") => [`/api/boxes/${box}/say`, { text }];
+  assert.deepEqual(words(q, { question: "keep?", options: [] }), ["/api/queue/abcde", { question: "keep?", options: [], recommended: "", item: "", answer: "Go on." }]);
+  assert.equal(words(q, null), null);
+  assert.deepEqual(words(p, { kind: "apt", packages: ["x"] }), say("web-main"));
+  assert.deepEqual(words(d, null), say("web-main"));
+  assert.deepEqual(words(b, null), say("web-two"));
+  assert.equal(words(s, null), null);
+  assert.equal(words(d, null, "  "), null);
+  const g = await grouped([ended("box-a")], [{ name: "box-b", state: "working" }]);
+  assert.deepEqual(words(g.finished[0], null), ["/api/boxes/box-a/say", { text: "Go on.", finish: "t1" }]);
+  assert.deepEqual(words(g.working[0], null), say("box-b"));
+  assert.deepEqual(inboxAnswers(g.finished[0], null).dismiss.send, { url: "/api/boxes/box-a/set-aside", method: "POST", body: { finish: "t1" } });
+  assert.equal(inboxAnswers(g.working[0], null).dismiss, null);
+});
+
+// What would make it fail: everything new on the first visit, an item of unknown age called new, or
+// one that came before the last visit ended.
+test("an item is new when it came after the last visit ended", () => {
+  assert.equal(inboxIsNew({ secs: 60 }, NOW, NOW - 90_000), true);
+  assert.equal(inboxIsNew({ secs: 120 }, NOW, NOW - 90_000), false);
+  assert.equal(inboxIsNew({ secs: 60 }, NOW, null), false);
+  assert.equal(inboxIsNew({ secs: null }, NOW, 0), false);
+});
+
+// What would make it fail: a message said to be read at once by a box that is working, stopped or
+// was started before the update that wakes it.
+test("the sent line says where it went, what went, and when a message is read", () => {
+  const when = (box, more) => inboxSentSays("web-one", "Go **on**.", { words: true, box, ...more }).when;
+  assert.deepEqual(inboxSentSays("web-one", "Approve once"), { to: "Sent to web-one:", what: "Approve once", when: "" });
+  assert.equal(inboxSentSays("web-one", "Yes", { posted: "SKEIN-1" }).when, "Posted on SKEIN-1.");
+  assert.equal(when({ state: "waiting" }), "It reads this within a few seconds.");
+  assert.match(when({ state: "waiting", stale: ["kit"] }), /^It reads this with your next message in its terminal/);
+  assert.match(when({ state: "waiting" }, { limited: true }), /limit resets/);
+  assert.equal(when({ state: "working" }), "It reads this when its turn ends.");
+  assert.match(when({ state: "stale" }), /not running/);
+  assert.equal(inboxSentSays("w", "x".repeat(200)).what.length, 140);
+});
+
+// What would make it fail: a hint for a key that does nothing on the item open, or any with none open.
+test("the key hints are the keys that do something on the item open", () => {
+  const send = {};
+  const does = (item, answers, many) => inboxHints(item, answers, many).map(([keys, d]) => `${keys.join("")} ${d}`);
+  assert.deepEqual(does(null, null, true), []);
+  assert.deepEqual(does({ box: "a" }, { choices: [send, send], words: () => send }, true), ["jk move", "12 answer", "r reply", "↵ open box"]);
+  assert.deepEqual(does({ box: "" }, { choices: [] }, false), []);
 });
 
 // The agent's plan, as its permission row carries it (SKEIN-2028).

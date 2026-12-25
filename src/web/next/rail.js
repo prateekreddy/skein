@@ -51,11 +51,14 @@ function renderRail() {
     archived: NX.archived, boxes: NX.boxes, listed: !!html });
   if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
   redraw(railBody, html);
-  // What the Inbox lists, not every row of the queue: a working box is a row there too.
-  const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
-  const count = document.getElementById("inboxcount");
-  count.textContent = String(n);
-  count.hidden = !n;
+  // The Inbox's first two groups, each counted as it lists them (inbox.js): what needs you, and the
+  // boxes finished and waiting for their next word.
+  const groups = ibGroups();
+  for (const [id, n] of [["inboxcount", groups.needs.length], ["inboxdone", groups.finished.length]]) {
+    const count = document.getElementById(id);
+    count.textContent = String(n);
+    count.hidden = !n;
+  }
   // The heavy jobs running and waiting (`fleetRailCount`), from the list the stream says changed.
   document.getElementById("fleetnote").textContent = fleetRailCount(NX.jobs);
   // Memory (SKEIN-2025): hidden with no repo, and naming the repo whose page it opens.
@@ -72,18 +75,20 @@ function renderRail() {
 // made narrower has it ready.
 const stripEl = document.getElementById("railstrip");
 function renderStrip() {
-  const s = railStrip({ count: ibItems().length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res), mem: fleetMemGauge(NX.res),
+  const groups = ibGroups();
+  const s = railStrip({ count: groups.needs.length, finished: groups.finished.length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res), mem: fleetMemGauge(NX.res),
     dotOf: st => railDot(st, groupOf) });
   const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
     + `${esc(text)}${badge}</button>`;
   redraw(stripEl, `<span class="sword" aria-hidden="true">sk</span>`
-    + place("inbox", "In", s.count ? `Inbox, ${s.count} waiting` : "Inbox", s.count ? `<span class="scount">${s.count}</span>` : "")
+    + place("inbox", "In", ["Inbox", s.count ? `${s.count} need${s.count === 1 ? "s" : ""} you` : "", s.finished ? `${s.finished} finished` : ""].filter(Boolean).join(", "),
+      (s.count ? `<span class="scount">${s.count}</span>` : "") + (s.finished ? `<span class="scount more">${s.finished}</span>` : ""))
     + place("fleet", "Fl", "Fleet")
     + (memoryPlaceRepo() ? place("memories", "Me", `Memory: ${memoryPlaceRepo()}`) : "")
     + (s.dots.length ? `<span class="ssep"></span>` : "")
     + s.dots.map(d => `<button type="button" class="sbox${NX.place === "box" && NX.box === d.name ? " on" : ""}" data-strip-box="${esc(d.name)}" title="${esc(d.name)}" aria-label="${esc(d.name)}"><span class="dot ${d.dot}"></span></button>`).join("")
     + `<span class="sgrow"></span>`
-    + s.gauges.map(g => `<span class="sgauge${g.hot ? " hot" : ""}" title="${esc(g.hint)}">${esc(g.text)}</span>`).join("")
+    + s.gauges.filter(g => g.hot || NX.gaugesAll).map(g => `<span class="sgauge${g.hot ? " hot" : ""}" title="${esc(g.hint)}">${esc(g.text)}</span>`).join("")
     + place("settings", "⚙", "Settings"));
 }
 stripEl.addEventListener("click", e => {
@@ -137,10 +142,14 @@ for (const el of document.querySelectorAll(".navi[data-place]")) {
 // cockpit/src/limits.mjs; SKEIN-1631, SKEIN-1984); no reading is "not read". All five arrive on the event
 // stream's `gauges` (`takeGauges`, boot.js; SKEIN-1523), which the server reads every ten seconds
 // while a page is open and sends when they changed; nothing here asks on a clock.
+//
+// A gauge shows by itself only when it is high (GAUGE_HIGH, cockpit/src/narrow.mjs), and the button
+// over them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
-  return `<div class="gauge${p >= 85 ? " hot" : ""}${cls === "none" ? " none" : ""}" title="${esc(hint)}"><span class="gk">${esc(key)}</span>`
+  const high = p >= GAUGE_HIGH;
+  return `<div class="gauge${high ? " hot" : ""}${cls === "none" ? " none" : ""}" title="${esc(hint)}"${high || NX.gaugesAll ? "" : " hidden"}><span class="gk">${esc(key)}</span>`
     + `<span class="gbar"><span class="gfill${cls === "limit" ? " limit" : ""}" style="display:block;width:${p.toFixed(1)}%"></span></span>`
     + `<span class="gv">${esc(value)}</span></div>`;
 }
@@ -160,9 +169,16 @@ function renderGauges() {
     const g = limGauge(NX.limits, which, now);
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
-  redraw(document.getElementById("gauges"), rows.join(""));
+  redraw(document.getElementById("gauges"), `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
+    + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>` + rows.join(""));
   renderStrip();
 }
+document.getElementById("gauges").addEventListener("click", e => {
+  if (!e.target.closest("#gaugesmore")) return;
+  NX.gaugesAll = !NX.gaugesAll;
+  renderGauges();
+  saveView();
+});
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
 // has seen them", which is null here; a failed ask keeps the last reading up.
 async function loadLimits() {

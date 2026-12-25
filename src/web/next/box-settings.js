@@ -37,7 +37,7 @@ let boxSetSaid = {};
 // loss route said (`undefined` while asking), what was typed, a press in flight, and the last
 // thing said. A press keeps the state it was made on, by box name while it runs (`boxEnding`), so
 // what comes of it is said of that box, whichever box's panel is open by then.
-const boxEndFresh = name => ({ name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" });
+const boxEndFresh = name => ({ name, open: false, loss: undefined, typed: "", busy: "", asking: null, said: "", tone: "" });
 let boxEnd = boxEndFresh("");
 const boxEnding = new Map();
 let boxLossTicket = 0;
@@ -216,7 +216,11 @@ function boxEndHtml() {
   const wait = boxEndWait(name, boxEnd.busy);
   let html = `<div class="bsrow" data-row="stop"><div class="bsk"><span class="bsl">Stop</span>`
     + `<span class="bswhen" id="bsstopwhen">${esc(canStop ? BOX_STOP_SAYS : boxNotUpWhy(b, groupOf, "stop"))}</span></div>`
-    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : ` disabled title="${esc(canStop ? wait : boxNotUpWhy(b, groupOf, "stop"))}"`}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div></div>`;
+    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : ` disabled title="${esc(canStop ? wait : boxNotUpWhy(b, groupOf, "stop"))}"`}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div>`
+    // Asked first of a box at work, in Restart's own form (`boxStopAsk`).
+    + (boxEnd.asking && canStop ? `<div class="bsask" id="bsstopask" role="group" aria-label="${esc(boxEnd.asking.question)}"><b>${esc(boxEnd.asking.question)}</b> <span>${esc(boxEnd.asking.says)}</span> `
+      + `<button type="button" class="btn" id="bsstopno">Cancel</button> <button type="button" class="btn primary" id="bsstopyes">${esc(boxEnd.asking.button)}</button></div>` : "")
+    + `</div>`;
   html += `<div class="bsrow" data-row="delete"><div class="bsk"><span class="bsl">Delete</span>`
     + `<span class="bswhen">Removes the box and its checkout. It cannot be undone.</span></div>`
     + `<div class="bsv"><button type="button" class="btn danger" id="bsdel" aria-expanded="${boxEnd.open}"${busy ? ` disabled title="${esc(wait)}"` : ""}>Delete…</button></div>`;
@@ -275,8 +279,24 @@ async function askLoss(name) {
   boxEnd.loss = u;
   renderBoxEnd();
 }
+// Stop as it is pressed: at once on a box with no turn to cut off, asked first on one at work.
+function pressStop(name) {
+  if (boxEnd.busy || boxEnd.asking) return;
+  boxEnd.asking = boxStopAsk(boxNamed(name), groupOf);
+  if (!boxEnd.asking) { stopBox(name); return; }
+  endSays(boxEnd, "");
+  renderBoxEnd();
+  // Cancel has the focus, so a stray Enter costs nothing.
+  document.getElementById("bsstopno")?.focus();
+}
+function cancelStop() {
+  boxEnd.asking = null;
+  renderBoxEnd();
+  document.getElementById("bsstop")?.focus();
+}
 async function stopBox(name) {
   const end = boxEnd;
+  end.asking = null;
   end.busy = "stopping"; endSays(end, "");
   boxEnding.set(name, end);
   renderBoxEnd();
@@ -402,7 +422,9 @@ async function sendBoxSetting(name, key, w, settle) {
 boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
   const name = boxEnd.name;
-  if (e.target.closest("#bsstop")) { stopBox(name); return; }
+  if (e.target.closest("#bsstop")) { pressStop(name); return; }
+  if (e.target.closest("#bsstopno")) { cancelStop(); return; }
+  if (e.target.closest("#bsstopyes")) { if (boxEnd.asking) stopBox(name); return; }
   if (e.target.closest("#bswirego")) { wireBox(boxSetFor); return; }
   if (e.target.closest("#bsrestartagent")) { restartWiredAgent(boxSetFor); return; }
   if (e.target.closest("#bsdel")) {
@@ -425,6 +447,7 @@ boxSetEl.addEventListener("input", e => {
   if (go) go.disabled = !destroyArmed(boxEnd.name, boxEnd.typed) || !!boxEnd.busy;
 });
 boxSetEl.addEventListener("keydown", e => {
+  if (e.key === "Escape" && boxEnd.asking) { e.preventDefault(); cancelStop(); return; }
   if (e.target.id === "bstyped" && e.key === "Enter") deleteBox(boxEnd.name);
 });
 boxSetEl.addEventListener("change", e => {

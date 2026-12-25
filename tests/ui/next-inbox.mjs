@@ -386,9 +386,9 @@ await check("the answer is posted on the question's tracker item, and the page s
     throw new Error(`the call: ${call().body}`);
   }
   if (call().auth !== "Bearer skein-test-answers-fake") throw new Error(`called as ${call().auth}`);
-  const notes = () => page.locator("#notices .ntext").allInnerTexts();
-  if (!(await until(async () => (await notes()).includes("Sent to alpha-main, and posted on SKEIN-42.")))) {
-    throw new Error(`notices: ${JSON.stringify(await notes())}`);
+  const line = async () => (await page.locator("#inboxsent").innerText()).replace(/\s+/g, " ");
+  if (!(await until(async () => { const t = await line(); return t.startsWith("Sent to alpha-main:") && t.includes("Posted on SKEIN-42."); }))) {
+    throw new Error(`the sent line: ${JSON.stringify(await line())}`);
   }
   if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) {
     throw new Error("the route answered before the token was revoked");
@@ -447,11 +447,12 @@ await check("with nothing waiting, Working now lists each working box with what 
   try {
     await page.evaluate(() => loadBoxes());
     const block = page.locator("#inboxworking");
-    if (!(await until(async () => (await block.locator(".irow").count()) === 1))) throw new Error(`working now: ${await block.innerText().catch(() => "not drawn")}`);
-    const t = await block.locator(".irow").innerText();
+    if (!(await until(async () => (await block.locator(".brow").count()) === 1))) throw new Error(`working now: ${await block.innerText().catch(() => "not drawn")}`);
+    const t = await block.locator(".brow").innerText();
     if (!t.includes(BOX) || !t.includes("alpha") || !t.includes(doing)) throw new Error(`the row reads ${JSON.stringify(t)}`);
-    if (!(await block.locator(".ibhead").innerText()).includes("1 box")) throw new Error(`its head reads ${await block.locator(".ibhead").innerText()}`);
-    await block.locator(".irow").click();
+    if (!(await block.locator(".ibhead").innerText()).trim().endsWith("1")) throw new Error(`its head reads ${await block.locator(".ibhead").innerText()}`);
+    await block.locator(".brow").click();
+    await page.locator("#inboxdetail .idhead [data-open]", { hasText: "Open box" }).click();
     if (!(await until(() => page.evaluate(b => NX.place === "box" && NX.box === b, BOX)))) throw new Error("the row did not open the box");
   } finally {
     await page.unroute("**/api/boxes", working);

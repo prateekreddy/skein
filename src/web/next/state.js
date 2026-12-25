@@ -29,6 +29,7 @@ const NX = {
   tabs: [],           // box names open in a tab, in strip order
   folds: {},          // the person's own fold clicks, by repo id (and RAIL_STOPPED)
   filter: "",
+  gaugesAll: false,   // whether the rail shows every gauge, not only the high ones (rail.js)
 };
 const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
 const glyph = k => platformKeys(k, MAC);
@@ -40,7 +41,7 @@ const NX_SAVED = "skein.next.view";
 function saveView() {
   try {
     localStorage.setItem(NX_SAVED, JSON.stringify({
-      tabs: NX.tabs, place: NX.place, box: NX.box, repo: NX.repo, folds: NX.folds, setting: NX.setting,
+      tabs: NX.tabs, place: NX.place, box: NX.box, repo: NX.repo, folds: NX.folds, setting: NX.setting, gaugesAll: NX.gaugesAll,
     }));
   } catch { /* a convenience */ }
 }
@@ -53,6 +54,7 @@ function loadView() {
     if (typeof v.repo === "string") NX.repo = v.repo;
     if (settingPage(v.setting)) NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
+    NX.gaugesAll = v.gaugesAll === true;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
   } catch { /* a convenience */ }
 }
@@ -69,6 +71,7 @@ function go(place, box, asked = false) {
   if (place === "box") showTerm(box, asked);
   if (place === "settings") showSetting(); else settingsLeft();
   if (place === "setup") openFirstRun();
+  ibVisit();   // whether the Inbox is on screen (inbox.js)
   renderTabs();
   renderRail();
   saveView();

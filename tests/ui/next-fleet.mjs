@@ -194,6 +194,9 @@ const flat = t => t.replace(/\s+/g, " ").trim();
 await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 
+// The rail shows only the high gauges until it is asked for the rest (tests/ui/next-inboxgroups.mjs).
+await page.locator("#gaugesmore").click();
+
 console.log("\nthe rail's CPU gauge");
 await check("the rail's CPU gauge is the cores in use now", async () => {
   if (!(await until(async () => (await cpuGauge()).includes("2.5/8 cores")))) throw new Error(`the gauge says ${JSON.stringify(await cpuGauge())}`);

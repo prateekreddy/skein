@@ -263,7 +263,8 @@ holding skein's current word on that request:
   and for a decision on a package, write or disk request what it asked for, so a restarted session
   is never handed a bare answer.
 
-Notes that answer no request, `restarted` and `fleet-disk`, stay in the inbox as
+Notes that answer no request, `restarted`, `fleet-disk` and `message` (the owner's words from the
+Inbox, SKEIN-2085), stay in the inbox as
 `{kind: "note", …}` files named by time, as today. They are events, not answers.
 
 **The box reads fields and never a sentence.** `answer_for`, the `OUTCOMES` table and the regexes in

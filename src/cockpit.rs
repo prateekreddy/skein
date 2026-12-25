@@ -100,6 +100,8 @@ mod tests {
             if_declined: String::new(),
             blocked: String::new(),
             last_said: String::new(),
+            finish: String::new(),
+            aside: false,
             disk: None,
             permission: None,
             rule: None,

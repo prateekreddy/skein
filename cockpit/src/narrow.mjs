@@ -7,10 +7,13 @@
 // `fleetMemGauge`'s (fleet.mjs) and the dot is `railDot`'s (rail.mjs), all the caller's to pass, so
 // the strip and the full rail cannot disagree about any of them.
 
+// From what percentage a gauge is high: drawn hot, and shown without being asked for (rail.js).
+export const GAUGE_HIGH = 80;
+
 // The strip, top to bottom: the Inbox's count, Fleet, Memory (which rail.js draws), one dot per open
 // box in the tabs' order, the machine's three gauges as whole percentages, and Settings. `state` is
-// `{ count, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what the Inbox lists, `tabs` the open
-// boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
+// `{ count, finished, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what needs you, `finished` the
+// boxes finished and waiting for their next word, `tabs` the open boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
 // `fleetMemGauge(res)`. A gauge with no reading says "–" rather than 0%, which would be a reading.
 export function railStrip(state) {
   const s = state || {};
@@ -28,11 +31,12 @@ export function railStrip(state) {
   const gauge = (key, p, detail) => ({
     key,
     text: p === null ? "–" : `${Math.round(p)}%`,
-    hot: p !== null && p >= 85,
+    hot: p !== null && p >= GAUGE_HIGH,
     hint: `${key}: ${p === null ? "no reading" : detail}`,
   });
   return {
     count: Math.max(0, Number(s.count) || 0),
+    finished: Math.max(0, Number(s.finished) || 0),
     dots,
     gauges: [
       gauge("CPU", cpu, s.cpu ? s.cpu.value : ""),

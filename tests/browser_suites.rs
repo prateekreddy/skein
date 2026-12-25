@@ -107,7 +107,7 @@ const NODE_SUITES: [&str; 8] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 42] = [
+const BROWSER_SUITES: [&str; 43] = [
     // A file attached from a box's page reaching the agent's PTY through a real upload into a real
     // namespace: the path as a paste with no Enter, a dropped terminal never told "attached" until
     // its reconnection takes it, and a box that stops confirming refused in the budget with the page
@@ -170,6 +170,11 @@ const BROWSER_SUITES: [&str; 42] = [
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
     // the calm page with what was answered today (SKEIN-1589).
     "next-inbox",
+    // The Inbox's four groups at /next, over ten boxes: each box in one of them, both counts, the
+    // last words and the reply that answers them, Dismiss, words sent beside an open ask, the line
+    // that says what was sent where, what is new since the last visit, the gauges and key hints
+    // that matter, and Stop asking first of a box at work (SKEIN-2085).
+    "next-inboxgroups",
     // The cockpit at a phone's, a laptop's and a desktop's width (390, 1280, 1600px), measured as
     // rectangles and hit tests: the rail and the tab strip at 390 with no sideways scroll and every
     // tab a full row tall, a box's header with Restart and its settings with Stop and Delete on

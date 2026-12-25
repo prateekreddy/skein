@@ -66,8 +66,8 @@ check("a request whose record was never read offers nothing to press",
   const sends = inboxAnswers(item, inboxRecord(item, { packages: [ask("r1")] })).choices.map(c => [c.label, c.send.body]);
   const shown = { kind: "apt", packages: ["libnss3"] };
   check("Approve records it, Approve once does not, and Deny never records", sends, [
-    ["Approve", { approve: true, remember: true, ...shown }],
     ["Approve once", { approve: true, remember: false, ...shown }],
+    ["Approve", { approve: true, remember: true, ...shown }],
     ["Deny", { approve: false, remember: false, ...shown }],
   ]);
 }

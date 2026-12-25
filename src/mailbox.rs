@@ -1081,6 +1081,10 @@ pub fn quoted_question(question: &str) -> String {
     serde_json::to_string(&one_line_cut(question)).unwrap_or_else(|_| "\"\"".into())
 }
 
+/// The kind of a message the owner typed to a box in the Inbox (SKEIN-2085), which wakes an idle
+/// agent (`OWNER_WORDS_KIND` in src/plugin/hooks/wake.ts).
+pub const OWNER_WORDS_KIND: &str = "message";
+
 /// Post a message (from `skein`) in the shape mailbox.sh writes so each box's `inbox` picks it up.
 /// `to` is a box's name, or `broadcast` for every registered box of every repo: one copy in each
 /// box's own inbox. This fan-out is skein's and the owner's alone. A box has no such address
