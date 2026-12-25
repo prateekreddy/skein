@@ -22,6 +22,11 @@
 # for it: it has been told, and decides. Memory and process asks are no longer reminded at every
 # prompt.
 #
+# A subagent shares its session's id, and its calls carry an `agent_id` the main agent's do not. What
+# it is told is recorded beside the session's record, in `<session>.agent-<id>`, and never in the
+# session's own, so a subagent held for a crossing or a restart to come never takes it from the main
+# agent, which hears it too (SKEIN-2074). What the main agent has been told, no subagent is held for.
+#
 # A note (the file's `notes`, SKEIN-1455) is told to the agent once per crossing in a session, at
 # SessionStart or at the next prompt, whichever comes first, and is never held for. It is the
 # agent's to act on, so nothing that draws for the person reads it. A note with no words is one
@@ -429,16 +434,24 @@ def session_start():
 
 
 def pre_tool_use():
-    path = shown_file(hook_input().get("session_id", ""))
+    given = hook_input()
+    main = path = shown_file(given.get("session_id", ""))
     if not path:
         return
-    mark_idle(path, False)
-    seen = shown(path)
+    agent = "".join(c for c in str(given.get("agent_id") or "") if c.isalnum() or c in "-_")
+    if agent:
+        # A subagent's call. It leaves the session's idle mark, which is about the main agent's turn.
+        path = main + ".agent-" + agent
+    else:
+        mark_idle(path, False)
+    seen = shown(main) | shown(path)
     s = signals()
     quiet = silent(s, seen)
     if quiet:
         record(path, quiet)
     now, said = time.time(), disk_said(path)
+    if agent and not recent(said, "warned", now):
+        said = disk_said(main)
     unshown = tellable(s, seen, said, now, holding_only=True)
     held = [a["hold"] for a in unshown] if tell(path, unshown, said, now) else []
     restart = restart_told(seen)
