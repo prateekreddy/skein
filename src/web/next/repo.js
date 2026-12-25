@@ -66,16 +66,20 @@ async function loadRepoPage(id) {
   const ticket = ++repoTicket;
   const wrote = repoWrites;
   renderRepo();
-  let repos = null, kinds = null, sync = null;
+  let repos = null, kinds = null, sync = null, unread = "";
   try {
     [repos, kinds, sync] = await Promise.all([
-      readJson("/api/repos"),
+      readOrWhy("/api/repos").catch(e => { unread = e.message; return null; }),
       readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null),
       readJson("/api/sync").catch(() => null),
     ]);
-  } catch { /* drawn below as not found */ }
+  } catch { /* each says its own */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  // A list that was not read says nothing about this repo: the record in hand stays, and with none
+  // the page says why (`RP.unread`) and not that the repo is gone.
+  RP.unread = unread;
+  if (Array.isArray(repos)) { if (wrote === repoWrites || !RP.rec) RP.rec = repos.find(r => r.id === id) || false; }
+  else if (!RP.rec) RP.rec = null;
   RP.kinds = kinds;
   if (repoMv.id !== id) repoMv = repoMvFresh(id);
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
@@ -192,6 +196,10 @@ function renderRepo() {
   const rec = RP.rec;
   if (rec === false) {
     redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`, id);
+    return;
+  }
+  if (!rec && RP.unread) {
+    redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div>${unreadNote("this repo", RP.unread)}`, id);
     return;
   }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot, stamp: localStamp });

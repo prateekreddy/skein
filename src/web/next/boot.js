@@ -8,6 +8,23 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// The same for a read whose failure is drawn: throws why there is no answer, in skein's own words
+// when it gave some.
+async function readOrWhy(url) {
+  let r;
+  try { r = await fetch(url, { headers: { accept: "application/json" } }); } catch { throw new Error("skein did not answer"); }
+  if (r.status === 200) return r.json();
+  const said = (await r.text().catch(() => "")).trim();
+  throw new Error(said && !said.startsWith("<") ? said.slice(0, 400) : `skein answered ${r.status} and no reason`);
+}
+// What stands in place of what could not be read: why, and a button that reads it again.
+function unreadNote(what, why) {
+  return `<div class="note unread" role="status">skein could not read ${esc(what)}: ${esc(why)} <button type="button" class="btn" data-readagain>Try again</button></div>`;
+}
+document.addEventListener("click", e => {
+  if (!e.target.closest?.("[data-readagain]")) return;
+  if (NX.place === "repo") loadRepoPage(RP.id);
+});
 // Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
 let NX_KNOWN_BOXES = null;
 // The board as the server last sent it, visiting boxes and all: a change from the stream names
@@ -171,6 +188,17 @@ let nxFollowTries = 0;
 // so the open that ends it asks every `NX_STALE` route once (SKEIN-1945): once however many retries
 // failed meanwhile, and not on the first open, before which the page reads everything anyway.
 let nxStreamLost = false;
+// Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
+// say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
+let nxLostAt = 0;
+function sayLost() {
+  const el = document.getElementById("lost");
+  const now = Date.now();
+  const say = !!nxLostAt && now - nxLostAt >= LOST_SAY_MS;
+  el.hidden = !say;
+  document.body.classList.toggle("lost", say);
+  if (say) el.textContent = lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+}
 function follow() {
   const live = document.getElementById("live");
   const events = new EventSource(keyed("/api/events"));
@@ -208,7 +236,11 @@ function follow() {
     for (const wake of nxEveryWait()) wake();
     if (nxStreamLost) {
       nxStreamLost = false;
+      nxLostAt = 0;
+      sayLost();
       for (const ask of Object.values(NX_STALE)) ask();
+      if (NX.place === "box") renderBoxHead();
+      if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
     }
     live.classList.add("on");
     document.getElementById("livetext").textContent = "live";
@@ -218,6 +250,11 @@ function follow() {
   // (`nxStreamLost`).
   events.onerror = () => {
     nxStreamLost = true;
+    if (!nxLostAt) {
+      nxLostAt = Date.now();
+      setTimeout(sayLost, LOST_SAY_MS);
+      if (NX.place === "box") renderBoxHead();
+    }
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();

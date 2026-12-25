@@ -42,7 +42,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
+      + `<span class="bstate">${nxLostAt ? "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -220,7 +220,7 @@ function createTerm(name, kind) {
     : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
-    after: "", next: null, retryAt: 0, asked: false, saidFailed: false };
+    after: "", next: null, retryAt: 0, asked: false, saidFailed: false, carried: false };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
@@ -230,7 +230,13 @@ function createTerm(name, kind) {
   ws.onmessage = e => {
     // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
     // terminal live again: the end of any run of tries, counted when it closes (below).
-    if (typeof e.data !== "string") s.live = true;
+    // Under what the closed one showed, it says it is connected again only then, and not over words
+    // of skein's own, which say what this opening met.
+    if (typeof e.data === "string") s.carried = false;
+    else {
+      if (s.carried) { s.carried = false; term.write("\x1b[2m── reconnected ──\x1b[0m\r\n"); }
+      s.live = true;
+    }
     term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   };
   // A close skein wrote (4001, or 4003 for a page on an origin it refuses) is not covered: what the
@@ -353,7 +359,7 @@ function tryTermAgain(s) {
   const carried = termText(s);
   dropTerm(map, s.name);
   const t = createTerm(s.name, s.kind);
-  if (carried) t.term.write(carried + "\r\n\x1b[2m── reconnected ──\x1b[0m\r\n");
+  if (carried) { t.term.write(carried + "\r\n"); t.carried = true; }
   if (NX.place === "box" && NX.box === s.name) showBox(s.name);
 }
 function termText(s) {

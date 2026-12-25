@@ -2,7 +2,8 @@
 // (cockpit/src/stream.mjs, SKEIN-1523). The page's wiring is tests/ui/stream.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardAfter, boardOver, gaugesFrom, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+import { boardAfter, boardOver, gaugesFrom, lostLine, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+import { localStamp } from "../src/ago.mjs";
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
 
@@ -84,4 +85,13 @@ test("a stale route asks the page's own ask and every dialog waiting on it, and 
   assert.deepEqual(staleAsks(table, waits, "/api/nothing-shown"), []);
   assert.deepEqual(staleAsks(table, waits, "constructor"), []);
   assert.deepEqual(staleAsks(table, waits, undefined), [], "a tick that named no route asks nothing");
+});
+
+// Broken by: a line without the time, or one saying "what is shown" over an empty page.
+test("the line for a server that does not answer says since when, and what is on screen", () => {
+  const at = new Date(2026, 5, 1, 9, 5).getTime();
+  assert.equal(lostLine(at, true, at + 6000, localStamp),
+    "Not connected to skein since 09:05. What is shown is from before that. It is trying again by itself.");
+  assert.equal(lostLine(at, false, at + 6000, localStamp), "Not connected to skein since 09:05. It is trying again by itself.");
+  assert.equal(lostLine(at, false, at + 86400000, localStamp), "Not connected to skein since 2026-06-01 09:05. It is trying again by itself.");
 });

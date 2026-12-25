@@ -563,6 +563,13 @@ try {
     if (tries.length !== 6) throw new Error(`${tries.length - 6} more tries went out after the fifth`);
   });
 
+  // SKEIN-2084. Fails on the word written as a try is made, before its socket has opened.
+  await check("a pane whose every try was refused never says it reconnected", async () => {
+    const { said } = await pane();
+    if (!/could not start the program behind this terminal/.test(said)) throw new Error(`the pane holds ${JSON.stringify(said.slice(0, 300))}`);
+    if (/reconnected/.test(said)) throw new Error(`it says so ${said.match(/reconnected/g).length} times`);
+  });
+
   await check("no page errors and no 5xx while any of that happened", () => {
     if (noise.length) throw new Error(noise.slice(0, 5).join(" | "));
   });
@@ -693,6 +700,9 @@ try {
     await page3.clock.runFor(10 * 60 * 1000);
     await nap3(300);
     if (sockets[SPENT].length !== 6) throw new Error(`${sockets[SPENT].length - 6} more tries went out after the fifth`);
+    // Its attach printed its own failure each time, which is not a terminal connected again (SKEIN-2084).
+    const said = await page3.evaluate(b => termText(terms.get(b)), SPENT);
+    if (!said.includes(NO_SESSION) || said.includes("reconnected")) throw new Error(`the pane holds ${JSON.stringify(said.slice(-300))}`);
   });
 
   await check("and the button, once the cause is fixed, opens it", async () => {

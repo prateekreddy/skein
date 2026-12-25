@@ -15,6 +15,10 @@
   .lab { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dim); font-weight:600; }
 
   #app { display:flex; height:100vh; min-height:0; overflow:hidden; }
+  /* skein does not answer (boot.js's sayLost): a line over everything, at every width. */
+  #lost { flex:none; padding:6px 16px; border-bottom:1px solid var(--line); background:var(--panel); color:var(--waiting); font-size:12px; }
+  body.lost { display:flex; flex-direction:column; height:100vh; }
+  body.lost #app { flex:1 1 0; height:auto; }
 
   /* ---------- rail ---------- */
   /* min-width:0, or a flex item is never narrower than its content: a box's name is one unbroken
@@ -128,6 +132,8 @@
   }
   .pbody { flex:1 1 auto; min-height:0; overflow:auto; }
   .note { padding:14px 16px; color:var(--dim); }
+  .note.unread { color:var(--text-2); overflow-wrap:anywhere; }
+  .note.unread .btn { margin-left:6px; }
 
   /* ---------- Inbox: the list beside the selected item (screen 1), a panel over the list in a
      narrow window (screen 16), and the calm page when nothing waits (screen 14) ---------- */
@@ -528,6 +534,8 @@
   /* A narrow window: the rail goes above the work area rather than squeezing it. */
   @media (max-width: 720px) {
     #app { flex-direction:column; height:auto; min-height:100vh; overflow:visible; }
+    body.lost { display:block; height:auto; }
+    #lost { position:sticky; top:0; z-index:5; }
     #rail { flex:none; border-right:0; border-bottom:1px solid var(--line); }
     #railbody { max-height:40vh; }
     #main { min-height:70vh; }
