@@ -237,7 +237,7 @@ pub struct Hello {
 /// The machine routes' protocol. One number, and no older one is spoken: two machines on different
 /// numbers see each other's rows and can forget each other, and no job or repo crosses between
 /// them ([`Who::SameSkein`]). Each request and each answer says it in [`PROTOCOL_HEADER`].
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The header that carries [`PROTOCOL`].
 pub const PROTOCOL_HEADER: &str = "x-skein-protocol";

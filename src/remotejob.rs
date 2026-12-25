@@ -23,8 +23,9 @@
 //! sending box's visiting box (`crate::repos::visiting`), started first if it is not running, and
 //! opens a new window in that box's own session running `skein-job run -- <argv>`
 //! (`fleet::open_window`), so the wrapper is in that box's cgroup and files into this machine's
-//! own queue, which grants it cores and measures it as for any box here. It keeps what became of
-//! each id ([`Taken`]), so a job sent twice is started once.
+//! own queue, which grants it cores and measures it as for any box here. It keeps one record of
+//! each job it was sent ([`FarJob`]), and sending, output, stop and the tidying up all go by it, so
+//! a job sent twice is started once.
 //!
 //! # Output, status and stop (SKEIN-1744, build item 7)
 //!
@@ -43,7 +44,7 @@
 //!   far machine's own Heavy jobs is that same Stop.
 //! - **Lost touch.** A machine that does not answer for [`LOST_AFTER`] ends the job here with
 //!   [`NOT_FOLLOWED`] and "lost touch with mini-01; the job may still be running there".
-//! - **Lost there.** A job whose wrapper is gone with no status written ([`OutputHead::lost`]) ends
+//! - **Lost there.** A job whose wrapper is gone with no status written ([`State::Lost`]) ends
 //!   here with [`NOT_FOLLOWED`], saying that machine lost it.
 //! - **Nobody reading.** On the far machine a job whose output nobody asked for in
 //!   [`UNREAD_STOP`] is stopped, and output whose job ended [`KEEP_OUTPUT`] ago is removed
@@ -231,12 +232,9 @@ pub struct OfferAnswer {
     pub arch: String,
     pub takes_jobs: bool,
     pub lacking: Vec<String>,
-    /// The job is here already: nothing is to be sent.
+    /// The job as it is here, when it was sent before: nothing is to be sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub already: Option<Started>,
-    /// The job is arriving, or being started, now: ask again.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub taking: bool,
+    pub job: Option<FarJob>,
 }
 
 /// The job itself, ahead of its tar.
@@ -258,12 +256,43 @@ pub struct SendJob {
     pub files: Vec<String>,
 }
 
-/// What the receiving machine answers once the job is running there.
+/// How far a job another machine sent has come here.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// On its way in, or being answered for by another request: ask again. Never on disk, since a
+    /// request does not outlive skein.
+    Receiving,
+    /// Its window is open, or about to be, and its wrapper has not made `<id>.out` yet.
+    #[default]
+    Starting,
+    Running,
+    /// With this status. Its output is whole.
+    Ended(i32),
+    /// It has no status and its wrapper is gone, so it will never have one: its box or session
+    /// stopped, or it was killed.
+    Lost,
+    /// Its command was not run here, and never will be.
+    GivenUp,
+}
+
+/// **A job another machine sent, as this one keeps it and answers for it**: one record at
+/// [`record`], with its output beside its request in the visiting box's drop-box, where its wrapper
+/// writes it.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Started {
+pub struct FarJob {
+    pub id: String,
+    /// The box that sent it, on its own machine.
+    pub from: String,
+    pub state: State,
+    /// How long its output was when this was read.
+    pub size: u64,
+    /// Unix seconds: when it came to its state, and when its output was last asked for, to the
+    /// minute.
+    pub at: u64,
+    pub read_at: u64,
     pub visiting_box: String,
     pub window: String,
-    pub placed: u64,
     pub deleted: u64,
     /// Why nothing was deleted, when what to delete could not be known; empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -275,7 +304,7 @@ pub struct Started {
 ///
 /// **It runs here only when it is certain that it does not run there.** Once all of a job's bytes
 /// have gone, no answer leaves that open, so the other machine is asked again by the job's id: it
-/// answers with the job it has, or takes it, or says it gave the job up ([`GIVEN_UP`]), after which
+/// answers with the job it has, or takes it, or says it gave the job up ([`State::GivenUp`]), after which
 /// it never runs there. The person is told meanwhile, through the note ([`unsure_path`]), which is
 /// on disk before the first byte so that a skein started again asks too. With no such answer in
 /// [`LOST_AFTER`] the job ends [`NOT_FOLLOWED`], saying so, and does not run here.
@@ -319,9 +348,11 @@ fn send_within(
             });
         }
         match ask_offer(&mut far, ready.as_ref().ok()) {
-            Asked::Has(started) => return went(&peer.name, ready.ok(), changed, started),
-            Asked::Taking => heard = std::time::Instant::now(),
-            Asked::GaveUp(said) => return here(refusal.unwrap_or(said)),
+            Asked::Has(there) => match there.state {
+                State::Receiving => heard = std::time::Instant::now(),
+                State::GivenUp => return here(refusal.unwrap_or_else(|| gave_up(&peer.name))),
+                _ => return went(&peer.name, ready.ok(), changed, there),
+            },
             Asked::No(said) if !unsure => return here(said),
             Asked::No(said) => refusal = Some(said),
             Asked::Lacks(answer) => match &ready {
@@ -345,9 +376,7 @@ fn send_within(
                         }
                     }
                     match send_files(&mut far, with, &crossing) {
-                        Went::Taken(started) => {
-                            return went(&peer.name, ready.ok(), changed, started)
-                        }
+                        Went::Taken(there) => return went(&peer.name, ready.ok(), changed, there),
                         Went::No(said) if !unsure => return here(said),
                         Went::No(said) => refusal = Some(said),
                         Went::Unknown(why) => {
@@ -380,18 +409,18 @@ fn send_within(
 }
 
 /// The outcome of a send the other machine has the job of.
-fn went(machine: &str, ready: Option<Ready>, changed: u64, started: Started) -> Outcome {
+fn went(machine: &str, ready: Option<Ready>, changed: u64, there: FarJob) -> Outcome {
     let listed = ready.map(|r| r.listed).unwrap_or_default();
     Outcome::Sent(Sent {
         machine: machine.to_string(),
         files: listed.entries.len() as u64,
         bytes: listed.bytes(),
         changed,
-        deleted: started.deleted,
-        not_deleted: started.not_deleted,
+        deleted: there.deleted,
+        not_deleted: there.not_deleted,
         left_out: listed.left_out,
-        visiting_box: started.visiting_box,
-        window: started.window,
+        visiting_box: there.visiting_box,
+        window: there.window,
         unsure: false,
     })
 }
@@ -505,14 +534,10 @@ fn ready(places: &Places, home: &Path, job: &ToSend) -> Result<Ready, String> {
 
 /// What the other machine says of a job it is offered.
 enum Asked {
-    /// It has the job.
-    Has(Started),
-    /// The job is on its way in.
-    Taking,
+    /// It has the job, or had it.
+    Has(FarJob),
     /// It does not have it, and lacks these files.
     Lacks(OfferAnswer),
-    /// It will never run it.
-    GaveUp(String),
     /// Anything else: a refusal, or no answer.
     No(String),
 }
@@ -528,17 +553,12 @@ fn ask_offer(far: &mut Live, ready: Option<&Ready>) -> Asked {
     let machine = &far.link.peer.name;
     let reply = match far.link.ask(&OFFER, &ask) {
         Err(why) => return Asked::No(format!("{machine} did not answer: {why}")),
-        Ok(r) if r.status == GIVEN_UP => return Asked::GaveUp(r.said()),
         Ok(r) if r.status != 200 => return Asked::No(r.said()),
         Ok(r) => r,
     };
     match reply.read::<OfferAnswer>() {
         None => Asked::No(format!("{machine} answered the offer unreadably")),
-        Some(OfferAnswer {
-            already: Some(started),
-            ..
-        }) => Asked::Has(started),
-        Some(answer) if answer.taking => Asked::Taking,
+        Some(OfferAnswer { job: Some(job), .. }) => Asked::Has(job),
         Some(answer) => match refuses(machine, &answer, std::env::consts::ARCH) {
             Some(why) => Asked::No(why),
             None => Asked::Lacks(answer),
@@ -549,7 +569,7 @@ fn ask_offer(far: &mut Live, ready: Option<&Ready>) -> Asked {
 /// How sending a job's files went.
 enum Went {
     /// The other machine has the job.
-    Taken(Started),
+    Taken(FarJob),
     /// It does not: it refused, or the bytes stopped short, and it starts nothing on part of them.
     No(String),
     /// Every byte went, and what became of them is not known.
@@ -598,7 +618,7 @@ fn send_files(far: &mut Live, ready: &Ready, crossing: &[Entry]) -> Went {
         Err(why) if all_went => Went::Unknown(format!("sending to {machine} failed: {why}")),
         Err(why) => Went::No(format!("sending to {machine} failed: {why}")),
         Ok(r) if r.status == 200 => match r.read() {
-            Some(started) => Went::Taken(started),
+            Some(there) => Went::Taken(there),
             None => Went::Unknown(format!("{machine} answered the job unreadably")),
         },
         // Not an answer of the route's own, which has always decided when it answers.
@@ -623,46 +643,135 @@ fn refuses(machine: &str, answer: &OfferAnswer, ours: &str) -> Option<String> {
 /// A refusal on the receiving side: the status to answer with and the sentence.
 pub type Refused = (u16, String);
 
-/// The status of a refusal that is for good: this machine gave the job up, and whatever of it
-/// still arrives here is never run.
-pub const GIVEN_UP: u16 = 410;
-
-/// What this machine keeps of a job another one sent, for [`KEEP_OUTPUT`], so that it answers for
-/// that id the same way every time and starts it once: `private/machine/visiting-sent/<box>/<id>`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Taken {
-    /// Its window was opened, or was about to be when this was written.
-    Started(Started),
-    GivenUp,
+fn gave_up(machine: &str) -> String {
+    format!("{machine} gave this job up, and did not run it")
 }
 
-/// What is kept of job `id`; one that cannot be read is of a job that may have been started.
-fn taken(home: &Path, box_name: &str, id: &str) -> Option<Taken> {
-    match crate::util::read_json_or_why::<Taken>(&sent_mark(home, box_name, id)) {
-        Ok(kept) => kept,
-        Err(_) => Some(Taken::Started(Started {
-            visiting_box: box_name.to_string(),
-            ..Started::default()
-        })),
+/// Where a job's record is kept, for [`KEEP_OUTPUT`] after its end: `private/machine/visiting-jobs/`, by
+/// visiting box and id.
+fn record(home: &Path, box_name: &str, id: &str) -> PathBuf {
+    records(home).join(box_name).join(format!("{id}.json"))
+}
+
+fn records(home: &Path) -> PathBuf {
+    crate::state::home::machine(home).join("visiting-jobs")
+}
+
+fn unix(at: std::time::SystemTime) -> u64 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl FarJob {
+    fn new(v: &crate::repos::visiting::Visiting, id: &str, state: State, at: u64) -> FarJob {
+        FarJob {
+            id: id.to_string(),
+            from: v.from_box.clone(),
+            state,
+            at,
+            read_at: at,
+            visiting_box: v.box_name.clone(),
+            ..FarJob::default()
+        }
+    }
+
+    fn keep(&self, home: &Path) -> Result<(), Refused> {
+        crate::jobs::write_json(&record(home, &self.visiting_box, &self.id), self)
+            .map_err(|e| (500, format!("the job could not be recorded here: {e}")))
+    }
+
+    fn over(&self) -> bool {
+        matches!(self.state, State::Ended(_) | State::Lost | State::GivenUp)
+    }
+
+    fn becomes(&mut self, state: State, now: u64) {
+        if self.state != state {
+            (self.state, self.at) = (state, now);
+        }
+    }
+
+    /// Job `id` of `v` as it is at `now`, if it was ever sent: its record, brought up to what its
+    /// wrapper has left in the drop-box since. Called with the job [`Held`]. A record that cannot be
+    /// read, or an output with none, is of a job that may have been started.
+    fn look(
+        home: &Path,
+        v: &crate::repos::visiting::Visiting,
+        id: &str,
+        now: std::time::SystemTime,
+    ) -> Result<Option<FarJob>, Refused> {
+        let (at, drop) = (record(home, &v.box_name, id), drop_of(v));
+        let kept = match crate::util::read_json_or_why::<FarJob>(&at) {
+            Ok(kept) => kept,
+            Err(_) => {
+                let since = modified(&at).map_or(0, unix);
+                Some(FarJob::new(v, id, State::Starting, since))
+            }
+        };
+        let stray = || std::fs::symlink_metadata(drop.join(format!("{id}.out"))).is_ok();
+        let found = kept
+            .clone()
+            .or_else(|| stray().then(|| FarJob::new(v, id, State::Running, unix(now))));
+        let Some(mut job) = found else {
+            return Ok(None);
+        };
+        job.catch_up(&drop, unix(now)).map_err(|e| (500, e))?;
+        // What cannot be written is found again at the next look.
+        if kept.as_ref() != Some(&job) {
+            let _ = job.keep(home);
+        }
+        Ok(Some(job))
+    }
+
+    /// Bring a job that is not over up to what is in `drop`. The wrapper holds the lock on
+    /// `<id>.out` from before the file has that name until it exits, however it ends, and writes
+    /// `<id>.exit` after its last byte. So the lock is looked at before the status and the status
+    /// before the length: a job read as ended has all of its output, and one read as lost never
+    /// gets a status. One whose window opened [`START_WITHIN`] ago with no output is given up.
+    pub fn catch_up(&mut self, drop: &Path, now: u64) -> Result<(), String> {
+        if self.over() {
+            return Ok(());
+        }
+        let opened = crate::boxfile::open(&drop.join(format!("{}.out", self.id)));
+        let gone = matches!(&opened, Ok((file, _)) if wrapper_gone(file));
+        let exit = crate::boxfile::read_text(&drop.join(format!("{}.exit", self.id)), 64)
+            .ok()
+            .and_then(|t| t.trim().parse::<i32>().ok());
+        let there = match opened {
+            Ok((file, _)) => Some(file.metadata().map_err(unread)?.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(unread(e)),
+        };
+        self.size = there.unwrap_or(0);
+        let state = match (exit, there) {
+            (Some(exit), _) => State::Ended(exit),
+            (None, Some(_)) if !gone => State::Running,
+            (None, Some(_)) => State::Lost,
+            (None, None) if self.state == State::Running => State::Lost,
+            (None, None) => {
+                if now.saturating_sub(self.at) < START_WITHIN.as_secs() || !give_up(drop, &self.id)?
+                {
+                    return Ok(());
+                }
+                State::GivenUp
+            }
+        };
+        self.becomes(state, now);
+        Ok(())
     }
 }
 
-fn keep(home: &Path, box_name: &str, id: &str, what: &Taken) -> Result<(), Refused> {
-    crate::jobs::write_json(&sent_mark(home, box_name, id), what)
-        .map_err(|e| (500, format!("the job could not be recorded here: {e}")))
+/// The drop-box a visiting box's wrappers write to.
+fn drop_of(v: &crate::repos::visiting::Visiting) -> PathBuf {
+    PathBuf::from(crate::jobs::box_requests_dir(&v.box_name))
 }
 
-fn given_up(machine: &str) -> Refused {
-    (
-        GIVEN_UP,
-        format!("{machine} gave this job up, and did not run it"),
-    )
+fn unread(e: std::io::Error) -> String {
+    format!("its output could not be read: {e}")
 }
 
 /// What [`Held`] is held by while a job is taken, stopped, or answered for.
-fn one_job(peer: &crate::machine::pair::Peer, from_box: &str, id: &str) -> String {
-    format!("{}/{from_box}/{id}", peer.fleet_id)
+fn one_job(from_fleet: &str, from_box: &str, id: &str) -> String {
+    format!("{from_fleet}/{from_box}/{id}")
 }
 
 fn not_taking(machine: &str) -> Refused {
@@ -705,31 +814,33 @@ pub fn offer(
         arch: status.arch.to_string(),
         takes_jobs: true,
         lacking: Vec::new(),
-        already: None,
-        taking: false,
+        job: None,
     };
-    let Some(_one) = Held::within(&one_job(peer, &ask.from_box, &ask.id), Duration::ZERO) else {
-        return Ok(OfferAnswer {
-            taking: true,
-            ..answer
+    let has = |job| {
+        Ok(OfferAnswer {
+            job: Some(job),
+            ..answer.clone()
+        })
+    };
+    let Some(_one) = Held::within(
+        &one_job(&peer.fleet_id, &ask.from_box, &ask.id),
+        Duration::ZERO,
+    ) else {
+        return has(FarJob {
+            state: State::Receiving,
+            ..FarJob::default()
         });
     };
+    let now = std::time::SystemTime::now();
     let known = visiting_of(home, peer, &ask.from_box).ok();
     if let Some(v) = &known {
-        match taken(home, &v.box_name, &ask.id) {
-            Some(Taken::Started(started)) => {
-                return Ok(OfferAnswer {
-                    already: Some(started),
-                    ..answer
-                })
-            }
-            Some(Taken::GivenUp) => return Err(given_up(&status.machine)),
-            None => {}
+        if let Some(job) = FarJob::look(home, v, &ask.id, now)? {
+            return has(job);
         }
     }
     let lacking = lacks(home, peer, ask, &status);
     if let (Err(_), Some(v)) = (&lacking, &known) {
-        let _ = keep(home, &v.box_name, &ask.id, &Taken::GivenUp);
+        let _ = FarJob::new(v, &ask.id, State::GivenUp, unix(now)).keep(home);
     }
     Ok(OfferAnswer {
         lacking: lacking?,
@@ -849,7 +960,7 @@ pub fn receive(
     home: &Path,
     peer: &crate::machine::pair::Peer,
     body: &mut dyn std::io::Read,
-) -> Result<Started, Refused> {
+) -> Result<FarJob, Refused> {
     let mut len = [0u8; 8];
     body.read_exact(&mut len)
         .map_err(|_| (400, "the job ended before its header".to_string()))?;
@@ -865,17 +976,20 @@ pub fn receive(
     if job.argv.is_empty() || !crate::jobs::id_is_nameable(&job.id) {
         return Err((400, "a job with no command or no usable id".into()));
     }
-    let _one = Held::wait(&one_job(peer, &job.from_box, &job.id));
+    let _one = Held::wait(&one_job(&peer.fleet_id, &job.from_box, &job.id));
     let status = crate::machine::status();
-    let known = visiting_of(home, peer, &job.from_box).ok();
-    match known.and_then(|v| taken(home, &v.box_name, &job.id)) {
-        Some(Taken::Started(started)) => {
-            // Read to its end, so the answer finds the sender listening.
-            let _ = std::io::copy(body, &mut std::io::sink());
-            return Ok(started);
+    if let Ok(v) = visiting_of(home, peer, &job.from_box) {
+        match FarJob::look(home, &v, &job.id, std::time::SystemTime::now())? {
+            Some(there) if there.state == State::GivenUp => {
+                return Err((409, gave_up(&status.machine)))
+            }
+            Some(there) => {
+                // Read to its end, so the answer finds the sender listening.
+                let _ = std::io::copy(body, &mut std::io::sink());
+                return Ok(there);
+            }
+            None => {}
         }
-        Some(Taken::GivenUp) => return Err(given_up(&status.machine)),
-        None => {}
     }
     if !status.takes_jobs {
         return Err(not_taking(&status.machine));
@@ -889,7 +1003,8 @@ pub fn receive(
     )
     .map_err(|e| (400, e))?;
     start_sent(home, &v, &job, body).inspect_err(|_| {
-        let _ = keep(home, &v.box_name, &job.id, &Taken::GivenUp);
+        let now = unix(std::time::SystemTime::now());
+        let _ = FarJob::new(&v, &job.id, State::GivenUp, now).keep(home);
     })
 }
 
@@ -899,7 +1014,7 @@ fn start_sent(
     v: &crate::repos::visiting::Visiting,
     job: &SendJob,
     body: &mut dyn std::io::Read,
-) -> Result<Started, Refused> {
+) -> Result<FarJob, Refused> {
     let staged = jobfiles::stage(&incoming(home, &v.box_name).join(&job.id), body)
         .map_err(|e| (422, format!("its files were refused: {e}")))?;
     crate::fleet::start_visiting_box(v)
@@ -908,7 +1023,7 @@ fn start_sent(
     let tree = tree_of(v)?;
     // One job's files at a time, until its window is open: the checkout is every job's of that box.
     let _placing = Held::wait(&v.box_name);
-    let placed = staged
+    staged
         .place(&tree)
         .map_err(|e| (422, format!("its files were refused: {e}")))?;
     let (deleted, not_deleted) = match delete_gone(home, &v.box_name, &tree, &job.files) {
@@ -922,17 +1037,20 @@ fn start_sent(
         .then(|| tree.join(&job.cwd))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| tree.clone());
-    let mut started = Started {
-        visiting_box: v.box_name.clone(),
-        window: String::new(),
-        placed,
+    let mut started = FarJob {
         deleted,
         not_deleted,
+        ..FarJob::new(
+            v,
+            &job.id,
+            State::Starting,
+            unix(std::time::SystemTime::now()),
+        )
     };
     // Before the window: from here on a repeat of this send is answered with the job rather than
     // started, and a wrapper that never starts is found out (SKEIN-1830). Without it nothing opens,
     // and the job runs on the sending machine instead.
-    keep(home, &v.box_name, &job.id, &Taken::Started(started.clone()))?;
+    started.keep(home)?;
     match crate::fleet::open_window(
         &name,
         &format!("job-{}", job.id),
@@ -941,12 +1059,11 @@ fn start_sent(
     ) {
         Ok(window) => {
             started.window = window;
-            let _ = keep(home, &v.box_name, &job.id, &Taken::Started(started.clone()));
+            let _ = started.keep(home);
         }
         // Opened or not is not known, so it did not start only if it can be given up.
         Err(e) => {
-            let drop = crate::jobs::box_requests_dir(&v.box_name);
-            if give_up(Path::new(&drop), &job.id) == Ok(true) {
+            if give_up(&drop_of(v), &job.id) == Ok(true) {
                 return Err((500, e));
             }
         }
@@ -1001,6 +1118,7 @@ pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
                     kept.push(format!("{} is gone, but {warning}", v.box_name));
                 }
                 let _ = std::fs::remove_file(last_files(home, &v.box_name));
+                let _ = std::fs::remove_dir_all(records(home).join(&v.box_name));
                 if let Err(e) = crate::repos::visiting::forget(home, &v.box_name) {
                     kept.push(format!("{}: {e}", v.box_name));
                 }
@@ -1020,28 +1138,6 @@ pub struct Follow {
     pub id: String,
     #[serde(default)]
     pub from: u64,
-}
-
-/// The head of an answer to [`OUTPUT_PATH`], ahead of the output's bytes ([`output_reply`]).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct OutputHead {
-    /// The offset the bytes start at.
-    pub from: u64,
-    /// How many bytes follow the head.
-    pub len: u64,
-    /// The output's whole length when it was read.
-    pub size: u64,
-    /// The job's status once it has ended there; its output is then whole at `size`.
-    #[serde(default)]
-    pub ended: Option<i32>,
-    /// Its wrapper never started there and never will: given up ([`give_up`]), so its command was
-    /// not run (SKEIN-1830).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub not_started: bool,
-    /// It started and has no status, and its wrapper is gone, so it will never have one: its box
-    /// or session stopped, or it was killed. `size` is then all the output there will be.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lost: bool,
 }
 
 /// How a job sent elsewhere ended, kept as `<id>.end` beside its output here: the status its
@@ -1067,32 +1163,10 @@ fn visiting_of(
         .ok_or_else(|| (404, format!("{from_box} has sent no job here")))
 }
 
-/// The mark that the sending machine read a job's output: its modification time is when.
-fn read_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
-    crate::state::home::machine(home)
-        .join("visiting-read")
-        .join(box_name)
-        .join(id)
-}
-
-/// Where [`Taken`] is kept for a job: its modification time is when its window was opened here, and
-/// what [`START_WITHIN`] counts from. Written before the window opens, so a job whose output is
-/// asked for always has it.
-fn sent_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
-    crate::state::home::machine(home)
-        .join("visiting-sent")
-        .join(box_name)
-        .join(id)
-}
-
 /// Give job `id` up as never started, unless its wrapper has started: answers whether it is given
-/// up, so its command never runs. The two sides each make their own file and then look for the
-/// other's: the wrapper makes `<id>.out` and then refuses to run if `<id>.given-up` is there, and
-/// this makes `<id>.given-up` and then looks for `<id>.out`. Whichever looks second sees the
-/// other's file, so a job read here as given up is one whose wrapper, if it ever starts, will not
-/// run its command; one that started in between runs on, or refuses and says so in its own output.
-/// A drop-box that is not there is given up too: the wrapper refuses to run where its output
-/// cannot be kept.
+/// up, so its command never runs. Only one of the two can make `<id>.out`, and a wrapper that did
+/// not make it runs nothing. A drop-box that is not there is given up too: the wrapper refuses to
+/// run where its output cannot be kept.
 pub fn give_up(drop: &Path, id: &str) -> Result<bool, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = match crate::boxfile::Dir::open(drop) {
@@ -1100,139 +1174,68 @@ pub fn give_up(drop: &Path, id: &str) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(format!("its drop-box could not be read: {e}")),
     };
-    let started = |dir: &crate::boxfile::Dir| {
-        !matches!(std::fs::symlink_metadata(dir.path(format!("{id}.out"))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    };
-    if started(&dir) {
-        return Ok(false);
-    }
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.path(format!("{id}.given-up")))
+        .open(dir.path(format!("{id}.out")))
     {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(format!("it could not be given up: {e}")),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("it could not be given up: {e}")),
     }
-    Ok(!started(&dir))
 }
 
-/// [`read_output`], and whether the job never started: nothing there, no status, and either given
-/// up already or its window opened at `sent_at` more than [`START_WITHIN`] before `now`. A job with
-/// no `sent_at` is given up only once something else gave it up.
-pub fn read_sent_output(
-    drop: &Path,
-    id: &str,
-    from: u64,
-    sent_at: Option<std::time::SystemTime>,
-    now: std::time::SystemTime,
-) -> Result<(OutputHead, Vec<u8>), String> {
-    let (mut head, bytes) = read_output(drop, id, from)?;
-    if head.size == 0
-        && head.ended.is_none()
-        && (older_than(sent_at, now, START_WITHIN)
-            || std::fs::symlink_metadata(drop.join(format!("{id}.given-up"))).is_ok())
-    {
-        head.not_started = give_up(drop, id)?;
-    }
-    Ok((head, bytes))
-}
-
-/// The output of a job `peer` sent here, past `ask.from`, at most [`OUTPUT_CHUNK`] of it, and its
-/// status once it has ended, or that it never started ([`read_sent_output`]). Marks it read, for
-/// [`sweep`].
+/// A job `peer` sent here, as it is now, and its output past `ask.from`, at most [`OUTPUT_CHUNK`]
+/// of it. Kept as read, for [`sweep`].
 pub fn output(
     home: &Path,
     peer: &crate::machine::pair::Peer,
     ask: &Follow,
-) -> Result<(OutputHead, Vec<u8>), Refused> {
+) -> Result<(FarJob, Vec<u8>), Refused> {
     if !crate::jobs::id_is_nameable(&ask.id) {
         return Err((400, "that is not a job's id".into()));
     }
     let v = visiting_of(home, peer, &ask.from_box)?;
-    let mark = read_mark(home, &v.box_name, &ask.id);
-    if let Some(dir) = mark.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&mark, b"");
-    if taken(home, &v.box_name, &ask.id) == Some(Taken::GivenUp) {
-        let never = OutputHead {
-            from: ask.from,
-            not_started: true,
-            ..OutputHead::default()
-        };
-        return Ok((never, Vec::new()));
-    }
-    read_sent_output(
-        Path::new(&crate::jobs::box_requests_dir(&v.box_name)),
-        &ask.id,
-        ask.from,
-        modified(&sent_mark(home, &v.box_name, &ask.id)),
-        std::time::SystemTime::now(),
+    let _one = Held::within(
+        &one_job(&peer.fleet_id, &ask.from_box, &ask.id),
+        STOP_WAIT / 4,
     )
-    .map_err(|e| (500, e))
+    .ok_or_else(|| (409, "the job is still arriving here".to_string()))?;
+    let now = std::time::SystemTime::now();
+    let mut job = FarJob::look(home, &v, &ask.id, now)?
+        .ok_or_else(|| (404, format!("{} was not sent here", ask.id)))?;
+    if unix(now).saturating_sub(job.read_at) >= 60 {
+        job.read_at = unix(now);
+        let _ = job.keep(home);
+    }
+    let bytes = read_output(&drop_of(&v), &ask.id, ask.from).map_err(|e| (500, e))?;
+    if bytes.is_empty() && ask.from != job.size {
+        // Its box took back what was read of it, so nothing more of it comes.
+        if !job.over() {
+            job.becomes(State::Lost, unix(now));
+            let _ = job.keep(home);
+        }
+        job.size = ask.from;
+    }
+    Ok((job, bytes))
 }
 
-/// Job `id`'s output in the drop-box `drop`, past `from`. The status is read **before** the
-/// output, and the wrapper writes it only after its last byte, so a job read as ended has all of
-/// its output at `size`. Both are files the box wrote, so both are read as `boxfile` reads one.
-///
-/// The wrapper holds the lock on `<id>.out` from before the file has that name until it exits, and
-/// the kernel lets go of it however the wrapper ended. So one whose lock is free, looked at before
-/// the status is, and that has no status, is [`OutputHead::lost`]; as is one whose output is
-/// shorter than was already read from it, or gone.
-pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+/// Job `id`'s output in the drop-box `drop`, past `from`: a file the box wrote, so it is read as
+/// `boxfile` reads one. None when there is none.
+pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<Vec<u8>, String> {
     use std::io::{Read, Seek, SeekFrom};
-    let nothing = |ended| {
-        Ok((
-            OutputHead {
-                from,
-                ended,
-                lost: from > 0 && ended.is_none(),
-                ..OutputHead::default()
-            },
-            Vec::new(),
-        ))
-    };
-    let Ok(dir) = crate::boxfile::Dir::open(drop) else {
-        return nothing(None);
-    };
-    let opened = crate::boxfile::open(&dir.path(format!("{id}.out")));
-    let gone = matches!(&opened, Ok((file, _)) if wrapper_gone(file));
-    let ended = crate::boxfile::read_text(&dir.path(format!("{id}.exit")), 64)
-        .ok()
-        .and_then(|t| t.trim().parse::<i32>().ok());
-    let mut file = match opened {
+    let mut file = match crate::boxfile::open(&drop.join(format!("{id}.out"))) {
         Ok((file, _)) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return nothing(ended),
-        Err(e) => return Err(format!("its output could not be read: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unread(e)),
     };
-    let size = file
-        .metadata()
-        .map_err(|e| format!("its output could not be read: {e}"))?
-        .len();
     let mut bytes = Vec::new();
-    if from < size {
-        file.seek(SeekFrom::Start(from))
-            .map_err(|e| format!("its output could not be read: {e}"))?;
-        file.take(OUTPUT_CHUNK.min(size - from))
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("its output could not be read: {e}"))?;
-    }
-    Ok((
-        OutputHead {
-            from,
-            len: bytes.len() as u64,
-            size,
-            ended,
-            not_started: false,
-            lost: ended.is_none() && (gone || from > size),
-        },
-        bytes,
-    ))
+    file.seek(SeekFrom::Start(from)).map_err(unread)?;
+    file.take(OUTPUT_CHUNK)
+        .read_to_end(&mut bytes)
+        .map_err(unread)?;
+    Ok(bytes)
 }
 
 /// Whether the wrapper that made the output `file` has exited: it holds the file's lock until then.
@@ -1241,22 +1244,18 @@ fn wrapper_gone(file: &std::fs::File) -> bool {
     crate::state::locks::try_take(file).unwrap_or(false)
 }
 
-/// The body of an answer to [`OUTPUT_PATH`]: the head's length in eight bytes, the head, the bytes.
-pub fn output_reply(head: &OutputHead, bytes: &[u8]) -> Vec<u8> {
-    let head = serde_json::to_vec(head).unwrap_or_default();
-    let mut out = Vec::with_capacity(8 + head.len() + bytes.len());
-    out.extend_from_slice(&(head.len() as u64).to_be_bytes());
-    out.extend_from_slice(&head);
-    out.extend_from_slice(bytes);
-    out
+/// The body of an answer to [`OUTPUT`]: the job's length in eight bytes, the job, the bytes.
+pub fn output_reply(job: &FarJob, bytes: &[u8]) -> Vec<u8> {
+    let job = serde_json::to_vec(job).unwrap_or_default();
+    [&(job.len() as u64).to_be_bytes(), &job[..], bytes].concat()
 }
 
-/// [`output_reply`] read back; `None` when it is not one, or its bytes are not as long as it says.
-pub fn parse_output_reply(body: &[u8]) -> Option<(OutputHead, Vec<u8>)> {
+/// [`output_reply`] read back; `None` when it is not one.
+pub fn parse_output_reply(body: &[u8]) -> Option<(FarJob, Vec<u8>)> {
     let len = u64::from_be_bytes(body.get(..8)?.try_into().ok()?) as usize;
-    let head: OutputHead = serde_json::from_slice(body.get(8..8usize.checked_add(len)?)?).ok()?;
-    let bytes = body.get(8 + len..)?.to_vec();
-    (bytes.len() as u64 == head.len).then_some((head, bytes))
+    let at = 8usize.checked_add(len)?;
+    let job = serde_json::from_slice(body.get(8..at)?).ok()?;
+    Some((job, body[at..].to_vec()))
 }
 
 /// Stop the job `peer` sent here, as this machine's own cockpit's Stop does: its wrapper says it
@@ -1268,18 +1267,17 @@ pub fn stop(home: &Path, peer: &crate::machine::pair::Peer, ask: &Follow) -> Res
         return Err((400, "that is not a job's id".into()));
     }
     let v = visiting_of(home, peer, &ask.from_box)?;
-    let _one = Held::within(&one_job(peer, &ask.from_box, &ask.id), STOP_WAIT)
+    let _one = Held::within(&one_job(&peer.fleet_id, &ask.from_box, &ask.id), STOP_WAIT)
         .ok_or_else(|| (409, "the job is still arriving here".to_string()))?;
-    let drop = crate::jobs::box_requests_dir(&v.box_name);
-    match taken(home, &v.box_name, &ask.id) {
-        Some(Taken::GivenUp) => return Ok(()),
-        None if !Path::new(&drop).join(format!("{}.out", ask.id)).exists() => {
-            return keep(home, &v.box_name, &ask.id, &Taken::GivenUp)
-        }
-        _ => {}
-    }
-    if give_up(Path::new(&drop), &ask.id).map_err(|e| (500, e))? {
-        return Ok(());
+    let now = std::time::SystemTime::now();
+    let mut job = match FarJob::look(home, &v, &ask.id, now)? {
+        Some(job) if job.over() => return Ok(()),
+        Some(job) => job,
+        None => return FarJob::new(&v, &ask.id, State::GivenUp, unix(now)).keep(home),
+    };
+    if job.state == State::Starting && give_up(&drop_of(&v), &ask.id).map_err(|e| (500, e))? {
+        job.becomes(State::GivenUp, unix(now));
+        return job.keep(home);
     }
     crate::jobs::stop_from_cockpit(&v.box_name, &ask.id)
         .map(|_| ())
@@ -1289,7 +1287,7 @@ pub fn stop(home: &Path, peer: &crate::machine::pair::Peer, ask: &Follow) -> Res
 /// What a follower asks of the far machine: [`OUTPUT_PATH`] and [`STOP_PATH`] over the machine
 /// port in skein-server ([`follow_live`]); a test's own stand-in otherwise.
 pub trait Far {
-    fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String>;
+    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String>;
     fn stop(&mut self) -> Result<(), String>;
 }
 
@@ -1363,9 +1361,9 @@ pub fn follow(
             return None;
         }
         match far.output(offset) {
-            Ok((head, bytes)) => {
+            Ok((job, bytes)) => {
                 heard = std::time::Instant::now();
-                if head.from == offset && !bytes.is_empty() {
+                if !bytes.is_empty() {
                     let mut f = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
@@ -1375,10 +1373,10 @@ pub fn follow(
                     offset += bytes.len() as u64;
                     continue;
                 }
-                if let Some(exit) = head.ended.filter(|_| offset >= head.size) {
+                if let (State::Ended(exit), true) = (job.state, offset >= job.size) {
                     return finish(exit, None, offset);
                 }
-                if head.not_started {
+                if job.state == State::GivenUp {
                     let (exit, said) = match stop_asked {
                         Some(_) => (
                             STOPPED,
@@ -1393,7 +1391,7 @@ pub fn follow(
                     };
                     return finish(exit, Some(said), offset);
                 }
-                if head.lost && offset >= head.size {
+                if job.state == State::Lost && offset >= job.size {
                     let gone = "its box or session there stopped, or it was killed";
                     let (exit, said) = match stop_asked {
                         Some(_) => (
@@ -1442,7 +1440,7 @@ impl Live<'_> {
 }
 
 impl Far for Live<'_> {
-    fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
         let body = self.ask(&OUTPUT, from)?.body;
         parse_output_reply(&body)
             .ok_or_else(|| format!("{} answered unreadably", self.link.peer.name))
@@ -1576,66 +1574,49 @@ fn older_than(at: Option<std::time::SystemTime>, now: std::time::SystemTime, by:
 }
 
 /// Tidy what jobs between machines leave, at `now`. On the machine that ran them: a job whose
-/// output nobody asked for in [`UNREAD_STOP`] is stopped (asked once each [`UNREAD_STOP`]), and the
-/// output of one that ended [`KEEP_OUTPUT`] ago is removed, as are a never-started job's
-/// `<id>.given-up` and the marks of windows opened, past the same age. On the machine that sent
-/// them: output brought back [`KEEP_OUTPUT`] ago is removed.
+/// output nobody asked for in [`UNREAD_STOP`] is stopped (asked once each [`UNREAD_STOP`]), and one
+/// that was over [`KEEP_OUTPUT`] ago goes, record and output. On the machine that sent them: output
+/// brought back [`KEEP_OUTPUT`] ago is removed.
 pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
     for v in crate::repos::visiting::all(home) {
-        let drop = places.requests.join(&v.box_name);
-        let Ok(names) = std::fs::read_dir(&drop) else {
-            continue;
-        };
-        for name in names.flatten() {
-            // A job given up as never started has no output to go with it (SKEIN-1830).
-            if name
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.ends_with(".given-up"))
-                && older_than(modified(&name.path()), now, KEEP_OUTPUT)
-            {
-                let _ = std::fs::remove_file(name.path());
-                continue;
-            }
-            let Some(id) = name
-                .file_name()
-                .to_str()
-                .and_then(|n| n.strip_suffix(".out"))
-                .filter(|id| crate::jobs::id_is_nameable(id))
-                .map(str::to_string)
-            else {
+        let (drop, kept) = (drop_of(&v), records(home).join(&v.box_name));
+        let ids: BTreeSet<String> = [(&drop, ".out"), (&kept, ".json")]
+            .into_iter()
+            .flat_map(|(dir, end)| {
+                let names = std::fs::read_dir(dir).into_iter().flatten().flatten();
+                names.filter_map(move |n| {
+                    Some(n.file_name().to_str()?.strip_suffix(end)?.to_string())
+                })
+            })
+            .filter(|id| crate::jobs::id_is_nameable(id))
+            .collect();
+        for id in ids {
+            let one = one_job(&v.from_fleet, &v.from_box, &id);
+            let Some(_one) = Held::within(&one, Duration::ZERO) else {
                 continue;
             };
-            let out = drop.join(format!("{id}.out"));
-            let exit = drop.join(format!("{id}.exit"));
-            let mark = read_mark(home, &v.box_name, &id);
-            if exit.exists() {
-                if older_than(modified(&exit), now, KEEP_OUTPUT) {
-                    let _ = std::fs::remove_file(&out);
-                    let _ = std::fs::remove_file(&exit);
-                    let _ = std::fs::remove_file(&mark);
-                    let _ = std::fs::remove_file(drop.join(format!("{id}.given-up")));
-                }
+            let Ok(Some(mut job)) = FarJob::look(home, &v, &id, now) else {
                 continue;
-            }
-            // Lost: nothing is left to stop, and its output is kept as an ended job's is.
-            if crate::boxfile::open(&out).is_ok_and(|(file, _)| wrapper_gone(&file)) {
-                if older_than(modified(&out), now, KEEP_OUTPUT) {
-                    let _ = std::fs::remove_file(&out);
-                    let _ = std::fs::remove_file(&mark);
+            };
+            let since = |at: u64| Duration::from_secs(unix(now).saturating_sub(at));
+            if job.over() && since(job.at) >= KEEP_OUTPUT {
+                for end in ["out", "exit"] {
+                    let _ = std::fs::remove_file(drop.join(format!("{id}.{end}")));
                 }
-                continue;
-            }
-            let read = modified(&mark).or_else(|| modified(&out));
-            if older_than(read, now, UNREAD_STOP)
+                let _ = std::fs::remove_file(record(home, &v.box_name, &id));
+            } else if job.state == State::Running
+                && since(job.read_at) >= UNREAD_STOP
                 && crate::jobs::ask_owner_stop(places, &v.box_name, &id).is_ok()
             {
-                if let Some(dir) = mark.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&mark, b"");
+                job.read_at = unix(now);
+                let _ = job.keep(home);
             }
         }
+        let _ = std::fs::remove_dir(kept);
+    }
+    // What an earlier skein kept of these jobs, in files of their own.
+    for old in ["visiting-sent", "visiting-read"] {
+        let _ = std::fs::remove_dir_all(crate::state::home::machine(home).join(old));
     }
     // Files that arrived for a job and were left by a skein that stopped.
     let arrived = crate::state::home::machine(home).join("incoming");
@@ -1643,16 +1624,6 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
         for f in std::fs::read_dir(b.path()).into_iter().flatten().flatten() {
             if older_than(modified(&f.path()), now, KEEP_OUTPUT) {
                 let _ = std::fs::remove_dir_all(f.path());
-            }
-        }
-        let _ = std::fs::remove_dir(b.path());
-    }
-    // The marks of windows opened here, each kept as long as the output it would explain.
-    let sent = crate::state::home::machine(home).join("visiting-sent");
-    for b in std::fs::read_dir(&sent).into_iter().flatten().flatten() {
-        for f in std::fs::read_dir(b.path()).into_iter().flatten().flatten() {
-            if older_than(modified(&f.path()), now, KEEP_OUTPUT) {
-                let _ = std::fs::remove_file(f.path());
             }
         }
         let _ = std::fs::remove_dir(b.path());
@@ -1783,36 +1754,44 @@ mod tests {
     use super::*;
     use crate::jobs::remote::tests::{file_request, pinned, places};
 
-    /// **A far job's output is read from any offset, and it reads as ended only with its status
-    /// file there, whose answer survives the trip.** What would make it fail: the offset ignored (the
-    /// same bytes sent twice), the status read after the output (a job could read ended with its
-    /// last bytes missing, which the order of reads here cannot show, but the head's `size` does),
-    /// or a reply whose head and bytes do not round-trip.
+    /// Job `j-1` as it is told of from the drop-box `drop`, its window opened at `at`.
+    fn told(drop: &Path, at: u64) -> FarJob {
+        let mut job = FarJob {
+            id: "j-1".into(),
+            at,
+            ..FarJob::default()
+        };
+        job.catch_up(drop, unix(std::time::SystemTime::now()))
+            .unwrap();
+        job
+    }
+
+    fn just_now() -> u64 {
+        unix(std::time::SystemTime::now())
+    }
+
+    /// **A far job's output is read from any offset, it reads as ended only with its status file
+    /// there, and what is answered of it survives the trip.** What would make it fail: the offset
+    /// ignored (the same bytes sent twice), a job with no output yet read as over, or a reply whose
+    /// job and bytes do not round-trip.
     #[test]
     fn a_far_jobs_output_is_read_by_offset_and_ends_with_its_status() {
         let dir = crate::testutil::tempdir();
-        let (head, bytes) = read_output(&dir, "j-1", 0).unwrap();
-        assert_eq!((head.size, head.ended, bytes.len()), (0, None, 0));
+        assert_eq!(told(&dir, just_now()).state, State::Starting);
+        let wrapper = std::fs::File::create(dir.join("j-1.out")).unwrap();
+        assert!(crate::state::locks::try_take(&wrapper).unwrap());
         std::fs::write(dir.join("j-1.out"), b"one\ntwo\n").unwrap();
-        let (head, bytes) = read_output(&dir, "j-1", 4).unwrap();
-        assert_eq!(bytes, b"two\n");
-        assert_eq!(
-            (head.from, head.len, head.size, head.ended),
-            (4, 4, 8, None)
-        );
+        assert_eq!(read_output(&dir, "j-1", 4).unwrap(), b"two\n");
+        let job = told(&dir, just_now());
+        assert_eq!((job.state, job.size), (State::Running, 8));
         std::fs::write(dir.join("j-1.exit"), b"3\n").unwrap();
-        let (head, bytes) = read_output(&dir, "j-1", 8).unwrap();
-        assert_eq!((head.ended, bytes.len()), (Some(3), 0));
-        let reply = output_reply(&head, b"");
-        assert_eq!(parse_output_reply(&reply), Some((head.clone(), Vec::new())));
-        let mut cut = output_reply(&OutputHead { len: 5, ..head }, b"abc");
-        assert_eq!(
-            parse_output_reply(&cut),
-            None,
-            "a reply shorter than it says"
-        );
-        cut.truncate(3);
-        assert_eq!(parse_output_reply(&cut), None);
+        let job = told(&dir, just_now());
+        assert_eq!((job.state, job.size), (State::Ended(3), 8));
+        let mut reply = output_reply(&job, b"two\n");
+        let back = Some((job, b"two\n".to_vec()));
+        assert_eq!(parse_output_reply(&reply), back);
+        reply.truncate(12);
+        assert_eq!(parse_output_reply(&reply), None);
     }
 
     /// A far machine played by the test: output handed out in `chunk`-sized pieces, an end once
@@ -1826,7 +1805,7 @@ mod tests {
     }
 
     impl Far for Played {
-        fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+        fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
             if !self.answers {
                 return Err("nothing answered".into());
             }
@@ -1836,17 +1815,12 @@ mod tests {
                 .take(self.chunk)
                 .cloned()
                 .collect::<Vec<u8>>();
-            Ok((
-                OutputHead {
-                    from: from as u64,
-                    len: bytes.len() as u64,
-                    size: self.output.len() as u64,
-                    ended: self.exit,
-                    not_started: false,
-                    lost: false,
-                },
-                bytes,
-            ))
+            let job = FarJob {
+                state: self.exit.map_or(State::Running, State::Ended),
+                size: self.output.len() as u64,
+                ..FarJob::default()
+            };
+            Ok((job, bytes))
         }
         fn stop(&mut self) -> Result<(), String> {
             self.stops += 1;
@@ -1950,30 +1924,26 @@ mod tests {
     /// **A job whose wrapper never started there ends here, once [`START_WITHIN`] has passed since
     /// its window opened, with the sentence saying it was not run, and the far side has given it up
     /// so a wrapper starting late does not run it** (SKEIN-1830). The far side is the real one,
-    /// [`read_sent_output`] over a drop-box with no `<id>.out`. What would make it fail: the far
-    /// side answering an empty output with nothing more, as it did (the follower asks until the
-    /// stand-in stops answering, and ends "lost touch"), or the job read as not started without
-    /// `<id>.given-up` made (a late wrapper would run it after the sending side said it did not).
+    /// [`FarJob::catch_up`] over a drop-box with no `<id>.out`. What would make it fail: a job given
+    /// up never (the follower asks until the stand-in stops answering, and ends "lost touch"), or
+    /// read as not started without `<id>.out` made (a late wrapper would make it, and run what the
+    /// sending side said did not run).
     #[test]
     fn a_job_whose_wrapper_never_started_there_ends_here_saying_it_was_not_run() {
         struct NeverStarted {
             drop: PathBuf,
-            sent_at: std::time::SystemTime,
+            job: FarJob,
             asks: u32,
         }
         impl Far for NeverStarted {
-            fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
                 self.asks += 1;
                 if self.asks > 200 {
                     return Err("the stand-in stopped answering".into());
                 }
-                read_sent_output(
-                    &self.drop,
-                    "j-1",
-                    from,
-                    Some(self.sent_at),
-                    std::time::SystemTime::now(),
-                )
+                assert_eq!(from, 0);
+                self.job.catch_up(&self.drop, just_now())?;
+                Ok((self.job.clone(), Vec::new()))
             }
             fn stop(&mut self) -> Result<(), String> {
                 Err("not asked".into())
@@ -1982,7 +1952,11 @@ mod tests {
         let (drop, back) = (crate::testutil::tempdir(), crate::testutil::tempdir());
         let mut far = NeverStarted {
             drop: drop.to_path_buf(),
-            sent_at: std::time::SystemTime::now() - START_WITHIN - Duration::from_secs(1),
+            job: FarJob {
+                id: "j-1".into(),
+                at: just_now() - START_WITHIN.as_secs() - 1,
+                ..FarJob::default()
+            },
             asks: 0,
         };
         let (yes, no) = (|| true, || false);
@@ -1995,7 +1969,7 @@ mod tests {
             )
         );
         assert!(
-            drop.join("j-1.given-up").exists(),
+            drop.join("j-1.out").exists(),
             "read as not started, but a late wrapper would still run it"
         );
     }
@@ -2253,9 +2227,9 @@ mod tests {
     }
 
     /// **On the machine that ran it, a job whose output nobody read for [`UNREAD_STOP`] is asked to
-    /// stop, and an ended job's output goes after [`KEEP_OUTPUT`]; on the machine that sent it,
+    /// stop, and an ended job goes after [`KEEP_OUTPUT`]; on the machine that sent it,
     /// output brought back that long ago goes.** What would make it fail: the unread rule reading
-    /// anything but the read mark (a job read a minute ago stopped), the stop not asked of the
+    /// anything but when it was last read (a job read a minute ago stopped), the stop not asked of the
     /// queue, or output kept for ever on either side.
     #[test]
     fn the_sweep_stops_an_unread_job_and_removes_old_output() {
@@ -2285,10 +2259,14 @@ mod tests {
             assert!(id == "j-lost" || crate::state::locks::try_take(&f).unwrap());
             f
         });
-        // j-read's output was asked for just now; j-run's not since it was written, long ago.
-        let mark = read_mark(&home, &v.box_name, "j-read");
-        std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
-        std::fs::write(&mark, b"").unwrap();
+        // j-read's output was asked for just now; j-run's not since its window opened, long ago.
+        for (id, read) in [("j-run", long_ago), ("j-read", now), ("j-lost", long_ago)] {
+            let job = FarJob {
+                read_at: unix(read),
+                ..FarJob::new(&v, id, State::Starting, unix(long_ago))
+            };
+            job.keep(&home).unwrap();
+        }
         std::fs::write(drop.join("j-old.out"), b"").unwrap();
         std::fs::write(drop.join("j-old.exit"), b"0").unwrap();
         let back = crate::jobs::remote::remote_dir(&places, "web-main");
@@ -2317,13 +2295,15 @@ mod tests {
             drop.join("j-run.out").exists(),
             "a running job's output went"
         );
+        assert!(record(&home, &v.box_name, "j-run").exists());
+        assert!(!record(&home, &v.box_name, "j-old").exists());
         assert!(!drop.join("j-lost.out").exists() && !back.join("j-9.out").exists());
         std::mem::drop(running);
     }
 
     /// **A job whose wrapper is gone there with no status ends here saying that machine lost it,
     /// with the output it had; stopped from here, it ends as stopped.** The far side is the real
-    /// one, [`read_sent_output`] over a drop-box. What would make it fail: `lost` not said while
+    /// one, [`told`] over a drop-box. What would make it fail: `Lost` not said while
     /// the lock is free (the stand-in stops answering, and it ends "lost touch … may still be
     /// running there"), or said while the wrapper still holds it.
     #[test]
@@ -2333,13 +2313,13 @@ mod tests {
             asks: u32,
         }
         impl Far for There {
-            fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
                 self.asks += 1;
                 match self.asks > 50 {
                     true => Err("the stand-in stopped answering".into()),
                     false => {
-                        let now = std::time::SystemTime::now();
-                        read_sent_output(&self.drop, "j-1", from, Some(now), now)
+                        let bytes = read_output(&self.drop, "j-1", from)?;
+                        Ok((told(&self.drop, just_now()), bytes))
                     }
                 }
             }
@@ -2351,8 +2331,8 @@ mod tests {
         let wrapper = std::fs::File::create(drop.join("j-1.out")).unwrap();
         std::fs::write(drop.join("j-1.out"), b"half way\n").unwrap();
         assert!(crate::state::locks::try_take(&wrapper).unwrap());
-        let (head, _) = read_output(&drop, "j-1", 0).unwrap();
-        assert!(!head.lost, "lost while its wrapper runs");
+        let state = told(&drop, just_now()).state;
+        assert_eq!(state, State::Running, "lost while its wrapper runs");
         std::mem::drop(wrapper);
 
         let ended = |stopped: &dyn Fn() -> bool| {
@@ -2385,7 +2365,6 @@ mod tests {
         let (exit, said) = ended(&|| true);
         assert_eq!(exit, STOPPED);
         assert!(said.contains("it is not running on mini-01 now"), "{said}");
-        assert!(read_output(&drop, "j-1", 100).unwrap().0.lost, "it shrank");
     }
 
     /// **A machine heard from that this one has no address for is not offered**, and one it has an
@@ -2529,8 +2508,7 @@ mod tests {
             arch: arch.into(),
             takes_jobs,
             lacking: vec![],
-            already: None,
-            taking: false,
+            job: None,
         };
         assert_eq!(
             refuses("mini-01", &answer(true, "aarch64"), "aarch64"),
@@ -2689,21 +2667,23 @@ mod tests {
             let note = unsure_path(&places, "demo-one", "j-1");
             let sends = std::sync::Arc::new(AtomicU32::new(0));
             let took = sends.clone();
-            let answer = |already: Option<Started>| OfferAnswer {
+            let answer = |job: Option<FarJob>| OfferAnswer {
                 machine: "mini-01".into(),
                 arch: std::env::consts::ARCH.into(),
                 takes_jobs: true,
                 lacking: vec!["Cargo.toml".into()],
-                already,
-                taking: false,
+                job,
             };
             let lacks = serde_json::to_vec(&answer(None)).unwrap();
-            let has = serde_json::to_vec(&answer(Some(Started {
-                visiting_box: "visiting-one".into(),
-                window: "@4".into(),
-                ..Started::default()
-            })))
-            .unwrap();
+            let has = |state| {
+                let job = FarJob {
+                    state,
+                    window: "@4".into(),
+                    ..FarJob::default()
+                };
+                serde_json::to_vec(&answer(Some(job))).unwrap()
+            };
+            let (runs, gave_up) = (has(State::Running), has(State::GivenUp));
             let noted = note.clone();
             crate::machine::call::tests::stand_in(
                 &home,
@@ -2717,8 +2697,8 @@ mod tests {
                     assert_eq!(path, OFFER_PATH);
                     match (took.load(Ordering::SeqCst), then) {
                         (0, _) => Some((200, lacks.clone())),
-                        (_, Then::HasIt) => Some((200, has.clone())),
-                        (_, Then::GaveUp) => Some((GIVEN_UP, br#"{"error":"no"}"#.to_vec())),
+                        (_, Then::HasIt) => Some((200, runs.clone())),
+                        (_, Then::GaveUp) => Some((200, gave_up.clone())),
                         (_, Then::Silent) => None,
                     }
                 }),
@@ -2822,48 +2802,55 @@ mod tests {
             from_repo: "web".into(),
             files: vec![],
         };
-        let status = |r: Result<OfferAnswer, Refused>| r.map(|_| ()).map_err(|(status, _)| status);
+        let offered = |id: &str| {
+            let answer = offer(&home, &peer, &ask(id)).map_err(|(status, _)| status)?;
+            Ok(answer.job.map(|j| j.state))
+        };
         let follow = |id: &str| Follow {
             from_box: "web-amber".into(),
             id: id.into(),
             from: 0,
         };
 
-        let has = Started {
-            visiting_box: v.box_name.clone(),
+        let has = FarJob {
             window: "@7".into(),
-            ..Started::default()
+            ..FarJob::new(&v, "j-has", State::Starting, just_now())
         };
-        keep(&home, &v.box_name, "j-has", &Taken::Started(has.clone())).unwrap();
+        has.keep(&home).unwrap();
         takes(false);
         assert_eq!(send("j-has"), Ok(has.clone()));
-        let answer = offer(&home, &peer, &ask("j-has")).unwrap();
-        assert_eq!(answer.already, Some(has));
+        assert_eq!(offered("j-has"), Ok(Some(State::Starting)));
         takes(true);
-        std::fs::write(sent_mark(&home, &v.box_name, "j-has"), b"").unwrap();
+        std::fs::write(record(&home, &v.box_name, "j-has"), b"").unwrap();
         assert!(
             send("j-has").is_ok(),
             "a record not read is a job not known"
         );
+        let gone = output(
+            &home,
+            &peer,
+            &Follow {
+                from: 9,
+                ..follow("j-has")
+            },
+        );
+        assert_eq!(gone.unwrap().0.state, State::Lost, "it shrank");
 
         stop(&home, &peer, &follow("j-stopped")).unwrap();
-        assert_eq!(send("j-stopped").unwrap_err().0, GIVEN_UP);
-        let (head, _) = output(&home, &peer, &follow("j-stopped")).unwrap();
-        assert!(head.not_started, "{head:?}");
+        assert_eq!(send("j-stopped").unwrap_err().0, 409);
+        let (job, _) = output(&home, &peer, &follow("j-stopped")).unwrap();
+        assert_eq!(job.state, State::GivenUp);
 
         assert_eq!(send("j-refused").unwrap_err().0, 503);
-        assert_eq!(
-            status(offer(&home, &peer, &ask("j-refused"))),
-            Err(GIVEN_UP)
-        );
+        assert_eq!(offered("j-refused"), Ok(Some(State::GivenUp)));
         takes(false);
-        assert_eq!(status(offer(&home, &peer, &ask("j-off"))), Err(503));
+        assert_eq!(offered("j-off"), Err(503));
         takes(true);
-        assert_eq!(send("j-off").unwrap_err().0, GIVEN_UP);
+        assert_eq!(send("j-off").unwrap_err().0, 409);
 
-        assert_eq!(status(offer(&home, &peer, &ask("j-new"))), Ok(()));
-        let arriving = Held::wait(&one_job(&peer, "web-amber", "j-new"));
-        assert!(offer(&home, &peer, &ask("j-new")).unwrap().taking);
+        assert_eq!(offered("j-new"), Ok(None));
+        let arriving = Held::wait(&one_job(&peer.fleet_id, "web-amber", "j-new"));
+        assert_eq!(offered("j-new"), Ok(Some(State::Receiving)));
         std::mem::drop(arriving);
     }
 
@@ -2927,7 +2914,7 @@ mod tests {
             fingerprint: "ab".repeat(32),
             ssh: None,
         };
-        let refused = |r: Result<Started, Refused>| {
+        let refused = |r: Result<FarJob, Refused>| {
             let (status, said) = r.expect_err("no visiting box can start here");
             assert!(
                 status == 503 && said.contains("its visiting box would not start"),

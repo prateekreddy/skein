@@ -314,8 +314,8 @@ the measurements as rows, with the commands that repeat them.
   `<id>`. Its wrapper writes its own lines and the command's to `<id>.out` in the box's drop-box,
   and `<id>.exit` after the last byte.
 - **Output by byte offset.** The sending machine asks `POST /machine/jobs/output` for what lies
-  past what it has; the answer is the head's length, a JSON head (offset, length, the output's
-  size, the status once ended) and the bytes. The status is read before the output, so a job read
+  past what it has; the answer is the length of the job's record, the record as JSON (its state, with the
+  status once ended, and its output's size) and the bytes. The status is read before the output, so a job read
   as ended has all of it. The sending machine appends to `signals/remote/<id>.out` in the box's
   state, which the box reads and cannot write, then writes `<id>.end`; the wrapper prints the far
   wrapper's own lines on stderr as `skein-job: on mini-01: …` and the command's on stdout, and
@@ -345,14 +345,12 @@ the measurements as rows, with the commands that repeat them.
 
 **As built (SKEIN-1830).** The two gaps SKEIN-1744 left, both closed in `src/remotejob.rs`:
 
-- **A window whose wrapper never starts.** The far machine marks when it opens a job's window
-  (`private/machine/visiting-sent/<box>/<id>`, written before the window, and a send whose mark
-  cannot be written is refused, so the job runs here). An ask for the output that finds no
-  `<id>.out` and no status `START_WITHIN` (60 s, chosen, not measured) after that mark gives the
-  job up (`give_up`): it makes `<id>.given-up` in the drop-box and then looks for `<id>.out` again,
-  while the wrapper makes `<id>.out` first and refuses to run its command when `<id>.given-up` is
-  there. Whichever looks second sees the other's file, so a job read as given up is one whose
-  command never runs, however late its wrapper starts. The answer says `not_started`, and the
+- **A window whose wrapper never starts.** The far machine records a job before it opens its window
+  (`FarJob`, below), and a send that cannot be recorded is refused, so the job runs here. A look at
+  one that finds no `<id>.out` and no status `START_WITHIN` (60 s, chosen, not measured) after
+  that gives the job up (`give_up`): it makes `<id>.out` itself, which only one of the two can, and
+  a wrapper that did not make it runs nothing. So a job read as given up is one whose command never
+  runs, however late its wrapper starts. The answer says `given_up`, and the
   sending wrapper exits 75 with "the job did not start on mini-01; it was not run there". A Stop
   from the sending machine of a job not yet started gives it up the same way, and ends 137 with
   "stopped here before it started on mini-01; it was not run there". The wrapper with
@@ -369,9 +367,8 @@ the measurements as rows, with the commands that repeat them.
 **As built (SKEIN-2076).** A job runs once, and its caller is told what became of it, in
 `src/remotejob.rs`:
 
-- **A job runs at most once.** Its id is what both machines go by. The far machine keeps what
-  became of each id it was sent (`private/machine/visiting-sent/<box>/<id>`: started, with its
-  window, or given up) and answers a repeat with that, so asking and sending again are safe. It
+- **A job runs at most once.** Its id is what both machines go by. The far machine keeps a
+  record of each id it was sent (`FarJob`, below) and answers a repeat with that, so asking and sending again are safe. It
   starts nothing on part of a body. When every byte has gone and no answer comes, the sending
   machine asks again by the id, for 60 s, and runs the job here only when the other one says that
   it gave the job up and never will run it. The box is told meanwhile that mini-01 may have it.
@@ -400,6 +397,15 @@ one of the same protocol), and how much and how long it may take; `served` in
 `src/bin/skein-server/pairing.rs` is the one list of what the machine port answers, and its callers
 are judged in one place, from the `Route`. A `Link` keeps its connection between two asks, so a job
 is followed over one; the machine port ends one that carried nothing for a minute.
+
+**As built (SKEIN-2107): one record.** The machine that runs a job keeps one record of it,
+`FarJob` in `src/remotejob.rs`, at `private/machine/visiting-jobs/<box>/<id>.json`: its id, the box that sent
+it, its state (`receiving`, `starting`, `running`, `ended` with its status, `lost`, `given_up`), its
+output's size, its window, and when it was last read. Sending a known id, asking for output, Stop
+and the tidying all go through `FarJob::look`, which brings the record up to what the job's wrapper
+has left. Those are two files in the visiting box's drop-box, `<id>.out` and `<id>.exit`: the box
+cannot write where the record is, so they are how it says what happened, and once a job is over the
+record alone is read. The record and both files go 24 h after the end.
 
 ## Which primitives it composes
 
