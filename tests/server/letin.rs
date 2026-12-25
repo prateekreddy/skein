@@ -293,6 +293,7 @@ impl Drop for Visitors<'_> {
         let mut pins = common::env_pins();
         pins.set("SKEIN_HOME", self.0.path())
             .set("SKEIN_FLEET_ROOT", fleet_root_in(self.0))
+            .set("SKEIN_WARDEN", "127.0.0.1:1")
             .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
             .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
         let _real = skein::place::seam::real_crossings();
@@ -315,7 +316,10 @@ fn a_job_runs_across_and_the_switch_off_refuses_the_next() {
     if !common::bwrap_works() || !have("tmux") || !have("python3") || !have("git") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux, python3 or git");
     }
-    let (mini_home, max_home) = (token_home("across-mini"), token_home("across-max"));
+    let (mini_home, max_home) = (
+        token_home_for_boxes("across-mini"),
+        token_home("across-max"),
+    );
     std::fs::write(
         mini_home.join("config.json"),
         r#"{"fleet_sandbox":"test-fleet","takes_jobs":true}"#,

@@ -327,7 +327,16 @@ pub(super) const API_TOKEN: &str =
 /// A `$SKEIN_HOME` holding nothing but the API token, so a spawned server authenticates the requests
 /// below and never touches the developer's real `~/.skein`.
 pub(super) fn token_home(tag: &str) -> Scratch {
-    let dir = doorway_stopped(Scratch::temp(&format!("skein-it-{tag}")));
+    with_token(Scratch::temp(&format!("skein-it-{tag}")))
+}
+
+/// [`token_home`], for a server that starts a box.
+pub(super) fn token_home_for_boxes(tag: &str) -> Scratch {
+    with_token(Scratch::boxes(&format!("skein-it-{tag}")))
+}
+
+fn with_token(dir: Scratch) -> Scratch {
+    let dir = doorway_stopped(dir);
     std::fs::create_dir_all(dir.join("private")).unwrap();
     std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
     dir
