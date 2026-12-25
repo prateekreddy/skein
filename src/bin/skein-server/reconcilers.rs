@@ -159,7 +159,8 @@ impl Reconciler for Moves {
 }
 
 /// A folder uploaded for a repo that was never added, removed a day after its last file
-/// (SKEIN-1673). It says what it removed.
+/// (SKEIN-1673), and a file sent to be imported and never imported ([`sweep_imports`]). It says what
+/// it removed.
 struct Uploads;
 
 impl Reconciler for Uploads {
@@ -167,7 +168,7 @@ impl Reconciler for Uploads {
         "uploads"
     }
     fn keeps(&self) -> &'static str {
-        "no uploaded folder a day past its last file for a repo never added"
+        "no uploaded folder or file a day past its arrival for a repo never added"
     }
     fn every(&self) -> Duration {
         Duration::from_secs(300)
@@ -176,8 +177,15 @@ impl Reconciler for Uploads {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
-        Ok(skein::repos::sweep_folder_uploads())
+        sweep_uploads()
     }
+}
+
+/// One pass of [`Uploads`].
+pub(super) fn sweep_uploads() -> Result<Vec<String>, String> {
+    let mut said = skein::repos::sweep_folder_uploads();
+    said.extend(sweep_imports());
+    Ok(said)
 }
 
 /// Each box's resource signal file, which the box plugin's hooks read (SKEIN-1054). Its own
