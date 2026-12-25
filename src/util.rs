@@ -353,11 +353,32 @@ fn rename_once(from: &Path, to: &Path) -> std::io::Result<bool> {
 /// The write [`write_atomic`] and [`write_once`] share; `replace` says whether it may replace a
 /// file. `Ok(false)` only from [`write_once`], when `path` was already there.
 fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, String> {
+    placed_by(path, dir, bytes, replace, temp_name)
+}
+
+/// The name of a new temporary: pid + per-call counter, because a pid-only name let two threads of
+/// the same process writing into the same dir clobber each other's temp mid-write and rename the
+/// wrong bytes into place, and eight random bytes ([`placed_by`] says what for).
+fn temp_name() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(
+        ".skein.tmp.{}.{n}.{:016x}",
+        std::process::id(),
+        unguessable()
+    )
+}
+
+/// [`placed`], with each temporary named by `name`.
+fn placed_by(
+    path: &Path,
+    dir: &Path,
+    bytes: &[u8],
+    replace: bool,
+    mut name: impl FnMut() -> String,
+) -> Result<bool, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    // pid + per-call counter: a pid-only temp name let two threads of the same process writing
-    // into the same dir clobber each other's temp mid-write and rename the wrong bytes into place.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // **The temporary is a NEW file, never an existing one** (SKEIN-1320). Several callers write
     // into a directory a box can write (see that item's audit), and `File::create` on a guessable
     // name followed whatever link a box had put there, truncating and writing the file it named.
@@ -367,12 +388,7 @@ fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, 
     // (0666 less the umask): boxes read many of these files as another uid.
     let mut opened = None;
     for _ in 0..16 {
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dir.join(format!(
-            ".skein.tmp.{}.{n}.{:016x}",
-            std::process::id(),
-            unguessable()
-        ));
+        let tmp = dir.join(name());
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2824,25 +2840,28 @@ mod tests {
 
     /// **A link a box planted at a temporary name is never written through** (SKEIN-1320).
     ///
-    /// The temporary used to be `.skein.tmp.<pid>.<n>`, opened with `File::create`: a box that
-    /// planted links at those names in a directory it can write had the host truncate and write
-    /// the files they named. Links are planted here at every name the old scheme would pick for
-    /// its first five thousand writes. What would make it fail: `File::create` again (the victim is
-    /// written), or a temporary opened through a link by any other means.
+    /// A link is planted at the first name the write picks, as [`temp_name`] makes it, the moment it
+    /// is picked: the write leaves the link and what it names alone, and takes the next name. What
+    /// would make it fail: the temporary opened as `File::create` opens it (the victim is written), or
+    /// through a link by any other means.
     #[test]
     fn a_link_at_a_temporary_name_is_never_written_through() {
         let dir = tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let victim = dir.join("victim");
         std::fs::write(&victim, "keep").unwrap();
-        for n in 0..5000 {
-            let _ = std::os::unix::fs::symlink(
-                &victim,
-                dir.join(format!(".skein.tmp.{}.{n}", std::process::id())),
-            );
-        }
+        let mut picked = Vec::new();
         let path = dir.join("thing.json");
-        write_atomic(&path, dir, b"{\"new\":true}").unwrap();
+        let wrote = placed_by(&path, dir, b"{\"new\":true}", true, || {
+            let name = temp_name();
+            if picked.is_empty() {
+                std::os::unix::fs::symlink(&victim, dir.join(&name)).unwrap();
+            }
+            picked.push(name.clone());
+            name
+        });
+        assert_eq!(wrote, Ok(true));
+        assert_eq!(picked.len(), 2, "the planted name was not passed over");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}");
         assert!(std::fs::symlink_metadata(&path)
