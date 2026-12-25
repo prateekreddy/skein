@@ -42,9 +42,12 @@
 //!   to the far machine ([`STOP_PATH`], [`stop`]), which stops its job as its own cockpit's Stop
 //!   does; the far wrapper says so and exits 137, and that comes back as any end does. Stop on the
 //!   far machine's own Heavy jobs is that same Stop.
-//! - **Lost touch.** While a machine does not answer, the job's row says so and since when
-//!   (`jobs::remote::note_quiet`). One that does not for [`LOST_AFTER`] ends the job here with
-//!   [`NOT_FOLLOWED`] and "lost touch with mini-01; the job may still be running there".
+//! - **Lost touch.** While a machine does not answer, or answers with a refusal, the job's row says
+//!   which, since when, and what it refused with (`jobs::remote::note_quiet`). After [`LOST_AFTER`]
+//!   of either the job ends here with [`NOT_FOLLOWED`]: "lost touch with mini-01; the job may still
+//!   be running there", or the refusal. A refusal ends it as silence does because it lasts until a
+//!   person acts, on an update or on the pairing, and whoever waits for the job can go on once they
+//!   know. It is not run here either way.
 //! - **Lost there.** A job whose wrapper is gone with no status written ([`State::Lost`]) ends
 //!   here with [`NOT_FOLLOWED`], saying that machine lost it.
 //! - **Nobody reading.** On the far machine a job whose output nobody asked for in
@@ -54,7 +57,9 @@
 //! Visiting jobs rank after local ones (item 8) by their repo, `visiting-…`
 //! (`jobs::repo_of_box`), SKEIN-1745.
 
-use crate::jobs::remote::{remote_dir, results_dir, write_outcome, Outcome, Sent, ToSend, QUIET};
+use crate::jobs::remote::{
+    remote_dir, results_dir, write_outcome, Outcome, Quiet, Sent, ToSend, QUIET,
+};
 use crate::jobs::{Places, Request, CLASSES};
 use crate::machine::call::{Link, Reply, Route, Who};
 use crate::volume::jobfiles::{self, Entry};
@@ -134,7 +139,7 @@ pub static STOP: Route = Route {
 
 /// **Where a job that leaves this machine runs**: the whole of what the queue, the row and the
 /// wrapper need of it, so a new kind of machine is one more of these and one more line in
-/// [`runner_for`]. Made for one job.
+/// [`runner_for`], and in [`offerable`] if a waiting job is to be told of it. Made for one job.
 ///
 /// A job that stays is not behind this: its own wrapper starts it in its box when the queue grants
 /// it, and its output never passes through skein.
@@ -145,15 +150,37 @@ pub trait Runner: Send {
     /// certain not to run there. `ready` is why it cannot be sent only when a send before this one
     /// may have arrived.
     fn start(&mut self, places: &Places, job: &ToSend, ready: Result<Ready, String>) -> Outcome;
-    /// The job as it is there now, and its output past `from` bytes. An `Err` is no answer.
-    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String>;
+    /// The job as it is there now, and its output past `from` bytes.
+    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), Unheard>;
     fn stop(&mut self) -> Result<(), String>;
+}
+
+/// Why a machine did not say what it was asked of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unheard {
+    /// There was no answer that can be read.
+    Silent(String),
+    /// It answered that it will not say, and this is its reason.
+    Refused(String),
+}
+
+/// A machine's refusal as it goes inside a sentence of skein's: on one line, without its full stop.
+fn one_sentence(why: &str) -> String {
+    let why = why.trim().replace('\n', " ");
+    why.trim_end_matches('.').to_string()
+}
+
+impl From<String> for Unheard {
+    fn from(why: String) -> Unheard {
+        Unheard::Silent(why)
+    }
 }
 
 /// Which machine a job's [`ToSend::on`] names, `None` when it is none skein knows.
 pub type Find = dyn Fn(&ToSend) -> Option<Box<dyn Runner>> + Send + Sync;
 
-/// The machine `job` names, among all this one can send to: those paired with it.
+/// The machine `job` names, among all this one can send to: those paired with it. [`offerable`]
+/// names the same ones to a job that waits here.
 pub fn runner_for(home: &Path, job: &ToSend) -> Option<Box<dyn Runner>> {
     let peer = crate::machine::call::peer_named(home, &job.on)?;
     Some(Box::new(Paired::new(home, &peer, job)))
@@ -335,7 +362,7 @@ pub fn send(places: &Places, find: &Find, job: &ToSend) -> Outcome {
     match (ready, runner) {
         (Err(why), _) if !unsure_path(places, &job.box_name, &job.id).exists() => here(why),
         (ready, Some(mut runner)) => runner.start(places, job, ready),
-        (_, None) => not_known(places, job),
+        (_, None) => not_known(places, job, None),
     }
 }
 
@@ -364,10 +391,13 @@ impl Paired {
         }
     }
 
-    fn ask(&mut self, route: &Route, from: u64) -> Result<Reply, String> {
+    fn ask(&mut self, route: &Route, from: u64) -> Result<Reply, Unheard> {
         let (from_box, id) = (self.from_box.clone(), self.id.clone());
         let ask = Follow { from_box, id, from };
-        self.link.ask(route, &ask)?.done()
+        self.link
+            .ask(route, &ask)?
+            .done()
+            .map_err(|why| Unheard::Refused(one_sentence(&why)))
     }
 }
 
@@ -386,6 +416,8 @@ impl Runner for Paired {
         // What the other machine last said against the job: why it runs here, once it is given up
         // there.
         let mut refusal = None;
+        // The same, while the last ask of it was answered: why it is not known what became of it.
+        let mut refused = None;
         let mut changed = 0;
         loop {
             if unsure && stopped_here(places, job).unwrap_or(false) {
@@ -403,8 +435,15 @@ impl Runner for Paired {
                     State::GivenUp => return here(refusal.unwrap_or_else(|| gave_up(&name))),
                     _ => return went(&name, ready.ok(), changed, there),
                 },
-                Asked::No(said) if !unsure => return here(said),
-                Asked::No(said) => refusal = Some(said),
+                Asked::No(said) | Asked::Silent(said) if !unsure => return here(said),
+                Asked::No(said) => {
+                    refused = Some(one_sentence(&said));
+                    refusal = Some(said);
+                }
+                Asked::Silent(said) => {
+                    refused = None;
+                    refusal = Some(said);
+                }
                 Asked::Lacks(answer) => match &ready {
                     Ok(with) => {
                         if !unsure && !still_asked(places, job) {
@@ -452,20 +491,23 @@ impl Runner for Paired {
                 },
             }
             if heard.elapsed() >= self.lost_after {
-                return not_known(places, job);
+                return not_known(places, job, refused);
             }
             std::thread::sleep(self.poll);
         }
     }
 
-    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+    fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), Unheard> {
         let body = self.ask(&OUTPUT, from)?.body;
         parse_output_reply(&body)
-            .ok_or_else(|| format!("{} answered unreadably", self.link.peer.name))
+            .ok_or_else(|| format!("{} answered unreadably", self.link.peer.name).into())
     }
 
     fn stop(&mut self) -> Result<(), String> {
-        self.ask(&STOP, 0).map(|_| ())
+        match self.ask(&STOP, 0) {
+            Ok(_) => Ok(()),
+            Err(Unheard::Silent(why) | Unheard::Refused(why)) => Err(why),
+        }
     }
 }
 
@@ -502,15 +544,17 @@ fn write_note(note: &Path, said: &str) -> Result<(), String> {
 }
 
 /// The end of a job that may run on the other machine and that nothing more can be learnt of: it
-/// ends here, and is not run here.
-fn not_known(places: &Places, job: &ToSend) -> Outcome {
+/// ends here, and is not run here. `refused` is what that machine says to every ask.
+fn not_known(places: &Places, job: &ToSend, refused: Option<String>) -> Outcome {
     let dir = remote_dir(places, &job.box_name);
+    let what = match refused {
+        None => format!("lost touch with {} while this job was being sent;", job.on),
+        Some(why) => format!("{} refused to say whether it has this job: {why};", job.on),
+    };
     let end = End {
         exit: NOT_FOLLOWED,
         said: Some(format!(
-            "lost touch with {} while this job was being sent; it may be running there, so it was \
-             not run here",
-            job.on
+            "{what} it may be running there, so it was not run here"
         )),
         size: 0,
     };
@@ -599,8 +643,10 @@ enum Asked {
     Has(FarJob),
     /// It does not have it, and lacks these files.
     Lacks(OfferAnswer),
-    /// Anything else: a refusal, or no answer.
+    /// It said no, or something that cannot be read.
     No(String),
+    /// It did not answer.
+    Silent(String),
 }
 
 /// Offer the job, or with nothing `ready` only ask after it.
@@ -613,7 +659,7 @@ fn ask_offer(far: &mut Paired, ready: Option<&Ready>) -> Asked {
     };
     let machine = &far.link.peer.name.clone();
     let reply = match far.link.ask(&OFFER, &ask) {
-        Err(why) => return Asked::No(format!("{machine} did not answer: {why}")),
+        Err(why) => return Asked::Silent(format!("{machine} did not answer: {why}")),
         Ok(r) if r.status != 200 => return Asked::No(r.said()),
         Ok(r) => r,
     };
@@ -1365,8 +1411,8 @@ pub struct Watch<'a> {
 
 /// Follow one job on the machine it was sent to: append its output to `<dir>/<id>.out` from where
 /// that file ends, until it ends there, and then write `<id>.end`. A machine that has not answered
-/// for a twelfth of `watch.lost_after`, 5 s, is noted as `<id>.quiet` until it does. Tells the far machine to stop it once
-/// `watch.stopped` says so, which is checked before whether its wrapper is still here, so a wrapper
+/// for a twelfth of `watch.lost_after`, 5 s, or has refused to, is noted as `<id>.quiet` until it
+/// does ([`note_unheard`]). Tells the far machine to stop it once `watch.stopped` says so, which is checked before whether its wrapper is still here, so a wrapper
 /// cancelled and gone still has its job stopped. Answers the end written, or `None` when its
 /// wrapper left first: nobody is reading, and the far machine stops it in [`UNREAD_STOP`].
 pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Option<End> {
@@ -1472,24 +1518,45 @@ pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Opti
                     return finish(exit, Some(said), offset);
                 }
             }
-            Err(_) if heard.elapsed() >= watch.lost_after => {
-                return finish(
-                    NOT_FOLLOWED,
-                    Some(format!(
-                        "lost touch with {machine}; the job may still be running there"
-                    )),
-                    offset,
-                );
+            Err(unheard) if heard.elapsed() >= watch.lost_after => {
+                let said = match unheard {
+                    Unheard::Silent(_) => {
+                        format!("lost touch with {machine}; the job may still be running there")
+                    }
+                    Unheard::Refused(why) => format!(
+                        "{machine} refused to say how this job is: {why}. The job may still be \
+                         running there"
+                    ),
+                };
+                return finish(NOT_FOLLOWED, Some(said), offset);
             }
-            Err(_) => {
-                let silent = heard.elapsed();
-                if silent >= watch.lost_after / 12 && !quiet.exists() {
-                    let since = chrono::Utc::now() - silent;
-                    let _ = crate::util::write_atomic(&quiet, dir, since.to_rfc3339().as_bytes());
+            Err(unheard) => {
+                let for_now = heard.elapsed();
+                if for_now >= watch.lost_after / 12 {
+                    note_unheard(&quiet, dir, chrono::Utc::now() - for_now, &unheard);
                 }
             }
         }
         std::thread::sleep(watch.poll);
+    }
+}
+
+/// Note at `quiet`, in `dir`, that a job's machine has not said how it is `since` then, or since the
+/// time noted already, and what it refused with if it refused: [`crate::jobs::remote::Quiet`].
+fn note_unheard(quiet: &Path, dir: &Path, since: chrono::DateTime<chrono::Utc>, unheard: &Unheard) {
+    let was = Quiet::read(quiet);
+    let now = Quiet {
+        since: match &was {
+            Some(was) => was.since.clone(),
+            None => since.to_rfc3339(),
+        },
+        why: match unheard {
+            Unheard::Silent(_) => String::new(),
+            Unheard::Refused(why) => why.clone(),
+        },
+    };
+    if was.as_ref() != Some(&now) {
+        let _ = crate::util::write_atomic(quiet, dir, now.text().as_bytes());
     }
 }
 
@@ -1839,9 +1906,9 @@ mod tests {
         fn start(&mut self, _: &Places, _: &ToSend, _: Result<Ready, String>) -> Outcome {
             unreachable!("it was sent already")
         }
-        fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+        fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), Unheard> {
             if !self.answers {
-                return Err("nothing answered".into());
+                return Err("nothing answered".to_string().into());
             }
             let from = from as usize;
             let bytes = self.output[from.min(self.output.len())..]
@@ -1973,10 +2040,10 @@ mod tests {
             fn start(&mut self, _: &Places, _: &ToSend, _: Result<Ready, String>) -> Outcome {
                 unreachable!("it was sent already")
             }
-            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), Unheard> {
                 self.asks += 1;
                 if self.asks > 200 {
-                    return Err("the stand-in stopped answering".into());
+                    return Err("the stand-in stopped answering".to_string().into());
                 }
                 assert_eq!(from, 0);
                 self.job.catch_up(&self.drop, just_now())?;
@@ -2355,10 +2422,10 @@ mod tests {
             fn start(&mut self, _: &Places, _: &ToSend, _: Result<Ready, String>) -> Outcome {
                 unreachable!("it was sent already")
             }
-            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), Unheard> {
                 self.asks += 1;
                 match self.asks > 50 {
-                    true => Err("the stand-in stopped answering".into()),
+                    true => Err("the stand-in stopped answering".to_string().into()),
                     false => {
                         let bytes = read_output(&self.drop, "j-1", from)?;
                         Ok((told(&self.drop, just_now()), bytes))
@@ -2678,6 +2745,88 @@ mod tests {
         (places, job)
     }
 
+    /// **A machine that answers and refuses is said to, with its reason, and not to be silent; the
+    /// job ends here after as long as for a silent one, saying it may still run there**
+    /// (SKEIN-2129). The other machine is a stand-in on loopback that answers nothing at first and
+    /// then speaks another protocol, as after an update of one of the two.
+    ///
+    /// What would make it fail: a refusal taken for no answer (the row and the end give no reason),
+    /// the note left as it was when the machine began to answer, since when not kept over that, or a
+    /// job that is followed for ever.
+    #[test]
+    fn a_machine_that_refuses_is_said_to_refuse_and_why() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let (_g, _env, home) = pinned();
+        let (places, job) = one_to_send(&home);
+        let why = crate::machine::pair::other_protocol("mini-01");
+        let answers = std::sync::Arc::new(AtomicBool::new(false));
+        let (said, on) = (why.clone().into_bytes(), answers.clone());
+        let peer = crate::machine::call::tests::stand_in(
+            &home,
+            Some(crate::machine::pair::PROTOCOL + 1),
+            Box::new(move |path, _| {
+                assert_eq!(path, OUTPUT_PATH);
+                on.load(SeqCst).then(|| (426, said.clone()))
+            }),
+        );
+        let dir = remote_dir(&places, "demo-one");
+        let row = || {
+            let mut queue: crate::jobs::Queue = serde_json::from_value(serde_json::json!({
+                "schema": 1, "jobs": [{"id": "j-1", "box": "demo-one", "repo": "demo",
+                    "class": "test", "command": "cargo test", "cwd": "/", "pid": 7,
+                    "state": "sent", "queued": "2026-12-25T10:00:00+00:00", "reason": "",
+                    "on": "mini-01", "sent": {"machine": "mini-01", "files": 3, "bytes": 9,
+                        "changed": 1, "visiting_box": "visiting-f1-demo-one", "window": "@4"}}]}))
+            .unwrap();
+            crate::jobs::remote::note_quiet(&mut queue, &places);
+            let job = queue.jobs.remove(0);
+            (job.reason, job.sent.unwrap())
+        };
+        let ended = std::thread::scope(|s| {
+            let follower = s.spawn(|| {
+                let (yes, no) = (|| true, || false);
+                let watch = Watch {
+                    lost_after: Duration::from_secs(6),
+                    ..watch(&yes, &no)
+                };
+                follow(&dir, &job.id, &mut Paired::new(&home, &peer, &job), &watch)
+            });
+            let until = |what: &str, met: &dyn Fn(&str) -> bool| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while !met(&row().0) {
+                    let late = std::time::Instant::now() > deadline;
+                    assert!(!late, "{what}: {:?}", row());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            until("its silence is not said", &|r| {
+                r.starts_with("no answer from mini-01 since ")
+            });
+            let since = row().1.quiet_since;
+            assert_eq!(row().1.refused, "");
+            answers.store(true, SeqCst);
+            until("its refusal is not said", &|r| {
+                r.starts_with("mini-01 has refused to say how this job is since ")
+                    && r.contains(&why)
+            });
+            assert_eq!(
+                row().1,
+                Sent {
+                    refused: why.clone(),
+                    quiet_since: since,
+                    ..row().1
+                }
+            );
+            follower.join().unwrap().unwrap()
+        });
+        assert_eq!(ended.exit, NOT_FOLLOWED);
+        let want = format!(
+            "mini-01 refused to say how this job is: {why}. The job may still be running there"
+        );
+        assert_eq!(ended.said, Some(want));
+        assert!(!dir.join("j-1.quiet").exists(), "still noted once it ended");
+    }
+
     /// **A job whose send ended without an answer runs here only once the other machine says it
     /// never will there; with no word of it, it ends here saying it may run there; and a skein
     /// started again in the middle asks rather than runs it.**
@@ -2688,7 +2837,8 @@ mod tests {
     /// What would make it fail: a send with no answer taken as one that did not arrive (`Here`, and
     /// the job runs on both), the job sent a second time where the first arrived, or the note not
     /// written, or not read, before anything else is decided. And, for a job refused there, why it
-    /// was not said here (SKEIN-2116), which is where a person looks for it.
+    /// was not said here (SKEIN-2116), which is where a person looks for it; nor why the other
+    /// machine will not say what became of one (SKEIN-2129).
     #[test]
     fn a_job_whose_send_had_no_answer_runs_here_only_if_it_never_will_there() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -2698,8 +2848,15 @@ mod tests {
             GaveUp,
             Refused,
             Silent,
+            WillNotSay,
         }
-        for then in [Then::HasIt, Then::GaveUp, Then::Refused, Then::Silent] {
+        for then in [
+            Then::HasIt,
+            Then::GaveUp,
+            Then::Refused,
+            Then::Silent,
+            Then::WillNotSay,
+        ] {
             let (_g, _env, home) = pinned();
             let (places, job) = one_to_send(&home);
             let note = unsure_path(&places, "demo-one", "j-1");
@@ -2745,6 +2902,10 @@ mod tests {
                         (_, Then::GaveUp) => Some((200, gave_up.clone())),
                         (_, Then::Refused) => Some((200, refused.clone())),
                         (_, Then::Silent) => None,
+                        (_, Then::WillNotSay) => {
+                            let said = crate::machine::pair::other_protocol("mini-01");
+                            Some((426, said.into_bytes()))
+                        }
                     }
                 }),
             );
@@ -2790,7 +2951,7 @@ mod tests {
                     Outcome::Here("its visiting box would not start: no room; running here".into()),
                     "the job does not say why it was not run there"
                 ),
-                Then::Silent => {
+                Then::Silent | Then::WillNotSay => {
                     assert!(
                         matches!(&outcome, Outcome::Sent(s) if s.unsure),
                         "it may run there, and runs here: {outcome:?}"
@@ -2798,7 +2959,9 @@ mod tests {
                     let end: End =
                         serde_json::from_str(&std::fs::read_to_string(&end).unwrap()).unwrap();
                     assert_eq!(end.exit, NOT_FOLLOWED);
-                    assert!(end.said.unwrap().contains("it may be running there"));
+                    let (said, why) = (end.said.unwrap(), "until both are updated; it may");
+                    assert!(said.contains("it may be running there"), "{said}");
+                    assert_eq!(said.contains(why), then == Then::WillNotSay, "{said}");
                 }
             }
             let kept = std::fs::read_to_string(&note).unwrap();
@@ -3061,12 +3224,13 @@ mod tests {
     fn a_new_kind_of_machine_is_one_runner_and_a_job_goes_through_it_to_its_end() {
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
         use std::sync::{Arc, Mutex};
-        /// What it has written, how it ended, and whether it answers.
+        /// What it has written, how it ended, and whether it answers or refuses to.
         #[derive(Default)]
         struct Cloud {
             said: Mutex<Vec<u8>>,
             exit: Mutex<Option<i32>>,
             silent: Mutex<bool>,
+            refuses: Mutex<Option<String>>,
             starts: AtomicU32,
         }
         /// As one skein reaches it, until that skein is stopped: its threads then go no further.
@@ -3083,12 +3247,15 @@ mod tests {
                     ..Sent::default()
                 })
             }
-            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), String> {
+            fn output(&mut self, from: u64) -> Result<(FarJob, Vec<u8>), Unheard> {
                 while self.1.load(SeqCst) {
                     std::thread::park();
                 }
                 if *self.0.silent.lock().unwrap() {
-                    return Err("nothing answered".into());
+                    return Err("nothing answered".to_string().into());
+                }
+                if let Some(why) = self.0.refuses.lock().unwrap().clone() {
+                    return Err(Unheard::Refused(why));
                 }
                 let exit = *self.0.exit.lock().unwrap();
                 let said = self.0.said.lock().unwrap();
@@ -3196,10 +3363,16 @@ mod tests {
             second.going.lock().unwrap().iter().any(|j| j.follow)
         });
         assert_eq!(since(tick().0), was, "since when is not kept");
-        cloud.said.lock().unwrap().extend(b"two\nthree\n");
+        *cloud.refuses.lock().unwrap() = Some("not today".into());
         *cloud.silent.lock().unwrap() = false;
+        until(&second, "its row does not say why", &|v| {
+            v.jobs[0].refused == "not today"
+        });
+        assert_eq!(since(tick().0), was, "since when is not kept as it refuses");
+        cloud.said.lock().unwrap().extend(b"two\nthree\n");
+        *cloud.refuses.lock().unwrap() = None;
         until(&second, "it still says nothing answers", &|v| {
-            v.jobs[0].quiet_secs.is_none()
+            v.jobs[0].quiet_secs.is_none() && v.jobs[0].refused.is_empty()
         });
         assert_eq!(tick().0.jobs[0].reason, "running on cloud-1");
 

@@ -373,8 +373,8 @@ the measurements as rows, with the commands that repeat them.
   machine asks again by the id, for 60 s, and runs the job here only when the other one says that
   it gave the job up and never will run it. The box is told meanwhile that mini-01 may have it.
   With no word in 60 s the job ends 75: "lost touch with mini-01 while this job was being sent; it
-  may be running there, so it was not run here". A note on disk, written before the first byte, has
-  a skein that was restarted in the middle ask as well.
+  may be running there, so it was not run here", or that mini-01 refused to say and why. A note on
+  disk, written before the first byte, has a skein that was restarted in the middle ask as well.
 - **The wrapper keeps to the same rule.** When skein here stops answering while it is sending the
   job, the wrapper does not run it here: it cancels it and exits 75. A job skein never began to send
   runs here, as before.
@@ -410,10 +410,11 @@ record alone is read. The record and both files go 24 h after the end.
 **As built (SKEIN-2122): one interface to where a job runs, and a silent machine is said.**
 
 - **A machine a job is sent to is a `Runner`** (`src/remotejob.rs`): start a job there or say why it
-  runs here, its output past a byte, and stop. `runner_for` is the one place that says which a
-  job's `--on` names, and a paired machine is the one kind there is. Another kind is one more
-  `Runner` and one more line there: the queue, the wrapper, Heavy jobs and Stop ask nothing else of
-  it. Whether the repo's jobs may leave is asked before any of them.
+  runs here, its output past a byte, and stop. `runner_for` is the one place that says which a job's
+  `--on` names, and a paired machine is the one kind there is. Another kind is one more `Runner` and
+  one more line there, and in `offerable` for a waiting job to be told of it: the queue, the
+  wrapper, Heavy jobs and Stop ask nothing else of it. Whether the repo's jobs may leave is asked
+  before any of them.
 - **A job that stays is not a `Runner`.** Its own wrapper starts it in its box, so that it is born
   under the box's memory ceiling, and its output goes straight to its caller. A start, an offset
   and a stop for it would be a second way to do what the wrapper does.
@@ -427,6 +428,11 @@ record alone is read. The record and both files go 24 h after the end.
   mini-01 · no answer from it for 40s", until it answers. The limit is as it was: 60 s without an
   answer ends the job here with 75. A skein that restarts asks for 60 s again before it gives up,
   and the row still says since when.
+- **A machine that answers and refuses is not silent** (SKEIN-2129): the row gives its reason, which
+  says what to do, as when only one of the two was updated. After the same 60 s the job ends with
+  75 and that reason. It could be followed for longer, since the machine is there, but a refusal
+  lasts until a person acts, and until then whoever waits for the job learns nothing. mini-01 stops
+  the job once nobody has read its output for 30 minutes, and it is never run here as well.
 
 ## Which primitives it composes
 
@@ -455,6 +461,7 @@ record alone is read. The record and both files go 24 h after the end.
 | mini-01 takes the job's files and does not answer | asks again for 60 s, then exits 75: "lost touch with mini-01 while this job was being sent; it may be running there, so it was not run here" |
 | The visiting box or its session stops mid-job | exits 75 with the output so far: "mini-01 lost this job before it ended: its box or session there stopped, or it was killed. How far its command got is not known" |
 | mini-01 stops answering mid-job | its row says so and for how long; waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
+| mini-01 refuses to say how the job is, as after only one of the two was updated | its row says so, for how long and why; waits 60 s, then exits 75 with the output so far: "mini-01 refused to say how this job is: ", its reason, "The job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
 | The visiting box does not start | "its visiting box would not start: " and why; running here. The job on m3-max keeps it, and mini-01's record of the job keeps it for a sender that lost the answer (`FarJob::why`); mini-01's board shows no visiting box, so it says nothing there |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |
