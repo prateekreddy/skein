@@ -3036,7 +3036,7 @@ mod tests {
             Some("the clone timed out"),
             "the failure was never recorded, so its absence below would prove nothing"
         );
-        assert_eq!(last_failed_step("web-main"), Some(StartStep::Clone));
+        assert_eq!(last_failed_step("web-main").map(|s| s.key), Some("clone"));
 
         std::fs::remove_dir_all(root.join("web-main")).unwrap();
         forget_departed_box("web-main").expect("a box that is gone is answerable");

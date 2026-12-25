@@ -376,7 +376,7 @@ depends_on = [
   # (`client`, SKEIN-1519), and authenticates with the fleet's API token as `curl` would. Read only,
   # never minted here: the server mints it. `apiauth` reaches no fleet code, so the edge adds no knot.
   "apiauth",
-  # `box_rules` for one call: `start_box_inner` copies a repo's repo-wide rules into a new box's
+  # `box_rules` for one call: a box's start copies a repo's repo-wide rules into a new box's
   # owner record before its session starts, so the keeper's first read has them (SKEIN-1645).
   "box_rules",
   # `boxfile` for `realign_transcript`, which copies out of a box's `claude-projects/` and must not
