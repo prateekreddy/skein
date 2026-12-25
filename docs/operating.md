@@ -276,7 +276,9 @@ Nothing is installed, and the command still fails. The ask lands in a queue in t
 (`$SKEIN_FLEET_ROOT/.skein/substrate/requests`), the cockpit's Inbox lists it, and the fleet's
 owner approves or denies it there. **Approve** installs it once, for every box, and records it in
 `~/.skein/substrate.json` on the **host** so a rebuilt sandbox reinstalls it; **Approve once**
-installs it now without recording it. Identical asks collapse into one
+installs it now without recording it. A recorded package that cannot be installed when a box starts
+does not stop the others or the box: the health report names it and says what apt or npm said, and
+the next box start tries it again. Identical asks collapse into one
 decision however many boxes make them, or however often an agent retries.
 
 This is a chokepoint and an audit trail, not a security boundary: any box can already reach the

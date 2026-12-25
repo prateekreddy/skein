@@ -60,6 +60,11 @@ pub fn substrate(home: &Path) -> PathBuf {
     home.join("substrate.json")
 }
 
+/// `substrate-failed.json`, whose contents `fleet::substrate` owns.
+pub fn substrate_failed(home: &Path) -> PathBuf {
+    home.join("substrate-failed.json")
+}
+
 /// `queue-refs.json`, whose contents the `reply` module owns.
 pub fn queue_refs(home: &Path) -> PathBuf {
     home.join("queue-refs.json")
@@ -349,6 +354,7 @@ mod tests {
             (at(ci(home)), "ci.json"),
             (at(browsers(home)), "browsers.json"),
             (at(substrate(home)), "substrate.json"),
+            (at(substrate_failed(home)), "substrate-failed.json"),
             (at(queue_refs(home)), "queue-refs.json"),
             (at(github_app_reads(home)), "github-app-reads.json"),
             (at(disk_announced(home)), "disk-announced.json"),

@@ -53,6 +53,7 @@ which takes the lock beside the file.
 | `ci.json` | `Watches` | `ci` |
 | `browsers.json` | a map of browser to version | `fleet::browsers` |
 | `substrate.json` | `Manifest` | `substrate` |
+| `substrate-failed.json` | a list of `NotInstalled` | `fleet::substrate` |
 | `queue-refs.json` | `Refs` | `reply` |
 | `github-app-reads.json` | a map of repo to the paths the App read | `gitgate::mint` |
 | `disk-announced.json` | `Said` | `announce` |
