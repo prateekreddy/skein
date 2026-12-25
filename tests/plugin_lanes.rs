@@ -345,7 +345,7 @@ fn drop_removes_the_worktree_and_nothing_outside_it() {
 /// A lane git cannot answer for is kept, with what git said and what to do; once its worktree is
 /// really gone, the lane still drops.
 ///
-/// What would make it fail: `lane_drop` going on to the removal when `git status` fails.
+/// What would make it fail: the drop going on to the removal when `git status` fails.
 #[test]
 fn a_lane_git_cannot_answer_for_is_kept_and_one_really_gone_still_drops() {
     if !ready() {
