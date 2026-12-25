@@ -169,6 +169,21 @@ pub fn update_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> Result<T, String>) -> R
     })
 }
 
+/// Change the record of repo `id` with `f`, under the list's lock: refused whole when `f` refuses.
+pub fn update_repo(
+    id: &str,
+    f: impl FnOnce(&mut Repo) -> Result<(), String>,
+) -> Result<Repo, String> {
+    update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| no_such_repo(id))?;
+        f(repo)?;
+        Ok(repo.clone())
+    })
+}
+
 /// Why this machine cannot be set to hold no repos: the repos it holds, by id, and the sentence
 /// that says so and offers moving or removing them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +301,18 @@ pub fn set_repo_settings(
     plane_project: Option<&str>,
     sync_connection: Option<&str>,
 ) -> Result<(Repo, crate::tracking::TokensRetired), String> {
+    set_repo_settings_and(id, plane_project, sync_connection, |_| Ok(()))
+}
+
+/// [`set_repo_settings`], with whatever else `also` changes on the record in the same write, so a
+/// save of several settings is kept whole or not at all (SKEIN-2080). `also` is asked first of a
+/// copy, before any token is retired, and again of the record itself under the lock.
+pub fn set_repo_settings_and(
+    id: &str,
+    plane_project: Option<&str>,
+    sync_connection: Option<&str>,
+    also: impl Fn(&mut Repo) -> Result<(), String>,
+) -> Result<(Repo, crate::tracking::TokensRetired), String> {
     if let Some(project) = plane_project.map(str::trim) {
         if !project.is_empty() && plane_project_id(project).is_none() {
             return Err(
@@ -300,22 +327,19 @@ pub fn set_repo_settings(
             return Err(format!("no work-tracking connection called {conn:?}"));
         }
     }
+    let mut tried = load_repos()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| no_such_repo(id))?;
+    also(&mut tried)?;
     let mut retired = crate::tracking::TokensRetired::default();
     if let Some(conn) = sync_connection.map(str::trim) {
-        let before = load_repos()
-            .into_iter()
-            .find(|r| r.id == id)
-            .ok_or_else(|| no_such_repo(id))?
-            .sync_connection;
-        if before.trim() != conn {
+        if tried.sync_connection.trim() != conn {
             retired = crate::tracking::retire_tokens_for_repo_change(id, conn)?;
         }
     }
-    let repo = update_repos(|repos| {
-        let repo = repos
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or_else(|| no_such_repo(id))?;
+    let repo = update_repo(id, |repo| {
+        also(repo)?;
         if let Some(v) = plane_project {
             repo.plane_project = v.trim().to_string();
         }
@@ -326,7 +350,7 @@ pub fn set_repo_settings(
                 repo.tracker_gateway.clear();
             }
         }
-        Ok(repo.clone())
+        Ok(())
     })?;
     Ok((repo, retired))
 }
@@ -337,34 +361,21 @@ pub fn set_repo_settings(
 /// Refused only for what cannot be a branch at all. Whether the remote HAS it is asked where it
 /// matters, at the clone ([`crate::fleet::base_branch`]), because a branch can be created or
 /// deleted after this is saved and a check made now would be stale by then.
-pub fn set_base_branch(id: &str, branch: &str) -> Result<Repo, String> {
+pub fn put_base_branch(repo: &mut Repo, branch: &str) -> Result<(), String> {
     let branch = branch.trim();
     if !branch.is_empty() && !could_be_a_branch(branch) {
         return Err(format!(
             "{branch:?} cannot be a branch name — leave it blank to start from the remote's default"
         ));
     }
-    update_repos(|repos| {
-        let repo = repos
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or_else(|| no_such_repo(id))?;
-        repo.base_branch = branch.to_string();
-        Ok(repo.clone())
-    })
+    repo.base_branch = branch.to_string();
+    Ok(())
 }
 
-/// Turn **Heavy jobs may run on other machines** on or off for repo `id` (SKEIN-1800): what the
-/// repo page's switch writes, read by the next `skein-job run --on` (`remotejob::send`).
-pub fn set_jobs_may_leave(id: &str, on: bool) -> Result<Repo, String> {
-    update_repos(|repos| {
-        let repo = repos
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or_else(|| no_such_repo(id))?;
-        repo.jobs_may_leave = on;
-        Ok(repo.clone())
-    })
+/// [`put_base_branch`] on the record of repo `id`.
+#[cfg(test)]
+pub fn set_base_branch(id: &str, branch: &str) -> Result<Repo, String> {
+    update_repo(id, |repo| put_base_branch(repo, branch))
 }
 
 /// What `git check-ref-format --branch` would refuse, for the cases a person can type: spaces,

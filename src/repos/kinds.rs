@@ -116,16 +116,15 @@ pub fn parse_kinds(words: &[String]) -> Result<Vec<String>, String> {
 
 /// Choose this repo's kinds, or with `None` go back to reading them off the checkout
 /// ([`Repo::kinds`]). Like every switch read at launch, it reaches a box at its next start.
+pub fn put_kinds(repo: &mut Repo, kinds: Option<&[String]>) -> Result<(), String> {
+    repo.kinds = kinds.map(parse_kinds).transpose()?;
+    Ok(())
+}
+
+/// [`put_kinds`] on the record of repo `id`.
+#[cfg(test)]
 pub fn set_repo_kinds(id: &str, kinds: Option<&[String]>) -> Result<Repo, String> {
-    let kinds = kinds.map(parse_kinds).transpose()?;
-    update_repos(|repos| {
-        let repo = repos
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or_else(|| no_such_repo(id))?;
-        repo.kinds = kinds;
-        Ok(repo.clone())
-    })
+    update_repo(id, |repo| put_kinds(repo, kinds))
 }
 
 #[cfg(test)]

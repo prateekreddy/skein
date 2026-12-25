@@ -50,70 +50,9 @@ pub(super) async fn api_set_repo_settings(
     Path(id): Path<String>,
     Json(req): Json<RepoSettingsReq>,
 ) -> Response {
-    // First, so a branch that cannot be one refuses before anything else is written.
-    if let Some(branch) = &req.base_branch {
-        if let Err(error) = skein::repos::set_base_branch(&id, branch) {
-            return (StatusCode::BAD_REQUEST, error).into_response();
-        }
-    }
-    if let Some(on) = req.jobs_may_leave {
-        if let Err(error) = skein::repos::set_jobs_may_leave(&id, on) {
-            return (StatusCode::BAD_REQUEST, error).into_response();
-        }
-    }
-    // And a kind skein does not know, for the same reason.
-    if let Some(kinds) = &req.kinds {
-        if let Err(error) = skein::repos::set_repo_kinds(&id, kinds.as_deref()) {
-            return (StatusCode::BAD_REQUEST, error).into_response();
-        }
-    }
-    // Whose repo it is, by the writer a token given to it uses. Its boxes' tokens are re-placed
-    // from the new identity behind the answer; a running box commits as before until it restarts.
-    // A repo that lives only on this machine has no identity that reaches it, so it is the owner's
-    // choice, in full, for reading only or none, and is set by its own rules.
-    let local = skein::repos::load_repos()
-        .iter()
-        .any(|r| r.id == id && r.machine_only);
-    if local && (req.identity.is_some() || req.identity_reads_only.is_some()) {
-        if let Err(error) = skein::gitgate::set_local_identity(
-            &id,
-            req.identity.as_deref(),
-            req.identity_reads_only,
-        ) {
-            return (StatusCode::BAD_REQUEST, error).into_response();
-        }
-        refresh_every_box_behind();
-    } else if req.identity_reads_only.is_some() {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!(
-                "{id} is not a repo that lives only on this machine: a repo on GitHub acts as the \
-                 identity that reaches it, in full"
-            ),
-        )
-            .into_response();
-    } else if let Some(identity) = &req.identity {
-        if let Err(error) = skein::gitgate::set_repo_identity(&id, identity) {
-            return (StatusCode::BAD_REQUEST, error).into_response();
-        }
-        refresh_every_box_behind();
-    }
-    if let Some(token) = &req.token {
-        if let Err(error) = skein::gitgate::set_repo_token(&id, token) {
-            return (StatusCode::BAD_REQUEST, error).into_response();
-        }
-        refresh_every_box_behind();
-    }
     // Off the async workers: a change of connection revokes its boxes' old tokens, a request to
     // each one's gateway (SKEIN-1753).
-    let saved = tokio::task::spawn_blocking(move || {
-        skein::repos::set_repo_settings(
-            &id,
-            req.plane_project.as_deref(),
-            req.sync_connection.as_deref(),
-        )
-    })
-    .await;
+    let saved = tokio::task::spawn_blocking(move || save_repo_settings(&id, &req)).await;
     match saved {
         // The record, as before, and what became of its boxes' tokens beside it, for the page to
         // say under the row that changed.
@@ -132,6 +71,60 @@ pub(super) async fn api_set_repo_settings(
         Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
+}
+
+/// Save what `req` sends of repo `id`'s settings, all of it or none (SKEIN-2080): one refused leaves
+/// the record, and its boxes' tracker tokens, as they were.
+fn save_repo_settings(
+    id: &str,
+    req: &RepoSettingsReq,
+) -> Result<(skein::repos::Repo, skein::tracking::TokensRetired), String> {
+    // Read once, before the repo list's lock is taken.
+    let ids = skein::gitgate::load_identities();
+    let saved = skein::repos::set_repo_settings_and(
+        id,
+        req.plane_project.as_deref(),
+        req.sync_connection.as_deref(),
+        |repo| {
+            if let Some(branch) = &req.base_branch {
+                skein::repos::put_base_branch(repo, branch)?;
+            }
+            if let Some(on) = req.jobs_may_leave {
+                repo.jobs_may_leave = on;
+            }
+            if let Some(kinds) = &req.kinds {
+                skein::repos::put_kinds(repo, kinds.as_deref())?;
+            }
+            // Whose repo it is, by the writer a token given to it uses. A repo that lives only on
+            // this machine has no identity that reaches it, so it is the owner's choice, in full,
+            // for reading only or none, and is set by its own rules.
+            if repo.machine_only && (req.identity.is_some() || req.identity_reads_only.is_some()) {
+                skein::gitgate::put_local_identity(
+                    repo,
+                    &ids,
+                    req.identity.as_deref(),
+                    req.identity_reads_only,
+                )?;
+            } else if req.identity_reads_only.is_some() {
+                return Err(format!(
+                    "{id} is not a repo that lives only on this machine: a repo on GitHub acts as \
+                     the identity that reaches it, in full"
+                ));
+            } else if let Some(identity) = &req.identity {
+                skein::gitgate::put_repo_identity(repo, &ids, identity)?;
+            }
+            if let Some(token) = &req.token {
+                skein::gitgate::put_repo_token(repo, &ids, token)?;
+            }
+            Ok(())
+        },
+    )?;
+    // Its boxes' tokens are re-placed from the new identity behind the answer; a running box
+    // commits as before until it restarts.
+    if req.identity.is_some() || req.identity_reads_only.is_some() || req.token.is_some() {
+        refresh_every_box_behind();
+    }
+    Ok(saved)
 }
 
 /// List the repos skein manages, each with the GitHub repository it maps to as `slug`.
@@ -810,6 +803,59 @@ pub(super) async fn api_set_repo_ci_builds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A save of several settings with one refused keeps none of them** (SKEIN-2080).
+    ///
+    /// What would make it fail: any setting written before the last has been judged; the branch and
+    /// the switch are then on the record though the answer was a refusal.
+    #[test]
+    fn a_refused_repo_setting_leaves_the_others_as_they_were() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2080-settings");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        skein::repos::save_repos(&[skein::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let save = |body: serde_json::Value| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let req = serde_json::from_value(body).unwrap();
+                    api_set_repo_settings(Path("web".into()), Json(req))
+                        .await
+                        .status()
+                })
+        };
+        let kept = || {
+            let repo = skein::repos::reread_repos().remove(0);
+            (repo.base_branch, repo.jobs_may_leave)
+        };
+        for refused in [
+            serde_json::json!({ "token": "no-such-token" }),
+            serde_json::json!({ "identity": "nobody" }),
+            serde_json::json!({ "sync_connection": "nowhere" }),
+        ] {
+            let mut body = refused.clone();
+            body["base_branch"] = "develop".into();
+            body["jobs_may_leave"] = true.into();
+            assert_eq!(save(body), StatusCode::BAD_REQUEST, "{refused}");
+            assert_eq!(
+                kept(),
+                (String::new(), false),
+                "a refused save kept a part of itself: {refused}"
+            );
+        }
+        let good = serde_json::json!({ "base_branch": "develop", "jobs_may_leave": true });
+        assert_eq!(save(good), StatusCode::OK);
+        assert_eq!(kept(), ("develop".into(), true));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     /// **An identity picked in the add dialog is not given to a repo set to no identity**
     /// (SKEIN-2031), and is given to one with none chosen. What fails it: `record_picked_identity`

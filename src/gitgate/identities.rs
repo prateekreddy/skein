@@ -485,43 +485,47 @@ fn repo_token(slug: &str) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
-/// Choose which of its identity's tokens registered repository `repo_id` pushes with
-/// (`Repo::token`, SKEIN-1988): `token` is a credential id, or empty to go back to the first one
+/// Choose which of its identity's tokens `repo` pushes with, on its record (`Repo::token`, SKEIN-1988): `token` is a credential id, or empty to go back to the first one
 /// ticked. Refused for a token that is not one of the repo's identity's tokens ticked for it,
 /// since choosing allows nothing: ticking is how a token is allowed for a repo. What follows is the
-/// caller's, as for [`set_repo_identity`]: the repo's boxes are given the token at the next refresh.
-pub fn set_repo_token(repo_id: &str, token: &str) -> Result<crate::repos::Repo, String> {
+/// caller's, as for [`put_repo_identity`]: the repo's boxes are given the token at the next refresh.
+pub fn put_repo_token(
+    repo: &mut crate::repos::Repo,
+    ids: &Result<Identities, String>,
+    token: &str,
+) -> Result<(), String> {
     let token = token.trim();
-    let repo = crate::repos::load_repos()
-        .into_iter()
-        .find(|r| r.id == repo_id)
-        .ok_or_else(|| crate::repos::no_such_repo(repo_id))?;
     if !token.is_empty() {
-        load_identities()?;
-        let slug = repo_slug(&repo).unwrap_or_default();
-        let whose = recorded_identity(repo.identity.clone());
-        let allowed = match &whose {
-            RepoIdentity::Assigned(i) => flat_write_tokens(&Identities {
+        let ids = ids.as_ref().map_err(String::clone)?;
+        let slug = repo_slug(repo).unwrap_or_default();
+        let whose = ids
+            .identities
+            .iter()
+            .find(|i| Some(&i.id) == repo.identity.as_ref());
+        let allowed = whose.is_some_and(|i| {
+            flat_write_tokens(&Identities {
                 identities: vec![i.clone()],
             })
             .iter()
-            .any(|c| c.id == token && c.covers(&slug)),
-            _ => false,
-        };
+            .any(|c| c.id == token && c.covers(&slug))
+        });
         if !allowed {
+            let id = &repo.id;
             return Err(format!(
-                "{token} is not a token of {repo_id}'s identity that is allowed for it, so \
-                 {repo_id} keeps the token it had. Tick {repo_id} on it first"
+                "{token} is not a token of {id}'s identity that is allowed for it, so {id} keeps \
+                 the token it had. Tick {id} on it first"
             ));
         }
     }
-    crate::repos::update_repos(|repos| {
-        let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
-            return Err(crate::repos::no_such_repo(repo_id));
-        };
-        r.token = (!token.is_empty()).then(|| token.to_string());
-        Ok(r.clone())
-    })
+    repo.token = (!token.is_empty()).then(|| token.to_string());
+    Ok(())
+}
+
+/// [`put_repo_token`] on the record of repo `repo_id`.
+#[cfg(test)]
+pub fn set_repo_token(repo_id: &str, token: &str) -> Result<crate::repos::Repo, String> {
+    let ids = load_identities();
+    crate::repos::update_repo(repo_id, |r| put_repo_token(r, &ids, token))
 }
 
 // ───────────────────────────── choosing one for a repository added with none ─────────────────────────────
@@ -692,8 +696,8 @@ pub(super) fn choose_identity_with(
 /// since the identity it had there is that machine's and never travels. Exactly one reaching it is
 /// given to it; more than one, or none, leave it with none and the sentence its page and the Inbox
 /// put to the owner (`identity_note`, [`identity_questions`]), and its boxes run with no GitHub
-/// token until one is picked ([`set_repo_identity`]). A repo that lives only on that machine has
-/// no GitHub side to reach, so it is left for its page's own choice (`set_local_identity`). One the
+/// token until one is picked ([`put_repo_identity`]). A repo that lives only on that machine has
+/// no GitHub side to reach, so it is left for its page's own choice (`put_local_identity`). One the
 /// owner said no identity acts for ([`crate::repos::Repo::no_identity`]) keeps that here: it names
 /// nothing of the other machine's. Asks GitHub, so the import calls it once, before the row is
 /// written.
@@ -863,7 +867,7 @@ pub(super) fn record_repo_identity(slug: &str, credential: &str) {
 /// Write `identity` as the one that acts for `r`, which is also the answer to the Inbox's question
 /// about it ([`identity_questions`]): chosen now, so who reached it and whatever skein said at add
 /// about not choosing are no longer true, nor that none acts for it. For a token given to a repo
-/// ([`record_repo_identity`]) and for the owner's own choice ([`set_repo_identity`]).
+/// ([`record_repo_identity`]) and for the owner's own choice ([`put_repo_identity`]).
 fn answer_identity(r: &mut crate::repos::Repo, identity: &str) {
     // The token chosen was one of the identity it had.
     if r.identity.as_deref() != Some(identity) {
@@ -882,89 +886,98 @@ fn decline_identity(r: &mut crate::repos::Repo) {
     r.no_identity = true;
 }
 
-/// Move registered repository `repo_id` to identity `identity`, or, for an empty one, record that
+/// Move `repo` to identity `identity`, on its record, or, for an empty one, record that
 /// no identity acts for it (SKEIN-2031): the owner's choice on the identities page (SKEIN-1668), on
-/// the repo's page and on its Inbox row. Each replaces the other. Answers the repository as it is
-/// recorded now.
+/// the repo's page and on its Inbox row. Each replaces the other.
 ///
 /// Refused for an identity that does not exist, since a repository recorded under one is given
 /// nothing at all ([`RepoIdentity::Unknown`]). What follows is the caller's: the tokens in the
 /// repo's boxes are re-placed from the new identity at the next refresh, and a box that is running
 /// keeps committing as the identity it started under until it restarts
 /// (`fleet::box_identity` is read when a box starts).
-pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::Repo, String> {
+pub fn put_repo_identity(
+    repo: &mut crate::repos::Repo,
+    ids: &Result<Identities, String>,
+    identity: &str,
+) -> Result<(), String> {
     let identity = identity.trim();
     // None needs no identity read, so it can be chosen when they cannot be.
-    let known = identity.is_empty()
-        || load_identities()?
-            .identities
-            .iter()
-            .any(|i| i.id == identity);
-    if !known {
+    if identity.is_empty() {
+        decline_identity(repo);
+        return Ok(());
+    }
+    let ids = ids.as_ref().map_err(String::clone)?;
+    if !ids.identities.iter().any(|i| i.id == identity) {
         return Err(format!(
-            "{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \
-             Choose one Settings → GitHub identities lists"
+            "{identity:?} is not one of your GitHub identities, so {} keeps the one it had. \
+             Choose one Settings → GitHub identities lists",
+            repo.id
         ));
     }
-    crate::repos::update_repos(|repos| {
-        let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
-            return Err(crate::repos::no_such_repo(repo_id));
-        };
-        match identity {
-            "" => decline_identity(r),
-            identity => answer_identity(r, identity),
-        }
-        Ok(r.clone())
-    })
+    answer_identity(repo, identity);
+    Ok(())
 }
 
-/// Give repo `repo_id`, which lives only on this machine, an identity of the owner's choice, or
+/// [`put_repo_identity`] on the record of repo `repo_id`.
+#[cfg(test)]
+pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::Repo, String> {
+    let ids = load_identities();
+    crate::repos::update_repo(repo_id, |r| put_repo_identity(r, &ids, identity))
+}
+
+/// Give `repo`, which lives only on this machine, an identity of the owner's choice, or
 /// none (SKEIN-1605, plan 2.8): its page's "GitHub identity". `identity` is the identity's id, or
 /// empty for none; `reads_only` is whether it is for reading only. Either left out (`None`) keeps
-/// what the record has, read and written under the registry's lock. Answers the repo as recorded.
+/// what the record has.
 ///
 /// Refused for a repo with a remote, whose identity is the one that reaches it
-/// ([`set_repo_identity`]) and is never for reading only, and for an identity that does not exist.
-/// None clears reading only with it. What follows is the caller's, as for [`set_repo_identity`]:
+/// ([`put_repo_identity`]) and is never for reading only, and for an identity that does not exist.
+/// None clears reading only with it. What follows is the caller's, as for [`put_repo_identity`]:
 /// the repo's boxes' tokens are re-placed at the next refresh, and a running box keeps the
 /// committer it started with until it restarts.
+pub fn put_local_identity(
+    repo: &mut crate::repos::Repo,
+    ids: &Result<Identities, String>,
+    identity: Option<&str>,
+    reads_only: Option<bool>,
+) -> Result<(), String> {
+    let ids = ids.as_ref().map_err(String::clone)?;
+    let repo_id = &repo.id;
+    if !repo.machine_only {
+        return Err(format!(
+            "{repo_id} is on GitHub, so it acts as the identity that reaches it, in full; only \
+             a repo that lives only on this machine is given an identity for reading only"
+        ));
+    }
+    let identity = match identity.map(str::trim) {
+        Some("") => None,
+        Some(id) if !ids.identities.iter().any(|i| i.id == id) => {
+            return Err(format!(
+                "{id:?} is not one of your GitHub identities, so {repo_id} keeps what it had. \
+                 Choose one Settings → GitHub identities lists"
+            ))
+        }
+        Some(id) => Some(id.to_string()),
+        None => repo.identity.clone(),
+    };
+    repo.identity_reads_only = identity.is_some() && reads_only.unwrap_or(repo.identity_reads_only);
+    match &identity {
+        Some(id) => answer_identity(repo, id),
+        None => repo.identity = None,
+    }
+    Ok(())
+}
+
+/// [`put_local_identity`] on the record of repo `repo_id`.
+#[cfg(test)]
 pub fn set_local_identity(
     repo_id: &str,
     identity: Option<&str>,
     reads_only: Option<bool>,
 ) -> Result<crate::repos::Repo, String> {
-    let known: Vec<String> = load_identities()?
-        .identities
-        .into_iter()
-        .map(|i| i.id)
-        .collect();
-    crate::repos::update_repos(|repos| {
-        let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
-            return Err(crate::repos::no_such_repo(repo_id));
-        };
-        if !r.machine_only {
-            return Err(format!(
-                "{repo_id} is on GitHub, so it acts as the identity that reaches it, in full; only \
-                 a repo that lives only on this machine is given an identity for reading only"
-            ));
-        }
-        let identity = match identity.map(str::trim) {
-            Some("") => None,
-            Some(id) if !known.iter().any(|k| k == id) => {
-                return Err(format!(
-                    "{id:?} is not one of your GitHub identities, so {repo_id} keeps what it had. \
-                     Choose one Settings → GitHub identities lists"
-                ))
-            }
-            Some(id) => Some(id.to_string()),
-            None => r.identity.clone(),
-        };
-        r.identity_reads_only = identity.is_some() && reads_only.unwrap_or(r.identity_reads_only);
-        match &identity {
-            Some(id) => answer_identity(r, id),
-            None => r.identity = None,
-        }
-        Ok(r.clone())
+    let ids = load_identities();
+    crate::repos::update_repo(repo_id, |r| {
+        put_local_identity(r, &ids, identity, reads_only)
     })
 }
 
