@@ -1613,6 +1613,14 @@ window.addEventListener("keydown", e => {
 function keyIsTyped(e) { return rdTakesText(e.target) || rdFieldKeys.has(e); }
 // Whether a keydown is some field's own: text being typed, or a letter that picks in a `<select>`.
 function keyIsFields(e) { return ["INPUT", "SELECT"].includes(e.target.tagName) || keyIsTyped(e); }
+// Whether anything has been typed on this page since it loaded, for what would drop it (the reload
+// after an update, update.js). It stays true once text was sent or saved: which fields still hold
+// something is known to each part alone, and being wrong the other way loses what was typed. A
+// terminal's text is the box's, and a search is nothing to keep.
+let rdPageTyped = false;
+window.addEventListener("input", e => {
+  if (rdTakesText(e.target) && !e.target.closest(".thost, #pal, [type=search]")) rdPageTyped = true;
+}, true);
 // ---------- the wall a visitor without the fleet's token gets (SKEIN-1762) ----------
 //
 // Every /api route asks for the fleet's token, so a browser that has none gets a 401 from all of
@@ -1818,10 +1826,12 @@ function showSetting(which) {
 // no element for it.
 const notices = [];
 let noticeSeq = 0;
-function notice(text, tone) {
-  if (!text) return;
-  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "" });
+// `act` is a button beside its words, `{ label, run }`. Answers the notice's id, for `closeNotice`.
+function notice(text, tone, act = null) {
+  if (!text) return 0;
+  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "", act });
   renderNotices();
+  return noticeSeq;
 }
 function closeNotice(id) {
   const i = notices.findIndex(n => n.id === id);
@@ -1838,6 +1848,8 @@ function renderNotices() {
     el.setAttribute("role", "status");
     el.setAttribute("aria-label", "Notices");
     el.addEventListener("click", e => {
+      const act = e.target.closest("button[data-notice-act]");
+      if (act) { notices.find(n => n.id === Number(act.dataset.noticeAct))?.act.run(); return; }
       const b = e.target.closest("button[data-notice]");
       if (b) closeNotice(Number(b.dataset.notice));
     });
@@ -1845,6 +1857,7 @@ function renderNotices() {
   }
   el.innerHTML = notices.map(n => `<div class="notice${n.tone ? ` ${n.tone}` : ""}" data-notice="${n.id}">`
     + `<span class="ntext">${esc(n.text)}</span>`
+    + (n.act ? `<button type="button" class="btn" data-notice-act="${n.id}">${esc(n.act.label)}</button>` : "")
     + `<button type="button" class="btn quiet" data-notice="${n.id}" aria-label="Close this notice">Close</button></div>`).join("");
 }
 // ---------- the rail ----------
@@ -8525,6 +8538,19 @@ async function pressUpdateSkein() {
   tailUpdate();
 }
 
+// The page as the new build serves it. Never over what is typed on it, or a dialog that is open: the
+// reload is then the person's press.
+function updReload() {
+  const free = () => !rdPageTyped && !dlgOpen();
+  const said = free() ? notice(UPD_WORDS.updated) : 0;
+  // After a beat: the new binary has to be the one that answers the reload.
+  setTimeout(() => {
+    if (free()) { location.reload(); return; }
+    closeNotice(said);
+    notice(UPD_WORDS.updatedHeld, "", { label: UPD_WORDS.reload, run: () => location.reload() });
+  }, 2500);
+}
+
 // Read the log by offset until it says the run ended. A failed poll is not a failed build: the
 // last thing a good update does is replace this server, so the poll in flight then dies, and the
 // next one carries on from the offset whichever binary answers it.
@@ -8550,9 +8576,7 @@ function tailUpdate() {
       if (UPD.state) UPD.state.running = false;
       if (r.cancelled) { UPD.ended = "cancelled"; loadUpdate(false); return; }
       if (r.ok) {
-        notice(UPD_WORDS.updated);
-        // After a beat: the new binary has to be the one that answers the reload.
-        setTimeout(() => location.reload(), 2500);
+        updReload();
       } else {
         notice(UPD_WORDS.failed, "warn");
       }
