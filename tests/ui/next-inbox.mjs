@@ -452,7 +452,7 @@ await check("with nothing waiting, Working now lists each working box with what 
     if (!t.includes(BOX) || !t.includes("alpha") || !t.includes(doing)) throw new Error(`the row reads ${JSON.stringify(t)}`);
     if (!(await block.locator(".ibhead").innerText()).trim().endsWith("1")) throw new Error(`its head reads ${await block.locator(".ibhead").innerText()}`);
     await block.locator(".brow").click();
-    await page.locator("#inboxdetail [data-open]").click();
+    await page.locator("#inboxdetail .idhead [data-open]", { hasText: "Open box" }).click();
     if (!(await until(() => page.evaluate(b => NX.place === "box" && NX.box === b, BOX)))) throw new Error("the row did not open the box");
   } finally {
     await page.unroute("**/api/boxes", working);
