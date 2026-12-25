@@ -217,9 +217,9 @@ function updVersionsHtml() {
   return html + `</div>`;
 }
 
-const UPD_SENT = { line: 300, away: "the host is not answering" };
-const updSend = (url, init) => ask(url, { ...UPD_SENT, ...init });
-const updPress = (url, init) => askEither(url, { ...UPD_SENT, ...init });
+const UPD_AWAY = "the host is not answering";
+const updSend = (url, init) => ask(url, { line: 300, away: UPD_AWAY, ...init });
+const updPress = (url, init) => askEither(url, { away: UPD_AWAY, ...init });
 
 async function updVersionPress(act, a) {
   UPD.busy = `${a.c}/${a.e}`;

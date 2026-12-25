@@ -179,7 +179,7 @@ await check("a browser limit the server refuses is said in its words, and nothin
   await saidSoon("browser_fill_cap", "Not saved:");
   const refused = events.filter(e => e.what === "saved").pop();
   if (refused.status !== 400) throw new Error(`the server answered ${refused.status}`);
-  want(await said("browser_fill_cap").innerText(), refused.text.trim().slice(0, 40), "the refusal");
+  want(await said("browser_fill_cap").innerText(), JSON.parse(refused.text).error.slice(0, 40), "the refusal");
   if ("browser_fill_cap" in stored() && stored().browser_fill_cap === "100m") throw new Error("the refused cap was written");
 });
 await check("Apply waits for a save still on its way, then says which box was left as it was", async () => {
