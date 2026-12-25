@@ -420,7 +420,19 @@ await check("changing the kinds saves them alone and offers a restart for each r
   if (!(await page.locator('#repopage [data-kind="node"]').isChecked())) throw new Error("the saved kind is not drawn ticked");
   const offered = await page.locator("#rprestart [data-restart]").evaluateAll(els => els.map(e => e.dataset.restart));
   if (JSON.stringify(offered) !== JSON.stringify([BOX])) throw new Error(`restart is offered for ${offered}`);
+  // Asked as the box view asks a whole box's restart (SKEIN-2072). Fails on: the press sending it at
+  // once, the question not saying what stops, or Cancel sending it.
+  const ask = page.locator(`#repopage [data-restart-ask="${BOX}"]`);
   await page.locator(`#rprestart [data-restart="${BOX}"]`).click();
+  if (!(await until(async () => (await ask.count()) === 1))) throw new Error(`nothing was asked, and it sent ${JSON.stringify(restarts)}`);
+  const says = await ask.innerText();
+  for (const want of [`Restart ${BOX}?`, "its repo's shared caches were changed", "stops everything running in it"]) if (!says.includes(want)) throw new Error(`it asks ${JSON.stringify(says)}`);
+  if (!(await page.evaluate(b => document.activeElement?.dataset.restartNo === b, BOX))) throw new Error("Cancel does not have the focus");
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => (await ask.count()) === 0))) throw new Error("Cancel left the question up");
+  if (restarts.length) throw new Error(`Cancel sent ${JSON.stringify(restarts)}`);
+  await page.locator(`#rprestart [data-restart="${BOX}"]`).click();
+  await page.locator(`#repopage [data-restart-yes="${BOX}"]`).click();
   if (!(await until(() => restarts.includes(BOX)))) throw new Error("the restart was not asked for");
   if (!(await until(async () => (await text('#repopage [data-said="kinds"]')).includes("restarted")))) throw new Error("it does not say the box restarted");
 });

@@ -178,11 +178,21 @@ function repoCiBuildRows() {
       `<input type="text" id="rpcicap"${off} value="${esc(c ? c.cap : "")}" placeholder="${esc(c ? c.placeholder : "")}" spellcheck="false" aria-label="The most the CI build folders may hold, such as 8g or 512m">`,
       hint("rpcicapsays", c && c.capSays));
 }
+// Each running box on the old caches, and its restart as the box view asks it and runs it
+// (`boxRestarts`, box.js): one question and one answer for a box, whichever page it is on.
+const repoRestartPlan = name => boxRestartPlan(boxNamed(name), groupOf, [...loginRestartAlso(name, NX.health), "caches"]);
 function repoRestartLine() {
   const names = RP.restart.kinds || [];
   if (!names.length) return "";
+  const asked = names.map(n => [n, boxRestarts.get(n)]).filter(([, r]) => r && r.asking);
   return `<div class="rprestart" id="rprestart"><span>Still on the old caches until restarted:</span>`
-    + names.map(n => `<button type="button" class="btn" data-restart="${esc(n)}">Restart ${esc(n)}</button>`).join("") + `</div>`;
+    + names.map(n => {
+      const r = boxRestarts.get(n);
+      return `<button type="button" class="btn" data-restart="${esc(n)}"${r && (r.busy || r.asking) ? " disabled" : ""}>${r && r.busy ? "Restarting" : "Restart"} ${esc(n)}${r && r.busy ? "…" : ""}</button>`;
+    }).join("") + `</div>`
+    + asked.map(([n, r]) => `<div class="updask" role="group" aria-label="${esc(r.plan.question)}" data-restart-ask="${esc(n)}"><span><b>${esc(r.plan.question)}</b> ${esc(r.plan.says)}</span>`
+      + `<span class="updacts"><button type="button" class="btn" data-restart-no="${esc(n)}">Cancel</button>`
+      + `<button type="button" class="btn primary" data-restart-yes="${esc(n)}">${esc(r.plan.button)}</button></span></div>`).join("");
 }
 
 function renderRepo() {
@@ -741,22 +751,42 @@ function saveRepoCiBuilds(key, el) {
     return { text: "Saved.", tone: "ok" };
   });
 }
-async function restartFromRepo(name, btn) {
-  btn.disabled = true; btn.textContent = `Restarting ${name}…`;
-  let d = {};
-  try { d = await (await fetch(`/api/boxes/${encodeURIComponent(name)}/restart`, { method: "POST" })).json(); }
-  catch (e) { d = { ok: false, error: e.message }; }
-  RP.restart.kinds = (RP.restart.kinds || []).filter(n => n !== name || !d.ok);
-  RP.said.kinds = d.ok ? { text: `${name} restarted with the new caches.`, tone: "ok" } : { text: `${name} not restarted: ${d.error || "no reason given"}`, tone: "bad" };
+function askRestartFromRepo(name) {
+  const plan = repoRestartPlan(name), mine = boxRestarts.get(name);
+  if (mine && (mine.busy || mine.asking)) return;
+  if (!plan || !plan.can) {
+    RP.said.kinds = { text: `${name} not restarted: ${plan ? plan.why : "it is no longer here."}`, tone: "bad" };
+    renderRepo();
+    return;
+  }
+  askBoxRestart(name, plan);
   renderRepo();
-  loadBoxes();
+  // Cancel has the focus, so a stray Enter costs nothing.
+  repoEl.querySelector(`[data-restart-no="${CSS.escape(name)}"]`)?.focus();
+}
+async function restartFromRepo(name) {
+  const id = RP.id, r = boxRestarts.get(name);
+  if (!r || !r.asking) return;
+  const run = restartBoxNow(name, r.plan);
+  renderRepo();
+  await run;
+  const came = boxRestarts.get(name);
+  if (RP.id !== id || !came || came.asking) return;
+  const ok = came.tone === "ok";
+  if (ok) RP.restart.kinds = (RP.restart.kinds || []).filter(n => n !== name);
+  RP.said.kinds = { text: ok ? `${name} restarted with the new caches.` : came.said, tone: came.tone };
+  renderRepo();
 }
 if (repoEl) {
   repoEl.addEventListener("click", e => {
     const box = e.target.closest("[data-box]");
     if (box) { openBox(box.dataset.box); return; }
     const restart = e.target.closest("[data-restart]");
-    if (restart) { restartFromRepo(restart.dataset.restart, restart); return; }
+    if (restart) { askRestartFromRepo(restart.dataset.restart); return; }
+    const no = e.target.closest("[data-restart-no]");
+    if (no) { cancelBoxRestart(no.dataset.restartNo); renderRepo(); return; }
+    const yes = e.target.closest("[data-restart-yes]");
+    if (yes) { restartFromRepo(yes.dataset.restartYes); return; }
     if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { if (RP.rec && RP.rec.archived) archiveRepoNow(false); else pressArchive(); return; }
