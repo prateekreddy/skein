@@ -431,6 +431,8 @@ depends_on = [
   # cadence and its Gate contract). The gates themselves stay here. Split that way so an Act can
   # declare what it disturbs without depending on the module that owns them.
   "signal",
+  # `seen` for one call: that a box was put aside in the Inbox goes with the box (SKEIN-2103).
+  "seen",
   # `state` for skein's own release (SKEIN-1516): `release_shown` reads `release-state` and the
   # links into `state::release`, whose derive says what the Update pane is shown. `state` depends
   # on nothing of `fleet`'s.
