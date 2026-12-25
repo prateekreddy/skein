@@ -32,7 +32,7 @@ const REPOS = [
   { id: "infra", slug: "Acme/Infra", identity: "work" },
   { id: "skein", slug: "me/skein", identity: "personal" },
   { id: "notes", slug: "", identity: null },
-  { id: "oyster", slug: "acme/oyster", identity: null, identity_candidates: ["work", "personal"] },
+  { id: "orders", slug: "acme/orders", identity: null, identity_candidates: ["work", "personal"] },
 ];
 const BOXES = [
   { name: "synapse-amber", repo: "synapse" }, { name: "synapse-zed", repo: "synapse" },
@@ -353,9 +353,9 @@ test("each repo's row says its identity and token, a ✓ when nothing is wrong, 
   assert.equal(t.skein.app, true);
   assert.equal(t.skein.status.tone, "ok");
   assert.equal(t.notes.status.short, "Not on GitHub");
-  assert.equal(t.oyster.status.short, "Not chosen yet");
-  assert.match(t.oyster.status.says, /^2 identities can reach it\. Until you choose/);
-  assert.equal(t.oyster.status.fix.kind, "pick");
+  assert.equal(t.orders.status.short, "Not chosen yet");
+  assert.match(t.orders.status.says, /^2 identities can reach it\. Until you choose/);
+  assert.equal(t.orders.status.fix.kind, "pick");
   // A repo whose identity has no token for it: Add, or Switch where another identity has one.
   const extra = { identities: [...GRANTS.identities, { id: "side", name: "Side", credentials: [{ id: "side-pat", kind: "fine_grained", repos: ["o/x"] }] }], credentials: GRANTS.credentials };
   const [bare] = idnTable(extra, [{ id: "y", slug: "o/y", identity: "lab" }], [], now, null);
@@ -472,7 +472,7 @@ test("the filter finds an identity by its name, a token's name, or a repo that u
   assert.deepEqual(ids("infra-pat"), ["work"]);
   assert.deepEqual(ids("synapse"), ["work"]);
   assert.deepEqual(ids("me/skein"), ["personal"]);
-  assert.deepEqual(ids("oyster"), []);
+  assert.deepEqual(ids("orders"), []);
   const table = idnTable(GRANTS, REPOS, BOXES, 0, null);
   assert.deepEqual(idnTableFilter(table, "SLATE").map(r => r.repo), ["slate"]);
   assert.deepEqual(idnTableFilter(table, "personal").map(r => r.repo), ["skein"]);
@@ -488,7 +488,7 @@ test("a tick under an identity the repo does not use offers to switch it, and on
     says: "slate uses work, so this tick does nothing until slate switches to personal." });
   assert.equal(idnTickEffect("work", "ACME/slate", REPOS, GRANTS), null);
   assert.equal(idnTickEffect("personal", "acme/not-here", REPOS, GRANTS), null);
-  assert.equal(idnTickEffect("work", "acme/oyster", REPOS, GRANTS).says, "oyster has no identity yet, so this tick does nothing until it uses work.");
+  assert.equal(idnTickEffect("work", "acme/orders", REPOS, GRANTS).says, "orders has no identity yet, so this tick does nothing until it uses work.");
   // And the token's own list shows which repos another identity holds.
   const t = idnTicks(work.credentials[0], GRANTS.credentials[0], null, [...REPOS, { id: "bill", slug: "acme/billing", identity: "personal" }], BOXES, "", 0, { identity: "work", grants: GRANTS });
   assert.equal(t.rows.find(r => r.slug === "acme/billing").note, "bill uses personal");

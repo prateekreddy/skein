@@ -6,15 +6,15 @@ import { boxEngineState } from "../src/boxview.mjs";
 
 // The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
 const FLEET = [
-  { name: "master", repo: "synapse", state: "working" },
-  { name: "swift-otter", repo: "synapse", state: "needs-input" },
-  { name: "amber-fox", repo: "synapse", state: "working" },
+  { name: "master", repo: "storefront", state: "working" },
+  { name: "swift-otter", repo: "storefront", state: "needs-input" },
+  { name: "amber-fox", repo: "storefront", state: "working" },
   { name: "calm-heron", repo: "skein", state: "needs-decision" },
   { name: "quiet-wren", repo: "skein", state: "ended", age: "25m" },
   { name: "main", repo: "slate", state: "working" },
   { name: "ledger", repo: "billing", state: "working" },
   { name: "invoices", repo: "billing", state: "live" },
-  { name: "docs-rewrite", repo: "oyster", state: "ended" },
+  { name: "docs-rewrite", repo: "orders", state: "ended" },
   { name: "old-spike", repo: "slate", state: "stale" },
   { name: "gone", repo: "notes", state: "stale" },
 ];
@@ -25,17 +25,17 @@ const line = (t, repo) => t.repos.find(l => l.repo === repo);
 
 test("a repo opens for a box in a tab or a box that needs you, and folds otherwise", () => {
   const t = tree();
-  assert.equal(line(t, "synapse").folded, false, "a box open in a tab opens its repo");
+  assert.equal(line(t, "storefront").folded, false, "a box open in a tab opens its repo");
   assert.equal(line(t, "skein").folded, false, "a box that needs you opens its repo, with no tab");
   assert.equal(line(t, "slate").folded, false);
   // Fails on: opening a repo because it has running boxes — the sketch folds `billing` with two.
   assert.equal(line(t, "billing").folded, true, "working boxes alone do not open a repo");
-  assert.equal(line(t, "oyster").folded, true);
+  assert.equal(line(t, "orders").folded, true);
 });
 
 test("open repos come first, then folded ones, each in name order", () => {
   assert.deepEqual(tree().repos.map(l => l.repo),
-    ["skein", "slate", "synapse", "billing", "design-tokens", "notes", "oyster"]);
+    ["skein", "slate", "storefront", "billing", "design-tokens", "notes", "orders"]);
 });
 
 test("stopped boxes leave their repo for one folded line at the end", () => {
@@ -92,7 +92,7 @@ test("a registered repo with no box at all still has its line", () => {
 });
 
 test("a box open in a tab is marked, so the rail can draw it in bold", () => {
-  const rows = line(tree(), "synapse").boxes;
+  const rows = line(tree(), "storefront").boxes;
   assert.deepEqual(rows.filter(b => b.open).map(b => b.name), ["master", "swift-otter"]);
 });
 
@@ -105,14 +105,14 @@ test("a folded repo shows its most urgent dot", () => {
 });
 
 test("the person's own click wins over the rule, both ways", () => {
-  const t = tree({ folds: { synapse: true, billing: false, [RAIL_STOPPED]: false } });
-  assert.equal(line(t, "synapse").folded, true);
+  const t = tree({ folds: { storefront: true, billing: false, [RAIL_STOPPED]: false } });
+  assert.equal(line(t, "storefront").folded, true);
   assert.equal(line(t, "billing").folded, false);
   assert.equal(t.stopped.folded, false);
 });
 
 test("a filter shows every match unfolded, stopped ones too, and nothing else", () => {
-  const t = tree({ filter: "o", folds: { [RAIL_STOPPED]: true, oyster: true } });
+  const t = tree({ filter: "o", folds: { [RAIL_STOPPED]: true, orders: true } });
   assert.ok(t.repos.every(l => !l.folded), "a filtered repo stayed folded");
   assert.equal(t.stopped.folded, false, "a filtered stopped box stayed folded");
   // `design-tokens` has no box to match, so it is not drawn while filtering.
@@ -159,12 +159,12 @@ test("an archived repo and its boxes leave the rail, and only its name is handed
 // contains the word dropped with it.
 test("a visiting box is not one of the page's boxes", () => {
   const listed = [
-    { name: "synapse-amber" },
-    { name: "visiting-f1ee7abc-synapse-amber" },
+    { name: "storefront-amber" },
+    { name: "visiting-f1ee7abc-storefront-amber" },
     { name: "web-visiting-x" },
     null,
   ];
-  assert.deepEqual(personsBoxes(listed).map(b => b.name), ["synapse-amber", "web-visiting-x"]);
+  assert.deepEqual(personsBoxes(listed).map(b => b.name), ["storefront-amber", "web-visiting-x"]);
   assert.deepEqual(personsBoxes(null), []);
 });
 

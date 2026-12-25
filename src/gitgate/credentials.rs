@@ -2966,7 +2966,7 @@ mod tests {
 
     /// **A token that can push to its own repo alone is not flagged — even where the REST API says
     /// the account may push to the others**, which on a public repo it does whatever the token was
-    /// granted (the oyster-monorepo report).
+    /// granted.
     ///
     /// What fails it: probing with `GET /repos/{slug}`'s `permissions.push`
     /// instead of git's push endpoint — every sibling here answers `push: true` there, so all
