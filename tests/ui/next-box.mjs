@@ -973,6 +973,70 @@ await check("Stop says it keeps the checkout, says Delete waits while it runs, a
   if (!(await until(async () => (await text("#bsendsaid")).includes("Stopped.")))) throw new Error(`the panel says ${await text("#bsend")}`);
   if (JSON.stringify(stops) !== JSON.stringify(["POST"])) throw new Error(`stop sent ${JSON.stringify(stops)}`);
 });
+// SKEIN-2072: the person goes to another box while a Stop or a Delete runs, held here until let go.
+// What would make it fail: what came of it written on whichever box's panel is open by then, or a
+// delete closing that panel. The second box is a row the first one's is copied into; its routes
+// answer from this page's stubs or refuse, and nothing here needs more of it.
+await check("what came of a Stop or a Delete is said of its own box, and the panel of the box open by then is left alone", async () => {
+  const TWO = "alpha-three";
+  const row = (await page.evaluate(() => NX.boxes)).find(b => b.name === BOX);
+  const list = route => route.fulfill(json([BOX, TWO].map(name => ({ ...row, name, state: "idle", agent: "claude" }))));
+  await page.route("**/api/boxes", list);
+  await page.route(`**/api/boxes/${TWO}/settings`, route => route.fulfill(json({ ...settings, name: TWO })));
+  let held = null;
+  const hold = route => { held = route; };
+  await page.route(`**/api/boxes/${BOX}/stop`, hold);
+  await page.route(`**/api/boxes/${BOX}/destroy`, hold);
+  const panelOf = async n => {
+    await page.evaluate(b => openBox(b), n);
+    if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+    if (!(await until(async () => (await page.locator(`#bsend[data-subject="${n}"]`).count()) === 1))) throw new Error(`${n}'s settings did not open`);
+  };
+  const untouched = async when => {
+    if (!(await page.locator("#boxset").isVisible())) throw new Error(`${when}: the other box's settings were closed`);
+    if ((await page.locator("#bstyped").inputValue()) !== "alpha-thr") throw new Error(`${when}: what was typed there is gone`);
+    if (await text("#bsendsaid")) throw new Error(`${when}: the other box's panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+  };
+  const noticed = async want => {
+    if (!(await until(async () => (await page.locator("#notices .ntext").allInnerTexts()).includes(want)))) throw new Error(`notices: ${JSON.stringify(await page.locator("#notices .ntext").allInnerTexts())}`);
+  };
+  try {
+    await page.evaluate(() => loadBoxes());
+    await panelOf(BOX);
+    await page.locator("#bsstop").click();
+    if (!(await until(() => held))) throw new Error("no stop was sent");
+    await panelOf(TWO);
+    await openDelete();
+    await page.locator("#bstyped").fill("alpha-thr");
+    await held.fulfill(json({ ok: false, error: "its session would not end" }));
+    held = null;
+    await noticed("alpha-main: Not stopped: its session would not end");
+    await untouched("after the stop");
+    await panelOf(BOX);
+    await openDelete();
+    await page.locator("#bstyped").fill(BOX);
+    await page.locator("#bsdelgo").click();
+    if (!(await until(() => held))) throw new Error("no delete was sent");
+    await panelOf(TWO);
+    await openDelete();
+    await page.locator("#bstyped").fill("alpha-thr");
+    // Back on its own panel the delete is still under way, not offered again.
+    await panelOf(BOX);
+    if (!(await until(() => page.locator("#bsdel").isDisabled()))) throw new Error("a delete under way is offered again");
+    await panelOf(TWO);
+    await openDelete();
+    await page.locator("#bstyped").fill("alpha-thr");
+    await held.fulfill(json({ ok: true, warning: "its token was not revoked" }));
+    await noticed("alpha-main is deleted, but its token was not revoked");
+    await untouched("after the delete");
+  } finally {
+    await page.unroute("**/api/boxes", list);
+    await page.unroute(`**/api/boxes/${TWO}/settings`);
+    await page.unroute(`**/api/boxes/${BOX}/stop`, hold);
+    await page.unroute(`**/api/boxes/${BOX}/destroy`, hold);
+    await page.evaluate(([one, two]) => { notices.length = 0; renderNotices(); closeBox(two); loadBoxes(); openBox(one); }, [BOX, TWO]);
+  }
+});
 await check("a delete the server accepts closes the box", async () => {
   refuseDestroy = "";
   await openDelete();

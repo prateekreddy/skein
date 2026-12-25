@@ -35,8 +35,11 @@ let boxSetFor = "";
 let boxSetSaid = {};
 // Stop and Delete's own state, for the box the panel is showing: whether Delete is open, what the
 // loss route said (`undefined` while asking), what was typed, a press in flight, and the last
-// thing said.
-let boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
+// thing said. A press keeps the state it was made on, by box name while it runs (`boxEnding`), so
+// what comes of it is said of that box, whichever box's panel is open by then.
+const boxEndFresh = name => ({ name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" });
+let boxEnd = boxEndFresh("");
+const boxEnding = new Map();
 let boxLossTicket = 0;
 // A save in flight for the box on screen, kept apart from `boxEnd.busy` so Stop and Delete stay
 // pressable while the file is made.
@@ -50,7 +53,7 @@ function toggleBoxSettings() {
   boxSetOpen = !boxSetOpen;
   boxSetEl.hidden = !boxSetOpen;
   // Opened afresh, Delete starts closed: a loss read before the panel was closed may be stale.
-  if (boxSetOpen) boxEnd.name = "";
+  if (boxSetOpen) boxEnd = boxEndFresh("");
   renderBoxHead();
   if (boxSetOpen) loadBoxSettings(NX.box);
   const s = termOnScreen();
@@ -64,7 +67,7 @@ async function loadBoxSettings(name, again = false) {
   if (boxSetFor !== name) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note">asking for this box's settings…</div>`;
   if (!again) boxSetSaid = {};
   boxSetFor = name;
-  if (boxEnd.name !== name) boxEnd = { name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
+  if (boxEnd.name !== name) boxEnd = boxEnding.get(name) || boxEndFresh(name);
   let cur, sync;
   try {
     [cur, sync] = await Promise.all([
@@ -249,7 +252,16 @@ function boxEndOnBoard() {
   if (!boxSetOpen || !document.getElementById("bsend") || boxEnd.busy || boxEndKey(boxEnd.name) === boxEndDrawn) return;
   renderBoxEnd();
 }
-function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
+function endSays(end, said, tone) { end.said = said; end.tone = tone || ""; }
+// What a press on `end` came to: on its box's own panel, or, with that panel no longer on screen, a
+// refusal in a notice that names the box.
+function endCame(end, said, tone) {
+  end.busy = "";
+  boxEnding.delete(end.name);
+  endSays(end, said, tone);
+  if (boxSetOpen && NX.place === "box" && boxEnd === end) renderBoxEnd();
+  else if (tone === "bad") notice(`${end.name}: ${said}`, "warn");
+}
 async function askLoss(name) {
   const ticket = ++boxLossTicket;
   boxEnd.loss = undefined;
@@ -264,23 +276,25 @@ async function askLoss(name) {
   renderBoxEnd();
 }
 async function stopBox(name) {
-  boxEnd.busy = "stopping"; endSays("");
+  const end = boxEnd;
+  end.busy = "stopping"; endSays(end, "");
+  boxEnding.set(name, end);
   renderBoxEnd();
+  let came = ["Stopped. Its checkout is kept.", "ok"];
   try {
     const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
     const d = await r.json().catch(() => ({}));
     if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
-    endSays("Stopped. Its checkout is kept.", "ok");
-  } catch (e) { endSays(`Not stopped: ${e.message}`, "bad"); }
-  boxEnd.busy = "";
-  if (boxEnd.name !== name) return;
+  } catch (e) { came = [`Not stopped: ${e.message}`, "bad"]; }
   await loadBoxes();
-  if (boxEnd.open) askLoss(name); else renderBoxEnd();
+  endCame(end, ...came);
+  if (boxEnd === end && end.open) askLoss(name);
 }
 async function deleteBox(name) {
-  const typed = boxEnd.typed;
-  if (!destroyArmed(name, typed) || boxEnd.busy) return;
-  boxEnd.busy = "deleting"; endSays("");
+  const end = boxEnd, typed = end.typed;
+  if (!destroyArmed(name, typed) || end.busy) return;
+  end.busy = "deleting"; endSays(end, "");
+  boxEnding.set(name, end);
   renderBoxEnd();
   let d;
   try {
@@ -289,16 +303,15 @@ async function deleteBox(name) {
     });
     d = await r.json().catch(() => ({}));
     if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
-  } catch (e) {
-    boxEnd.busy = "";
-    endSays(`Not deleted: ${e.message}`, "bad");
-    renderBoxEnd();
-    return;
+  } catch (e) { endCame(end, `Not deleted: ${e.message}`, "bad"); return; }
+  // Gone, and its settings with it; another box's stay as they are. A warning is something left for
+  // the person to do (a token not revoked, a clone left behind), so it is a notice the page draws,
+  // which outlives the box's view (SKEIN-1651).
+  boxEnding.delete(name);
+  if (boxEnd === end) {
+    boxEnd = boxEndFresh("");
+    if (boxSetOpen) toggleBoxSettings();
   }
-  // Gone. A warning is something left for the person to do (a token not revoked, a clone left
-  // behind), so it is a notice the page draws, which outlives the box's view (SKEIN-1651).
-  boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
-  if (boxSetOpen) toggleBoxSettings();
   closeBox(name);
   notice(destroyNotice(name, d), "warn");
   await loadBoxes();
@@ -312,7 +325,7 @@ function askAgentToPush(name) {
   if (!s) return;
   const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
   if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
-  endSays("Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+  endSays(boxEnd, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
   renderBoxEnd();
 }
 // ---------- Save to this Mac (SKEIN-1658) ----------
@@ -333,12 +346,14 @@ async function saveBoxToMac(name) {
 }
 async function saveFromDelete(name) {
   if (boxSaving) return;
-  boxSaving = name; endSays("");
+  const end = boxEnd;
+  boxSaving = name; endSays(end, "");
   renderBoxEnd();
-  try { endSays(await saveBoxToMac(name), "ok"); }
-  catch (e) { endSays(`Not saved: ${e.message}`, "bad"); }
+  try { endSays(end, await saveBoxToMac(name), "ok"); }
+  catch (e) { endSays(end, `Not saved: ${e.message}`, "bad"); }
   boxSaving = "";
-  if (boxEnd.name === name) renderBoxEnd();
+  if (boxEnd === end) renderBoxEnd();
+  else if (end.tone === "bad") notice(`${name}: ${end.said}`, "warn");
 }
 // Save one setting: its write alone, then the panel read again so it shows what is now in force. One
 // at a time, in the order they were made. `fields` are the ones it carries (`rdSent`, redraw.js), so
@@ -388,7 +403,7 @@ boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bswirego")) { wireBox(boxSetFor); return; }
   if (e.target.closest("#bsrestartagent")) { restartWiredAgent(boxSetFor); return; }
   if (e.target.closest("#bsdel")) {
-    boxEnd.open = !boxEnd.open; endSays("");
+    boxEnd.open = !boxEnd.open; endSays(boxEnd, "");
     if (boxEnd.open) askLoss(name); else renderBoxEnd();
     return;
   }
