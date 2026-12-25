@@ -142,7 +142,7 @@ test('with nothing to keep, the compaction is left as the engine made it', async
 // What would make it fail: a rule said without its day, or with another's (an edited rule reads as
 // set the day it was edited, an imported one's day is not known); an owner's rule not told from the
 // box's own; or, past the length kept, the newest dropped, or one cut mid-line.
-test('rules are said newest first with the day each was set, and a long list drops the oldest whole', async ($, on) => {
+test('rules are said newest first with the day each was set, and a long list drops the oldest the box set, whole', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
   on('classic.SessionStart', () => ({}))
   const said = async () => ((await $.classic.SessionStart({ source: 'startup' })).additionalContext ?? []).join('\n').split('\n').filter(l => /^[-(]/.test(l))
@@ -171,7 +171,41 @@ test('rules are said newest first with the day each was set, and a long list dro
   const shown = cut.slice(1, -1)
   expect(shown).toEqual(Array.from({ length: shown.length }, (_, k) => `- ${long(19 - k)} (a-${19 - k}, set in this box on 2026-11-${20 - k})`))
   expect(shown.length).toBeGreaterThan(9)
-  expect(cut.at(-1)).toBe(`(${20 - shown.length} older rules are left out here: /skein-rule lists them all)`)
+  expect(cut.at(-1)).toBe(`(${20 - shown.length} older rules set in this box are left out here: /skein-rule lists them all)`)
+})
+
+// What would make it fail: an old rule of the owner's left out while a newer one the box set is said;
+// or, where the owner's alone do not fit, the agent not told that some are missing, that they still
+// hold and which file holds them, or a rule of the box's said in place of one.
+test("the owner's rules are said before any the box set, and those there is no room for are named as missing", async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  on('classic.SessionStart', () => ({}))
+  const said = async () => ((await $.classic.SessionStart({ source: 'startup' })).additionalContext ?? []).join('\n').split('\n').filter(l => /^[-(]/.test(l))
+  await start($)
+  const text = (i: number) => `rule ${i} `.padEnd(480, 'x')
+  const many = (n: number, prefix: string, month: string) =>
+    Array.from({ length: n }, (_, i) => line({ op: 'add', id: `${prefix}-${i}`, text: text(i), at: `2026-${month}-${String(i + 1).padStart(2, '0')}T08:00:00.000Z` })).join('')
+
+  // The owner's one rule is older than all twenty of the box's.
+  w.files.set(OWN_RULES, many(20, 'a', '11'))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push to main', at: '2026-10-04T08:00:00.000Z' }))
+  const fits = await said()
+  expect(fits[0]).toBe(`- ${text(19)} (a-19, set in this box on 2026-11-20)`)
+  expect(fits.at(-2)).toBe('- never push to main (o-1, set by the owner on 2026-10-04)')
+  expect(fits.at(-1)).toBe(`(${20 - (fits.length - 2)} older rules set in this box are left out here: /skein-rule lists them all)`)
+
+  // Twenty of the owner's, older than the box's three, of which a short one would still fit.
+  w.files.set(OWNER_RULES, many(20, 'o', '10'))
+  w.files.set(OWN_RULES, many(2, 'a', '11') + line({ op: 'add', id: 'a-short', text: 'short', at: '2026-11-09T08:00:00.000Z' }))
+  const over = await said()
+  const shown = over.slice(0, -2)
+  expect(shown.length).toBeGreaterThan(9)
+  expect(shown).toEqual(Array.from({ length: shown.length }, (_, k) => `- ${text(19 - k)} (o-${19 - k}, set by the owner on 2026-10-${20 - k})`))
+  expect(over.at(-2)).toBe(
+    `(There is no room here for ${20 - shown.length} older rules the owner set, and they still hold. Read ${OWNER_RULES}, the owner's record, ` +
+      'before you go on: one change a line, and of two about one rule the later counts. /skein-rule lists every rule.)',
+  )
+  expect(over.at(-1)).toBe('(3 rules set in this box are left out here: /skein-rule lists them all)')
 })
 
 // What would make it fail: a subagent's compaction told the rules, the requests or what the session

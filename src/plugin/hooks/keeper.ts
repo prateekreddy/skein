@@ -34,7 +34,8 @@
 //
 // The standing rules are also said as a session starts (SKEIN-1506), in the words the compaction
 // uses for them, newest first with the day each was set, through `classic.SessionStart`'s context: a fresh session otherwise worked without
-// them until its first compaction. Not on a start that IS a compaction (`source` `compact`): the
+// them until its first compaction. Where they do not all fit, the box's own are left out before any of
+// the owner's (SKEIN-2092). Not on a start that IS a compaction (`source` `compact`): the
 // compaction's own message has just said them.
 //
 // A long list also carries one line reminding the agent that it may merge or retract rules
@@ -241,7 +242,7 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
   if (lanes.length > 0) parts.push(`Lanes you started that are still running:\n${lanes.join('\n')}`)
 
   const now = await current($)
-  const rules = rulesPart(now, await tidyLine($, now))
+  const rules = rulesPart(now, await tidyLine($, now), await ownerPath($))
   if (rules !== null) parts.push(rules)
   const waiting = now.asks.filter(p => p.state === 'waiting')
   if (waiting.length > 0) parts.push(`Rule changes you asked the owner for, not yet answered:\n${waiting.map(p => `- ${p.id}: ${askLine(p)}`).join('\n')}`)
@@ -332,17 +333,28 @@ async function withRefusals($: Engine, now: Rules): Promise<Rules> {
 
 /**
  * The active rules as the compaction and a session's start both say them, or null when there are
- * none; `tidy`, when not empty, is said after them.
+ * none; `tidy`, when not empty, is said after them. `ownerFile` is the owner's record, which the agent
+ * is sent to for the owner's rules there is no room for.
  */
-function rulesPart(now: Rules, tidy: string): string | null {
-  const all = ruleLines(now)
+function rulesPart(now: Rules, tidy: string, ownerFile: string): string | null {
+  const all = active(now).map(r => ({ byOwner: r.setBy === 'owner', line: ruleLine(r) }))
   if (all.length === 0) return null
-  // The newest rules that fit, each whole.
+  // Those that fit, each whole: the owner's before any the box set, and the newest of each. Once one
+  // does not fit, none after it is taken, so the box's are said only where all the owner's are.
   let size = 0
-  const kept = all.filter(l => (size += l.length + 1) <= RULES_MAX)
-  const older = all.length - kept.length
-  if (older > 0) kept.push(`(${older} older ${older === 1 ? 'rule is' : 'rules are'} left out here: /skein-rule lists them all)`)
-  const head = `Standing rules for this box, newest first (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${kept.join('\n')}`
+  const kept = new Set([...all.filter(r => r.byOwner), ...all.filter(r => !r.byOwner)].filter(r => (size += r.line.length + 1) <= RULES_MAX))
+  const said = all.filter(r => kept.has(r)).map(r => r.line)
+  const leftOut = all.filter(r => !kept.has(r))
+  const owners = leftOut.filter(r => r.byOwner).length
+  const own = leftOut.length - owners
+  if (owners > 0) {
+    said.push(
+      `(There is no room here for ${owners} older ${owners === 1 ? 'rule' : 'rules'} the owner set, and ${owners === 1 ? 'it still holds' : 'they still hold'}. ` +
+        `Read ${ownerFile}, the owner's record, before you go on: one change a line, and of two about one rule the later counts. /skein-rule lists every rule.)`,
+    )
+  }
+  if (own > 0) said.push(`(${own} ${owners > 0 ? '' : 'older '}${own === 1 ? 'rule' : 'rules'} set in this box ${own === 1 ? 'is' : 'are'} left out here: /skein-rule lists them all)`)
+  const head = `Standing rules for this box, newest first (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${said.join('\n')}`
 
   return tidy === '' ? head : `${head}\n\n${tidy}`
 }
@@ -373,7 +385,7 @@ async function tidyLine($: Engine, now: Rules): Promise<string> {
 /** What a session's start is told: the active rules under their heading, or null when there are none. */
 export async function startRules($: Engine): Promise<string | null> {
   const now = await current($)
-  const rules = rulesPart(now, await tidyLine($, now))
+  const rules = rulesPart(now, await tidyLine($, now), await ownerPath($))
 
   return rules === null ? null : `${START_HEADING}\n\n${rules}`
 }
@@ -574,15 +586,19 @@ const REACH: Record<Rule['scope'], string> = { box: '', repo: ', every box of th
 
 /** The active rules, newest first, one line each with its id, who set it and the day; empty when there are none. */
 export function listRules(now: Rules): string {
-  return ruleLines(now).join('\n')
+  return active(now).map(ruleLine).join('\n')
 }
 
-function ruleLines(now: Rules): string[] {
+/** The active rules, newest first. */
+function active(now: Rules): Rule[] {
   return now.rules
     .filter(r => r.state === 'active')
     .reverse()
     .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1))
-    .map(r => `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${onDay(r.at)}${REACH[r.scope]})`)
+}
+
+function ruleLine(r: Rule): string {
+  return `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${onDay(r.at)}${REACH[r.scope]})`
 }
 
 /** ` on <day>`, from a record's time; '' when it holds none. */
