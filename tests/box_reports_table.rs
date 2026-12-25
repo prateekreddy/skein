@@ -369,19 +369,19 @@ fn row(view: &skein::board::BoxView, now: DateTime<Utc>) -> String {
     .join(" | ")
 }
 
-/// Place `name` so that the liveness sweep finds what `up` says: this process, no process, or a
-/// session behind a socket this process may not connect to.
-fn place(name: &str, up: Box_, root: &Path) -> Option<std::os::unix::net::UnixListener> {
-    use std::os::unix::fs::PermissionsExt as _;
+/// Place `name` so that the liveness sweep finds what `up` says: this process, no process, or a box
+/// with no folder in the fleet, which the sweep has no word about.
+fn place(name: &str, up: Box_, root: &Path) {
     let dir = root.join("boxes").join(name);
-    fs::create_dir_all(&dir).unwrap();
-    let sock = dir.join("session.sock");
+    if up != Lost {
+        fs::create_dir_all(&dir).unwrap();
+    }
     let mut record = skein::place::PlaceRecord {
         sandbox: FLEET.into(),
-        ns_pid: 4242,
+        ns_pid: if up == Lost { 1 } else { 4242 },
         home: dir.join("home").display().to_string(),
         tree: dir.join("tree").display().to_string(),
-        sock: sock.display().to_string(),
+        sock: dir.join("session.sock").display().to_string(),
         ..Default::default()
     };
     if up == Up {
@@ -394,20 +394,10 @@ fn place(name: &str, up: Box_, root: &Path) -> Option<std::os::unix::net::UnixLi
         record.generation = boot.trim().into();
     }
     skein::place::record_place(name, &record).unwrap();
-    (up == Lost).then(|| {
-        let listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        fs::set_permissions(&sock, fs::Permissions::from_mode(0o000)).unwrap();
-        listening
-    })
 }
 
 #[test]
 fn a_row_says_what_the_table_says_for_the_reports_a_box_left() {
-    // SAFETY: takes nothing and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
-        common::skip("root may connect to any socket, so no box is one skein cannot tell about");
-        return;
-    }
     let _env = common::env_lock();
     let root = Scratch::boxes("skein-table");
     let mut pins = env_pins();
@@ -423,10 +413,9 @@ fn a_row_says_what_the_table_says_for_the_reports_a_box_left() {
     let table = table();
     // Whole seconds, as the reports' own times are.
     let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
-    let mut listening = Vec::new();
     for (case, up, reports, _) in &table {
         let name = format!("tbl-{case}");
-        listening.extend(place(&name, *up, &root));
+        place(&name, *up, &root);
         fs::create_dir_all(box_reports_dir(&name)).unwrap();
         for report in reports {
             write(&name, report.clone(), now, &elsewhere);
