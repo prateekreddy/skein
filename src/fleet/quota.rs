@@ -220,6 +220,10 @@ pub enum Adopted {
 /// walked, never under-counted. A start runs this before the session, so nothing in the box is
 /// writing meanwhile.
 ///
+/// **A box that already holds as much as its limit would be is not given one**, and is walked: over
+/// the limit, it could write nothing, and would not start. A later start, once it holds less, puts
+/// it in. Its allowance has no part in this: that is asked about, and stops no write.
+///
 /// `volume_mib` is the size of the volume, and `floor_mib` what the fleet guard keeps free on it.
 pub fn adopt(dir: &Path, volume_mib: u64, floor_mib: u64) -> Adopted {
     let Some(id) = project_for(dir) else {
@@ -234,7 +238,15 @@ pub fn adopt(dir: &Path, volume_mib: u64, floor_mib: u64) -> Adopted {
     let tagged = attr.projid == id && attr.xflags & FS_XFLAG_PROJINHERIT != 0;
     if !tagged {
         match tag_tree(dir, id) {
-            Ok(()) => {}
+            Ok(held) if held >= hard_kib(volume_mib, floor_mib) * 1024 => {
+                return Adopted::Walked(format!(
+                    "{} holds {:.1} GB, as much as a box may hold on this disk, so for now it is \
+                     measured by walking it",
+                    dir.display(),
+                    held as f64 / (1024.0 * 1024.0 * 1024.0),
+                ))
+            }
+            Ok(_) => {}
             Err(Some(why)) => return Adopted::Walked(why),
             Err(None) => return Adopted::Unsupported,
         }
@@ -273,14 +285,16 @@ pub fn adopt_box(dir: &Path) -> Adopted {
 
 /// Move every entry under `dir` (not `dir` itself) into project `id`: no link followed, one device.
 /// `Err(None)` when an entry says the filesystem has no projects at all, which the first one tried
-/// already says.
-fn tag_tree(dir: &Path, id: u32) -> Result<(), Option<String>> {
+/// already says. The bytes they occupy, each file once however many names it has.
+fn tag_tree(dir: &Path, id: u32) -> Result<u64, Option<String>> {
     use std::os::unix::fs::MetadataExt;
     let dev = std::fs::symlink_metadata(dir)
         .map_err(|e| Some(e.to_string()))?
         .dev();
     let mut stack = vec![dir.to_path_buf()];
     let mut refused: Vec<String> = Vec::new();
+    let mut held = 0;
+    let mut linked = std::collections::HashSet::new();
     while let Some(at) = stack.pop() {
         let Ok(kids) = std::fs::read_dir(&at) else {
             refused.push(format!("{} (unreadable)", at.display()));
@@ -293,6 +307,9 @@ fn tag_tree(dir: &Path, id: u32) -> Result<(), Option<String>> {
             };
             if meta.dev() != dev || meta.file_type().is_symlink() {
                 continue;
+            }
+            if meta.is_dir() || meta.nlink() == 1 || linked.insert(meta.ino()) {
+                held += meta.blocks() * 512;
             }
             let Some(file) = open_entry(&path) else {
                 continue; // a socket or a FIFO's peer: no blocks to charge
@@ -308,7 +325,7 @@ fn tag_tree(dir: &Path, id: u32) -> Result<(), Option<String>> {
         }
     }
     match refused.len() {
-        0 => Ok(()),
+        0 => Ok(held),
         n => Err(Some(format!(
             "{n} entries under {} could not be moved into its project, so it is still measured by \
              walking it: {}",
@@ -318,11 +335,16 @@ fn tag_tree(dir: &Path, id: u32) -> Result<(), Option<String>> {
     }
 }
 
+/// The limit every box's project is given: the volume less the floor.
+fn hard_kib(volume_mib: u64, floor_mib: u64) -> u64 {
+    volume_mib.saturating_sub(floor_mib).max(1) * 1024
+}
+
 /// Give project `id` its block hard limit, the volume less the floor, unless `statfs` already
 /// answers with it. Writing a limit needs `CAP_SYS_ADMIN`, so it is `sudo -n setquota`, the one
 /// privileged step; a sudo that wants a password refuses at once rather than waiting.
 fn limit(dir: &Path, id: u32, volume_mib: u64, floor_mib: u64) -> Result<(), String> {
-    let hard_kib = volume_mib.saturating_sub(floor_mib).max(1) * 1024;
+    let hard_kib = hard_kib(volume_mib, floor_mib);
     if let Some((size, _)) = statvfs(dir) {
         // The limit already in place, to the block: nothing to write.
         if size.abs_diff(hard_kib * 1024) < 64 * 1024 {

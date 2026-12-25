@@ -312,6 +312,28 @@ function localStamp(iso, short = false) {
   return short ? time : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
 }
 
+// ── answer.mjs ──
+// The one reader of a refusal (SKEIN-2111). `ask` (src/web/next/boot.js) throws an Error carrying
+// what this gives.
+//
+// A handler refuses with `{ error, code?, … }` and a status that is true of it
+// (src/bin/skein-server/answer.rs): `error` is why, for a person. What stands in front of the
+// handlers, the check on who may call and a body that is not the JSON a route takes, refuses in
+// plain words, which are the reason as they are. A proxy's error page is no reason.
+
+// `{ status, error, answer, message }` of a refusal whose body was `text`: `error` the reason, or ""
+// when none was given; `answer` the whole object, for what comes beside it; and `message` what to
+// say, which is never empty. `line` cuts it to its first line: `true`, or the most characters of it.
+function refusalOf(status, statusText, text, line) {
+  const said = String(text || "").trim();
+  let answer = null;
+  try { answer = JSON.parse(said); } catch { /* a refusal in words */ }
+  if (!answer || typeof answer !== "object") answer = null;
+  let error = answer ? String(answer.error || "").trim() : said.startsWith("<") ? "" : said;
+  if (line) error = error.split("\n")[0].slice(0, line === true ? undefined : line);
+  return { status, error, answer: answer || {}, message: error || statusText || `the server answered ${status}` };
+}
+
 // ── arrival.mjs ──
 // A repo's GitHub identity and its tracker, asked on its page when skein could not settle them
 // itself (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"). A repo moved here from another
@@ -2153,19 +2175,10 @@ function fleetMachineSub(status) {
   return name;
 }
 
-// What a refused save says, from the status and body `POST /api/settings` answered: the server's
-// sentence, and for Holds repos and boxes turned off over held repos (a 409 carrying
-// `{ error, repos }`), the repos, so the page can offer each one's page to move or remove it.
-function fleetSaveRefused(status, text) {
-  const raw = String(text == null ? "" : text).trim();
-  if (status === 409) {
-    try {
-      const v = JSON.parse(raw);
-      const repos = Array.isArray(v.repos) ? v.repos.filter(x => typeof x === "string") : [];
-      if (typeof v.error === "string" && v.error) return { said: `Not saved: ${v.error}`, repos };
-    } catch { /* not the switch's answer: said as it came */ }
-  }
-  return { said: `Not saved: ${raw || `the server answered ${status}`}`, repos: [] };
+// The repos a refused save of Holds repos and boxes names (`POST /api/settings`'s `{ error, repos }`),
+// so the page can offer each one's page to move or remove it; none for any other refusal.
+function fleetHeldRepos(answer) {
+  return Array.isArray(answer.repos) ? answer.repos.filter(x => typeof x === "string") : [];
 }
 
 // One paired machine's line, from `GET /api/machine/peers` (`machine::pair::Peer`, SKEIN-1740): its
@@ -4220,19 +4233,15 @@ function inboxStale(refusal, when) {
   return null;
 }
 
-// What the card says when its answer was refused, from the route's status and body. The box
+// What the card says when its answer was refused, from the refusal (`refusalOf`, answer.mjs). The box
 // withdrew or replaced the question first ([`inboxStale`]); or another answer got there first, the
 // route's 409 in words (SKEIN-1564), which says what that answer was and is said whole, and the
 // card is `answered`, so a line typed on it goes; or the server's own words, and the status when
 // it gave none.
-function inboxRefused(status, body, when) {
-  const said = String(body || "").trim();
-  let refusal = null;
-  try { refusal = JSON.parse(said); } catch { /* a refusal in words */ }
-  const stale = inboxStale(refusal, when);
+function inboxRefused({ status, error, answer }, when) {
+  const stale = inboxStale(answer, when);
   if (stale) return { text: stale.text, withdrawn: stale.withdrawn, answered: false };
-  if (status === 409 && said && !refusal) return { text: said, withdrawn: false, answered: true };
-  return { text: said || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: false };
+  return { text: error || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: status === 409 && !!error };
 }
 
 // What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),
@@ -6719,8 +6728,6 @@ const UPD_WORDS = {
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
   askRollBackToBefore: "Roll back to the build that was installed before this one? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.",
   askRollForward: b => `Roll forward to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself.`,
-  rollMoved: "Not rolled: the builds changed after this page read them, so nothing was done. The pane now shows them as they are.",
-  rollNothing: "Not rolled: there is no other build to go to.",
   rollFailed: why => `Could not roll: ${why}`,
   // The sealing rule (TARGET.md 1c): an update that changes how skein keeps its data holds the
   // change back until the person seals it, so the build before can still open the data. From
@@ -6730,7 +6737,6 @@ const UPD_WORDS = {
   seal: "Seal update",
   askSeal: "Seal this update? It is one way: skein makes the changes above, and from then on the build before cannot open your data, so rolling back to it stops working.",
   sealed: "Sealed. The build before can no longer open your data.",
-  sealMoved: "Not sealed: the build changed after this page read it, so nothing was done. The pane now shows it as it is.",
   sealFailed: why => `Could not seal: ${why}`,
   rows: {
     running: "the binary answering this page",
@@ -6771,7 +6777,6 @@ const UPD_WORDS = {
   restarting: "Restarting…",
   waiting: want => `Restarting on ${want}. Waiting for it to answer…`,
   nowRunning: build => `Now running ${build}.`,
-  nothingNewer: "Nothing to restart: the build answering this page is already the installed one.",
   noDoorway: h => h && h.doorway
     ? `Not restarted: the doorway (pid ${h.doorway}) holds port ${h.port}, but this server (pid ${h.server}) is not the one behind it, so a reload would replace a different process. Stopping this one takes this page down until something starts the installed build in its place:`
     : `Not restarted: no skein doorway holds port ${h && h.port}, so this server (pid ${h && h.server}) was started some other way and a reload would not replace it. Stopping it takes this page down until something starts the installed build in its place:`,
@@ -6916,14 +6921,19 @@ function updRoll(u) {
   return { to: p.name, label: UPD_WORDS.rollBack, ask };
 }
 
+// A refused press's `{ tone, text }`. One with a `code` is the server's whole sentence, and quiet when
+// there was nothing to do; any other is a failure, whose reason `failed` puts in words.
+function updSaidWhy(r, failed) {
+  const quiet = r.code === "nothing-newer" || r.code === "nothing-to-roll-to";
+  return { tone: quiet ? "" : "warn", text: r.code ? r.error : failed(r.error || "no reason given") };
+}
+
 // What a refused roll says, as `updRestartRefused` does for a restart: `{ tone, text, cmd, declined }`.
 // A refusal for want of a doorway is the restart's, for the restart's reason.
 function updRollRefused(r) {
   r = r || {};
-  if (r.why === "no-doorway") return updRestartRefused(r);
-  if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.rollMoved, cmd: "", declined: "" };
-  if (r.why === "nothing-to-roll-to") return { tone: "", text: UPD_WORDS.rollNothing, cmd: "", declined: "" };
-  return { tone: "warn", text: UPD_WORDS.rollFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
+  if (r.code === "no-doorway") return updRestartRefused(r);
+  return { ...updSaidWhy(r, UPD_WORDS.rollFailed), cmd: "", declined: "" };
 }
 
 // The seal card, from `/api/update`'s `seal` (`{to, changes}` or null): `{ to, text, why, ask }`,
@@ -6937,8 +6947,7 @@ function updSeal(seal) {
 function updSealSaid(r) {
   r = r || {};
   if (r.ok) return { tone: "ok", text: UPD_WORDS.sealed };
-  if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.sealMoved };
-  return { tone: "warn", text: UPD_WORDS.sealFailed(r.error || r.why || "no reason given") };
+  return updSaidWhy(r, UPD_WORDS.sealFailed);
 }
 
 // A revision cut to twelve characters by cutting the sha, never the string: `git describe --dirty`
@@ -6964,12 +6973,11 @@ function updStalledMinutes(quiet) {
 // is one and `declined` what leaving it unrun leaves, "" when there is no command.
 function updRestartRefused(r) {
   r = r || {};
-  if (r.why === "no-doorway") {
+  if (r.code === "no-doorway") {
     const cmd = r.holder ? `kill ${r.holder.server}` : "";
     return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd, declined: cmd ? UPD_WORDS.noDoorwayDeclined(r.holder) : "" };
   }
-  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "", declined: "" };
-  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
+  return { ...updSaidWhy(r, UPD_WORDS.restartFailed), cmd: "", declined: "" };
 }
 
 // One version's state, in words.

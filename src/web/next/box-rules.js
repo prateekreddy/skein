@@ -46,11 +46,7 @@ async function sendRuleChange(body) {
   renderRules();
   let after = null, err = "";
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/rules`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
-    after = await r.json();
+    after = await ask(`/api/boxes/${encodeURIComponent(name)}/rules`, { method: "POST", json: body, line: 300 });
   } catch (e) { err = e.message; }
   if (RL.box !== name) return;
   RL.busy = false;

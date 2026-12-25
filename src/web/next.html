@@ -2876,12 +2876,8 @@ async function loadInboxSteps(item) {
   let got = { steps: [], note: "Could not read the box's conversation." };
   try {
     const before = item.asked || new Date().toISOString();
-    const r = await fetch(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`,
-      { headers: { accept: "application/json" } });
-    if (r.ok) {
-      const view = await r.json();
-      got = { steps: inboxSteps(view), note: view.note || "" };
-    }
+    const view = await ask(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`);
+    got = { steps: inboxSteps(view), note: view.note || "" };
   } catch { /* the note above says so */ }
   if (IB.steps.get(item.key)?.stamp !== item.stamp) return;   // read again since, for what it said next
   IB.steps.set(item.key, { ...got, stamp: item.stamp });
@@ -2904,36 +2900,31 @@ async function ibSend(item, send, said = "", words = false) {
   IB.said = "";
   renderInbox();
   try {
-    const r = await fetch(send.url, { method: send.method, headers: { "content-type": "application/json" }, body: JSON.stringify(send.body) });
-    if (!r.ok) {
-      // The box withdrew or replaced the question before the press (SKEIN-1517), or another
-      // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
-      const refused = inboxRefused(r.status, await r.text().catch(() => ""), ibWhen);
-      if (refused.withdrawn || refused.answered) ibForgetTyped(item.key);
-      IB.said = { key: item.key, text: refused.text };
-    } else {
-      // Where a question's answer went, said once it is there (SKEIN-1375).
-      const posted = (await r.json().catch(() => null) || {}).posted;
-      const went = inboxAnswerSaid(item.box, posted);
-      if (went && !went.ok) notice(went.text, "warn");
-      if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", limited: ibLimited() });
-      ibForgetTyped(item.key);
-      // The next item takes the selection, so answering down the list is one key after another. An
-      // item the person has opened since the press keeps it. The stream can take the answered item
-      // off the list before this answer lands, so the next is read from the list as it was pressed.
-      if (!stays && (IB.sel === item.key || (!IB.sel && IB.gone === item.key))) {
-        const now = new Set(ibWaiting(ibGroups()).map(x => x.key));
-        const i = order.indexOf(item.key);
-        IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
-        IB.gone = "";
-        // A second press of the key that answered, or one held down, is not an answer to it.
-        IB.moved = true;
-        IB.movedAt = Date.now();
-        if (!IB.sel) IB.open = false;
-      }
+    // Where a question's answer went, said once it is there (SKEIN-1375).
+    const posted = (await ask(send.url, { method: send.method, json: send.body }) || {}).posted;
+    const went = inboxAnswerSaid(item.box, posted);
+    if (went && !went.ok) notice(went.text, "warn");
+    if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", limited: ibLimited() });
+    ibForgetTyped(item.key);
+    // The next item takes the selection, so answering down the list is one key after another. An
+    // item the person has opened since the press keeps it. The stream can take the answered item
+    // off the list before this answer lands, so the next is read from the list as it was pressed.
+    if (!stays && (IB.sel === item.key || (!IB.sel && IB.gone === item.key))) {
+      const now = new Set(ibWaiting(ibGroups()).map(x => x.key));
+      const i = order.indexOf(item.key);
+      IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
+      IB.gone = "";
+      // A second press of the key that answered, or one held down, is not an answer to it.
+      IB.moved = true;
+      IB.movedAt = Date.now();
+      if (!IB.sel) IB.open = false;
     }
   } catch (e) {
-    IB.said = { key: item.key, text: `Not recorded: ${(e && e.message) || e}` };
+    // The box withdrew or replaced the question before the press (SKEIN-1517), or another
+    // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
+    const refused = e.status ? inboxRefused(e, ibWhen) : { text: `Not recorded: ${(e && e.message) || e}` };
+    if (refused.withdrawn || refused.answered) ibForgetTyped(item.key);
+    IB.said = { key: item.key, text: refused.text };
   }
   IB.sending = "";
   await Promise.all([loadQueue(), loadInboxLists()]);
@@ -3020,13 +3011,7 @@ function ibRestartCancel() {
 async function ibRestartNow(item, name, plan) {
   IB.restart = { key: item.key, name, plan, asking: false, busy: true };
   renderInbox();
-  let d;
-  try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
-      : { method: "POST" });
-    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
-  } catch (e) { d = { ok: false, error: e.message }; }
+  const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, { method: "POST", json: plan.body });
   await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
   // The agent alone was asked for, and the box is out of date or its last start did not finish, so
   // nothing ended: ask about the box.
@@ -3543,9 +3528,7 @@ const coSel = () => costPeriod(CO.kind, CO.anchor || coToday());
 const coSame = (a, b) => !!a && !!b && a.kind === b.kind && a.from === b.from && a.to === b.to;
 
 async function coAsk(q) {
-  const r = await fetch(`/api/usage${q}`, { headers: { accept: "application/json" } });
-  if (r.status !== 200) throw new Error((await r.text().catch(() => "")) || `the server answered ${r.status}`);
-  return r.json();
+  return ask(`/api/usage${q}`);
 }
 async function loadCost(refresh) {
   const sel = coSel();
@@ -3855,19 +3838,11 @@ function fsSave(key, raw, field) {
   const run = async () => {
     const before = FS.settings ? FS.settings[key] : undefined;
     try {
-      const r = await fetch("/api/settings", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
-      });
-      if (!r.ok) {
-        const refused = fleetSaveRefused(r.status, (await r.text().catch(() => "")) || r.statusText);
-        fsSays(key, refused.said, "bad");
-        if (key === "holds_repos") fsShowHeld(refused.repos);
-        return;
-      }
-      FS.settings = await r.json();
+      FS.settings = await ask("/api/settings", { method: "POST", json: w.body });
       settle(true);
     } catch (e) {
       fsSays(key, `Not saved: ${e.message}`, "bad");
+      if (e.status && key === "holds_repos") fsShowHeld(fleetHeldRepos(e.answer));
       return;
     }
     if (key === "holds_repos") fsShowHeld([]);
@@ -3894,9 +3869,7 @@ async function fsApply() {
   drawFleetSet();
   try {
     await FS.pending;
-    const r = await fetch("/api/fleet/limits", { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
-    const a = fleetLimitsApplied(await r.json());
+    const a = fleetLimitsApplied(await ask("/api/fleet/limits", { method: "POST" }));
     FS.said.apply = { text: a.said, tone: a.tone === "warn" ? "bad" : "ok" };
   } catch (e) {
     FS.said.apply = { text: `Not applied: ${e.message}`, tone: "bad" };
@@ -4586,17 +4559,11 @@ async function restartBoxNow(name, plan) {
   boxRestarts.set(name, { plan, asking: false, busy: true, said: plan.doing, tone: "" });
   if (plan.whole) { dropTerm(terms, name); dropTerm(shells, name); }
   if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
-  let d;
-  try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
-      : { method: "POST" });
-    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
-  } catch (e) { d = { ok: false, error: e.message }; }
+  const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, { method: "POST", json: plan.body });
   if (askIfOlder(name, d)) return;
   if (d.ok && plan.whole) wiredBoxRestarted(name);
   boxRestarts.set(name, { plan: null, asking: false, busy: false,
-    said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" });
+    said: d.ok ? plan.done : `${plan.failed}: ${d.error}`, tone: d.ok ? "ok" : "bad" });
   // The agent's terminal was attached to the session that just ended: drop it, so showing the box
   // opens one onto the new session.
   if (d.ok && !plan.whole) dropTerm(terms, name);
@@ -4771,15 +4738,7 @@ async function createAgain(s) {
   const say = text => s.term.write(`\r\n\x1b[2m── ${text.replace(/\r?\n/g, "\r\n")} ──\x1b[0m\r\n`);
   say("Starting it again.");
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(s.name)}/create`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ again: true }),
-    });
-    if (r.status !== 202) {
-      const text = await r.text();
-      let why = text;
-      try { why = JSON.parse(text).error || text; } catch { /* the words are the answer */ }
-      throw new Error(why || r.statusText);
-    }
+    await ask(`/api/boxes/${encodeURIComponent(s.name)}/create`, { method: "POST", json: { again: true } });
   } catch (e) {
     say(`It was not started again: ${e.message}`);
   } finally {
@@ -4960,13 +4919,7 @@ marked.use({
 
 // The server's own words when it refuses, trimmed to one line; a plain sentence when nothing
 // answered at all.
-async function boxAsk(url) {
-  let r;
-  try { r = await fetch(url, { headers: { accept: "application/json" } }); }
-  catch { throw new Error("the host is not answering"); }
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 200));
-  return r.json();
-}
+const boxAsk = url => ask(url, { line: 200, away: "the host is not answering" });
 const filesPane = document.getElementById("bp-files");
 const filesAt = new Map();   // box -> { dir, file, places }
 const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;
@@ -5042,9 +4995,8 @@ async function readFile(name, path) {
   if (kind === "image") { view.innerHTML = `<img src="${esc(keyed(fileUrl(name, path)))}" alt="${esc(path)}">`; return; }
   let text, cut;
   try {
-    const r = await fetch(fileUrl(name, path));
+    const r = await askFor(fileUrl(name, path), { line: true });
     text = await r.text();
-    if (!r.ok) throw new Error(text.trim().split("\n")[0] || r.statusText);
     cut = r.headers.get("x-truncated") === "1";
   } catch (e) {
     if (filesShown(name)) view.innerHTML = `<div class="note">could not read /${esc(path)}: ${esc(e.message)}</div>`;
@@ -5354,11 +5306,7 @@ async function sendRuleChange(body) {
   renderRules();
   let after = null, err = "";
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/rules`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
-    after = await r.json();
+    after = await ask(`/api/boxes/${encodeURIComponent(name)}/rules`, { method: "POST", json: body, line: 300 });
   } catch (e) { err = e.message; }
   if (RL.box !== name) return;
   RL.busy = false;
@@ -5715,9 +5663,7 @@ async function wireBox(name) {
   renderBoxWire();
   let d = {};
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/sync`, { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    d = await r.json().catch(() => ({}));
+    d = await ask(`/api/boxes/${encodeURIComponent(name)}/sync`, { method: "POST", line: true }) || {};
   } catch (e) {
     if (boxWiring.name !== name) return;
     boxWiring = { name, busy: "", said: `Not wired: ${e.message}`, tone: "bad", restart: false };
@@ -5735,11 +5681,8 @@ async function restartWiredAgent(name) {
   renderBoxWire();
   let d = {};
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/restart-agent`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime: (boxSetCur && boxSetCur.agent) || "" }),
-    });
-    d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    d = await askEither(`/api/boxes/${encodeURIComponent(name)}/restart-agent`, { method: "POST", json: { runtime: (boxSetCur && boxSetCur.agent) || "" } });
+    if (!d.ok) throw new Error(d.error);
   } catch (e) {
     // Out of date: its page asks about the whole box, whose start loads the tracker's tools too.
     if (!boxRestarts.get(name)?.busy) askIfOlder(name, d);
@@ -5836,8 +5779,7 @@ async function askLoss(name) {
   renderBoxEnd();
   let u = null;
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/unpushed`);
-    u = r.ok ? await r.json() : { known: false, why: ((await r.text()) || r.statusText).trim() };
+    u = await ask(`/api/boxes/${encodeURIComponent(name)}/unpushed`);
   } catch (e) { u = { known: false, why: e.message }; }
   if (ticket !== boxLossTicket || boxEnd.name !== name) return;
   boxEnd.loss = u;
@@ -5866,9 +5808,8 @@ async function stopBox(name) {
   renderBoxEnd();
   let came = ["Stopped. Its checkout is kept.", "ok"];
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
-    const d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
+    if (!d.ok) throw new Error(d.error);
   } catch (e) { came = [`Not stopped: ${e.message}`, "bad"]; }
   await loadBoxes();
   endCame(end, ...came);
@@ -5882,11 +5823,8 @@ async function deleteBox(name) {
   renderBoxEnd();
   let d;
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/destroy`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed }),
-    });
-    d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    d = await askEither(`/api/boxes/${encodeURIComponent(name)}/destroy`, { method: "POST", json: { name: typed } });
+    if (!d.ok) throw new Error(d.error);
   } catch (e) { endCame(end, `Not deleted: ${e.message}`, "bad"); return; }
   // Gone, and its settings with it; another box's stay as they are. A warning is something left for
   // the person to do (a token not revoked, a clone left behind), so it is a notice the page draws,
@@ -5919,8 +5857,7 @@ async function askAgentToPush(name) {
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or
 // throws the server's reason. Shared with the repo page's Remove.
 async function saveBoxToMac(name) {
-  const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/bundle`, { method: "POST" });
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+  const r = await askFor(`/api/boxes/${encodeURIComponent(name)}/bundle`, { method: "POST", line: true });
   const { file, branches } = savedFile(name, r.headers.get("X-Skein-File"), r.headers.get("X-Skein-Branches"));
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
@@ -5964,11 +5901,7 @@ function saveBoxSetting(name, key, value, fields = []) {
 async function sendBoxSetting(name, key, w, settle) {
   let warning = "";
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    if (r.status === 200) warning = ((await r.json().catch(() => ({}))).warning) || "";
+    warning = (await ask(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, { method: "POST", json: w.body, line: true }) || {}).warning || "";
   } catch (e) {
     settle(false);
     // The choice refused is drawn as the server has it.
@@ -6177,12 +6110,11 @@ async function uploadOne(box, batch, rel, file, say) {
     `still uploading ${rel} — ${Math.round((Date.now() - began) / 1000)}s with no answer from ${box} yet; attaching it again will not make this one faster`
   ), ATTACH_SLOW_MS);
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(box)}/upload`, {
-      method: "POST",
+    const d = await askEither(`/api/boxes/${encodeURIComponent(box)}/upload`, {
+      method: "POST", line: true,
       headers: { "Content-Type": file.type || "application/octet-stream",
                  "X-Skein-Drop": batch, "X-Skein-Name": encodeURIComponent(rel) },
       body: file });
-    const d = await r.json();
     d.waited = Date.now() - began;
     return d;
   } finally { clearInterval(watch); }
@@ -6204,25 +6136,20 @@ async function attachFiles(box, files, dropped) {
   for (let i = 0; i < files.length; i++) {
     const { rel, file } = files[i];
     if (many && i && i % 10 === 0) say(`uploading ${i}/${files.length}…`);
-    try {
-      const d = await uploadOne(box, batch, rel, file, say);
-      // Summed over the drop, both of them, so the comparison compares one journey.
-      waited += d.waited || 0;
-      served += (d.ms && d.ms.total) >= 0 ? d.ms.total : -Infinity;
-      if (d.ok) paths.push(d.path);
-      else {
-        failed++;
-        // A refusal names its own delay too: the same words after eight minutes and after eight
-        // milliseconds are different bugs.
-        if (failed === 1) {
-          firstRefusal = "attach failed: " + (d.error || "").split("\n")[0]
-            + attachWaitWord(d.waited || 0, (d.ms && d.ms.total) >= 0 ? d.ms.total : -1, ATTACH_SLOW_MS);
-          say(firstRefusal, "bad");
-        }
-      }
-    } catch (e) {
+    const d = await uploadOne(box, batch, rel, file, say);
+    // Summed over the drop, both of them, so the comparison compares one journey.
+    waited += d.waited || 0;
+    served += (d.ms && d.ms.total) >= 0 ? d.ms.total : -Infinity;
+    if (d.ok) paths.push(d.path);
+    else {
       failed++;
-      if (failed === 1) { firstRefusal = `attach failed: ${e.message}`; say(firstRefusal, "bad"); }
+      // A refusal names its own delay too: the same words after eight minutes and after eight
+      // milliseconds are different bugs.
+      if (failed === 1) {
+        firstRefusal = "attach failed: " + d.error
+          + attachWaitWord(d.waited || 0, (d.ms && d.ms.total) >= 0 ? d.ms.total : -1, ATTACH_SLOW_MS);
+        say(firstRefusal, "bad");
+      }
     }
   }
   if (!paths.length) { say(firstRefusal || "attach failed", "bad"); return; }
@@ -6421,8 +6348,7 @@ async function askRepoLosses(id) {
   for (const r of rows) {
     let u;
     try {
-      const resp = await fetch(`/api/boxes/${encodeURIComponent(r.name)}/unpushed`);
-      u = resp.ok ? await resp.json() : { known: false, why: ((await resp.text()) || resp.statusText).trim() };
+      u = await ask(`/api/boxes/${encodeURIComponent(r.name)}/unpushed`);
     } catch (e) { u = { known: false, why: e.message }; }
     if (RP.id !== id) return;
     RP.losses[r.name] = u;
@@ -6613,8 +6539,7 @@ function repoMovedBackRows(rec) {
 }
 // Check again and Accept answer what is still moved backwards; the record on screen takes it, and
 // a notice cleared says so where it was. `send` makes the request, written whole at each call with
-// its method, so the route check (`tools/route-check.py`) can see which route the page calls and
-// how.
+// its method, for the route check.
 async function repoBackPost(what, send) {
   const id = RP.id;
   if (!id || (repoBack.id === id && repoBack.busy)) return;
@@ -6622,9 +6547,7 @@ async function repoBackPost(what, send) {
   repoBack = { id, busy: what, said: null };
   renderRepo();
   try {
-    const r = await send();
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    const d = await r.json();
+    const d = await send();
     if (RP.id !== id) return;
     RP.rec = { ...RP.rec, moved_back: d.moved_back || [] };
     const left = repoMovedBack(RP.rec).length;
@@ -6701,11 +6624,7 @@ async function removeRepoNow() {
   renderRepoRemove();
   let d;
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}`, {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: RP.rm.typed.trim() }),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json().catch(() => ({}));
+    d = await ask(`/api/repos/${encodeURIComponent(id)}`, { method: "DELETE", json: { name: RP.rm.typed.trim() } }) || {};
   } catch (e) {
     RP.rm.busy = false; RP.rm.said = `Not removed: ${e.message}`;
     renderRepoRemove();
@@ -6788,8 +6707,7 @@ function repoMoveRows(mv) {
 async function askCopyLeftBehind(id) {
   let copy;
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`);
-    copy = r.ok ? await r.json() : { error: ((await r.text()) || r.statusText).trim().split("\n")[0] };
+    copy = await ask(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`, { line: true });
   } catch (e) { copy = { error: e.message }; }
   if (repoMv.id !== id) return;
   repoMv.copy = copy;
@@ -6808,11 +6726,9 @@ async function repoMoveCode() {
   let d;
   try {
     // Each route written whole where it is called, so the route gate reads which one is asked.
-    const r = mv.kind === "arrival"
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json();
+    d = mv.kind === "arrival"
+      ? await ask(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", json: { code } })
+      : await ask(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", json: { code } });
   } catch (e) {
     repoMv.busy = false;
     repoMv.said = { text: `${mv.kind === "arrival" ? "Not started" : "Not recorded"}: ${e.message}`, tone: "bad" };
@@ -6878,11 +6794,9 @@ async function repoMoveBoxGo() {
   let d;
   try {
     const name = repoMv.typed.trim();
-    const r = del
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json().catch(() => ({}));
+    d = (del
+      ? await ask(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", json: { name } })
+      : await ask(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", json: { name } })) || {};
   } catch (e) {
     repoMv.busy = false; repoMv.dsaid = `${del ? "Not deleted" : "Not brought back"}: ${e.message}`;
     renderRepoMoveBox();
@@ -6948,11 +6862,7 @@ async function archiveRepoNow(on) {
   archiveBusy = true; RP.archiveAsk = ""; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived: on }),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    const d = await r.json().catch(() => ({}));
+    const d = await ask(`/api/repos/${encodeURIComponent(id)}/archive`, { method: "POST", json: { archived: on }, line: true }) || {};
     if (RP.id !== id) return;
     // A move called off by unarchiving is gone from the record, which leaves the field out.
     if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived, moving: d.repo.moving };
@@ -7003,11 +6913,7 @@ function saveRepoSetting(key, body, fields = []) {
   });
 }
 async function sendRepoSetting(id, key, body) {
-  const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-  const rec = await r.json().catch(() => null);
+  const rec = await ask(`/api/repos/${encodeURIComponent(id)}/settings`, { method: "POST", json: body, line: true });
   // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
   // the answer says what became of them: revoked, or not yet and why.
   const t = rec && rec.tracking;
@@ -7055,11 +6961,7 @@ function saveRepoCiBuilds(key, el) {
     const body = { dirs: was.dirs || [], cap: was.cap || "" };
     if (key === "ci_dirs") body.dirs = sent.split("\n").map(d => d.trim()).filter(Boolean);
     else body.cap = sent.trim();
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    const declared = await r.json();
+    const declared = await ask(`/api/repos/${encodeURIComponent(id)}/ci-builds`, { method: "POST", json: body, line: true });
     repoCiWrites++;
     if (RP.id === id) {
       const ci = RP.ci || kept;
@@ -7113,11 +7015,10 @@ if (repoEl) {
     if (e.target.closest("#rparchivego")) { archiveRepoNow(true); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
     if (e.target.closest("#rpleave")) { saveRepoSetting("jobs_may_leave", { jobs_may_leave: !(RP.rec && RP.rec.jobs_may_leave) }); return; }
-    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }
+    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => ask(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }
     const accept = e.target.closest("[data-accept]");
-    if (accept) { repoBackPost(accept.dataset.accept, () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/accept-history`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ branch: accept.dataset.accept, now: accept.dataset.now || null }),
+    if (accept) { repoBackPost(accept.dataset.accept, () => ask(`/api/repos/${encodeURIComponent(RP.id)}/accept-history`, {
+        method: "POST", json: { branch: accept.dataset.accept, now: accept.dataset.now || null },
       }));
       return;
     }
@@ -7158,14 +7059,10 @@ async function newBoxFromRepo(id) {
   const btn = document.getElementById("rpnew");
   if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
   try {
-    const named = await (await fetch(`/api/repos/${encodeURIComponent(id)}/box-name`)).json();
-    if (!named.box) throw new Error(named.error || "no name was suggested");
-    const r = await fetch(`/api/boxes/${encodeURIComponent(named.box)}/create`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo: id }),
-    });
-    if (r.status !== 202) throw new Error(((await r.json().catch(() => ({}))).error) || r.statusText);
+    const { box } = await ask(`/api/repos/${encodeURIComponent(id)}/box-name`);
+    await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo: id } });
     await loadBoxes();
-    openBox(named.box);
+    openBox(box);
   } catch (e) {
     RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     renderRepo();
@@ -7295,7 +7192,7 @@ async function openRepoMove(id, showProgress) {
   renderRepoMove();
   if (MV.phase === "running") { repoMovePoll(); return; }
   const [plan, peers] = await Promise.all([
-    fetch(`/api/repos/${encodeURIComponent(id)}/move-plan`).then(async r => r.ok ? r.json() : { error: ((await r.text()) || r.statusText).trim() }).catch(e => ({ error: e.message })),
+    ask(`/api/repos/${encodeURIComponent(id)}/move-plan`).catch(e => ({ error: e.message })),
     readJson("/api/machine/peers").catch(() => null),
   ]);
   if (MV.id !== id) return;
@@ -7441,16 +7338,13 @@ async function repoMoveStart() {
   MV.busy = true; MV.said = "";
   renderRepoMove();
   try {
-    const r = toFile
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passphrase: MV.pass, with_caches: MV.caches }),
+    toFile
+      ? await ask(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
+        method: "POST", json: { passphrase: MV.pass, with_caches: MV.caches },
       })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-machine`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ machine: MV.to, with_caches: MV.caches }),
+      : await ask(`/api/repos/${encodeURIComponent(id)}/move-to-machine`, {
+        method: "POST", json: { machine: MV.to, with_caches: MV.caches },
       });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
   } catch (e) {
     if (MV.id !== id) return;
     clearInterval(MV.poll); MV.poll = 0;
@@ -7502,8 +7396,7 @@ async function repoMoveCancel() {
   MV.busy = true; MV.said = "Stopping the move…";
   renderRepoMove();
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/move-cancel`, { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    await ask(`/api/repos/${encodeURIComponent(id)}/move-cancel`, { method: "POST" });
     // A failed move called off has stopped polling; ask again until it reads cancelled.
     if (!MV.poll) repoMovePoll();
   } catch (e) {
@@ -7585,9 +7478,7 @@ async function repoImportSend(file) {
   RI = { ...repoImportFresh(), name: file.name, busy: "send" };
   drawRepoImport();
   try {
-    const r = await fetch("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    RI.ticket = (await r.json()).ticket;
+    RI.ticket = (await ask("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file })).ticket;
     RI.busy = "";
   } catch (e) {
     RI.busy = ""; RI.said = `Not sent: ${e.message}`; RI.tone = "bad";
@@ -7600,19 +7491,12 @@ async function repoImportGo() {
   RI.busy = "import"; RI.said = ""; RI.tone = "";
   drawRepoImport();
   try {
-    const r = await fetch(`/api/repo-imports/${encodeURIComponent(RI.ticket)}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: RI.pass }),
-    });
-    const text = await r.text();
-    if (!r.ok) {
-      // Kept for another try only when the passphrase was what failed; the server removed it otherwise.
-      if (!text.includes("That passphrase does not open this file")) RI.ticket = "";
-      throw new Error(text.trim() || r.statusText);
-    }
-    const d = JSON.parse(text);
+    const d = await ask(`/api/repo-imports/${encodeURIComponent(RI.ticket)}`, { method: "POST", json: { passphrase: RI.pass } });
     RI = { ...repoImportFresh(), said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
     loadRepos();
   } catch (e) {
+    // Kept for another try only when the passphrase was what failed; the server removed it otherwise.
+    if (e.status && !e.message.includes("That passphrase does not open this file")) RI.ticket = "";
     // With the file gone there is nothing left for the passphrase to open.
     if (!RI.ticket) RI.pass = "";
     RI.busy = ""; RI.said = e.message; RI.tone = "bad";
@@ -7705,9 +7589,7 @@ async function loadArListing() {
   AR.listing = null; AR.listErr = ""; AR.listingFor = id;
   renderAddRepo();
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    const listing = await r.json();
+    const listing = await ask(`/api/github/repos?identity=${encodeURIComponent(id)}`);
     if (ticket === arTicket) AR.listing = listing;
   } catch (e) {
     if (ticket === arTicket) { AR.listErr = e.message; AR.listing = { repos: [], notes: [] }; }
@@ -7842,30 +7724,22 @@ function renderAddRepo() {
 
 // ---------- the add, a step at a time ----------
 const arFail = (step, why) => { AR.at = step; AR.failed = why; };
-async function arJson(url, opts) {
-  const r = await fetch(url, opts);
-  const text = await r.text();
-  let v = null;
-  try { v = JSON.parse(text); } catch { /* a refusal in words */ }
-  if (!r.ok) throw new Error((v && v.error) || text.trim() || r.statusText);
-  return { status: r.status, v };
-}
 async function runAddRepo() {
   const t = arTarget();
   if (!t || AR.busy) return;
   AR.busy = true; AR.failed = "";
   // The method is written at each call, where the route check can read it
   // (`tools/route-check.py`); this is the rest of a JSON post.
-  const json = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const json = body => ({ json: body });
   try {
     let pick = t;
     if (t.create && !arMade()) {
       AR.at = "create"; renderAddRepo();
       const key = arMadeKey();
       try {
-        const made = (await arJson("/api/github/repos", { method: "POST", ...json({
+        const made = await ask("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
-        }) })).v;
+        }) });
         AR.made = { ...made, key };
       } catch (e) { arFail("create", e.message); return; }
     }
@@ -7880,7 +7754,7 @@ async function runAddRepo() {
       for (; L.sent < L.picked.files.length; L.sent += 1) {
         const f = L.picked.files[L.sent];
         try {
-          await arJson(`/api/repo-folders/${encodeURIComponent(L.ticket)}`, {
+          await ask(`/api/repo-folders/${encodeURIComponent(L.ticket)}`, {
             method: "POST", headers: { "x-skein-name": encodeURIComponent(f.rel), "Content-Type": "application/octet-stream" }, body: f.file,
           });
         } catch (e) { arFail("upload", `${f.rel}: ${e.message}`); return; }
@@ -7893,7 +7767,7 @@ async function runAddRepo() {
       AR.at = "clone"; renderAddRepo();
       try {
         const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity);
-        const res = (await arJson("/api/repos", { method: "POST", ...json(body) })).v;
+        const res = await ask("/api/repos", { method: "POST", ...json(body) });
         AR.added = res.repo || res;
         AR.notes = [res.token_note, res.kept].filter(Boolean);
       } catch (e) { arFail("clone", e.message); return; }
@@ -7905,12 +7779,12 @@ async function runAddRepo() {
       AR.at = "box"; renderAddRepo();
       try {
         let key = AR.box.trim() ? `${id}-${AR.box.trim()}` : "";
-        if (!key) key = (await arJson(`/api/repos/${encodeURIComponent(id)}/box-name`)).v.box;
+        if (!key) key = (await ask(`/api/repos/${encodeURIComponent(id)}/box-name`)).box;
         AR.boxKey = key;
         const body = { repo: id };
         if (AR.branch.trim()) body.branch = AR.branch.trim();
         if (AR.task.trim()) body.task = AR.task.trim();
-        AR.act = (await arJson(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).v.id;
+        AR.act = (await ask(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).id;
       } catch (e) { arFail("box", `${e.message}. The repo is added; name the box differently and carry on, or close and make one from the repo's page.`); return; }
       AR.done.push("box");
     }
@@ -7948,7 +7822,7 @@ async function arActEnded(id) {
     const route = `/api/acts/${encodeURIComponent(id)}`;
     const moved = nxStaleWait(route);
     let look;
-    try { look = (await arJson(route)).v; } catch (e) { moved.drop(); throw e; }
+    try { look = await ask(route); } catch (e) { moved.drop(); throw e; }
     if (look.state === "ended") { moved.drop(); return look; }
     await moved;
     if (!AR.open) return null;
@@ -8020,8 +7894,8 @@ arEl.addEventListener("change", e => {
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
 // Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
 // the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
-// gave for authorising a token for an organisation (`sso_url`, or the `x-skein-sso-url` header of
-// a refused write) is drawn as a link the owner opens; the page never fetches it.
+// gave for authorising a token for an organisation (`sso_url`, on a credential and on a
+// refused write) is drawn as a link the owner opens; the page never fetches it.
 // The identity's own writes (SKEIN-1668): `POST /api/fleet/identities` makes one,
 // `POST /api/fleet/identities/<id>` renames it or changes its committer, sending only what changed,
 // `POST /api/fleet/identities/<id>/app` puts the App under it, and `POST /api/repos/<id>/settings`
@@ -8091,9 +7965,7 @@ async function loadIdsListing(id, again) {
   delete IDS.listErr[id];
   drawIds();
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    IDS.listing[id] = await r.json();
+    IDS.listing[id] = await ask(`/api/github/repos?identity=${encodeURIComponent(id)}`);
   } catch (e) {
     IDS.listing[id] = { repos: [], notes: [], cut: false };
     IDS.listErr[id] = e.message;
@@ -8110,9 +7982,7 @@ async function idsMore(credId) {
   IDS.said[credId] = { text: "Asking GitHub for more…", tone: "" };
   drawIds();
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}&credential=${encodeURIComponent(credId)}&page=${page}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    const got = await r.json();
+    const got = await ask(`/api/github/repos?identity=${encodeURIComponent(id)}&credential=${encodeURIComponent(credId)}&page=${page}`);
     if (IDS.listing[id]) IDS.listing[id] = idnWithMore(IDS.listing[id], credId, got);
     delete IDS.said[credId];
   } catch (e) {
@@ -8428,18 +8298,13 @@ function drawIds() {
 // `token` is what is known of a token being sent, for a refusal that may be an organisation's
 // approval (`idnOrgPending`): the open identity's `login` and whether the token typed is `classic`.
 async function idsSend(url, opts, token) {
-  const r = await fetch(url, opts);
-  const text = await r.text();
-  if (!r.ok) {
+  try { return await ask(url, opts); } catch (e) {
+    if (!e.status) throw e;
     // GitHub's address for authorising the token, when the refusal came with one. Read here and
     // drawn as a link; never fetched.
-    const said = text.trim() || r.statusText;
-    const sso = idnSsoUrl(r.headers.get("x-skein-sso-url"));
-    const e = new Error(idnRefusal(said, sso, token));
-    e.link = idnSsoLink(said, sso, "", Date.now());
-    throw e;
+    const sso = idnSsoUrl(e.answer.sso_url);
+    throw Object.assign(new Error(idnRefusal(e.message, sso, token)), { link: idnSsoLink(e.message, sso, "", Date.now()) });
   }
-  try { return JSON.parse(text); } catch { return null; }
 }
 async function idsTick(credId, slug, on) {
   const c = idsCred(credId);
@@ -8450,7 +8315,7 @@ async function idsTick(credId, slug, on) {
   IDS.said[credId] = { text: "saving…", tone: "" };
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
     // A tick under an identity the repo does not use does nothing for its boxes: said, with the
     // switch offered, and kept until it is answered (SKEIN-1986).
     const effect = on ? idnTickEffect(IDS.open, slug, IDS.repos, IDS.grants) : null;
@@ -8470,7 +8335,7 @@ async function idsReplace(credId) {
   drawIds();
   try {
     const token = document.getElementById("idstoken").value.trim();
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: credId, token }) }, idsAsked(token));
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: { id: credId, token } }, idsAsked(token));
     IDS.form = null;
     idsOk(credId, "Replaced. Its ticks are as they were.");
   } catch (e) {
@@ -8489,7 +8354,7 @@ async function idsRemove(credId) {
   drawIds();
   try {
     const bare = idnRemoval(idsCred(credId) || { id: credId, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes).bare;
-    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
+    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE", json: { name: typed.trim() } });
     const problems = [...new Set((d && d.problems) || [])];
     IDS.form = null;
     // The repos left with no token are rows of Needs attention once the identities are read again,
@@ -8516,7 +8381,7 @@ async function idsAdd() {
   drawIds();
   try {
     const token = document.getElementById("idstoken").value.trim();
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...made.body, token }) }, idsAsked(token));
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: { ...made.body, token } }, idsAsked(token));
     IDS.form = null;
     idsOk("add", `Added as ${made.body.id}. Its repos' boxes are being given it.`);
     delete IDS.listing[IDS.open];
@@ -8538,7 +8403,7 @@ async function idsSaveIdentity(kind) {
   drawIds();
   try {
     const url = was ? `/api/fleet/identities/${encodeURIComponent(was.id)}` : "/api/fleet/identities";
-    const now = await idsSend(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    const now = await idsSend(url, { method: "POST", json: made.body });
     IDS.form = null;
     if (was) idsOk(key, "Saved. Its repos and tokens are as they were; a box that is running commits as before until it restarts.");
     else {
@@ -8578,7 +8443,7 @@ async function idsSetUpApp() {
   delete IDS.said[":app"];
   drawIds();
   try {
-    const app = await idsSend("/api/fleet/github-app", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    const app = await idsSend("/api/fleet/github-app", { method: "POST", json: made.body });
     IDS.form = null;
     const href = idnSsoUrl(app && app.install_url);
     IDS.said[":app"] = {
@@ -8613,9 +8478,7 @@ function idsWatchInstall() {
     idsInstallTimer = 0;
     if (IDS.open !== open) return;
     try {
-      const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(open)}`, { method: "GET" });
-      if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-      const got = await r.json();
+      const got = await ask(`/api/github/repos?identity=${encodeURIComponent(open)}`, { method: "GET" });
       if (IDS.open !== open) return;
       IDS.listing[open] = got;
       delete IDS.listErr[open];
@@ -8639,7 +8502,7 @@ async function idsMoveRepo(repo, to) {
   drawIds();
   try {
     const none = to === IDN_NONE;
-    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: none ? "" : to }) });
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", json: { identity: none ? "" : to } });
     idsOk("top", none ? `${repo} is set to No identity. Its boxes get no GitHub token; running boxes keep committing as before until they restart.`
       : `${repo} now uses ${idnIdentityName(IDS.grants, to)}. New boxes get it now; running boxes keep committing as before until they restart.`);
   } catch (e) {
@@ -8659,8 +8522,8 @@ async function idsPickToken(repo, identity, slug, to) {
   delete IDS.said[key];
   drawIds();
   try {
-    if (made.tick) await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.tick) });
-    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: made.token }) });
+    if (made.tick) await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.tick });
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", json: { token: made.token } });
     const kept = made.kept.length ? ` ${made.kept.map(k => k[0].toUpperCase() + k.slice(1)).join(", ")} ${made.kept.length === 1 ? "stays" : "stay"} allowed for ${repo}, unused.` : "";
     idsOk("top", `${repo} now uses ${made.name}.${kept} Its boxes are being given it.`);
   } catch (e) {
@@ -8681,8 +8544,8 @@ async function idsAllow(repo, identity, slug, cred, andSwitch) {
   delete IDS.said[key];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
-    if (andSwitch) await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity }) });
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
+    if (andSwitch) await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", json: { identity } });
     IDS.offer = null;
     const name = idnTokenName(c, idsDetail(cred)).ref;
     idsOk("top", andSwitch
@@ -8704,7 +8567,7 @@ async function idsRename(credId) {
   delete IDS.said[credId];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
     IDS.form = null;
     idsOk(credId, `Renamed ${made.body.label}.`);
   } catch (e) {
@@ -8723,7 +8586,7 @@ async function idsStoreRead() {
   delete IDS.said[":read"];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: document.getElementById("idsreadtoken").value.trim() }) });
+    await idsSend("/api/fleet/git-read-token", { method: "POST", json: { token: document.getElementById("idsreadtoken").value.trim() } });
     IDS.form = null;
     idsOk(":read", was ? "Replaced. The boxes are being given the new one." : "Stored. The boxes are being given it.");
   } catch (e) {
@@ -8736,7 +8599,7 @@ async function idsForgetRead() {
   IDS.busy = "read";
   drawIds();
   try {
-    const d = await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "" }) });
+    const d = await idsSend("/api/fleet/git-read-token", { method: "POST", json: { token: "" } });
     const problems = (d && d.problems) || [];
     IDS.form = null;
     if (problems.length) IDS.said[":read"] = { text: `Forgotten on this machine, but:\n${[...new Set(problems)].join("\n")}`, tone: "bad" };
@@ -8764,7 +8627,7 @@ async function idsCheckAll() {
 }
 async function idsWithdrawPair(from, repo) {
   try {
-    await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, repo }) });
+    await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", json: { from, repo } });
     idsOk("top", `A box of ${from} that asks to push to ${repo} is put to you again. Boxes already let in keep their access until you end it.`);
   } catch (e) {
     IDS.said.top = { text: `Every box of ${from} may still push to ${repo}: ${e.message}`, tone: "bad" };
@@ -8981,9 +8844,7 @@ function updBoxesMoved() {
 async function loadUpdate(again) {
   if (!again) loadVersions();
   try {
-    const r = await fetch("/api/update", { headers: { accept: "application/json" } });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().slice(0, 200));
-    UPD.state = await r.json();
+    UPD.state = await ask("/api/update", { line: 200 });
     UPD.error = "";
   } catch (e) {
     UPD.error = e.message;
@@ -8996,9 +8857,7 @@ async function loadUpdate(again) {
 
 async function loadVersions() {
   try {
-    const r = await fetch("/api/fleet/versions", { headers: { accept: "application/json" } });
-    if (!r.ok) return;
-    UPD.versions = await r.json();
+    UPD.versions = await ask("/api/fleet/versions");
   } catch { return; /* the last answer stays up */ }
   drawUpdate();
 }
@@ -9107,8 +8966,7 @@ async function pressSeal() {
   if (!o) return;
   UPD.sealSaid = { busy: true };
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/seal", { method: "POST", body: { to: o.to } }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/seal", { method: "POST", json: { to: o.to } });
   UPD.sealAsk = false;
   UPD.sealSaid = updSealSaid(r);
   loadUpdate(false);
@@ -9153,26 +9011,19 @@ function updVersionsHtml() {
   return html + `</div>`;
 }
 
-// Read a refusal's text: the version routes answer a refusal as plain text with a 409. The method
-// is written at each call, as the other pages' helpers do, so the route gate reads what is sent.
-async function updSend(url, { method, body } = {}) {
-  let r;
-  try {
-    r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  } catch { throw new Error("the host is not answering"); }
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
-  return r.json();
-}
+const UPD_AWAY = "the host is not answering";
+const updSend = (url, init) => ask(url, { line: 300, away: UPD_AWAY, ...init });
+const updPress = (url, init) => askEither(url, { away: UPD_AWAY, ...init });
 
 async function updVersionPress(act, a) {
   UPD.busy = `${a.c}/${a.e}`;
   drawUpdate();
   try {
     if (act === "rollout") {
-      await updSend("/api/fleet/versions/rollout", { method: "POST", body: { component: a.c, entry: a.e } });
+      await updSend("/api/fleet/versions/rollout", { method: "POST", json: { component: a.c, entry: a.e } });
       UPD.said = { tone: "ok", text: UPD_WORDS.rolled(a.e) };
     } else {
-      const d = await updSend("/api/fleet/versions/clean", { method: "POST", body: { kind: a.k, names: [a.e] } });
+      const d = await updSend("/api/fleet/versions/clean", { method: "POST", json: { kind: a.k, names: [a.e] } });
       UPD.said = { tone: "ok", text: UPD_WORDS.removed(a.e, updMb(d && d.freed)) };
     }
   } catch (e) {
@@ -9188,8 +9039,7 @@ async function updVersionPress(act, a) {
 async function pressUpdateSkein() {
   UPD.saw = ""; UPD.logAt = 0; UPD.ended = ""; UPD.quiet = 0; UPD.starting = true;
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/start", { method: "POST" }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/start", { method: "POST" });
   UPD.starting = false;
   if (!r.ok) { notice(UPD_WORDS.startFailed(r.error || "no reason given"), "warn"); drawUpdate(); return; }
   if (UPD.state) UPD.state.running = true;
@@ -9218,9 +9068,7 @@ function tailUpdate() {
   const step = async () => {
     let r;
     try {
-      const res = await fetch(`/api/update/log?from=${UPD.logAt}`, { headers: { accept: "application/json" } });
-      if (!res.ok) throw new Error(res.statusText);
-      r = await res.json();
+      r = await ask(`/api/update/log?from=${UPD.logAt}`);
     } catch {
       UPD.tail = setTimeout(step, 1500);
       return;
@@ -9270,8 +9118,7 @@ async function pressCancelUpdate() {
   UPD.cancelling = true;
   const b = updEl.querySelector("#updcancel");
   if (b) { b.disabled = true; b.textContent = UPD_WORDS.cancelling; }
-  let r;
-  try { r = await updSend("/api/update/cancel", { method: "POST", body: { run: UPD.run } }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/cancel", { method: "POST", json: { run: UPD.run } });
   if (!r.ok) {
     UPD.cancelling = false;
     notice(UPD_WORDS.cancelFailed(r.error || "no reason given"), "warn");
@@ -9288,8 +9135,7 @@ async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/restart", { method: "POST" }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/restart", { method: "POST" });
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
@@ -9297,11 +9143,11 @@ async function pressRestartBuild() {
   while (Date.now() - began < UPD_RESTART_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
     if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
-  try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
+  try { holder = await ask("/api/update/restart", { signal: AbortSignal.timeout(5000) }); } catch { /* nothing answered */ }
   UPD.restart = { tone: "warn", text: UPD_WORDS.didNotTake(holder, want, Math.round(UPD_RESTART_WAIT_MS / 1000)), cmd: (holder || r.holder || {}).look || "" };
   loadUpdate(false);
 }
@@ -9315,19 +9161,18 @@ async function pressRoll() {
   const was = (UPD.state && UPD.state.skein || {}).running || "";
   UPD.roll = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/rollback", { method: "POST", body: { to: o.to } }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
   const began = Date.now();
   while (Date.now() - began < UPD_ROLL_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
     if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
-  try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
+  try { holder = await ask("/api/update/restart", { signal: AbortSignal.timeout(5000) }); } catch { /* nothing answered */ }
   UPD.roll = { tone: "warn", text: UPD_WORDS.didNotTake(holder, o.to, Math.round(UPD_ROLL_WAIT_MS / 1000)), cmd: (holder || {}).look || "" };
   loadUpdate(false);
 }
@@ -9457,7 +9302,7 @@ document.addEventListener("click", e => {
   else if (act === "cancel") rstPress(() => updSend("/api/restarts/cancel", { method: "POST" }));
   else if (act === "go") {
     const names = (restartsAsk(RST.boxes) || {}).names || [];
-    rstPress(() => updSend("/api/restarts", { method: "POST", body: { names } }));
+    rstPress(() => updSend("/api/restarts", { method: "POST", json: { names } }));
   }
 });
 // ---------- Settings → Work tracking (SKEIN-1723) ----------
@@ -9568,11 +9413,7 @@ function drawTracking() {
 
 // The answer of every write is the new `GET /api/sync`, with a `warning` when something is left
 // to do (a token that could not be revoked yet).
-async function trkSend(url, init) {
-  const r = await fetch(url, init);
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-  return r.json();
-}
+const trkSend = (url, init) => ask(url, { line: true, ...init });
 // One save at a time, each the card as it was when the field was left. What is typed in the card
 // meanwhile stays (`rdSent`, redraw.js).
 let trkSaving = Promise.resolve();
@@ -9597,7 +9438,7 @@ async function trkSaveCard(to, sent, settle) {
   setTimeout(drawTracking);
   const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
   try {
-    const s = await trkSend("/api/sync/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const s = await trkSend("/api/sync/connections", { method: "POST", json: body });
     TRK.status = s; trkTicket++;
     let saved = id;
     if (!id) {
@@ -9626,7 +9467,7 @@ async function trkDrop(id, kind) {
   drawTracking();
   const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
   try {
-    const s = await trkSend(url, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed.trim() }) });
+    const s = await trkSend(url, { method: "DELETE", json: { name: typed.trim() } });
     TRK.status = s; trkTicket++; TRK.ask = null;
     const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
     if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
@@ -9737,17 +9578,8 @@ function openMemories(repo) {
   go("memories");
   loadMemories();
 }
-// One request, answered with the body or thrown with the server's own words. Each caller writes its
-// URL and its method out where it asks, which is what the server's route check reads.
-async function memAsk(url, opts) {
-  const r = await fetch(url, opts);
-  if (!r.ok) {
-    const e = new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    e.status = r.status;
-    throw e;
-  }
-  return r.json();
-}
+// One request, said as one line when it is refused.
+const memAsk = (url, opts) => ask(url, { line: true, ...opts });
 // Whether a rule is being written that is not what the page has for it.
 function mrTyped() {
   if (MR.mode === "add") return !!MR.draft.trim();
@@ -9778,7 +9610,7 @@ async function sendSharedRule(body) {
   let after = null, err = "";
   try {
     after = await memAsk(`/api/repos/${encodeURIComponent(repo)}/rules`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", json: body,
     });
   } catch (e) { err = e.message; }
   if (MR.repo !== repo) return;
@@ -9925,7 +9757,7 @@ async function saveMemory(text, done) {
   renderMemories();
   try {
     const file = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, text, base: MM.file.rev }),
+      method: "POST", json: { name, text, base: MM.file.rev },
     });
     if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
     if (!memoryIsFor(file, repo, name)) throw new Error("skein answered for another file");
@@ -9957,7 +9789,7 @@ async function deleteMemory() {
   renderMemories();
   try {
     const list = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file`, {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, base: MM.file.rev }),
+      method: "DELETE", json: { name, base: MM.file.rev },
     });
     if (MM.repo !== repo) { MM.busy = false; return; }
     if (!memoryIsFor(list, repo)) throw new Error("skein answered for another repo");
@@ -10150,9 +9982,7 @@ async function loadMailboxReader() {
   const ticket = ++mbTicket;
   let rows = null, err = "";
   try {
-    const r = await fetch("/api/mailbox");
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    rows = mailboxRows(await r.json());
+    rows = mailboxRows(await ask("/api/mailbox", { line: true }));
     if (!rows) err = "skein's answer was not a list of messages.";
   } catch (e) { err = e.message || String(e); }
   if (ticket !== mbTicket || !MB.open) return;
@@ -10276,9 +10106,7 @@ async function frAskInstalled() {
   const id = firstRunIdentity(FR.grants);
   if (!id) return;
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id.id)}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    FR.listing = await r.json();
+    FR.listing = await ask(`/api/github/repos?identity=${encodeURIComponent(id.id)}`);
     delete FR.said.listing;
   } catch (e) {
     FR.said.listing = { text: `GitHub could not be asked about the App: ${e.message}`, tone: "bad" };
@@ -10306,13 +10134,7 @@ async function loadMachineName() {
   return m;
 }
 async function saveMachineName(name) {
-  const r = await fetch("/api/fleet/machine", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  const said = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(said.error || r.statusText);
+  const said = await ask("/api/fleet/machine", { method: "POST", json: { name } }) || {};
   if (said.machine) NX.machine = said.machine;
   return said.machine;
 }
@@ -10434,15 +10256,6 @@ function drawFirstRun() {
   if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
 
-// A POST, with the method written at each call so the route check (`tools/route-check.py`) reads it
-// there; this reads the answer.
-const frJson = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-async function frAnswer(sent) {
-  const r = await sent;
-  const text = await r.text();
-  if (!r.ok) throw new Error((text || r.statusText).trim());
-  try { return JSON.parse(text); } catch { return {}; }
-}
 async function frDo(key, work) {
   FR.busy = key;
   delete FR.said[key];
@@ -10466,10 +10279,10 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; drawFirstRun(); return; }
-    frDo("identity", () => frAnswer(fetch("/api/fleet/identities", { method: "POST", ...frJson(made.body) })));
+    frDo("identity", () => ask("/api/fleet/identities", { method: "POST", json: made.body }));
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
-    frDo("access", async () => { await frAnswer(fetch(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", ...frJson() })); FR.listing = null; });
+    frDo("access", async () => { await ask(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", json: {} }); FR.listing = null; });
   } else if (what === "token" || what === "appsetup") go("settings", "identities");
   else if (what === "skip") {
     FR.skipped = true;
@@ -10482,12 +10295,10 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "open") openBox(b.dataset.box);
 });
 async function frStartBox(repo) {
-  const named = await (await fetch(`/api/repos/${encodeURIComponent(repo)}/box-name`)).json();
-  if (!named.box) throw new Error(`No box was made: ${named.error || "no name was suggested"}`);
-  const r = await fetch(`/api/boxes/${encodeURIComponent(named.box)}/create`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
-  });
-  if (r.status !== 202) throw new Error(`No box was made: ${((await r.json().catch(() => ({}))).error) || r.statusText}`);
+  try {
+    const { box } = await ask(`/api/repos/${encodeURIComponent(repo)}/box-name`);
+    await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo } });
+  } catch (e) { throw new Error(`No box was made: ${e.message}`); }
   await loadBoxes();
 }
 
@@ -10914,20 +10725,31 @@ window.addEventListener("keydown", e => {
 // The event stream carries the data (SKEIN-1523): the board rows and the Inbox arrive in it, and a
 // route it does not carry is named when its answer changes, so the page asks that one route again
 // (`NX_STALE`). The routes below are still read once at the start and after the page's own acts.
-async function readJson(url) {
-  const r = await fetch(url, { headers: { accept: "application/json" } });
-  if (r.status !== 200) return null;
-  return r.json();
+//
+// Every request that says why it was refused goes through `ask`: the JSON a route answered (null for
+// none), or an Error whose message is the reason, with its `status` and the whole `answer`
+// (`refusalOf`, cockpit/src/answer.mjs). `init` is fetch's own, with `json` for a body sent as JSON,
+// `line` to say only the reason's first line, and `away` for the words when nothing answered. The
+// method is written at each call, where the route check (`tools/route-check.py`) reads it.
+async function ask(url, init) {
+  const text = await (await askFor(url, init)).text();
+  return text ? JSON.parse(text) : null;
 }
-// The same for a read whose failure is drawn: throws why there is no answer, in skein's own words
-// when it gave some.
-async function readOrWhy(url) {
+// The same for an answer that is not JSON: the response itself.
+async function askFor(url, { json, line, away, ...init } = {}) {
+  if (json != null) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
   let r;
-  try { r = await fetch(url, { headers: { accept: "application/json" } }); } catch { throw new Error("skein did not answer"); }
-  if (r.status === 200) return r.json();
-  const said = (await r.text().catch(() => "")).trim();
-  throw new Error(said && !said.startsWith("<") ? said.slice(0, 400) : `skein answered ${r.status} and no reason`);
+  try { r = await fetch(url, init); } catch (e) { throw away ? new Error(away) : e; }
+  if (r.ok) return r;
+  throw Object.assign(new Error(), refusalOf(r.status, r.statusText, await r.text(), line));
 }
+// The same for a caller that goes on either way: `ok` says which, and a refusal keeps what came with it.
+const askEither = (url, init) => ask(url, init).then(d => ({ ...d, ok: true }), e => ({ ...e.answer, ok: false, error: e.message }));
+// A read whose refusal is drawn as nothing known.
+const readJson = url => ask(url).catch(e => { if (e.status) return null; throw e; });
+// A read whose failure is drawn, in skein's own words when it gave some.
+const readOrWhy = url => ask(url, { away: "skein did not answer" })
+  .catch(e => { throw e.error === "" ? new Error(`skein answered ${e.status} and no reason`) : e; });
 // What stands in place of what could not be read: why, and a button that reads it again.
 function unreadNote(what, why) {
   return `<div class="note unread" role="status">skein could not read ${esc(what)}: ${esc(why)} <button type="button" class="btn" data-readagain>Try again</button></div>`;

@@ -72,9 +72,7 @@ async function loadArListing() {
   AR.listing = null; AR.listErr = ""; AR.listingFor = id;
   renderAddRepo();
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    const listing = await r.json();
+    const listing = await ask(`/api/github/repos?identity=${encodeURIComponent(id)}`);
     if (ticket === arTicket) AR.listing = listing;
   } catch (e) {
     if (ticket === arTicket) { AR.listErr = e.message; AR.listing = { repos: [], notes: [] }; }
@@ -209,30 +207,22 @@ function renderAddRepo() {
 
 // ---------- the add, a step at a time ----------
 const arFail = (step, why) => { AR.at = step; AR.failed = why; };
-async function arJson(url, opts) {
-  const r = await fetch(url, opts);
-  const text = await r.text();
-  let v = null;
-  try { v = JSON.parse(text); } catch { /* a refusal in words */ }
-  if (!r.ok) throw new Error((v && v.error) || text.trim() || r.statusText);
-  return { status: r.status, v };
-}
 async function runAddRepo() {
   const t = arTarget();
   if (!t || AR.busy) return;
   AR.busy = true; AR.failed = "";
   // The method is written at each call, where the route check can read it
   // (`tools/route-check.py`); this is the rest of a JSON post.
-  const json = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const json = body => ({ json: body });
   try {
     let pick = t;
     if (t.create && !arMade()) {
       AR.at = "create"; renderAddRepo();
       const key = arMadeKey();
       try {
-        const made = (await arJson("/api/github/repos", { method: "POST", ...json({
+        const made = await ask("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
-        }) })).v;
+        }) });
         AR.made = { ...made, key };
       } catch (e) { arFail("create", e.message); return; }
     }
@@ -247,7 +237,7 @@ async function runAddRepo() {
       for (; L.sent < L.picked.files.length; L.sent += 1) {
         const f = L.picked.files[L.sent];
         try {
-          await arJson(`/api/repo-folders/${encodeURIComponent(L.ticket)}`, {
+          await ask(`/api/repo-folders/${encodeURIComponent(L.ticket)}`, {
             method: "POST", headers: { "x-skein-name": encodeURIComponent(f.rel), "Content-Type": "application/octet-stream" }, body: f.file,
           });
         } catch (e) { arFail("upload", `${f.rel}: ${e.message}`); return; }
@@ -260,7 +250,7 @@ async function runAddRepo() {
       AR.at = "clone"; renderAddRepo();
       try {
         const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity);
-        const res = (await arJson("/api/repos", { method: "POST", ...json(body) })).v;
+        const res = await ask("/api/repos", { method: "POST", ...json(body) });
         AR.added = res.repo || res;
         AR.notes = [res.token_note, res.kept].filter(Boolean);
       } catch (e) { arFail("clone", e.message); return; }
@@ -272,12 +262,12 @@ async function runAddRepo() {
       AR.at = "box"; renderAddRepo();
       try {
         let key = AR.box.trim() ? `${id}-${AR.box.trim()}` : "";
-        if (!key) key = (await arJson(`/api/repos/${encodeURIComponent(id)}/box-name`)).v.box;
+        if (!key) key = (await ask(`/api/repos/${encodeURIComponent(id)}/box-name`)).box;
         AR.boxKey = key;
         const body = { repo: id };
         if (AR.branch.trim()) body.branch = AR.branch.trim();
         if (AR.task.trim()) body.task = AR.task.trim();
-        AR.act = (await arJson(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).v.id;
+        AR.act = (await ask(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).id;
       } catch (e) { arFail("box", `${e.message}. The repo is added; name the box differently and carry on, or close and make one from the repo's page.`); return; }
       AR.done.push("box");
     }
@@ -315,7 +305,7 @@ async function arActEnded(id) {
     const route = `/api/acts/${encodeURIComponent(id)}`;
     const moved = nxStaleWait(route);
     let look;
-    try { look = (await arJson(route)).v; } catch (e) { moved.drop(); throw e; }
+    try { look = await ask(route); } catch (e) { moved.drop(); throw e; }
     if (look.state === "ended") { moved.drop(); return look; }
     await moved;
     if (!AR.open) return null;

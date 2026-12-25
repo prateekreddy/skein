@@ -986,10 +986,8 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
         skein::fleet::may_be_running(names)
     }
     fn idle(&self, name: &str) -> skein::fleet::idle::Idle {
-        skein::fleet::idle::idle(
-            skein::board::engine_exact(name).as_ref(),
-            &skein::board::engine_state(name),
-        )
+        let (state, exact, _) = skein::board::engine_now(name);
+        skein::fleet::idle::idle(exact.as_ref(), &state)
     }
     fn stop(&self, name: &str) -> Result<(), String> {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
@@ -2636,7 +2634,13 @@ fn cmd_attach(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
     if opts.iter().any(|o| o == "--uncovered") {
         skein::fleet::allow_uncovered(name, true)?;
     }
-    skein::fleet::ensure_box_session(name)?;
+    if skein::fleet::ensure_box_session(name)? == skein::fleet::Opened::Again {
+        // Beside the attach, which is what the person is waiting for: GitHub can take seconds. What
+        // goes wrong is the server's to say, at its next refresh; said here it would land in the
+        // attached terminal.
+        let name = name.clone();
+        std::thread::spawn(move || skein::gitgate::refresh_tokens(&name));
+    }
     let dir = skein::sbx::lookup_dir(name).unwrap_or_default();
     run_attach(&skein::sandbox::attach_argv_as(name, &dir, &agent))
         .map_err(|why| attach_failed(name, &why))
@@ -2743,13 +2747,13 @@ mod tests {
     fn a_restart_through_the_server_keeps_the_warnings_its_answer_carries() {
         let warning = "skein: thing-x is running WITHOUT a memory ceiling (no-limit-computed)";
         let read = super::restarted_from(&serde_json::json!({
-            "ok": true, "branch": "feat/x", "warnings": [warning]
+            "branch": "feat/x", "warnings": [warning]
         }));
         assert_eq!(
             (read.branch.as_str(), read.warnings),
             ("feat/x", vec![warning.to_string()])
         );
-        let older = super::restarted_from(&serde_json::json!({ "ok": true, "branch": "" }));
+        let older = super::restarted_from(&serde_json::json!({ "branch": "" }));
         assert!(older.warnings.is_empty(), "{:?}", older.warnings);
     }
 

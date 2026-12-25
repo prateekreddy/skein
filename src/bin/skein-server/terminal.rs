@@ -38,17 +38,10 @@ impl Drop for PtySlot {
 
 /// Upgrade to a WebSocket that bridges the browser terminal to a PTY.
 pub(super) async fn terminal(
+    BoxName(name): BoxName,
     ws: WebSocketUpgrade,
-    Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
     let shell = q
         .get("shell")
         .map(|v| v == "1" || v == "true")
@@ -132,6 +125,9 @@ async fn terminal_session(
         let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
     }
     let ensured = ensuring.await;
+    if let Ok(Ok(skein::fleet::Opened::Again)) = ensured {
+        refresh_box_behind(name.clone());
+    }
     // Asked again, because the box can be deleted while this waited (SKEIN-2065): there is then
     // nothing to attach to and nothing to try again.
     let boxed = name.clone();
@@ -743,15 +739,14 @@ async fn pump_pty(socket: &mut WebSocket, cmd: CommandBuilder, own_fault: &str) 
 /// Upgrade to a WebSocket that runs the interactive runtime login — the same flow `skein login`
 /// attaches to a terminal, on a PTY the cockpit owns. The UI half opens this when the fleet's
 /// credential expires (`/api/health` → `expired_logins`), so repair is a click rather than a shell.
-pub(super) async fn login_terminal(ws: WebSocketUpgrade, Path(runtime): Path<String>) -> Response {
+pub(super) async fn login_terminal(
+    ws: WebSocketUpgrade,
+    Path(runtime): Path<String>,
+) -> Result<Response, Refused> {
     if !skein::runtime::valid_runtime(&runtime) {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::runtime::runtime_refusal(&runtime),
-        )
-            .into_response();
+        return Err(bad(skein::runtime::runtime_refusal(&runtime)));
     }
-    ws.on_upgrade(move |socket| login_session(socket, runtime))
+    Ok(ws.on_upgrade(move |socket| login_session(socket, runtime)))
 }
 
 /// The login half of the WS↔PTY bridge; [`pump_pty`] is shared with [`terminal_session`].

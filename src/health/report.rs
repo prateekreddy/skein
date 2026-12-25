@@ -635,27 +635,23 @@ pub fn health_report() -> HealthReport {
                 continue;
             };
             let box_name = name.as_str();
-            let path = crate::reports::report(box_name, crate::reports::BOOT);
-            let boot = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP)
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-            let jq_available = boot.as_ref().and_then(|value| value.get("jq")?.as_bool());
+            let said = crate::signals::Reports::read(box_name);
+            let boot = said.boot.as_ref();
+            let jq_available = boot.and_then(|value| value.get("jq")?.as_bool());
             if jq_available == Some(false) {
                 mailbox_errors.push(format!("{box_name} is missing required jq"));
             }
-            let tmux_available = boot.as_ref().and_then(|value| value.get("tmux")?.as_bool());
+            let tmux_available = boot.and_then(|value| value.get("tmux")?.as_bool());
             if tmux_available == Some(false) {
                 probe_errors.push(format!("{box_name} is missing required tmux"));
             }
             if boot
-                .as_ref()
                 .and_then(|value| value.get("shared_home")?.as_str())
                 .is_some_and(|state| state != "linked")
             {
                 probe_errors.push(format!("{box_name} shared home is unavailable"));
             }
             if boot
-                .as_ref()
                 .and_then(|value| value.get("agent_guide")?.as_str())
                 .is_some_and(|state| state != "installed")
             {
@@ -665,10 +661,9 @@ pub fn health_report() -> HealthReport {
             // reported since the record was written, which it does only past both prompts. The
             // trust half from the record; the login half from the box's home as it is now
             // (`box_login`, SKEIN-1516), read only for a box not yet past them.
-            if let Some(boot) = boot.as_ref() {
-                if !got_past(&crate::signals::engine_signal(box_name), boot) {
-                    let launch = crate::signals::agent_launch(box_name);
-                    let trust = trust_prompt_of(boot, launch.as_ref());
+            if let Some(boot) = boot {
+                if !got_past(&said.engine, boot) {
+                    let trust = trust_prompt_of(boot, said.launch.as_ref());
                     let login = crate::util::Name::new(box_name).and_then(|name| {
                         let home = Path::new(&crate::fleet::box_root(&name)).join("home");
                         box_login(&home, now_ms, claude)

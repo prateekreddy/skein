@@ -102,8 +102,10 @@ other envelope is a withdrawal, which its request's kind judges.
 ### 2.3 Signal
 
 **Turn state** is what a box is doing and whether it waits on you (`src/signals.rs`). It has one
-writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs`)
-reads three things in order: the launch record, where the shell that ran the agent says its process
+writer, skein's plugin, and skein never reads a box's screen. `Reports::read`
+(`src/signals/reported.rs`) reads everything a box reported once, into one value, and what the board
+and the checks say of the box is worked out from it. `turn_state` (`src/signals.rs`)
+asks three things in order: the launch record, where the shell that ran the agent says its process
 is gone; the engine file skein's mod writes, which hears the moments a hook misses (a prompt
 answered, a dialog dismissed, a turn interrupted); and last the plugin's command-hook edge, exactly
 as written. Every answer carries its provenance (`StatusFrom`), so a row that rests on the edge alone
@@ -436,7 +438,7 @@ server still runs `skein start` and the repo-move verbs as its own children (`sk
 ## 11. Turn state, in detail
 
 **skein's plugin writes a box's turn state, and the host reads nothing else** (SKEIN-1523).
-`turn_state` (`src/signals.rs`) reads, in order, and the first with a word decides. Each is in
+`turn_state` (`src/signals.rs`) asks, in order, and the first with a word decides. Each is in
 the box's own reports, `<fleet root>/.skein/reports/<box>/`, which only that box can write (`src/reports.rs`, SKEIN-1896):
 
 1. the launch record the shell that ran the agent writes, `agent.json`

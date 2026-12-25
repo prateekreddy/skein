@@ -375,7 +375,11 @@ fn opening_a_box_on_a_fleet_stopped_for_a_move_starts_nothing() {
         );
     }
     let (opened, _, _) = open("thing-up");
-    assert_eq!(opened, Ok(()), "a box that is up opens");
+    assert_eq!(
+        opened,
+        Ok(skein::fleet::Opened::AsItWas),
+        "a box that is up opens"
+    );
 
     fs::remove_file(fence::moving_out_path(&v.home)).unwrap();
     let (opened, _, crossed) = open("thing-stopped");
@@ -1242,7 +1246,7 @@ fn a_take_over_from_a_stale_page_is_refused() {
         &offer(&shown),
     );
     assert_eq!(status, 409, "{body}");
-    assert!(body.contains("\"why\":\"stale\""), "{body}");
+    assert!(body.contains("\"code\":\"stale\""), "{body}");
     assert!(body.contains("fleet-newer"), "names the new owner: {body}");
     assert_eq!(v.owner(), newer, "a stale page took the volume");
 }

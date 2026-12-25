@@ -9,20 +9,14 @@ use skein::state::versions::WATCH_EVERY;
 /// tests and users, and the running boxes still waiting to restart onto the current one, each with
 /// what holds it back as the restart pass reads it now (`Live`, SKEIN-1680). Beside them,
 /// the TypeScript the mod is checked with, which is shown and never rolled out.
-pub(super) async fn api_versions() -> Json<serde_json::Value> {
-    let found = tokio::task::spawn_blocking(|| {
-        (
-            skein::fleet::versions::view(&Live),
-            skein::fleet::versions::typescript_view(),
-        )
-    })
-    .await;
-    Json(match found {
-        Ok((components, typescript)) => {
-            serde_json::json!({ "components": components, "typescript": typescript })
-        }
-        Err(e) => serde_json::json!({ "error": e.to_string() }),
-    })
+pub(super) async fn api_versions() -> Answer<serde_json::Value> {
+    let view = || {
+        serde_json::json!({
+            "components": skein::fleet::versions::view(&Live),
+            "typescript": skein::fleet::versions::typescript_view(),
+        })
+    };
+    blocking(view).await.map(Json)
 }
 
 #[derive(serde::Deserialize)]
@@ -37,19 +31,16 @@ pub(super) struct RolloutReq {
 /// **Refused for Claude Code** (SKEIN-1655): it rolls out on its own, to the newest version that
 /// passes skein's test of its mod (`fleet::versions::roll_forward`), and a press of another one
 /// would be undone at the next watch pass.
-pub(super) async fn api_versions_rollout(Json(r): Json<RolloutReq>) -> Response {
+pub(super) async fn api_versions_rollout(
+    Json(r): Json<RolloutReq>,
+) -> Answer<impl serde::Serialize> {
     if let Some(why) = refuse_press(&r.component) {
-        return (StatusCode::CONFLICT, why).into_response();
+        return Err(conflict(why));
     }
-    match tokio::task::spawn_blocking(move || {
+    answered(conflict, move || {
         skein::fleet::versions::rollout(&r.component, &r.entry)
     })
     .await
-    {
-        Ok(Ok(rolled)) => Json(rolled).into_response(),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
 }
 
 /// Why a "Roll out" press of `component` is refused before it reaches the rollout, or `None`.
@@ -72,14 +63,13 @@ pub(super) struct VersionsCleanReq {
 }
 
 /// Remove the versions the person confirmed, each only if nothing keeps it at that moment.
-pub(super) async fn api_versions_clean(Json(r): Json<VersionsCleanReq>) -> Response {
-    match tokio::task::spawn_blocking(move || skein::fleet::versions::clean(&r.kind, &r.names))
-        .await
-    {
-        Ok(Ok(done)) => Json(done).into_response(),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+pub(super) async fn api_versions_clean(
+    Json(r): Json<VersionsCleanReq>,
+) -> Answer<impl serde::Serialize> {
+    answered(conflict, move || {
+        skein::fleet::versions::clean(&r.kind, &r.names)
+    })
+    .await
 }
 
 /// How long after the server starts the first fetch pass runs. Not at boot, so starting the cockpit
@@ -141,11 +131,9 @@ impl skein::fleet::versions::Boxes for Live {
             .unwrap_or_default()
     }
     fn now(&self, name: &str) -> skein::fleet::versions::BoxNow {
-        skein::fleet::versions::BoxNow {
-            state: skein::board::engine_state(name),
-            exact: skein::board::engine_exact(name),
-            name: name.to_string(),
-        }
+        let (state, exact, _) = skein::board::engine_now(name);
+        let name = name.to_string();
+        skein::fleet::versions::BoxNow { state, exact, name }
     }
     fn waits_on_owner(&self, name: &str) -> Result<bool, String> {
         skein::queue::waits_on_owner(name)

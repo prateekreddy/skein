@@ -23,26 +23,20 @@ use super::*;
 /// that picks the channel, `body` is the transfer, `verdict` is waiting for the box to say the file
 /// is written.
 pub(super) async fn api_upload(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
-) -> Json<serde_json::Value> {
+) -> Answer<serde_json::Value> {
     let mut clock = UploadClock::start();
-    // Minted where it enters, so the write's argv cannot be built for a name that is not a box's
-    // (SKEIN-1844). Refused in the shape every other answer here has.
-    let Some(name) = skein::util::Name::new(&name) else {
-        let error = skein::util::box_name_refusal(&name);
-        return serde_json::json!({ "ok": false, "error": error, "ms": clock.ms() }).into();
-    };
     let streamed = stream_upload(&name, &headers, body, &mut clock).await;
     // Whatever `Act::Upload` declares, settled however the write ended — today nothing, and the
     // declaration says why (SKEIN-1887).
     skein::fleet::settle(skein::act::Act::Upload);
     match streamed {
-        Ok(path) => serde_json::json!({ "ok": true, "path": path, "ms": clock.ms() }).into(),
+        Ok(path) => Ok(Json(serde_json::json!({ "path": path, "ms": clock.ms() }))),
         // The timings ride the failure too: a refusal after eight minutes and one after eight
         // milliseconds are different bugs, and an `error` alone reports them identically.
-        Err(e) => serde_json::json!({ "ok": false, "error": e, "ms": clock.ms() }).into(),
+        Err(e) => Err(failed(e).with("ms", clock.ms())),
     }
 }
 
@@ -61,17 +55,14 @@ pub(super) async fn api_upload_repo_folder(
     Path(ticket): Path<String>,
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
-) -> Response {
+) -> Answer<serde_json::Value> {
     let rel = skein::util::pct_decode(
         headers
             .get("x-skein-name")
             .and_then(|v| v.to_str().ok())
             .unwrap_or(""),
     );
-    let mut upload = match skein::repos::begin_folder_upload(&ticket, &rel) {
-        Ok(upload) => upload,
-        Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
-    };
+    let mut upload = skein::repos::begin_folder_upload(&ticket, &rel).map_err(bad)?;
     // Written with `std::fs`, a chunk at a time between awaits: the server is built without
     // tokio's file half, and each write is a few kilobytes to a local disk. A request that ends
     // early drops `upload`, which removes what it had written.
@@ -84,26 +75,25 @@ pub(super) async fn api_upload_repo_folder(
         upload.finish()
     }
     .await;
-    match wrote {
-        Ok(bytes) => Json(serde_json::json!({ "ok": true, "bytes": bytes })).into_response(),
-        Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
-    }
+    let bytes = wrote.map_err(bad)?;
+    Ok(Json(serde_json::json!({ "bytes": bytes })))
 }
 
 /// Forget a folder the add dialog gave up on, at once: `DELETE /api/repo-folders/:ticket`, sent
 /// when the dialog is closed or another folder is chosen before a repo was made from it
 /// (SKEIN-1690). 409 while an add reads the ticket or a file of it still arrives, which keeps it;
 /// the 24-hour sweep (`repos::sweep_folder_uploads`) is still what removes a ticket nobody forgets.
-pub(super) async fn api_forget_repo_folder(Path(ticket): Path<String>) -> Response {
-    let ticket_ = ticket.clone();
-    match tokio::task::spawn_blocking(move || skein::repos::forget_folder_upload(&ticket_)).await {
-        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Ok(Err(why)) if skein::repos::folder_upload_dir(&ticket).is_err() => {
-            (StatusCode::BAD_REQUEST, why).into_response()
-        }
-        Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+pub(super) async fn api_forget_repo_folder(
+    Path(ticket): Path<String>,
+) -> Result<StatusCode, Refused> {
+    let refuse = match skein::repos::folder_upload_dir(&ticket) {
+        Ok(_) => conflict,
+        Err(_) => bad,
+    };
+    blocking(move || skein::repos::forget_folder_upload(&ticket))
+        .await?
+        .map_err(refuse)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// What an upload spent, phase by phase, on the host's clock.

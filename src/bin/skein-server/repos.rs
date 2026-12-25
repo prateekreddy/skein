@@ -49,28 +49,24 @@ where
 pub(super) async fn api_set_repo_settings(
     Path(id): Path<String>,
     Json(req): Json<RepoSettingsReq>,
-) -> Response {
+) -> Answer<serde_json::Value> {
     // Off the async workers: a change of connection revokes its boxes' old tokens, a request to
     // each one's gateway (SKEIN-1753).
-    let saved = tokio::task::spawn_blocking(move || save_repo_settings(&id, &req)).await;
-    match saved {
-        // The record, as before, and what became of its boxes' tokens beside it, for the page to
-        // say under the row that changed.
-        Ok(Ok((repo, retired))) => {
-            let mut value = serde_json::to_value(&repo).unwrap_or_else(|_| serde_json::json!({}));
-            if let Some(fields) = value.as_object_mut() {
-                if retired != skein::tracking::TokensRetired::default() {
-                    fields.insert(
-                        "tracking".into(),
-                        serde_json::to_value(&retired).unwrap_or_default(),
-                    );
-                }
-            }
-            Json(value).into_response()
+    let (repo, retired) = blocking(move || save_repo_settings(&id, &req))
+        .await?
+        .map_err(bad)?;
+    // The record, and what became of its boxes' tokens beside it, for the page to say under the row
+    // that changed.
+    let mut value = serde_json::to_value(&repo).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(fields) = value.as_object_mut() {
+        if retired != skein::tracking::TokensRetired::default() {
+            fields.insert(
+                "tracking".into(),
+                serde_json::to_value(&retired).unwrap_or_default(),
+            );
         }
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
+    Ok(Json(value))
 }
 
 /// Save what `req` sends of repo `id`'s settings, all of it or none (SKEIN-2080): one refused leaves
@@ -239,20 +235,18 @@ pub(super) struct AddRepoReq {
 ///
 /// **Refused rather than ignored.** Silently substituting skein's managed store for the one the
 /// caller named would be the server telling a caller its instruction was obeyed when it was not.
-pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
+pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Answer<serde_json::Value> {
     if let Some(local) = r.local.take() {
         return add_local_repo(local, &r).await;
     }
     if r.source.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, "missing source").into_response();
+        return Err(bad("missing source"));
     }
     if !r.store.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
+        return Err(bad(
             "`store` is not accepted: a repo's store is always skein's own, under its home.\n  \
              Leave `store` out and skein makes one.",
-        )
-            .into_response();
+        ));
     }
     // A token for a remote that is not on GitHub has nothing to be filed under. The repo is added
     // without it and the page is told, as the dialog's hint promises — the person has already been
@@ -275,7 +269,7 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
         true => (token, share),
         false => (String::new(), String::new()),
     };
-    let res = tokio::task::spawn_blocking(move || {
+    let repo = blocking(move || {
         let id = (!r.id.trim().is_empty()).then(|| r.id.trim().to_string());
         let chosen = match (share.is_empty(), token.is_empty()) {
             (false, _) => skein::repos::AddToken::Credential(&share),
@@ -285,21 +279,15 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
         let repo = skein::repos::add_repo_with_token(&source, id.as_deref(), chosen)?;
         Ok::<_, String>(record_picked_identity(repo, &picked))
     })
-    .await;
-    match res {
-        Ok(Ok(repo)) => {
-            // The repository this maps to, answered once the repo is registered rather than left to
-            // the browser to parse out of what was typed — the host and the page agreeing on one
-            // slug is what lets a write token offered in the dialog be stored against the right repo.
-            let slug = skein::gitgate::repo_slug(&repo).unwrap_or_default();
-            Json(serde_json::json!({
-                "repo": repo, "slug": slug, "token_note": token_note,
-            }))
-            .into_response()
-        }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
-    }
+    .await?
+    .map_err(bad)?;
+    // The repository this maps to, answered once the repo is registered rather than left to the
+    // browser to parse out of what was typed — the host and the page agreeing on one slug is what
+    // lets a write token offered in the dialog be stored against the right repo.
+    let slug = skein::gitgate::repo_slug(&repo).unwrap_or_default();
+    Ok(Json(serde_json::json!({
+        "repo": repo, "slug": slug, "token_note": token_note,
+    })))
 }
 
 /// `POST /api/repos` with `local`: a repo that lives only on this machine
@@ -309,7 +297,7 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
 /// Refused when the request also names a remote, a token, a credential, an identity or a store:
 /// each is something this repo will not have, and adding it while dropping one of them would
 /// tell the caller it was obeyed.
-async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
+async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Answer<serde_json::Value> {
     let also = [
         ("source", &r.source),
         ("token", &r.token),
@@ -323,24 +311,20 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
     .map(|(k, _)| format!("`{k}`"))
     .collect::<Vec<_>>();
     if !also.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!(
-                "a repo that lives only on this machine has no remote, and is given a GitHub \
-                 identity on its page once it is added, so it takes no {}. Nothing was added.",
-                also.join(" or ")
-            ),
-        )
-            .into_response();
+        return Err(bad(format!(
+            "a repo that lives only on this machine has no remote, and is given a GitHub identity \
+             on its page once it is added, so it takes no {}. Nothing was added.",
+            also.join(" or ")
+        )));
     }
     let name = local.name.trim().to_string();
     if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, "name the repo").into_response();
+        return Err(bad("name the repo"));
     }
     let start = local.start.trim().to_string();
     let upload = local.upload.trim().to_string();
     let from = local.from.trim().to_string();
-    let res = tokio::task::spawn_blocking(move || {
+    answered(bad, move || {
         use skein::repos::LocalStart;
         // The ticket is in hand until the add ends, so the sweep of unfinished uploads
         // (`repos::sweep_folder_uploads`) cannot take the folder from under it.
@@ -369,17 +353,11 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
         if let LocalStart::Folder(_) = start {
             skein::repos::discard_folder_upload(&upload);
         }
-        Ok(added)
-    })
-    .await;
-    match res {
-        Ok(Ok(added)) => Json(serde_json::json!({
+        Ok(serde_json::json!({
             "repo": added.repo, "slug": "", "token_note": "", "kept": added.kept,
         }))
-        .into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
-    }
+    })
+    .await
 }
 
 /// Give a just-added repo the identity the owner picked, when the add gave it none (see
@@ -440,7 +418,10 @@ fn boxes_of_repo(id: &str) -> Vec<String> {
 /// It needs its id typed, `{"name": "<repo>"}`, checked before anything is touched (SKEIN-1944).
 /// Answers `{repo, deleted, warnings}`, or the reason with the status: 404 for no such repo, 400
 /// for a name not typed, 409 for a box that could not be deleted.
-pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {
+pub(super) async fn api_remove_repo(
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Answer<impl serde::Serialize> {
     use skein::repos::RemoveRefused;
     let body = serde_json::from_slice::<serde_json::Value>(&body).ok();
     let typed = body
@@ -452,7 +433,15 @@ pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::By
         Some("flag") => skein::repos::Confirm::Flag,
         _ => skein::repos::Confirm::Typed,
     };
-    let r = tokio::task::spawn_blocking(move || {
+    let refuse = |refused: RemoveRefused| {
+        let said = match &refused {
+            RemoveRefused::NotFound(_) => missing,
+            RemoveRefused::Unconfirmed(_) | RemoveRefused::Unwritten(_) => bad,
+            RemoveRefused::BoxStayed(_) => conflict,
+        };
+        said(refused.why())
+    };
+    answered(refuse, move || {
         skein::repos::remove_repo_and_boxes(
             &id,
             &boxes_of_repo(&id),
@@ -461,21 +450,7 @@ pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::By
             |name: &str| skein::sandbox::destroy_box(&skein::util::Name::checked(name)?),
         )
     })
-    .await;
-    match r {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(refused)) => {
-            let status = match &refused {
-                RemoveRefused::NotFound(_) => StatusCode::NOT_FOUND,
-                RemoveRefused::Unconfirmed(_) | RemoveRefused::Unwritten(_) => {
-                    StatusCode::BAD_REQUEST
-                }
-                RemoveRefused::BoxStayed(_) => StatusCode::CONFLICT,
-            };
-            (status, refused.why().to_string()).into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 /// Archive or unarchive a repo (SKEIN-1657): `{"archived": true}` stops its running boxes, takes
@@ -485,8 +460,8 @@ pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::By
 pub(super) async fn api_archive_repo(
     Path(id): Path<String>,
     Json(req): Json<ArchiveReq>,
-) -> Response {
-    let r = tokio::task::spawn_blocking(move || match req.archived {
+) -> Answer<impl serde::Serialize> {
+    answered(bad, move || match req.archived {
         true => {
             let boxes = boxes_of_repo(&id);
             let running = skein::fleet::may_be_running(boxes.iter().cloned());
@@ -503,29 +478,19 @@ pub(super) async fn api_archive_repo(
             warnings: Vec::new(),
         }),
     })
-    .await;
-    match r {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 /// `POST /api/repos/:id/check-master`: fetch a machine-only repo's mirror from its master copy now,
 /// so a page can see that an old tip was put back without waiting for a box to start (SKEIN-1695).
 /// Answers `{"moved_back": [...]}` as `GET /api/repos` gives it.
-pub(super) async fn api_check_master(Path(id): Path<String>) -> Response {
-    let r = tokio::task::spawn_blocking(move || {
+pub(super) async fn api_check_master(Path(id): Path<String>) -> Answer<serde_json::Value> {
+    answered(bad, move || {
         let repo = machine_only_repo(&id)?;
         skein::repos::fetch_mirror(&repo)?;
-        Ok::<_, String>(skein::repos::moved_back_view(&id))
+        Ok::<_, String>(serde_json::json!({ "moved_back": skein::repos::moved_back_view(&id) }))
     })
-    .await;
-    match r {
-        Ok(Ok(v)) => Json(serde_json::json!({ "moved_back": v })).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 /// What Accept sends: the branch, and the master copy's tip for it as the page showed it, absent
@@ -542,18 +507,13 @@ pub(super) struct AcceptHistoryReq {
 pub(super) async fn api_accept_history(
     Path(id): Path<String>,
     Json(req): Json<AcceptHistoryReq>,
-) -> Response {
-    let r = tokio::task::spawn_blocking(move || {
+) -> Answer<serde_json::Value> {
+    answered(bad, move || {
         let repo = machine_only_repo(&id)?;
         skein::repos::accept_new_history(&repo, &req.branch, req.now.as_deref())?;
-        Ok::<_, String>(skein::repos::moved_back_view(&id))
+        Ok::<_, String>(serde_json::json!({ "moved_back": skein::repos::moved_back_view(&id) }))
     })
-    .await;
-    match r {
-        Ok(Ok(v)) => Json(serde_json::json!({ "moved_back": v })).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 fn machine_only_repo(id: &str) -> Result<skein::repos::Repo, String> {
@@ -578,25 +538,14 @@ pub(super) struct MovedReq {
     name: String,
 }
 
-/// A move's answer: the value, or the function's reason as a 400.
-async fn moved_answer<T: serde::Serialize + Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Response {
-    match tokio::task::spawn_blocking(work).await {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
 /// On the machine a repo was moved from, record that it arrived (`docs/designs/move-a-repo.md`
 /// §6), given `{"code"}`, the code the import there ended with: [`skein::repos::confirm_arrival`],
 /// as `skein repo-arrived` does. Answers `{"answer"}`, the code that starts it there.
 pub(super) async fn api_record_arrival(
     Path(id): Path<String>,
     Json(req): Json<MovedReq>,
-) -> Response {
-    moved_answer(move || {
+) -> Answer<serde_json::Value> {
+    answered(bad, move || {
         skein::repos::confirm_arrival(&id, &req.code)
             .map(|answer| serde_json::json!({ "answer": answer }))
     })
@@ -609,16 +558,19 @@ pub(super) async fn api_record_arrival(
 pub(super) async fn api_finish_arrival(
     Path(id): Path<String>,
     Json(req): Json<MovedReq>,
-) -> Response {
-    moved_answer(move || skein::sandbox::start_arrived_repo(&id, &req.code)).await
+) -> Answer<impl serde::Serialize> {
+    answered(bad, move || {
+        skein::sandbox::start_arrived_repo(&id, &req.code)
+    })
+    .await
 }
 
 /// What deleting the copy a move left here removes: [`skein::repos::copy_left_behind`] over the
 /// boxes `skein delete-copy` lists ([`skein::volume::repo_boxes`]), as
 /// `{"paths": [{path, bytes, size}], "bytes", "size"}`, each size in the words the command line
 /// lists it in ([`skein::repos::sized`]). Refused for a repo whose move has not arrived.
-pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Response {
-    moved_answer(move || {
+pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Answer<serde_json::Value> {
+    answered(bad, move || {
         let listed = skein::repos::copy_left_behind(&id, &skein::volume::repo_boxes(&id))?;
         let total: u64 = listed.iter().map(|(_, bytes)| bytes).sum();
         let paths: Vec<serde_json::Value> = listed
@@ -631,7 +583,7 @@ pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Response {
                 })
             })
             .collect();
-        Ok(serde_json::json!({
+        Ok::<_, String>(serde_json::json!({
             "paths": paths,
             "bytes": total,
             "size": skein::repos::sized(total),
@@ -643,15 +595,21 @@ pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Response {
 /// Bring back the copy a move left here, given `{"name"}`, the repo's id typed again after the
 /// warning that both machines will work on it: [`skein::repos::bring_back`], as `skein bring-back
 /// <id> --confirm <id>` does. Answers the repo's record.
-pub(super) async fn api_bring_back(Path(id): Path<String>, Json(req): Json<MovedReq>) -> Response {
-    moved_answer(move || skein::repos::bring_back(&id, Some(&req.name))).await
+pub(super) async fn api_bring_back(
+    Path(id): Path<String>,
+    Json(req): Json<MovedReq>,
+) -> Answer<impl serde::Serialize> {
+    answered(bad, move || skein::repos::bring_back(&id, Some(&req.name))).await
 }
 
 /// Delete the copy a move left here, given `{"name"}`, the repo's id typed again after the list
 /// of what goes: [`skein::sandbox::delete_copy_left_behind`] over [`skein::volume::repo_boxes`], as
 /// `skein delete-copy <id> --confirm <id>` does. Answers `{repo, removed, warnings}`.
-pub(super) async fn api_delete_copy(Path(id): Path<String>, Json(req): Json<MovedReq>) -> Response {
-    moved_answer(move || {
+pub(super) async fn api_delete_copy(
+    Path(id): Path<String>,
+    Json(req): Json<MovedReq>,
+) -> Answer<impl serde::Serialize> {
+    answered(bad, move || {
         let boxes = skein::volume::repo_boxes(&id);
         skein::sandbox::delete_copy_left_behind(&id, &boxes, Some(&req.name))
     })
@@ -665,10 +623,12 @@ pub(super) async fn api_delete_copy(Path(id): Path<String>, Json(req): Json<Move
 /// With `&credential=<id>&page=<n>` as well, one more page of 100 of what that stored token alone
 /// reaches (`gitgate::credential_repos`): what the identities page asks when a token's list said
 /// GitHub has more (`Listing::more`, SKEIN-1669).
-pub(super) async fn api_identity_repos(Query(q): Query<HashMap<String, String>>) -> Response {
+pub(super) async fn api_identity_repos(
+    Query(q): Query<HashMap<String, String>>,
+) -> Answer<impl serde::Serialize> {
     let id = q.get("identity").cloned().unwrap_or_default();
     if id.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, "name the identity: ?identity=<id>").into_response();
+        return Err(bad("name the identity: ?identity=<id>"));
     }
     let credential = q.get("credential").map(|c| c.trim().to_string());
     let page = match (
@@ -677,20 +637,13 @@ pub(super) async fn api_identity_repos(Query(q): Query<HashMap<String, String>>)
     ) {
         (None, _) => 0,
         (Some(_), Some(Ok(n))) => n,
-        (Some(_), _) => {
-            return (StatusCode::BAD_REQUEST, "name the page: &page=<n>").into_response();
-        }
+        (Some(_), _) => return Err(bad("name the page: &page=<n>")),
     };
-    match tokio::task::spawn_blocking(move || match credential {
+    answered(bad, move || match credential {
         Some(c) => skein::gitgate::credential_repos(id.trim(), &c, page),
         None => skein::gitgate::identity_repos(id.trim()),
     })
     .await
-    {
-        Ok(Ok(listing)) => Json(listing).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
 }
 
 #[derive(Deserialize)]
@@ -707,66 +660,54 @@ pub(super) struct CreateGithubRepoReq {
 /// Make a new repository on GitHub as an identity (SKEIN-1603), for the add dialog to add next:
 /// answers `gitgate::Created`, whose `credential` the add then reuses by id. Making it is all this
 /// does; nothing is registered until the add is sent.
-pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -> Response {
+pub(super) async fn api_create_github_repo(
+    Json(r): Json<CreateGithubRepoReq>,
+) -> Answer<impl serde::Serialize> {
     // Before GitHub is asked: the repository made there would be added next, and the add refuses.
     if let Some(why) = skein::config::holds_refusal() {
-        return (StatusCode::BAD_REQUEST, why).into_response();
+        return Err(bad(why));
     }
-    let made = tokio::task::spawn_blocking(move || {
+    answered(bad, move || {
         skein::gitgate::create_repo(r.identity.trim(), &r.owner, r.name.trim(), r.private)
     })
-    .await;
-    match made {
-        Ok(Ok(created)) => Json(created).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 /// A repo's kinds for its card (SKEIN-1373): `"chosen"`, the owner's choice or `null` for none;
 /// `"detected"`, what the repo's default branch holds, read from its mirror, or `null` with
 /// `"unread"` saying why when the mirror could not be read; and `"known"`, every kind there is.
 /// Asked for when the card opens, since reading the mirror is a `git` call.
-pub(super) async fn api_repo_kinds(Path(id): Path<String>) -> Response {
-    let Some(repo) = skein::repos::load_repos().into_iter().find(|r| r.id == id) else {
-        return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();
-    };
+pub(super) async fn api_repo_kinds(Path(id): Path<String>) -> Answer<serde_json::Value> {
+    let repo = skein::repos::load_repos()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| missing(skein::repos::no_such_repo(&id)))?;
     let chosen = repo.kinds.clone();
-    match tokio::task::spawn_blocking(move || skein::repos::kinds_in_mirror(&repo)).await {
-        Ok(detected) => {
-            let known: Vec<&str> = skein::repos::KINDS.iter().map(|(k, _)| *k).collect();
-            let unread = detected.as_ref().err().cloned();
-            Json(serde_json::json!({
-                "chosen": chosen,
-                "detected": detected.ok(),
-                "unread": unread,
-                "known": known,
-            }))
-            .into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    let detected = blocking(move || skein::repos::kinds_in_mirror(&repo)).await?;
+    let known: Vec<&str> = skein::repos::KINDS.iter().map(|(k, _)| *k).collect();
+    let unread = detected.as_ref().err().cloned();
+    Ok(Json(serde_json::json!({
+        "chosen": chosen,
+        "detected": detected.ok(),
+        "unread": unread,
+        "known": known,
+    })))
 }
 
 /// A repo's CI build output (SKEIN-1476): what the owner declared, the cap in force, and what is
 /// in each box now. Walks the declared directories, so it is asked for when the repo's settings
 /// open and never on the board's tick.
-pub(super) async fn api_repo_ci_builds(Path(id): Path<String>) -> Response {
-    let r = tokio::task::spawn_blocking(move || {
+pub(super) async fn api_repo_ci_builds(Path(id): Path<String>) -> Answer<serde_json::Value> {
+    answered(bad, move || {
         if !skein::repos::load_repos().iter().any(|r| r.id == id) {
             return Err(format!("{id} is not a registered repo"));
         }
-        Ok(serde_json::json!({
+        Ok::<_, String>(serde_json::json!({
             "default_cap_mib": skein::fleet::default_cap_mib(),
             "output": skein::fleet::repo_ci_output(&id),
         }))
     })
-    .await;
-    match r {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 #[derive(Deserialize)]
@@ -783,16 +724,11 @@ pub(super) struct RepoCiBuildsReq {
 pub(super) async fn api_set_repo_ci_builds(
     Path(id): Path<String>,
     Json(r): Json<RepoCiBuildsReq>,
-) -> Response {
-    let done = tokio::task::spawn_blocking(move || {
+) -> Answer<impl serde::Serialize> {
+    answered(bad, move || {
         skein::fleet::set_ci_builds(&id, &r.dirs, r.cap.as_deref())
     })
-    .await;
-    match done {
-        Ok(Ok(set)) => Json(set).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await
 }
 
 #[cfg(test)]
@@ -817,15 +753,8 @@ mod tests {
         }])
         .unwrap();
         let save = |body: serde_json::Value| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let req = serde_json::from_value(body).unwrap();
-                    api_set_repo_settings(Path("web".into()), Json(req))
-                        .await
-                        .status()
-                })
+            let req = serde_json::from_value(body).unwrap();
+            answer_of(api_set_repo_settings(Path("web".into()), Json(req))).0
         };
         let kept = || {
             let repo = skein::repos::reread_repos().remove(0);

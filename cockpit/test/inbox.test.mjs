@@ -1,3 +1,4 @@
+import { refusalOf } from "../src/answer.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -637,13 +638,13 @@ test("a press on a question the box withdrew or replaced says who and when, and 
 // other refusal, read as one that came second (SKEIN-1564).
 test("an answer that came second says what the first said, whole", () => {
   const lost = "web-main's question was already answered, at 2026-12-15T10:03:20Z: \"Staging\". Yours came second, so it changed nothing.";
-  assert.deepEqual(inboxRefused(409, `${lost}\n`, hhmm), { text: lost, withdrawn: false, answered: true });
+  assert.deepEqual(inboxRefused(refusalOf(409, "", `${lost}\n`), hhmm), { text: lost, withdrawn: false, answered: true });
   const stale = JSON.stringify({ stale: "withdrawn", box: "web-main", by: "x-1", at: "2026-12-15T10:03:20Z" });
-  assert.deepEqual(inboxRefused(409, stale, hhmm),
+  assert.deepEqual(inboxRefused(refusalOf(409, "", stale), hhmm),
     { text: "web-main withdrew this at 10:03. Nothing was sent.", withdrawn: true, answered: false });
-  assert.deepEqual(inboxRefused(400, "an answer is one line of text", hhmm),
+  assert.deepEqual(inboxRefused(refusalOf(400, "", "an answer is one line of text"), hhmm),
     { text: "an answer is one line of text", withdrawn: false, answered: false });
-  assert.deepEqual(inboxRefused(502, "", hhmm), { text: "Not recorded (HTTP 502).", withdrawn: false, answered: false });
+  assert.deepEqual(inboxRefused(refusalOf(502, "", ""), hhmm), { text: "Not recorded (HTTP 502).", withdrawn: false, answered: false });
 });
 
 // What would make it fail: a changed card's answers enabled before it has stood still for five

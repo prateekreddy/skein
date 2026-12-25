@@ -160,7 +160,7 @@
     } catch {
       return banner(card, state, "The cockpit did not answer, so this may not have happened. Reload to see who owns the fleet.");
     }
-    if (!res.ok || !body.ok) {
+    if (!res.ok) {
       const fresh = await read();
       if (fresh?.fenced) return banner(card, fresh, body.error || "Nothing was taken over.");
       return banner(card, state, body.error || "Nothing was taken over.");

@@ -1135,14 +1135,14 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
         .into_iter()
         .find(|p| p.fleet_id == fleet_id)
         .ok_or_else(|| missed("this machine is not paired with that fleet".to_string()))?;
-    let at = reach_of(&peer).map_err(missed)?;
+    // Whichever of its addresses answers, it is this machine that did.
+    let at = &peer.name;
     let reply = Link::to(home, &peer).ask(&HELLO, ours).map_err(missed)?;
     match reply.status {
         200 => {}
         403 => {
             return Err(Unheard::Forgot(format!(
-                "{at} does not know this machine's certificate any more: {} forgot this machine",
-                peer.name
+                "{at} does not know this machine's certificate any more: it forgot this machine"
             )))
         }
         n => return Err(missed(format!("{at} refused ({n}): {}", reply.said()))),
@@ -1155,7 +1155,7 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
     if hello.fleet_id != peer.fleet_id {
         return Err(missed(format!(
             "{at} answered as fleet {}, not as {}, which it paired as",
-            hello.fleet_id, peer.name
+            hello.fleet_id, peer.fleet_id
         )));
     }
     Ok(hello)

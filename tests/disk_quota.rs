@@ -11,8 +11,8 @@
 
 mod common;
 
-use common::{env_pins, Scratch};
-use skein::fleet::quota::{adopt_box, box_bytes, Adopted};
+use common::{env_lock, env_pins, Scratch};
+use skein::fleet::quota::{adopt, adopt_box, box_bytes, Adopted};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -56,7 +56,7 @@ fn boxes_mount_options(image_root: Option<&Path>) -> String {
 
 /// Make `img` the way the image makes `skein-boxes`: by its `/usr/lib/skein/skein-mkfs`. From a
 /// built image root it runs inside that root, so the mkfs is the image's own; the image file is
-/// reached through the root's `/tmp`.
+/// reached through the root's `/tmp`, by one test at a time.
 fn make_boxes_volume(image_root: Option<&Path>, img: &Path) {
     match image_root {
         None => {
@@ -71,6 +71,8 @@ fn make_boxes_volume(image_root: Option<&Path>, img: &Path) {
             assert!(ok.success(), "{} skein-boxes", script.display());
         }
         Some(root) => {
+            static ROOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _root = ROOT.lock().unwrap_or_else(|e| e.into_inner());
             let (tmp, proc_) = (root.join("tmp"), root.join("proc"));
             let (tmp, proc_) = (tmp.to_str().unwrap(), proc_.to_str().unwrap());
             sudo(&[
@@ -199,6 +201,7 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
             "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
         );
     }
+    let _env = env_lock();
     let scratch = Scratch::boxes("quota").quiesce_with(take_down);
     let boxes = volume(&scratch);
     let home = scratch.join("home");
@@ -305,6 +308,169 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
         "the fleet's figure for a box with no limit is not the walk: {usage:?}"
     );
     drop(pins);
+}
+
+/// **Every way of starting a box that has files and no project puts it in one** (SKEIN-2116), and so
+/// its use is read from its quota from then on: a start asked for, a restart, a terminal opening it
+/// again, and another machine's job. Each start is stopped at its launch, by which time it is done.
+///
+/// What would make it fail: a way of starting that does not walk past `Start::adopt_disk`, as a start
+/// and a restart of a box with a checkout did not, nor a job's box.
+#[test]
+fn every_way_of_starting_a_box_puts_it_in_its_own_project() {
+    use skein::util::Name;
+    if !common::project_quota_mountable() {
+        return common::skip(
+            "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
+        );
+    }
+    let _env = env_lock();
+    let scratch = Scratch::boxes("quota-starts").quiesce_with(take_down);
+    let boxes = volume(&scratch);
+    // On the volume, as a fleet's is: what is planted is moved from there into the fleet's tools.
+    let home = boxes.join(".skein");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", &home)
+        .set("SKEIN_FLEET_ROOT", &boxes)
+        .set("SKEIN_WARDEN", common::NO_WARDEN)
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    skein::config::save_config(&skein::config::Config {
+        fleet_sandbox: "skein-fleet".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let repo = skein::repos::Repo {
+        id: "thing".into(),
+        source: scratch.join("no-such-remote").to_string_lossy().into(),
+        store: scratch.join("store/.claude").to_string_lossy().into(),
+        ..Default::default()
+    };
+    skein::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+    common::plant_claude_rollout();
+    let _crossing = skein::place::seam::install(Box::new(|argv: &[String]| {
+        let all = argv.join(" ");
+        let answer = if all.contains(" --launch ") {
+            "echo 'launched no box' >&2; exit 1"
+        } else if all.contains("tree=0; sess=0") {
+            "echo 10"
+        } else if all.contains("printf %s \"$HOME\"") {
+            "printf %s /home/agent"
+        } else if all.contains("test -d ") || all.contains("cgroup.kill") {
+            "echo ok"
+        } else {
+            return skein::place::seam::nothing(
+                argv,
+                &[
+                    common::crossings::FLEET,
+                    common::crossings::INSTALL,
+                    common::crossings::START,
+                    common::crossings::REOPEN,
+                    common::crossings::READINGS,
+                ],
+            );
+        };
+        Some(vec!["sh".into(), "-c".into(), answer.into()])
+    }));
+
+    let visitor =
+        skein::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-a").unwrap();
+    let job = visitor.clone();
+    type Way<'a> = Box<dyn Fn(&Name) -> Result<(), String> + 'a>;
+    let ways: [(&str, &str, Way); 4] = [
+        (
+            "asked for",
+            "thing-asked",
+            Box::new(|name| {
+                let purpose = skein::place::Purpose::Manual;
+                skein::fleet::start_box(name, &repo, "", "exec bash -l", purpose).map(drop)
+            }),
+        ),
+        (
+            "restarted",
+            "thing-restarted",
+            Box::new(|name| {
+                let why = skein::reports::StopReason::Restart;
+                skein::sandbox::restart_box(name, None, why).map(drop)
+            }),
+        ),
+        (
+            "opened again",
+            "thing-opened",
+            Box::new(|name| skein::fleet::ensure_box_session(name).map(drop)),
+        ),
+        (
+            "for another machine's job",
+            &visitor.box_name,
+            Box::new(move |_| skein::fleet::start_visiting_box(&job)),
+        ),
+    ];
+    for (way, name, start) in ways {
+        let name = Name::new(name).unwrap();
+        let dir = boxes.join(name.as_str());
+        write(&dir.join("tree/src/big.bin"), 2);
+        if way != "asked for" {
+            skein::place::record_place(
+                &name,
+                &skein::place::PlaceRecord {
+                    sandbox: "skein-fleet".into(),
+                    ns_pid: 4_194_304,
+                    home: "/home/agent".into(),
+                    tree: dir.join("tree").to_string_lossy().into(),
+                    sock: dir.join("session.sock").to_string_lossy().into(),
+                    generation: "boot-a".into(),
+                    ns_start: 900,
+                    purpose: match way {
+                        "for another machine's job" => skein::place::Purpose::Visiting,
+                        _ => skein::place::Purpose::Manual,
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(box_bytes(&dir), None, "{way}: in a project before it");
+        let why = start(&name).expect_err("nothing was launched");
+        assert!(why.contains("launched no box"), "{way}: {why}");
+        sync(&dir);
+        let read = box_bytes(&dir);
+        assert_eq!(read, Some(du(&dir)), "{way}: its use is not its quota's");
+    }
+    drop(pins);
+}
+
+/// **A box that already holds as much as its project's limit is put in no project, so it can still
+/// write and still starts** (SKEIN-2116), and is once it holds less.
+///
+/// What would make it fail: `adopt` giving the limit whatever the box holds, which refuses the next
+/// byte it writes.
+#[test]
+fn a_box_over_its_limit_is_left_able_to_write() {
+    if !common::project_quota_mountable() {
+        return common::skip(
+            "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
+        );
+    }
+    let scratch = Scratch::boxes("quota-over").quiesce_with(take_down);
+    let boxes = volume(&scratch);
+    let dir = boxes.join("web-main");
+    write(&dir.join("tree/big.bin"), 12);
+    // Blocks are charged once they are on disk.
+    sync(&dir);
+    let adopted = adopt(&dir, 14, 4);
+    let more = std::fs::write(dir.join("tree/more.bin"), vec![7u8; 1024 * 1024]);
+    assert!(more.is_ok(), "{adopted:?}, and it cannot write: {more:?}");
+    assert!(
+        matches!(&adopted, Adopted::Walked(why) if why.contains("as much as a box may hold")),
+        "{adopted:?}"
+    );
+    assert_eq!(box_bytes(&dir), None, "read from a quota it was not given");
+
+    std::fs::remove_file(dir.join("tree/big.bin")).unwrap();
+    sync(&dir);
+    let adopted = adopt(&dir, 14, 4);
+    assert!(matches!(adopted, Adopted::Quota { .. }), "{adopted:?}");
 }
 
 /// **A volume that keeps no projects is left as it is, and every box on it is walked**: what sbx's

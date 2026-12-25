@@ -21,13 +21,7 @@ marked.use({
 
 // The server's own words when it refuses, trimmed to one line; a plain sentence when nothing
 // answered at all.
-async function boxAsk(url) {
-  let r;
-  try { r = await fetch(url, { headers: { accept: "application/json" } }); }
-  catch { throw new Error("the host is not answering"); }
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 200));
-  return r.json();
-}
+const boxAsk = url => ask(url, { line: 200, away: "the host is not answering" });
 const filesPane = document.getElementById("bp-files");
 const filesAt = new Map();   // box -> { dir, file, places }
 const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;
@@ -103,9 +97,8 @@ async function readFile(name, path) {
   if (kind === "image") { view.innerHTML = `<img src="${esc(keyed(fileUrl(name, path)))}" alt="${esc(path)}">`; return; }
   let text, cut;
   try {
-    const r = await fetch(fileUrl(name, path));
+    const r = await askFor(fileUrl(name, path), { line: true });
     text = await r.text();
-    if (!r.ok) throw new Error(text.trim().split("\n")[0] || r.statusText);
     cut = r.headers.get("x-truncated") === "1";
   } catch (e) {
     if (filesShown(name)) view.innerHTML = `<div class="note">could not read /${esc(path)}: ${esc(e.message)}</div>`;
