@@ -733,6 +733,16 @@ pub(crate) fn process_now(pid: u64) -> Option<(String, u64)> {
     Some((boot.trim().to_string(), parse_proc_starttime(&stat)?))
 }
 
+/// Whether the process `who` names ([`process_now`]) still runs. One that ended and nobody reaped
+/// does not.
+pub fn still_runs(who: &(u32, String, u64)) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", who.0)).unwrap_or_default();
+    let ended = stat
+        .rsplit_once(')')
+        .is_none_or(|(_, rest)| rest.trim_start().starts_with('Z'));
+    !ended && process_now(who.0.into()) == Some((who.1.clone(), who.2))
+}
+
 /// End the whole process group `child` leads, and reap `child`.
 ///
 /// **Only sound for a child spawned with `process_group(0)`**, as everything in [`run_bounded`] is.

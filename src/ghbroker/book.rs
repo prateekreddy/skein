@@ -212,7 +212,7 @@ pub fn sweep(home: &Path, box_name: &crate::util::Name) -> Vec<String> {
 
 /// Every token name under `dir`: its files, and the files of its `read/`. The other directories
 /// beside them (`why/`, `app/`) hold no tokens.
-fn files_under(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for (sub, prefix) in [
         (dir.to_path_buf(), PathBuf::new()),

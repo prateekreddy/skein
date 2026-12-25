@@ -15,7 +15,12 @@
 //!    and starts the boxes that were running when the move began.
 //!
 //! By file, and while the machines cannot reach each other, the person carries the two codes. The
-//! link between paired machines carries the same two codes itself when it is built.
+//! link between paired machines carries the same two codes itself.
+//!
+//! **What is known of a move is its record** ([`Move`]) and nowhere else, so a skein that restarts
+//! during one takes it on from there (`src/bin/skein-server/repomove.rs`). Every step is written
+//! with [`update_move`], and Cancel and the arrival are both writes to that one record, so one of
+//! them is refused.
 
 use super::*;
 use crate::state::belongs;
@@ -50,6 +55,81 @@ pub fn arrived_code(bundle: &str) -> String {
         .chars()
         .take(CODE_LEN)
         .collect()
+}
+
+/// Put `on` on `repo`, which stops being one that runs here.
+pub(super) fn begin(repo: &mut Repo, on: Move, running: &[String]) {
+    repo.archived = true;
+    repo.move_ended = None;
+    repo.moving = Some(Move {
+        at: chrono::Utc::now().to_rfc3339(),
+        running: running.to_vec(),
+        stage: Some(Stage::Stop),
+        ..on
+    });
+}
+
+/// **Record a move of `id` that this server goes on to make**, with the boxes that run now.
+pub fn begin_move(id: &str, on: Move, running: &[String]) -> Result<(), String> {
+    update_repo(id, |repo| {
+        if repo.moving.is_some() || repo.archived {
+            return Err(format!("{id} is already being moved."));
+        }
+        begin(repo, on, running);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// The move of `id` from here, or `None` when it has none. A list that cannot be read is an error,
+/// never no move.
+pub fn move_of(id: &str) -> Result<Option<Move>, String> {
+    Ok(read_repos_or_why()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .and_then(|r| r.moving))
+}
+
+/// Change the move of `id` that began `at`, unless it is called off or gone.
+pub fn update_move(id: &str, at: &str, f: impl FnOnce(&mut Move)) -> Result<(), String> {
+    update_repo(id, |repo| match repo.moving.as_mut() {
+        Some(on) if on.at == at && !on.cancel => {
+            f(on);
+            Ok(())
+        }
+        _ => Err(format!("The move of {id} was called off.")),
+    })
+    .map(|_| ())
+}
+
+impl Move {
+    /// It ended before it was packed, for `why`: nothing left, and Cancel still calls it off.
+    pub fn not_packed(&mut self, id: &str, why: &str) {
+        self.stage = Some(Stage::Failed);
+        self.said = format!(
+            "{why}\nNothing has left this machine. {id} stays archived for the move: Cancel \
+             brings it back here."
+        );
+    }
+}
+
+/// **Call the move of `id` that began `at` off**: the repo runs here again, and `said` is kept as
+/// what became of it. Refused once it has arrived.
+pub fn call_off(id: &str, at: &str, said: String) -> Result<(), String> {
+    update_repo(id, |repo| match repo.moving.take() {
+        Some(on) if on.at == at && !on.arrived => {
+            repo.archived = false;
+            repo.move_ended = Some(MoveEnded {
+                to: on.to,
+                said,
+                restarted: on.restarted,
+            });
+            Ok(())
+        }
+        _ => Err(format!("{id} is not in a move that can be called off.")),
+    })?;
+    sweep_moves();
+    Ok(())
 }
 
 /// The day a move began, as a sentence says it.
@@ -101,6 +181,12 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
 /// finished, and a code that is not its bundle's. Asked again with the same code it answers the same,
 /// so a person who lost the answer can ask for it again.
 pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
+    record_arrival(id, given, Stage::Done)
+}
+
+/// [`confirm_arrival`], with what is left to do here: nothing when the person carries the answer,
+/// [`Stage::Start`] when skein does. Refused for a move that is being called off.
+pub fn record_arrival(id: &str, given: &str, next: Stage) -> Result<String, String> {
     let answer = update_repos(|repos| {
         let repo = repos
             .iter_mut()
@@ -125,7 +211,16 @@ pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
                 given.trim()
             ));
         }
-        moving.arrived = true;
+        if moving.cancel {
+            return Err(format!(
+                "{id}'s move is being called off, so the arrival was not recorded. Nothing was \
+                 changed."
+            ));
+        }
+        if !moving.arrived {
+            (moving.arrived, moving.stage) = (true, Some(next));
+            moving.said.clear();
+        }
         repo.archived = true;
         Ok(arrived_code(&moving.bundle))
     })?;
@@ -377,14 +472,12 @@ pub fn moves_dir() -> PathBuf {
 }
 
 /// The bundle a move to a paired machine packs for repo `id` before it is streamed, in
-/// [`moves_dir`], hidden: plain, so it is removed once the stream ends however it ends, and by
-/// [`sweep_moves`] once no move of `id` to a machine is in flight.
+/// [`moves_dir`], hidden ([`Move::outgoing`]): plain, so it is removed once the stream ends however
+/// it ends, and by [`sweep_moves`] once no move names it.
 pub fn outgoing_bundle(id: &str) -> PathBuf {
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    moves_dir().join(format!(".{id}-{stamp}{OUTGOING}"))
+    moves_dir().join(format!(".{id}-{stamp}.outgoing"))
 }
-
-const OUTGOING: &str = ".outgoing";
 
 /// **Remove what no move needs from [`moves_dir`] any more** (SKEIN-1806, the design's "By file"):
 /// a file is kept exactly while a move of a repo that names it is still under way, neither arrived
@@ -396,45 +489,35 @@ const OUTGOING: &str = ".outgoing";
 ///
 /// Kept, while their move is under way: the sealed file its record names, the plain bundle and the
 /// partial sealed copy written beside it (`.<name>.unsealed.<pid>`, `.<name>.partial.<pid>.<n>`),
-/// and a move to a machine's bundle ([`outgoing_bundle`]). Answers what it removed, by name.
+/// and a move to a machine's bundle ([`Move::outgoing`]). Answers what it removed, by name: nothing
+/// when the repo list cannot be read, since a move it holds may name any of them.
 pub fn sweep_moves() -> Vec<String> {
     let dir = moves_dir();
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let repos = load_repos();
-    let under_way = |name: &str| {
-        repos.iter().any(|r| {
-            r.moving.as_ref().is_some_and(|m| {
-                !m.arrived
-                    && matches!(&m.to, MoveTo::File(path)
-                        if Path::new(path).parent() == Some(dir.as_path())
-                            && Path::new(path).file_name().is_some_and(|f| f == name))
-            })
-        })
+    let Ok(repos) = read_repos_or_why() else {
+        return Vec::new();
     };
-    let to_machine = |id: &str| {
-        repos.iter().any(|r| {
-            r.id == id
-                && r.moving
-                    .as_ref()
-                    .is_some_and(|m| !m.arrived && matches!(m.to, MoveTo::Machine(_)))
+    let under_way = |name: &str| {
+        let on = repos.iter().filter_map(|r| r.moving.as_ref());
+        on.filter(|m| !m.arrived).any(|m| {
+            let path = match &m.to {
+                MoveTo::File(path) => path,
+                MoveTo::Machine(_) => &m.outgoing,
+            };
+            Path::new(path) == dir.join(name)
         })
     };
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let keep = match name.strip_prefix('.') {
-            // `.<id>-<YYYYmmdd-HHMMSS>.outgoing`: the stamp is sixteen characters with its dash.
-            Some(hidden) if hidden.ends_with(OUTGOING) => {
-                let stem = &hidden[..hidden.len() - OUTGOING.len()];
-                stem.len() > 16 && to_machine(&stem[..stem.len() - 16])
-            }
             Some(hidden) => {
                 let beside = [".unsealed.", ".partial."]
                     .iter()
                     .find_map(|mark| hidden.find(mark).map(|at| &hidden[..at]));
-                beside.is_some_and(under_way)
+                under_way(&name) || beside.is_some_and(under_way)
             }
             None => under_way(&name),
         };
@@ -460,6 +543,7 @@ mod tests {
             running: Vec::new(),
             bundle: BUNDLE.into(),
             arrived,
+            ..Move::default()
         }
     }
 
@@ -578,6 +662,48 @@ mod tests {
         });
         let back = set_archived("acme", false).expect("a move not arrived was not called off");
         assert!(!back.archived && back.moving.is_none());
+    }
+
+    /// **Cancel and the arrival cannot both win** (SKEIN-2104, SKEIN-2115): each is refused once the
+    /// other is on the record, which is all a skein started since has to go by.
+    ///
+    /// What fails it: [`record_arrival`] or [`update_move`] not reading [`Move::cancel`], so a repo
+    /// called off here is started there; [`call_off`] taking a move that has arrived.
+    #[test]
+    fn a_move_is_called_off_or_arrives_and_never_both() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let going = |cancel| Repo {
+            archived: true,
+            moving: Some(Move {
+                cancel,
+                ..moving(false)
+            }),
+            ..Default::default()
+        };
+        let (code, at) = (arrival_code(BUNDLE), moving(false).at);
+
+        one(going(true));
+        let why = record_arrival("acme", &code, Stage::Start).unwrap_err();
+        assert!(why.contains("being called off"), "{why}");
+        assert!(update_move("acme", &at, |on| on.whole = true).is_err());
+        call_off("acme", &at, "back".into()).unwrap();
+        let back = load_repos().remove(0);
+        assert!(!back.archived && back.moving.is_none(), "{back:?}");
+        assert_eq!(back.move_ended.unwrap().said, "back");
+
+        one(going(false));
+        record_arrival("acme", &code, Stage::Start).unwrap();
+        assert!(call_off("acme", &at, String::new()).is_err());
+        let gone = load_repos().remove(0);
+        assert!(
+            gone.archived
+                && gone
+                    .moving
+                    .is_some_and(|m| m.arrived && m.stage == Some(Stage::Start))
+        );
     }
 
     /// **A repo moved here is not unarchived by hand, and starts only with the source's answer,

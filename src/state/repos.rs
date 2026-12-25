@@ -186,6 +186,9 @@ pub struct Repo {
     /// `POST /api/repos/<id>/settings` (SKEIN-1800).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_may_leave: bool,
+    /// The last move of it from here that was called off, until the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_ended: Option<MoveEnded>,
 }
 
 /// Where a repo's move is taking it ([`Repo::moving`]).
@@ -198,8 +201,45 @@ pub enum MoveTo {
     File(String),
 }
 
-/// A move of a repo to another machine, as its source records it ([`Repo::moving`]).
+impl Default for MoveTo {
+    fn default() -> Self {
+        MoveTo::File(String::new())
+    }
+}
+
+/// How far a move has come ([`Move::stage`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Its boxes are being stopped, then the repo packed, then by file sealed: the work of `skein
+    /// send-repo`, which writes each as it begins it.
+    Stop,
+    Pack,
+    Seal,
+    /// To a machine: packed, and on its way there or being checked there ([`Move::whole`]).
+    Send,
+    /// To a machine: recorded here as arrived, and not yet known to be started there.
+    Start,
+    /// Nothing more to do here: started there, or the file written for the person to carry.
+    Done,
+    /// It stopped, and [`Move::said`] says why and what to do.
+    Failed,
+    /// Called off, which only a [`MoveEnded`] is.
+    Cancelled,
+}
+
+/// What became of a repo's last move that was called off ([`Repo::move_ended`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveEnded {
+    pub to: MoveTo,
+    pub said: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarted: bool,
+}
+
+/// A move of a repo to another machine, as its source records it ([`Repo::moving`]): all that is
+/// known of it, so whichever skein reads it can take it on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Move {
     pub to: MoveTo,
     /// When the move began, RFC 3339.
@@ -219,6 +259,33 @@ pub struct Move {
     /// [`confirm_arrival`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub arrived: bool,
+    /// `None` in a move an earlier skein recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+    /// To a paired machine: its fleet id, and the bundle packed for it, by its path here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub peer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outgoing: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_caches: bool,
+    /// Written before the last of the bundle goes: from then on the machine may have all of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// The person called it off. In one record with [`Move::arrived`], so only one of them is ever
+    /// written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel: bool,
+    /// skein restarted during it, so its page says how it goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarted: bool,
+    /// How it ended, or what it waits for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+    /// The `skein send-repo` that packs it: its pid, and the boot and the time it started
+    /// (`util::process_now`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<(u32, String, u64)>,
 }
 
 /// A repo moved here, checked, and waiting for the machine it left to record that

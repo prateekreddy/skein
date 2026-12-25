@@ -50,6 +50,15 @@ function repoMoveFileRow(rec) {
     + `<span class="rpwhen">It is at <span class="mono">${esc(to.file)}</span> on this machine.</span>`;
 }
 
+// What a restart of skein during its move left, on the repo's page: nothing else says it, since the
+// dialog that followed the move is gone.
+function repoMoveRestartedRow(rec) {
+  const r = repoMoveRestarted(rec);
+  if (!r) return "";
+  return `<div class="rpsaid" id="rpmvrestarted" aria-live="polite">${esc(r.says)}</div>`
+    + (r.open && !rec.moving.to.file ? `<div class="rpmvbtns"><button type="button" class="btn" id="rpmoveshow">How the move goes</button></div>` : "");
+}
+
 async function openRepoMove(id, showProgress) {
   // A move that has ended is not what Move to another machine opens on again: it starts afresh.
   const ended = MV.progress && ["done", "failed", "cancelled"].includes(MV.progress.stage);
@@ -172,7 +181,7 @@ function renderRepoMove() {
     if (machine && pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>`;
     } else if (there) {
-      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || pr.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
         + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
@@ -189,7 +198,7 @@ function renderRepoMove() {
     foot = cancellable
       ? (waits ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
         + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
-      : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
+      : `<button type="button" class="btn" data-mvd="close"${there && !pr.said ? " disabled" : ""}>Close</button>`;
   }
   redraw(el, `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
