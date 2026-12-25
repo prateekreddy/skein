@@ -27,6 +27,7 @@ mod asks;
 mod cliclient;
 mod dialog;
 mod door;
+mod farjobs;
 mod fixture;
 mod fleet;
 mod floors;
