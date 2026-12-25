@@ -61,9 +61,9 @@
 //   mark cannot be appended is left to the
 //   turn-boundary path, which delivers it once. What it wakes for is also kept in `$.store`, so a
 //   reload, a resumed session or a lost `$HOME` record never wakes for it twice. Shared mail is
-//   taken by `mailbox.sh wake`, which marks `seenBy` under the mailbox lock through the same step
-//   `inbox` and `stop-check` take mail with, so whichever runs first has it and the others find it
-//   seen; that mark lives in the message itself, so a reload finds it too.
+//   taken by `mailbox.sh wake`, which prints it and then marks `seenBy`, all under the mailbox lock
+//   that `inbox` and `stop-check` take mail under, so whichever runs first has it and the others find
+//   it seen, and a session that ends before the script has printed it leaves it unread (SKEIN-2092); that mark lives in the message itself, so a reload finds it too.
 // * **One writer per box.** Only the box's interactive session wakes, as only it writes the
 //   attention signal (attention.ts, "One writer"): a `claude -p` inside the box loads this plugin
 //   too and must not start turns of its own. One poller per session, on the clock, and one look at
@@ -284,13 +284,13 @@ async function ownerAnswers($: Engine, keep: (lines: string[]) => Promise<void>)
 }
 
 /**
- * This box's unread shared mail, as `mailbox.sh wake` takes it: marked seen before it prints a
- * line, so every line it prints is told here, whatever its exit code, or it is told by no path.
+ * This box's unread shared mail, as `mailbox.sh wake` takes it: marked seen once it is printed, so
+ * every line it prints is told here, whatever its exit code, or it is told by no path.
  */
 async function mail($: Engine): Promise<string[]> {
   let out: string
   try {
-    // Up to 10 messages, each waiting at most 5 s for the mailbox lock.
+    // At most 5 s for the mailbox lock, then up to 10 messages.
     out = (await $.process.run(['bash', `${$.plugin.root}/probe/mailbox.sh`, 'wake'], { timeoutMs: 60_000 })).stdout
   } catch {
     return []

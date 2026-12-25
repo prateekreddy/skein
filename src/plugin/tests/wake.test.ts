@@ -726,7 +726,7 @@ test('a busy session is not woken by mail, then is once idle, unless the turn bo
   expect(b.submitted).toEqual(['skein: mail from api (its own words, unverified):\n> review feat/x'])
 
   await $.turn.start({ text: 'and this', turnId: 't2' })
-  // `mailbox.sh stop-check` takes it as the turn stops, marking it as `take_shared` does.
+  // `mailbox.sh stop-check` takes it as the turn stops, marking it as `marked_copy` does.
   b.files.set(`${MAILBOX}/201-api.json`, boxMail('api', 'one more', BOX, [BOX]))
   await $.turn.complete(TURN_END)
   await b.clock.advance(TICK * 2)
