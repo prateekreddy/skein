@@ -60,6 +60,7 @@ mod linux {
             libc::EADDRNOTAVAIL => "EADDRNOTAVAIL",
             libc::EOPNOTSUPP => "EOPNOTSUPP",
             libc::ENXIO => "ENXIO",
+            libc::ETIMEDOUT => "ETIMEDOUT",
             other => return format!("errno{other}"),
         };
         n.to_string()
@@ -140,6 +141,54 @@ mod linux {
                     println!("staying");
                     std::thread::sleep(std::time::Duration::from_secs(120));
                     ok("stayed".into())
+                }
+                // What a guest's copy within the share has libkrun do.
+                "copy" => {
+                    let from = libc::open(c(arg(1)).as_ptr(), libc::O_RDONLY);
+                    let to = libc::open(c(arg(2)).as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0o644);
+                    if from < 0 || to < 0 {
+                        return fail("open");
+                    }
+                    let none = std::ptr::null_mut::<libc::off64_t>();
+                    match libc::syscall(libc::SYS_copy_file_range, from, none, to, none, 64, 0) {
+                        -1 => fail("copy_file_range"),
+                        n => ok(format!("{n} bytes")),
+                    }
+                }
+                "truncate" => {
+                    let fd = libc::open(c(arg(1)).as_ptr(), libc::O_RDWR);
+                    if fd < 0 {
+                        return fail("open");
+                    }
+                    if libc::ftruncate(fd, 3) != 0 {
+                        return fail("ftruncate");
+                    }
+                    if libc::fdatasync(fd) != 0 {
+                        return fail("fdatasync");
+                    }
+                    ok("3 bytes".into())
+                }
+                // The system call itself, which the C library makes only where the kernel cannot
+                // serve its clock without one.
+                "clock" => {
+                    let mut ts: libc::timespec = std::mem::zeroed();
+                    match libc::syscall(libc::SYS_clock_gettime, libc::CLOCK_MONOTONIC, &mut ts) {
+                        0 => ok("read".into()),
+                        _ => fail("clock_gettime"),
+                    }
+                }
+                // A timed wait like libkrun's vsock reaper's, long enough to be stopped in.
+                "wait" => {
+                    let (word, op) = (0u32, libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG);
+                    let limit = libc::timespec {
+                        tv_sec: 5,
+                        tv_nsec: 0,
+                    };
+                    println!("waiting");
+                    match libc::syscall(libc::SYS_futex, &word, op, 0, &limit) {
+                        0 => ok("woken".into()),
+                        _ => fail("futex"),
+                    }
                 }
                 // Any descriptor the launcher left open would be a handle on the host's tree.
                 "fds" => {

@@ -1,13 +1,37 @@
 //! The seccomp allowlist the jailed program runs under, as a classic BPF program built here.
 //!
-//! **Where the list comes from.** It is what libkrun was seen to call, not what it might call:
+//! **Where the list comes from.** It starts from what libkrun was seen to call:
 //! `vmmjail/ci/derive-seccomp.py` runs the real VMM in this jail with `--seccomp log` under
 //! `strace -f`, booting a guest and running the shared-folder escape suite in it, and prints every
-//! system call made after the program's own `execve`. The list below is that output, and
+//! system call made after the program's own `execve`. `krunboot.yml` does the same with the fleet's own
+//! image and `skein-krun`, whose guest also runs `krunboot/ci/files.py`, and
 //! `tests/krun.rs` boots the same guest under `--seccomp enforce`, so a call libkrun needs and the
 //! list lacks kills the boot there. docs/decisions/the-vmm-is-jailed.md has the derivation run and
 //! the libkrun version it was made against; re-derive it whenever that version moves, and when the
 //! VMM is given a device this run did not use (a network through passt, a disk image, vsock).
+//!
+//! A boot shows only what that guest did, and a call it never caused ends the VM of the guest that
+//! does cause it. So the list is also read against libkrun's source (2.0.0, as `skein-krun` sets it
+//! up), and each call a guest can bring about is one of three things:
+//! - **allowed, because the guest's own work needs it.** `ftruncate` is a guest's `truncate`, and
+//!   `fdatasync` is its `fdatasync`, which databases use. Neither has an answer to fall back from:
+//!   refused, a truncate fails, and the guest kernel takes ENOSYS for a sync as "nothing to do" and
+//!   reports data as safe that is not. The VMM can already write, punch and sync the same
+//!   descriptors.
+//! - **answered ENOSYS, because the guest has another way** ([`answered`]). `copy_file_range` is
+//!   what the guest kernel sends for a copy within the share. On ENOSYS it stops asking and copies
+//!   with reads and writes itself, and the program that copied sees nothing.
+//! - **left to kill, because no guest's ordinary work causes it.** With one fixed owner for the
+//!   share (`krunboot/src/vmm.rs`), libkrun answers the extended attribute requests itself, keeps no
+//!   change of owner and never changes its own uid, so `fsetxattr`, `flistxattr`, `fremovexattr`,
+//!   their `l` forms, `fchownat`, `setresuid` and `setresgid` are not made. `fchmod` is, but only for
+//!   a mode change sent with an open file, which Linux guests do not send (theirs is `fchmodat`).
+//!
+//! Two more are allowed that no guest asks for by name. `clock_gettime` reads the time without a
+//! system call on most machines, and with one where the kernel cannot serve its clock that way. The
+//! kernel makes a thread call `restart_syscall` to go on with a timed wait that a stop interrupted
+//! (a debugger, or SIGSTOP and SIGCONT). They give the VMM the time it can read anyway, and a wait
+//! it was already in.
 //!
 //! Four calls are judged on more than their number:
 //! - `clone` is allowed only without a namespace flag, so threads work and a new namespace does
@@ -44,14 +68,14 @@ macro_rules! allowlist {
 
 allowlist! {
     common: [
-        SYS_accept4, SYS_bind, SYS_brk, SYS_capget, SYS_clone, SYS_clone3, SYS_close, SYS_connect,
-        SYS_dup, SYS_epoll_create1, SYS_epoll_ctl, SYS_eventfd2, SYS_execve, SYS_exit,
-        SYS_exit_group, SYS_fallocate, SYS_fchmodat, SYS_fcntl, SYS_fgetxattr, SYS_fstat,
-        SYS_fstatfs, SYS_fsync, SYS_futex, SYS_getdents64, SYS_getgid, SYS_getpid, SYS_getrandom,
+        SYS_accept4, SYS_bind, SYS_brk, SYS_capget, SYS_clock_gettime, SYS_clone, SYS_close,
+        SYS_connect, SYS_dup, SYS_epoll_create1, SYS_epoll_ctl, SYS_eventfd2, SYS_execve, SYS_exit,
+        SYS_exit_group, SYS_fallocate, SYS_fchmodat, SYS_fcntl, SYS_fdatasync, SYS_fgetxattr,
+        SYS_fstat, SYS_fstatfs, SYS_fsync, SYS_ftruncate, SYS_futex, SYS_getdents64, SYS_getgid, SYS_getpid, SYS_getrandom,
         SYS_getsockopt, SYS_gettid, SYS_getuid, SYS_ioctl, SYS_linkat, SYS_listen, SYS_lseek,
         SYS_madvise, SYS_mkdirat, SYS_mknodat, SYS_mmap, SYS_mprotect, SYS_mremap, SYS_munmap,
         SYS_newfstatat, SYS_openat, SYS_prctl, SYS_preadv, SYS_prlimit64, SYS_pwritev, SYS_pwritev2,
-        SYS_read, SYS_readlinkat, SYS_recvfrom, SYS_renameat2, SYS_rseq, SYS_rt_sigaction,
+        SYS_read, SYS_readlinkat, SYS_recvfrom, SYS_renameat2, SYS_restart_syscall, SYS_rseq, SYS_rt_sigaction,
         SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sched_getaffinity, SYS_sched_yield, SYS_sendto,
         SYS_set_robust_list, SYS_set_tid_address, SYS_setsockopt, SYS_shutdown, SYS_sigaltstack,
         SYS_socket, SYS_statx, SYS_symlinkat, SYS_tgkill, SYS_umask, SYS_unlinkat, SYS_utimensat,
@@ -60,6 +84,15 @@ allowlist! {
     // Seen on x86_64 under these names; aarch64 has only the *at and p* forms (unlinkat is common).
     x86_64: [SYS_access, SYS_arch_prctl, SYS_epoll_wait, SYS_poll, SYS_unlink],
     aarch64: [SYS_faccessat, SYS_epoll_pwait, SYS_ppoll],
+}
+
+/// The calls answered ENOSYS, in both modes, by name and number: whoever made one has another way
+/// (the module's comment says which), so it is neither allowed nor a reason to end the VM.
+pub fn answered() -> [(&'static str, i64); 2] {
+    [
+        ("clone3", libc::SYS_clone3),
+        ("copy_file_range", libc::SYS_copy_file_range),
+    ]
 }
 
 /// The namespace flags `clone` may not carry. Not `CLONE_NEWTIME` (0x80): in
@@ -139,19 +172,14 @@ pub fn program(enforce: bool) -> Vec<libc::sock_filter> {
         op(RET_K, 0, 0, refuse),
         op(RET_K, 0, 0, RET_ALLOW),
     ]);
-    p.extend([
-        op(JEQ_K, 0, 1, libc::SYS_clone3 as u32),
-        op(RET_K, 0, 0, RET_ERRNO | libc::ENOSYS as u32),
-    ]);
+    for (_, nr) in answered() {
+        p.extend([
+            op(JEQ_K, 0, 1, nr as u32),
+            op(RET_K, 0, 0, RET_ERRNO | libc::ENOSYS as u32),
+        ]);
+    }
     for (_, nr) in allowlist() {
-        if [
-            libc::SYS_clone,
-            libc::SYS_clone3,
-            libc::SYS_socket,
-            libc::SYS_ioctl,
-        ]
-        .contains(&nr)
-        {
+        if [libc::SYS_clone, libc::SYS_socket, libc::SYS_ioctl].contains(&nr) {
             continue;
         }
         p.extend([op(JEQ_K, 0, 1, nr as u32), op(RET_K, 0, 0, RET_ALLOW)]);
@@ -273,6 +301,19 @@ mod tests {
         );
         assert_eq!(answer(libc::SYS_read, [0, 0]), RET_ALLOW);
         assert_eq!(answer(libc::SYS_ptrace, [0, 0]), RET_KILL_PROCESS);
+    }
+
+    /// What would make it fail: either call left to kill, or allowed.
+    #[test]
+    fn a_call_with_another_way_is_answered_enosys() {
+        for (name, nr) in answered() {
+            assert_eq!(
+                answer(nr, [0, 0]),
+                RET_ERRNO | libc::ENOSYS as u32,
+                "{name}"
+            );
+            assert!(allowlist().iter().all(|(_, a)| *a != nr), "{name}");
+        }
     }
 
     #[test]

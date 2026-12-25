@@ -499,6 +499,12 @@ mod tests {
     /// `no proxy is not a fault`.
     #[test]
     fn only_an_accepted_garbage_credential_reads_as_injection() {
+        // The way the fleet runs is read from the machine, and the recipe is that way's.
+        let _env = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        let marks = crate::testutil::tempdir();
+        crate::testutil::mark_way(&marks, "sbx");
+        env.set("SKEIN_LXC_PROBE_ROOT", &marks);
         let injected =
             proxy_injection_line(ProxyCredential::Injected { ceiling: 5000 }, "thing-fleet");
         assert!(

@@ -5,7 +5,9 @@
 
 Each TRACE is `strace -f -qq -o TRACE` of one jail run under `--seccomp log`, which `vmmjail.yml`
 makes by booting libkrun 1.19.8 with the escape suite in the guest, and `krunboot.yml` by booting
-the fleet image through `skein-krun` (libkrun 2.0.0, with network, disks and vsock). Only calls made by the jailed program
+the fleet image through `skein-krun` (libkrun 2.0.0, with network, disks and vsock) and doing in it
+what a person's tools do to files (`krunboot/ci/files.py`): what no traced guest did is what the
+list can lack. Only calls made by the jailed program
 count: every traced process but the launcher, from the first `execve` of the program on. The jail's
 own setup before that exec is not on the list, because the filter is installed after it.
 
@@ -52,10 +54,13 @@ def main():
     if not seen:
         print("derive-seccomp: no call was traced after the program's exec; the trace is not of a jail run")
         return 2
-    listed = set(subprocess.run([jail, "--allowlist"], capture_output=True, text=True, check=True).stdout.split())
+    # `NAME`, or `NAME ENOSYS` for a call the filter answers instead of allowing.
+    out = subprocess.run([jail, "--allowlist"], capture_output=True, text=True, check=True).stdout
+    listed = {line.split()[0]: line.split()[1:] for line in out.splitlines()}
     print("derived (%d): %s" % (len(seen), " ".join(sorted(seen))))
-    missing = sorted(seen - listed)
-    unused = sorted(listed - seen)
+    missing = sorted(seen - set(listed))
+    unused = sorted(set(listed) - seen)
+    print("answered ENOSYS, and called in this run: %s" % " ".join(sorted(n for n in seen if listed.get(n))))
     print("on the list, not seen in this run (%d): %s" % (len(unused), " ".join(unused)))
     if missing:
         print("SEEN, NOT ON THE LIST (%d): %s" % (len(missing), " ".join(missing)))
