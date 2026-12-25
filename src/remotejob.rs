@@ -1616,7 +1616,7 @@ mod tests {
             .join("tracking-minted");
         std::fs::create_dir_all(minted.parent().unwrap()).unwrap();
         std::fs::write(&minted, "vanished").unwrap();
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
 
         let said = forget_visiting(&home, "f1ee7abc");
         assert_eq!(said.len(), 1, "{said:?}");
@@ -1664,7 +1664,7 @@ mod tests {
         );
         drop(refusing);
 
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
         let name = crate::util::Name::new(&v.box_name).unwrap();
         assert_eq!(crate::sandbox::destroy_box(&name), Ok(None));
         assert!(crate::place::shared_record(&v.box_name).is_none());
@@ -1690,7 +1690,7 @@ mod tests {
         let _warden = crate::testutil::no_warden();
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
         let [busy, idle] = ["web-amber", "web-blue"].map(|from| {
             let v =
                 crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", from).unwrap();
@@ -1735,7 +1735,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
         let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
             .unwrap();
         let name = crate::util::Name::new(&v.box_name).unwrap();
