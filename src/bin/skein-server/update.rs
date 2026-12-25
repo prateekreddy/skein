@@ -64,16 +64,14 @@ pub(super) async fn api_update_start() -> Json<serde_json::Value> {
 /// connection that would be carrying it — see the note at the top of `skein::update`.
 pub(super) async fn api_update_log(
     axum::extract::Query(q): axum::extract::Query<UpdateLogQuery>,
-) -> Json<skein::update::Reading> {
+) -> Result<Json<skein::update::Reading>, Died> {
     // `spawn_blocking` because reading the log now also settles it, and settling asks the sandbox
     // whether the run is still there — a question that goes over a socket and must not be asked on
     // the async executor, however cheap it usually is.
     let from = q.from.unwrap_or(0);
-    let read = tokio::task::spawn_blocking(move || {
-        skein::update::log_from(&skein::place::fleet_sandbox(), from)
-    })
-    .await;
-    Json(read.unwrap_or_default())
+    blocking(move || skein::update::log_from(&skein::place::fleet_sandbox(), from))
+        .await
+        .map(Json)
 }
 
 #[derive(serde::Deserialize)]

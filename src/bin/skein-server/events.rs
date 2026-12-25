@@ -78,14 +78,16 @@ fn sse(tick: &skein::stream::Tick) -> Result<Event, Infallible> {
 fn start_producing() {
     static GAUGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    let Some(running) = skein::util::Held::take(&RUNNING) else {
         return;
-    }
+    };
     // The first turn asks which boxes run rather than being served what was so when last asked,
     // which with nobody watching may be a minute ago.
     skein::fleet::forget_fleet_liveness();
     tokio::spawn(async move {
         let mut inbox = skein::stream::InboxBuild::default();
+        // Held by this task, so one that dies is replaced when the next page opens.
+        let mut running = Some(running);
         let mut every = tokio::time::interval(skein::stream::TICK);
         // A tick that is late does not become two ticks in a row. The default policy bursts to catch
         // up, which for a snapshot means running the most expensive thing skein computes twice with
@@ -102,7 +104,7 @@ fn start_producing() {
                 // Before saying so, while this is still the only producer: a client arriving in
                 // between hears the next turn's snapshot.
                 skein::stream::forget();
-                RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                drop(running.take());
                 // Double-checked, because the gap between deciding to stop and saying so is a gap a
                 // client can arrive in: it would subscribe, find `RUNNING` still true, start
                 // nothing, and then be left with a producer that had already gone. So look again —
@@ -111,7 +113,8 @@ fn start_producing() {
                 if skein::stream::listeners() == 0 {
                     return;
                 }
-                if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                running = skein::util::Held::take(&RUNNING);
+                if running.is_none() {
                     return;
                 }
             }
@@ -147,13 +150,13 @@ fn start_producing() {
             // on an unwell sandbox), which the board must not. One reading at a time; a turn that
             // finds one still out skips its own. Started after the board, so a reading that comes
             // back at once is never heard before it.
-            if gauges && !GAUGING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                tokio::task::spawn_blocking(|| {
+            if let Some(held) = gauges.then(|| skein::util::Held::take(&GAUGING)).flatten() {
+                tokio::task::spawn_blocking(move || {
+                    let _held = held;
                     skein::stream::publish_gauges(skein::stream::Gauges {
                         resources: skein::fleet::fleet_resources(),
                         limits: skein::fleet::claude_limits(),
                     });
-                    GAUGING.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
             }
         }

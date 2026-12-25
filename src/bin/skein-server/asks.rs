@@ -5,13 +5,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-pub(super) async fn api_asks() -> Json<Vec<skein::asks::Ask>> {
+pub(super) async fn api_asks() -> Result<Json<Vec<skein::asks::Ask>>, super::Died> {
     // Blocking: it execs into the sandbox to read the queue.
-    Json(
-        tokio::task::spawn_blocking(skein::asks::fleet_asks)
-            .await
-            .unwrap_or_default(),
-    )
+    super::blocking(skein::asks::fleet_asks).await.map(Json)
 }
 
 #[derive(serde::Deserialize)]

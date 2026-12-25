@@ -234,17 +234,16 @@ pub(super) async fn api_open_tunnel(Path(fleet_id): Path<String>) -> Response {
 /// (SKEIN-1741, `machine::look`), and the machines that forgot this one (SKEIN-1777). No secret is
 /// in a record (`machine::pair::Peer`). `ago` is worked out here, against this machine's clock, so
 /// the page never compares a time from the sandbox with the browser's.
-pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
+pub(super) async fn api_machine_peers() -> Result<Json<serde_json::Value>, Died> {
     let home = skein::config::skein_home();
-    let (peers, unread, notes) = tokio::task::spawn_blocking(move || {
+    let (peers, unread, notes) = blocking(move || {
         (
             skein::machine::pair::peers(&home),
             skein::machine::pair::peers_unread(&home),
             skein::machine::pair::forgotten_by(&home),
         )
     })
-    .await
-    .unwrap_or_default();
+    .await?;
     let now = unix_now();
     let rows: Vec<serde_json::Value> = peers
         .into_iter()
@@ -261,14 +260,14 @@ pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
             row
         })
         .collect();
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         // Unreadable is `null`, with why in `peers_unread`, never an empty list.
         "peers": unread.is_none().then_some(rows),
         "peers_unread": unread,
         "forgotten_by": notes,
         "fresh_for": skein::machine::look::FRESH_FOR.as_secs(),
         "protocol": skein::machine::pair::PROTOCOL,
-    }))
+    })))
 }
 
 /// Name `/api/machine/peers` on the cockpit's event stream: what it answers moved (SKEIN-1938).

@@ -579,27 +579,126 @@ fn import_file(ticket: &str) -> Result<std::path::PathBuf, String> {
     )
 }
 
-/// Imports a day old or more, which a dialog closed without saying so left behind.
-fn sweep_imports() {
+/// Remove what an import left behind, and say what went: a file nobody imported a day after it
+/// came, and a part of one an hour after its last byte, which is a file whose sending ended with
+/// the server that was taking it. Run by the `uploads` reconciler.
+pub(super) fn sweep_imports() -> Vec<String> {
     let dir = skein::state::home::import_files(&skein::config::skein_home());
-    let day = Duration::from_secs(24 * 3600);
+    let hour = Duration::from_secs(3600);
+    let mut gone = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let part = path.extension().is_some_and(|e| e == "partial");
+        let keep = if part { hour } else { hour * 24 };
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > day);
-        if old {
-            let _ = std::fs::remove_file(entry.path());
+            .is_some_and(|age| age > keep);
+        if old && std::fs::remove_file(&path).is_ok() {
+            gone.push(format!(
+                "removed {}, sent here to be imported and left",
+                path.display()
+            ));
         }
+    }
+    gone
+}
+
+/// Why a file of `bytes` sent to be imported cannot be taken into `dir`, or `None` when it fits.
+/// Asked before its first byte is written, since `dir` is on the disk skein's own records are on.
+fn import_no_room(dir: &std::path::Path, bytes: u64) -> Option<String> {
+    match skein::volume::available_kb(dir) {
+        Some(free) if free >= bytes.div_ceil(1024) => None,
+        Some(free) => Some(format!(
+            "this file is {} and the disk of {} has {} free. Free room there, then choose the \
+             file again. Nothing was kept.",
+            skein::repos::sized(bytes),
+            dir.display(),
+            skein::repos::sized(free * 1024)
+        )),
+        None => Some(format!(
+            "the free space at {} could not be read, so the file was not taken. Check that its \
+             disk is mounted, then choose the file again.",
+            dir.display()
+        )),
+    }
+}
+
+/// Write `body` to `partial`, and move it to `path` once it is whole and on the disk. Answers its
+/// size; what is refused is worded by `cut` when the body stopped, and by `unwritten` when it could
+/// not be written.
+///
+/// The writing is on a thread of its own: a file of many GB is written and synced beside every
+/// terminal the server carries (SKEIN-2080). A file that does not arrive whole leaves nothing,
+/// a request that was dropped included: only [`None`] sent after its last byte says it is whole.
+async fn keep_body(
+    body: axum::body::Body,
+    partial: std::path::PathBuf,
+    path: std::path::PathBuf,
+    cut: &str,
+    unwritten: impl Fn(&std::path::Path, std::io::Error) -> String + Send + 'static,
+) -> Result<u64, String> {
+    let (send, mut chunks) = tokio::sync::mpsc::channel::<Option<axum::body::Bytes>>(16);
+    let writing = tokio::task::spawn_blocking(move || {
+        let mut write = || -> std::io::Result<Option<u64>> {
+            let mut out = std::fs::File::create(&partial)?;
+            let mut total = 0u64;
+            while let Some(next) = chunks.blocking_recv() {
+                let Some(chunk) = next else {
+                    out.sync_all()?;
+                    std::fs::rename(&partial, &path)?;
+                    return Ok(Some(total));
+                };
+                out.write_all(&chunk)?;
+                total += chunk.len() as u64;
+            }
+            Ok(None)
+        };
+        let wrote = write();
+        if !matches!(wrote, Ok(Some(_))) {
+            let _ = std::fs::remove_file(&partial);
+        }
+        wrote.map_err(|e| unwritten(&partial, e))
+    });
+    let mut stream = body.into_data_stream();
+    let mut stopped = None;
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(chunk) => {
+                // A writer that has ended says why below.
+                if send.send(Some(chunk)).await.is_err() {
+                    break;
+                }
+            }
+            Err(e) => {
+                stopped = Some(format!("{cut}: {e}"));
+                break;
+            }
+        }
+    }
+    if stopped.is_none() {
+        let _ = send.send(None).await;
+    }
+    drop(send);
+    let wrote = writing
+        .await
+        .map_err(|e| format!("the file was not kept: {e}"))??;
+    match (stopped, wrote) {
+        (None, Some(total)) => Ok(total),
+        (stopped, _) => Err(stopped.unwrap_or_else(|| cut.to_string())),
     }
 }
 
 /// **Receive a sealed file to import**, its bytes the body: `POST /api/repo-imports`. Streamed to
 /// disk and answered with `{"ticket"}`, which `POST /api/repo-imports/:ticket` opens with the
-/// passphrase. Nothing is read from it here.
-pub(super) async fn api_receive_import(body: axum::body::Body) -> Response {
+/// passphrase. Nothing is read from it here. Refused before any of it is written when it is larger
+/// than the disk has room for.
+pub(super) async fn api_receive_import(
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Response {
     let mut raw = [0u8; 16];
     if std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut raw))
@@ -615,33 +714,31 @@ pub(super) async fn api_receive_import(body: axum::body::Body) -> Response {
     let Ok(path) = import_file(&ticket) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    sweep_imports();
     let partial = path.with_extension("partial");
-    let wrote: Result<u64, String> = async {
-        std::fs::create_dir_all(path.parent().unwrap_or(&path))
-            .map_err(|e| format!("creating the import folder: {e}"))?;
-        let mut out = std::fs::File::create(&partial)
-            .map_err(|e| format!("creating {}: {e}", partial.display()))?;
-        let mut total = 0u64;
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("the file stopped arriving: {e}"))?;
-            out.write_all(&chunk)
-                .map_err(|e| format!("writing {}: {e}", partial.display()))?;
-            total += chunk.len() as u64;
+    let dir = path.parent().unwrap_or(&path).to_path_buf();
+    let size = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let ready = blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("creating the import folder: {e}"))?;
+        match size.and_then(|bytes| import_no_room(&dir, bytes)) {
+            Some(why) => Err(why),
+            None => Ok(()),
         }
-        out.sync_all()
-            .map_err(|e| format!("writing {}: {e}", partial.display()))?;
-        std::fs::rename(&partial, &path).map_err(|e| format!("placing the file: {e}"))?;
-        Ok(total)
-    }
-    .await;
+    });
+    let wrote = match ready.await {
+        Ok(Ok(())) => {
+            keep_body(body, partial, path, "the file stopped arriving", |at, e| {
+                format!("writing {}: {e}", at.display())
+            })
+            .await
+        }
+        Ok(Err(why)) => Err(why),
+        Err(died) => return died.into_response(),
+    };
     match wrote {
         Ok(bytes) => Json(serde_json::json!({ "ticket": ticket, "bytes": bytes })).into_response(),
-        Err(why) => {
-            let _ = std::fs::remove_file(&partial);
-            (StatusCode::BAD_REQUEST, why).into_response()
-        }
+        Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
     }
 }
 
@@ -1005,27 +1102,18 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
     let dir = skein::state::home::import_files(&skein::config::skein_home());
     let path = dir.join(format!("{name}.bundle"));
     let partial = dir.join(format!("{name}.partial"));
-    let wrote: Result<(), String> = async {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-        let mut out = std::fs::File::create(&partial)
-            .map_err(|e| format!("creating {}: {e}", partial.display()))?;
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("the repo stopped arriving: {e}"))?;
-            out.write_all(&chunk).map_err(|e| {
-                format!(
-                    "{} ran out of room or could not write: {e}",
-                    skein::fence::machine_name()
-                )
-            })?;
-        }
-        out.sync_all()
-            .map_err(|e| format!("writing {}: {e}", partial.display()))?;
-        std::fs::rename(&partial, &path).map_err(|e| format!("placing the bundle: {e}"))
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        let why = format!("creating {}: {e}", dir.display());
+        return machine_refused(StatusCode::BAD_REQUEST, why);
     }
-    .await;
-    if let Err(why) = wrote {
-        let _ = std::fs::remove_file(&partial);
+    let unwritten = |_: &std::path::Path, e| {
+        format!(
+            "{} ran out of room or could not write: {e}",
+            skein::fence::machine_name()
+        )
+    };
+    let to = path.clone();
+    if let Err(why) = keep_body(body, partial, to, "the repo stopped arriving", unwritten).await {
         return machine_refused(StatusCode::BAD_REQUEST, why);
     }
     let imported = tokio::task::spawn_blocking(move || {
@@ -1084,6 +1172,127 @@ pub(super) async fn machine_repo_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A file sent to be imported is refused when the disk has no room for it, and one that does
+    /// not arrive whole leaves nothing**, whether its bytes stopped or its request went (SKEIN-2080).
+    ///
+    /// What would make it fail: `api_receive_import` not asking the free space (the file is taken
+    /// and answered 200); or the part written not removed when the request is dropped.
+    #[test]
+    fn an_import_that_does_not_fit_or_does_not_arrive_leaves_nothing() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2080-import");
+        let mut env = super::super::env_pins();
+        // 2 MiB free.
+        env.set("SKEIN_HOME", &home)
+            .set(skein::util::TEST_DISK, "1000 998 2");
+        let held = || -> Vec<String> {
+            std::fs::read_dir(skein::state::home::import_files(&home))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let send = |bytes: usize| {
+            rt.block_on(async {
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert("content-length", bytes.into());
+                let answer = api_receive_import(headers, vec![7u8; bytes].into()).await;
+                let status = answer.status();
+                let body = axum::body::to_bytes(answer.into_body(), 1 << 16).await;
+                (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+            })
+        };
+        let (status, why) = send(3 << 20);
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "a file there is no room for was taken: {why}"
+        );
+        assert!(
+            why.contains("this file is 3.0 MB") && why.contains("2.0 MB free"),
+            "{why}"
+        );
+        assert_eq!(held(), Vec::<String>::new());
+        assert_eq!(send(1 << 20).0, StatusCode::OK);
+        assert_eq!(held().len(), 1);
+
+        // A body that stops with an error, and one whose request is dropped half way.
+        type Piece = Result<Vec<u8>, std::io::Error>;
+        let body = |pieces: Vec<Piece>| {
+            let (say, hear) = tokio::sync::mpsc::channel::<Piece>(4);
+            for piece in pieces {
+                say.blocking_send(piece).unwrap();
+            }
+            let stream = tokio_stream::wrappers::ReceiverStream::new(hear);
+            (say, axum::body::Body::from_stream(stream))
+        };
+        let (_open, cut) = body(vec![Ok(vec![7; 10]), Err(std::io::Error::other("reset"))]);
+        let answer = rt.block_on(api_receive_import(axum::http::HeaderMap::new(), cut));
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(held().len(), 1, "a file cut short was kept: {:?}", held());
+
+        let (_open, endless) = body(vec![Ok(vec![7; 10])]);
+        rt.block_on(async {
+            let taking = api_receive_import(axum::http::HeaderMap::new(), endless);
+            tokio::pin!(taking);
+            let until = tokio::time::Instant::now() + Duration::from_secs(10);
+            while held().len() < 2 {
+                assert!(tokio::time::Instant::now() < until, "nothing was written");
+                let _ = tokio::time::timeout(Duration::from_millis(20), &mut taking).await;
+            }
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while held().len() > 1 {
+            assert!(
+                std::time::Instant::now() < until,
+                "the part of a dropped request's file stayed: {:?}",
+                held()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **The `uploads` reconciler removes what an import left**: a part an hour after its last
+    /// byte, a whole file after a day, and neither before (SKEIN-2080).
+    ///
+    /// What would make it fail: nothing but the next import sweeping, or a part kept as long as a
+    /// whole file.
+    #[test]
+    fn what_an_import_left_behind_is_swept_without_another_import() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2080-sweep");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let dir = skein::state::home::import_files(&home);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, minutes) in [
+            ("new.partial", 30),
+            ("old.partial", 90),
+            ("new.sealed", 90),
+            ("old.sealed", 25 * 60),
+        ] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+            file.set_modified(at).unwrap();
+        }
+        let said = sweep_uploads().unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["new.partial", "new.sealed"], "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     fn spawned(script: &str) -> std::process::Child {
         std::process::Command::new("sh")

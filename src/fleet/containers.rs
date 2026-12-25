@@ -611,12 +611,14 @@ pub(crate) fn parse_mib(value: &str) -> Option<u64> {
     }
     let digits = value[..value.len() - unit.len_utf8()].trim();
     let n = digits.parse::<u64>().ok()?;
-    match unit {
-        'g' => Some(n * 1024),
-        'm' => Some(n),
-        'k' => Some(n / 1024),
-        _ => None,
-    }
+    let mib = match unit {
+        'g' => n.checked_mul(1024)?,
+        'm' => n,
+        'k' => n / 1024,
+        _ => return None,
+    };
+    // More bytes than a number holds is no size, and would be read back as a small one.
+    mib.checked_mul(1024 * 1024).map(|_| mib)
 }
 
 #[cfg(test)]
@@ -839,7 +841,15 @@ mod tests {
             Some(2),
             "a bare number is bytes, as sbx reads it"
         );
-        for bad in ["", "lots", "26 gigs", "g", "-4g"] {
+        for bad in [
+            "",
+            "lots",
+            "26 gigs",
+            "g",
+            "-4g",
+            "18014398509481984g",
+            "17592186044416m",
+        ] {
             assert_eq!(parse_mib(bad), None, "{bad:?} must not parse to a number");
         }
     }

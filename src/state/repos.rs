@@ -81,7 +81,7 @@ pub struct Repo {
     /// [`Repo::identity`] being `None`, which alone is a repo nobody has chosen for yet, and which
     /// the owner is asked about (`gitgate::identity_questions`). Its boxes are given no GitHub
     /// token and work as any box does. Set and cleared only by the owner's choice for this repo
-    /// (`gitgate::set_repo_identity`): adding it again, a token stored for it and a move to another
+    /// (`gitgate::put_repo_identity`): adding it again, a token stored for it and a move to another
     /// machine all leave it. An [`Repo::identity`] beside it wins, and a repo that lives only on
     /// this machine never has it, since none is its ordinary state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -183,7 +183,7 @@ pub struct Repo {
     /// whether a job of this repo's boxes may be sent to a paired machine with `skein-job run
     /// --on`. Off for every repo until the owner turns it on; off, such a job runs here and says
     /// why (`remotejob::send`). Read from the next job on. Set by the repo page's switch, through
-    /// `POST /api/repos/<id>/settings` (`set_jobs_may_leave`, SKEIN-1800).
+    /// `POST /api/repos/<id>/settings` (SKEIN-1800).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_may_leave: bool,
 }

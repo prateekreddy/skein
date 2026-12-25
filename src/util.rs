@@ -1397,6 +1397,29 @@ pub(crate) fn resolved(path: &str) -> String {
     }
 }
 
+/// A flag that says one piece of work is out, held for as long as that work runs.
+///
+/// Whatever ends the work lets go of the flag: its end, a panic in it, or a thread the OS would not
+/// give it. A flag set before the work and cleared by its last line stays set after either of the
+/// other two, and nothing starts that work again until the server restarts (SKEIN-2080).
+pub struct Held<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl<'a> Held<'a> {
+    /// Hold `flag`, or `None` while the work it stands for is already out. Move what this returns
+    /// into the work.
+    pub fn take(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        // `then`, not `then_some`: a `Held` made for a take that is refused lets go of the flag as
+        // it is dropped, while the work that holds it is still out.
+        (!flag.swap(true, std::sync::atomic::Ordering::AcqRel)).then(|| Held(flag))
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// A remembered answer to a question only a subprocess can answer: fresh for a while, asked by one
 /// caller at a time, and asked progressively less often while the answers keep failing.
 pub struct Gate<T> {
@@ -1572,6 +1595,9 @@ impl<T: Clone> Gate<T> {
     /// would have paid for a thread to discover that. Since every caller arriving during a refresh
     /// takes this path, that is a thread per caller per tick against a daemon that is, by
     /// construction, already the slow thing.
+    ///
+    /// A thread the OS will not give is an ask that failed, so the answer being served reads as
+    /// [`degraded`](Self::degraded) and the next ask waits out the backoff.
     fn refresh_behind(
         &'static self,
         fresh: Duration,
@@ -1579,14 +1605,24 @@ impl<T: Clone> Gate<T> {
     ) where
         T: Send + 'static,
     {
-        use std::sync::atomic::Ordering;
-        if self.refreshing.swap(true, Ordering::AcqRel) {
+        let Some(held) = Held::take(&self.refreshing) else {
             return;
-        }
-        std::thread::spawn(move || {
+        };
+        let began = self.generation();
+        let started = start_thread(move || {
+            let _held = held;
             self.ask(fresh, take);
-            self.refreshing.store(false, Ordering::Release);
         });
+        if started.is_err() {
+            self.settle(began, None);
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.cell
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
     }
 
     /// Ask, and remember the answer. Blocking, single-flighted, and the only writer of the clock.
@@ -1595,18 +1631,22 @@ impl<T: Clone> Gate<T> {
     /// change skein just made, so it is not remembered: the clock stays clear and the next caller
     /// asks again, after the change. The caller of this ask is still handed what it took, which is
     /// no worse than what it would have had if the invalidate had come a moment later.
+    ///
+    /// A `take` that panics is an ask that failed: the panic is in the log, the last good answer
+    /// is served as [`degraded`](Self::degraded), and the question is asked again.
     fn ask(&self, fresh: Duration, take: impl FnOnce() -> Option<T>) -> Option<T> {
         let _lane = self.lane.lock().unwrap_or_else(|e| e.into_inner());
         // Whoever held the lane may have just answered this for us while we waited.
         if let Some(remembered) = self.remembered(fresh) {
             return remembered;
         }
-        let began = self
-            .cell
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .generation;
-        let taken = take();
+        let began = self.generation();
+        let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(take)).unwrap_or(None);
+        self.settle(began, taken)
+    }
+
+    /// Remember how an ask begun at generation `began` ended, and hand back the standing answer.
+    fn settle(&self, began: u64, taken: Option<T>) -> Option<T> {
         let mut cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
         // Whether the sandbox answered is true whatever was invalidated meanwhile.
         if taken.is_some() {
@@ -2821,6 +2861,78 @@ mod tests {
             GATE.get(fresh, || Some(3)),
             Some(3),
             "the next caller after an invalidate was handed the figure a refresh took before it"
+        );
+    }
+
+    /// **A refresh that panicked, or was refused a thread, is a failed ask: the old answer is served
+    /// as degraded, and the question is asked again** (SKEIN-2080).
+    ///
+    /// What would make it fail: `refreshing` cleared by the refresh's last line rather than by
+    /// [`Held`] (the gate then serves `1` until the server restarts, and calls it current), or
+    /// either end not counted as a failure.
+    #[test]
+    fn a_refresh_that_panicked_or_got_no_thread_is_asked_again() {
+        fn poll(what: &str, done: impl Fn() -> bool) {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let fresh = Duration::from_millis(20);
+        let aged = || std::thread::sleep(fresh * 5);
+
+        static PANICKED: Gate<u32> = Gate::new();
+        assert_eq!(PANICKED.get(fresh, || Some(1)), Some(1));
+        aged();
+        let served = PANICKED.get(fresh, || panic!("the refresh this test breaks"));
+        assert_eq!(served, Some(1));
+        poll("a panicked refresh was not said to have failed", || {
+            PANICKED.degraded()
+        });
+        poll("nothing was asked again after a refresh panicked", || {
+            PANICKED.get(fresh, || Some(2)) == Some(2)
+        });
+        assert!(!PANICKED.degraded());
+
+        static REFUSED: Gate<u32> = Gate::new();
+        assert_eq!(REFUSED.get(fresh, || Some(1)), Some(1));
+        aged();
+        REFUSE_THREADS.with(|refuse| refuse.set(true));
+        let served = REFUSED.get(fresh, || Some(2));
+        REFUSE_THREADS.with(|refuse| refuse.set(false));
+        assert_eq!(served, Some(1));
+        assert!(
+            REFUSED.degraded(),
+            "a refresh that never ran was not said to have failed"
+        );
+        poll("nothing was asked again after a thread was refused", || {
+            REFUSED.get(fresh, || Some(3)) == Some(3)
+        });
+    }
+
+    /// **A flag taken for a piece of work is let go when that work panics**, which is what the
+    /// producer of the live board, its gauges, the jobs list and the update check lean on.
+    ///
+    /// What would make it fail: [`Held`] not clearing its flag when its work panics, `take` handing
+    /// out a flag that is held, or a take that is refused letting go of it.
+    #[test]
+    fn a_held_flag_is_let_go_when_its_work_panics() {
+        static OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let held = Held::take(&OUT).expect("nothing holds it yet");
+        assert!(Held::take(&OUT).is_none(), "two pieces of work held it");
+        assert!(
+            Held::take(&OUT).is_none(),
+            "a take that was refused let go of the flag"
+        );
+        let work = std::thread::spawn(move || {
+            let _held = held;
+            panic!("the work this test breaks");
+        });
+        assert!(work.join().is_err());
+        assert!(
+            Held::take(&OUT).is_some(),
+            "the flag stayed set after a panic"
         );
     }
 

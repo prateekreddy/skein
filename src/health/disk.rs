@@ -468,14 +468,8 @@ pub(super) fn disk_verdict(
             .collect::<Vec<_>>()
             .join(", ");
         fixes.push(match named.is_empty() {
-            true => "stop a box you are not using with Stop, in Settings on its page (the rail \
-                     shows which boxes are running), or ask its agent to clear its build output — one \
-                     filesystem serves every box"
-                .to_string(),
-            false => format!(
-                "the largest boxes are {named} — Stop, in Settings on a box's page, keeps its \
-                 checkout, branch and conversation, or ask its agent to clear its build output"
-            ),
+            true => format!("one filesystem serves every box: {FREE_A_BOXS_DISK}"),
+            false => format!("the largest boxes are {named} — {FREE_A_BOXS_DISK}"),
         });
         costs.push(
             "one filesystem serves every box, so when it fills, writes fail in all of them at \
@@ -514,6 +508,13 @@ pub(super) fn disk_verdict(
         false => check,
     }
 }
+
+/// What frees disk a box holds. Stop is named because it is the first thing a person reaches for,
+/// and it keeps everything the box has on disk (SKEIN-2090).
+const FREE_A_BOXS_DISK: &str =
+    "press Delete, in Settings on the page of a box you have finished with, which says first what \
+     in it was never pushed, or ask its agent to clear its build output. Stop keeps a box's \
+     checkout, so it frees almost none of this disk";
 
 #[cfg(test)]
 mod tests {
@@ -834,7 +835,19 @@ mod tests {
             "the image store is not full and the fix offers to prune it anyway: {}",
             tight.fix
         );
-        assert!(!tight.destructive, "stopping a box destroys nothing");
+        // Stop leaves everything the box has on disk, so it is no answer to a full one (SKEIN-2090).
+        assert!(
+            tight
+                .fix
+                .contains("press Delete, in Settings on the page of a box")
+                && tight.fix.contains("Stop keeps a box's checkout"),
+            "the fix does not say what frees a box's disk: {}",
+            tight.fix
+        );
+        assert!(
+            !tight.destructive,
+            "a box is deleted on its own page, never by this recipe"
+        );
 
         // Docker's store is the other filesystem and the other action — and it deletes, so the
         // recipe is printed rather than driven.

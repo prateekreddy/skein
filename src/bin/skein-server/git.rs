@@ -8,16 +8,14 @@ use super::*;
 /// Both in one response, because the question the panel answers is "who can write where" and a
 /// pending ask and a live grant are two states of one answer. Reading the queue execs into the
 /// sandbox; the grants are a host file, so they survive a fleet that is down.
-pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
-    let requests = tokio::task::spawn_blocking(skein::gitgate::fleet_requests)
-        .await
-        .unwrap_or_default();
+pub(super) async fn api_git_grants() -> Result<Json<serde_json::Value>, Died> {
+    let requests = blocking(skein::gitgate::fleet_requests).await?;
     // **Your GitHub identity, per repository** (SKEIN-1179): which credential skein reads each
     // managed repository with and which it posts, merges and labels with — the same answer
     // `gitgate::credential_for_repo` gives every call about the repository, so the page cannot
     // describe a credential the calls do not use. Blocking because the last source is
     // the host's `gh` login, which is a subprocess the first time it is asked.
-    let identity = tokio::task::spawn_blocking(|| {
+    let identity = blocking(|| {
         let repos: Vec<serde_json::Value> = skein::repos::load_repos()
             .iter()
             .filter_map(|repo| {
@@ -42,9 +40,7 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
     // The App's name, for its install link: kept when it was set up on the identities page, and
     // asked of GitHub once for an App whose id was typed into the settings (SKEIN-1709). Blocking
     // because that one ask is a request to GitHub.
-    let app_slug = tokio::task::spawn_blocking(skein::gitgate::app_slug)
-        .await
-        .unwrap_or_default();
+    let app_slug = blocking(skein::gitgate::app_slug).await?;
     let on_record = skein::gitgate::grants_on_record();
     let pairs_unread = skein::gitgate::pair_grants_unread();
     let now = chrono::Utc::now();
@@ -52,7 +48,7 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
     // never a token. Unreadable is `null`, with why in `identities_unread`, never an empty list.
     let identities = skein::gitgate::load_identities().ok();
     let identity_of = |id: &str| Some(identities.as_ref()?.holding(id)?.id.clone());
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "identity": identity,
         "requests": requests,
         // `access` is derived here rather than in the page: it compares an expiry against the
@@ -146,7 +142,7 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
             // would leave someone staring at a repo whose token "is configured" and does not work.
             "problem": c.problem().unwrap_or_default(),
         })).collect::<Vec<_>>(),
-    }))
+    })))
 }
 
 #[derive(serde::Deserialize)]
@@ -514,12 +510,8 @@ pub(super) async fn decide_write(id: String, r: GrantReq) -> Response {
 ///
 /// Its own route rather than a field on the panel's GET, because it spends real round trips — one
 /// per repo — and the panel is polled. This only ever runs on a click.
-pub(super) async fn api_git_probe() -> Json<Vec<skein::gitgate::ProbeResult>> {
-    Json(
-        tokio::task::spawn_blocking(skein::gitgate::probe_credentials)
-            .await
-            .unwrap_or_default(),
-    )
+pub(super) async fn api_git_probe() -> Result<Json<Vec<skein::gitgate::ProbeResult>>, Died> {
+    blocking(skein::gitgate::probe_credentials).await.map(Json)
 }
 
 /// Withdraw a grant. Effective immediately for the decision, and within a tick for the token.
