@@ -66,6 +66,8 @@ of (his answers are in its §12); this record is how it was built.
   changes anything and hands it to the jail, and on Linux the VMM locks each volume itself, since
   the jail lets no descriptor of its caller's through. Both go when their holder ends, however it
   ends, so no stale one has to be cleared.
+- *A VM that has lost its network helper is started again.* passt takes one connection and libkrun
+  makes one, so a new helper cannot be given to a running VM.
 - *ACPI on x86_64.* Debian's kernel has `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` off, so without ACPI
   tables it finds none of libkrun's devices.
 

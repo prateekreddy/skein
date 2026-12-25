@@ -25,7 +25,8 @@ name: install
 #           4. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
 #           5. stops the person's user manager, as a logout or a shutdown does, and the guest must
 #              have powered itself off; starts it, as a boot does, and the cockpit answers; stops the
-#              fleet while its VM boots, and no VM is left (SKEIN-2078);
+#              fleet while its VM boots, and no VM is left; and kills passt, and the fleet comes
+#              back with a network (SKEIN-2078);
 #           6. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
 #              links, unit files, units, AppArmor profiles or packages.
 #
@@ -179,6 +180,17 @@ jobs:
           if pgrep -af '^/skein-krun vmm'; then exit 1; fi
           ~/.local/bin/skein-fleet start
           ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
+      - name: a VM whose passt has ended is started again with one
+        run: |
+          pkill -KILL -x skein-passt
+          for _ in $(seq 100); do
+            n=$(systemctl --user show skein-fleet.service -p NRestarts --value)
+            [ "$n" -ge 1 ] && break
+            sleep 1
+          done
+          test "$n" -ge 1
+          ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
+          ~/.local/bin/skein-fleet log -n 100000 | grep 'the network helper has ended'
       # Before the uninstall, which takes the service and the VMM's state away. Kept whatever
       # happened, a cancel included: a boot that stalled is the case it is for.
       - name: what the boot left, with no credential in it

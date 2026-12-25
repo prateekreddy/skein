@@ -21,7 +21,9 @@
 //!    systemd stops the VM with the service and never before it, or, started by hand, one that
 //!    `systemd-run --user --scope -p Delegate=yes` makes.
 //! 6. Wait for the jail to end, end the helper, and exit with the jail's code. Told to end
-//!    (SIGTERM, which is all launchd says at a logout), power the guest off first.
+//!    (SIGTERM, which is all launchd says at a logout), power the guest off first. When the helper
+//!    ends before the VM, the VM has no network and cannot be given another, so it is powered off
+//!    and `up` fails, which has the service start both again.
 
 use crate::control;
 use crate::kernel;
@@ -487,8 +489,9 @@ fn end_vm(jail: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
     jail.wait().map_err(|e| format!("wait for the jail: {e}"))
 }
 
-/// Wait for the VM to end, and end it when this process is told to end.
-fn watch(jail: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
+/// Wait for the VM to end, and end it when this process is told to end or its network is gone.
+fn watch(jail: &mut Child, helper: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
+    let mut lost: Option<(Instant, ExitStatus)> = None;
     loop {
         match jail.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -498,6 +501,25 @@ fn watch(jail: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
         if TOLD_TO_END.load(Ordering::SeqCst) {
             eprintln!("skein-krun: told to end; powering the VM off");
             return end_vm(jail, sockets);
+        }
+        if lost.is_none() {
+            lost = helper
+                .try_wait()
+                .ok()
+                .flatten()
+                .map(|s| (Instant::now(), s));
+        }
+        // The helper also ends when the VM does, a moment before the jail.
+        if let Some((_, how)) = lost.filter(|(at, _)| at.elapsed() > Duration::from_secs(5)) {
+            eprintln!(
+                "skein-krun: the network helper has ended ({how}), so the VM has no network; \
+                 powering it off"
+            );
+            end_vm(jail, sockets)?;
+            return Err(
+                "the VM was ended because its network helper had; it has to be started again"
+                    .into(),
+            );
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -602,7 +624,7 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
     );
     let status = spawn(c, "the jail").and_then(|mut jail| {
         let _ = held.name(jail.id());
-        watch(&mut jail, &cfg.sockets)
+        watch(&mut jail, &mut helper, &cfg.sockets)
     });
     let _ = helper.kill();
     let _ = helper.wait();

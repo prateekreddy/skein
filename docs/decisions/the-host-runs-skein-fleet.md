@@ -96,7 +96,8 @@ answers recorded in own-the-vm.md §12.
 
 - `.github/workflows/install.yml`, job `linux`: a fresh ubuntu-24.04 runner goes from the curl line
   (a release built from the commit and served on 127.0.0.1) to the cockpit answering on
-  127.0.0.1:7878, through a resize, a stop of the person's whole user manager and a stop during a boot, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
+  127.0.0.1:7878, through a resize, a stop of the person's whole user manager, a stop during a boot
+  and the loss of passt, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
   fails on any file, link, unit, AppArmor profile or package left behind or taken away.
 - `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, moved by
   `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read

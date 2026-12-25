@@ -200,6 +200,22 @@ fn up_told_to_end_powers_the_guest_off() {
     assert_eq!(r.read("asked"), "stop\n");
 }
 
+/// **A VM whose network helper has ended is powered off, and `up` fails**, so the service starts
+/// both again.
+///
+/// What would make it fail: only the jail waited for, which leaves a VM with no network that
+/// reads as ready; or an exit of 0, which the service takes for a stop.
+#[test]
+fn a_vm_without_its_network_helper_is_ended_to_be_started_again() {
+    let r = Rig::new("net");
+    let mut up = r.up();
+    r.started();
+    unsafe { libc::kill(r.pid("helper.pid"), libc::SIGKILL) };
+    assert_eq!(code(&mut up, 30), Some(125), "{}", r.read("said"));
+    assert_eq!(r.read("asked"), "stop\n");
+    assert!(r.read("said").contains("the VM has no network"));
+}
+
 /// **A VMM does not start on a volume another has open**, and leaves that one's sockets alone.
 ///
 /// What would make it fail: no lock taken by the VMM itself, which is what holds the volumes on
