@@ -268,7 +268,11 @@ fn in_the_vm_the_launcher_is_asked_for_the_port_and_asked_to_close_it() {
     let launcher = {
         let (ask, answer) = (ask.clone(), dir.join("host.json"));
         std::thread::spawn(move || {
-            while ask.exists() {
+            // Not for ever: a request that is never taken back is a failure below, not a hang.
+            for _ in 0..200 {
+                if !ask.exists() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
             std::fs::write(answer, r#"{"open":false,"addresses":[]}"#).unwrap();
@@ -276,6 +280,7 @@ fn in_the_vm_the_launcher_is_asked_for_the_port_and_asked_to_close_it() {
     };
     let off = turn(&addr, false);
     launcher.join().unwrap();
+    assert!(!ask.exists(), "the launcher is still asked for the port");
     assert_eq!(off["on"], false, "{off}");
     assert_eq!(
         off["stops"].as_array().unwrap().len(),
