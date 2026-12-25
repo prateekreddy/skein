@@ -1042,6 +1042,32 @@ fn memory_asked(states: &Path, name: &str) -> bool {
     crate::state::boxes::asked_to_free_memory(&states.join(name))
 }
 
+/// Each active job's wrapper by its box, pid and start, and whether it was there.
+type Looked = BTreeMap<(String, u32, Option<u64>), bool>;
+
+/// Which wrappers of `queue`'s active jobs are there, and then what the boxes ask.
+///
+/// **In that order.** A wrapper writes how its job ended and then exits, and one whose job ran on
+/// another machine exits at once. Read the other way round, one that did both in between left a
+/// request that says it runs and a process that is gone, and a job that ended with a status was
+/// `gone` for good (SKEIN-2101). One that exits after it was looked at is found by the next tick,
+/// which reads what it wrote.
+fn look(
+    places: &Places,
+    queue: Option<&Queue>,
+    alive: &dyn Fn(&str, u32, Option<u64>) -> bool,
+) -> (Looked, Requests) {
+    let looked = queue
+        .into_iter()
+        .flat_map(|q| q.jobs.iter().filter(|j| j.is_active()))
+        .map(|j| {
+            let there = alive(&j.box_name, j.pid, j.started);
+            ((j.box_name.clone(), j.pid, j.started), there)
+        })
+        .collect();
+    (looked, read_requests(&places.requests))
+}
+
 /// Bring the queue up to date with what the boxes wrote and which wrappers are still alive.
 ///
 /// An active job ends when its box marks it `cancelled` or `done`, when its request file is gone,
@@ -1881,17 +1907,24 @@ pub fn tick(
     rates: &mut cgroup::Rates,
     machine: &machine::Busy,
 ) -> Result<Queue, String> {
-    let requests = read_requests(&places.requests);
-    let mut queue = match read_queue(&places.queue) {
+    let cgroups = places.cgroups.clone();
+    let alive = move |name: &str, pid: u32, started: Option<u64>| {
+        wrapper_alive(&cgroups, name, pid, started)
+    };
+    let queue = read_queue(&places.queue);
+    let (looked, requests) = look(places, queue.as_ref().ok(), &alive);
+    let seen = |name: &str, pid: u32, started: Option<u64>| {
+        let of_queue = looked.get(&(name.to_string(), pid, started));
+        of_queue
+            .copied()
+            .unwrap_or_else(|| alive(name, pid, started))
+    };
+    let mut queue = match queue {
         Ok(queue) => queue,
         Err(why) => {
             say_unread(places, limits, &requests.boxes, &why, now)?;
             return Err(crate::state::locks::unreadable_refusal(&places.queue, &why));
         }
-    };
-    let cgroups = places.cgroups.clone();
-    let alive = move |name: &str, pid: u32, started: Option<u64>| {
-        wrapper_alive(&cgroups, name, pid, started)
     };
     let granted = |q: &Queue| -> BTreeSet<(String, String)> {
         q.jobs
@@ -1901,7 +1934,7 @@ pub fn tick(
             .collect()
     };
     let was_running = granted(&queue);
-    merge(&mut queue, &requests, &alive, repo_of, now);
+    merge(&mut queue, &requests, &seen, repo_of, now);
     for job in queue.jobs.iter_mut().filter(|j| j.is_active()) {
         job.started = job.started.or_else(|| started_at(job.pid));
     }
@@ -3624,6 +3657,38 @@ mod tests {
         let q = f.tick(2, limits, &[]);
         assert_eq!(state_of(&q, "j-run"), "gone", "{q:#?}");
         assert_eq!(state_of(&q, "j-other"), "granted", "{q:#?}");
+    }
+
+    /// **A job whose wrapper wrote its end and exited while the queue was being looked at ended as
+    /// it says, not `gone`** (SKEIN-2101). The wrapper here does both at the moment it is looked for.
+    ///
+    /// What would make it fail: the requests read before the wrappers are looked for.
+    #[test]
+    fn a_wrapper_that_ends_as_it_is_looked_for_is_done_with_its_status() {
+        let f = Fleet::new(&["web-main"]);
+        f.submit("web-main", "j-away", 601, serde_json::json!({}));
+        let mut q = f.tick(0, machine(4), &[]);
+        assert!(q.jobs[0].is_active(), "{q:#?}");
+        let at = f.places.requests.join("web-main/j-away.json");
+        let ends = |_: &str, _: u32, _: Option<u64>| {
+            let mut req: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+            req["state"] = "done".into();
+            req["exit"] = 3.into();
+            std::fs::write(&at, req.to_string()).unwrap();
+            false
+        };
+        let (looked, requests) = look(&f.places, Some(&q), &ends);
+        assert_eq!(looked.values().collect::<Vec<_>>(), [&false]);
+        merge(
+            &mut q,
+            &requests,
+            &|_, _, _| false,
+            &repo_of_box,
+            Utc::now(),
+        );
+        assert_eq!(state_of(&q, "j-away"), "done", "{q:#?}");
+        assert_eq!(q.jobs[0].exit, Some(3), "{q:#?}");
     }
 
     /// **A link in a box's drop-box is never read, so a host file it points at is never queued.**
