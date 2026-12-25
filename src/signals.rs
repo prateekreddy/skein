@@ -837,14 +837,12 @@ pub enum EngineRead {
 /// Whether a mod that last beat at `seen` is still beating at `at`: no more than
 /// [`ENGINE_FRESH_SECS`] of the time since is time the sandbox ran. While the computer sleeps no
 /// mod can beat, so the first look after it woke would call every box `not-reporting` until its
-/// next beat (SKEIN-2070). What `pulse` knows of pauses is skein-server's alone to know: a command
-/// run just after one counts the pause as silence.
-fn beating(seen: DateTime<Utc>, pulse: &Pulse, at: Clocks) -> bool {
+/// next beat (SKEIN-2070). `pulse` is skein-server's look, and `kept` the file it keeps the pauses it
+/// saw in, which is what a command run beside it knows of them (SKEIN-2095).
+fn beating(seen: DateTime<Utc>, pulse: &Pulse, kept: &std::path::Path, at: Clocks) -> bool {
+    let fresh = |silent: std::time::Duration| silent.as_secs() <= ENGINE_FRESH_SECS as u64;
     let silent = (at.wall - seen).to_std().unwrap_or_default();
-    silent
-        .saturating_sub(pulse.paused_since(seen, at))
-        .as_secs()
-        <= ENGINE_FRESH_SECS as u64
+    fresh(silent) || fresh(silent.saturating_sub(pulse.paused_since(kept, seen, at)))
 }
 
 /// Read [`EngineSignal`] for `name`, freshness applied. A future `seen` is accepted: clock skew
@@ -865,8 +863,10 @@ pub(crate) fn engine_signal(name: &str) -> EngineRead {
     if sig.from != "mod" || sig.shape != ENGINE_SHAPE || sig.box_name != name {
         return EngineRead::Absent;
     }
-    let fresh = DateTime::parse_from_rfc3339(&sig.seen)
-        .is_ok_and(|t| beating(t.with_timezone(&Utc), &PULSE, Clocks::now()));
+    let fresh = DateTime::parse_from_rfc3339(&sig.seen).is_ok_and(|t| {
+        let kept = crate::state::home::pauses(&crate::config::skein_home());
+        beating(t.with_timezone(&Utc), &PULSE, &kept, Clocks::now())
+    });
     match fresh {
         true => EngineRead::Fresh(sig),
         false => EngineRead::Stale(sig),
@@ -1368,12 +1368,20 @@ mod tests {
         pulse.began(start);
         pulse.ended(start);
         let beat = start.wall - chrono::Duration::seconds(10);
+        let home = tempdir();
+        let kept = crate::state::home::pauses(&home);
+        let beating = |seen, pulse: &Pulse, at| super::beating(seen, pulse, &kept, at);
         assert!(beating(beat, &pulse, after(1, 600)), "before the next look");
         pulse.began(after(2, 600));
         pulse.ended(after(2, 600));
         assert!(beating(beat, &pulse, after(3, 600)), "and after it");
         let dead = start.wall - chrono::Duration::seconds(100);
         assert!(!beating(dead, &pulse, after(3, 600)), "silent before it");
+        // A command makes no look, and reads what the server's kept (SKEIN-2095).
+        let command = Pulse::new(every, PAUSED_AFTER, STALLED_AFTER);
+        pulse.keep_at(&kept, &mut Vec::new()).unwrap();
+        assert!(beating(beat, &command, after(3, 600)), "in a command");
+        assert!(!beating(dead, &command, after(3, 600)), "silent before it");
         for ran in (4..=90).step_by(2) {
             pulse.began(after(ran, 600));
             pulse.ended(after(ran, 600));

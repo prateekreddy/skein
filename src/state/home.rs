@@ -45,6 +45,11 @@ pub fn restarts(home: &Path) -> PathBuf {
     home.join("restarts.json")
 }
 
+/// The sandbox's pauses skein-server has seen, whose contents `jobs::pulse` owns: `pauses.json`.
+pub fn pauses(home: &Path) -> PathBuf {
+    home.join("pauses.json")
+}
+
 /// `ci.json`, whose contents the `ci` module owns.
 pub fn ci(home: &Path) -> PathBuf {
     home.join("ci.json")
@@ -350,6 +355,7 @@ mod tests {
             (at(connections(home)), "connections.json"),
             (at(tracking_revocations(home)), "tracking-revocations"),
             (at(versions(home)), "versions.json"),
+            (at(pauses(home)), "pauses.json"),
             (at(ci(home)), "ci.json"),
             (at(browsers(home)), "browsers.json"),
             (at(substrate(home)), "substrate.json"),

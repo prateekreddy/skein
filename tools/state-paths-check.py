@@ -69,7 +69,8 @@ OWNED = {
         name: "home"
         for name in (
             "config.json", ".config.lock", "repos.json", ".repos.lock", "identities.json",
-            "connections.json", "tracking-revocations", "versions.json", "restarts.json", "ci.json",
+            "connections.json", "tracking-revocations", "versions.json", "restarts.json", "pauses.json",
+            "ci.json",
             "browsers.json", "substrate.json", "substrate-failed.json", "queue-refs.json",
             "github-app-reads.json",
             "disk-announced.json", "usage.json", "usage-digests.json", "update.log",

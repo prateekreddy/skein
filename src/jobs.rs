@@ -2353,6 +2353,7 @@ pub async fn watch_jobs(
     // Said at once rather than kept to the change-only line below: the stall and its end are two
     // different lines, and each is said once by `pulse::timed` itself.
     let mut say = |line: String| eprintln!("{line}");
+    let mut pauses = Vec::new();
     loop {
         tick_every.tick().await;
         began();
@@ -2374,9 +2375,13 @@ pub async fn watch_jobs(
             (rates, machine, r.map(|q| (remote::to_send(&q), q)))
         });
         let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
+        let kept = pulse::PULSE.keep_at(
+            &crate::state::home::pauses(&crate::config::skein_home()),
+            &mut pauses,
+        );
         let said = match ran {
-            Ok((kept, read, r)) => {
-                rates = kept;
+            Ok((read_rates, read, r)) => {
+                rates = read_rates;
                 machine = read;
                 match r {
                     Ok((sending, queue)) => {
@@ -2385,7 +2390,10 @@ pub async fn watch_jobs(
                             moved();
                             last_queue = Some(queue);
                         }
-                        String::new()
+                        match kept {
+                            Ok(()) => String::new(),
+                            Err(e) => format!("skein: the sandbox's pauses were not kept: {e}"),
+                        }
                     }
                     Err(e) => format!("skein: the heavy-work queue: {e}"),
                 }

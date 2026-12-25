@@ -831,7 +831,9 @@ depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry"
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
 # writes (SKEIN-1301). No `registry` since SKEIN-1954: `lookup_dir` takes a box's checkout from its
 # placement record and never from the registry entry the box writes.
-depends_on = ["boxfile", "fleet", "place"]
+# `state` for `box_status::Live`, the three answers a box's run state has, which the board's status is
+# derived from: one type, so no reader turns "cannot tell" into "stopped" (SKEIN-2095).
+depends_on = ["boxfile", "fleet", "place", "state"]
 
 [current.sharedhome]
 # `probes` for box-self.sh (SKEIN-1174): the import runs in a box and asks it which store is the
@@ -849,7 +851,9 @@ depends_on = ["config", "kit", "place", "probes", "repos", "state", "util"]
 # (SKEIN-1954).
 # `jobs` for `jobs::pulse`, which knows when the sandbox did not run: a mod could not beat then, so
 # its silence is counted without it (SKEIN-2070). One way: nothing in the knot reads `signals`.
-depends_on = ["boxfile", "digest", "jobs", "probes", "registry", "reports", "util"]
+# `state` and `config` for where skein-server keeps the pauses it saw, `state::home::pauses` under the
+# home, which is what a command knows of them (SKEIN-2095).
+depends_on = ["boxfile", "config", "digest", "jobs", "probes", "registry", "reports", "state", "util"]
 
 [current.stream]
 # `board` for the shape it carries, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md lists `stream` beside `api` for the same

@@ -50,6 +50,7 @@ which takes the lock beside the file.
 | File | Type | Owner |
 |---|---|---|
 | `tracking-revocations` | lines of text, one token to revoke each | `tracking` |
+| `pauses.json` | a list of `Pause` | `jobs::pulse`: skein-server writes it, and a command reads it |
 | `ci.json` | `Watches` | `ci` |
 | `browsers.json` | a map of browser to version | `fleet::browsers` |
 | `substrate.json` | `Manifest` | `substrate` |
