@@ -85,6 +85,7 @@ fn start_producing() {
     // which with nobody watching may be a minute ago.
     skein::fleet::forget_fleet_liveness();
     tokio::spawn(async move {
+        let mut inbox = skein::stream::InboxBuild::default();
         let mut every = tokio::time::interval(skein::stream::TICK);
         // A tick that is late does not become two ticks in a row. The default policy bursts to catch
         // up, which for a snapshot means running the most expensive thing skein computes twice with
@@ -93,6 +94,11 @@ fn start_producing() {
         loop {
             every.tick().await;
             if skein::stream::listeners() == 0 {
+                // An Inbox still being built would be published after the board and the Inbox are
+                // forgotten below: stop at the turn that finds it done.
+                if inbox.is_out() {
+                    continue;
+                }
                 // Before saying so, while this is still the only producer: a client arriving in
                 // between hears the next turn's snapshot.
                 skein::stream::forget();
@@ -112,22 +118,17 @@ fn start_producing() {
             // On the blocking pool: `load_views` is 1-2s of synchronous work for a busy fleet, and
             // running it on an async worker starves every terminal socket scheduled there. That was
             // the "typing lags only when the box is idle" freeze.
-            //
-            // The Inbox beside the board, from the same read (`who_needs_you_from`), and only when
-            // something says it may have moved (`stream::queue_due`): it holds a health report.
-            let Ok((views, rows)) = tokio::task::spawn_blocking(|| {
-                let _name = skein::util::thread_named("board-inbox");
-                let views = load_views();
-                let rows = skein::stream::queue_due(skein::stream::board_moved(&views))
-                    .then(|| skein::queue::who_needs_you_from(&views));
-                (views, rows)
+            let Ok(views) = tokio::task::spawn_blocking(|| {
+                let _name = skein::util::thread_named("board");
+                load_views()
             })
             .await
             else {
                 continue;
             };
             // What is due this turn, decided before the board is published, which moves the count
-            // each of these reads.
+            // each of these reads, and the board the Inbox is due on having moved from.
+            let inbox_due = skein::stream::queue_due(skein::stream::board_moved(&views));
             let gauges = skein::stream::gauges_due();
             // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
             // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
@@ -135,9 +136,12 @@ fn start_producing() {
             // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
             let reconcilers =
                 skein::stream::reconcilers_due().then_some(|| skein::reconcile::registry().view());
-            // The board, then the Inbox, then the mailbox look and the reconcilers: nothing slow
-            // goes ahead of the picture a page that just opened is waiting for.
-            skein::stream::finish_turn(views, rows, mailbox, reconcilers).await;
+            // The board, then the Inbox from the same read (`who_needs_you_from`), which is not
+            // waited for since it holds a health report, then the mailbox look and the
+            // reconcilers: nothing slow goes ahead of the picture a page is waiting for.
+            let build = skein::queue::who_needs_you_from;
+            skein::stream::finish_turn(views, &mut inbox, inbox_due, build, mailbox, reconcilers)
+                .await;
             // The rail's gauges, off this turn rather than in it: the machine's figures are an
             // `sbx exec` behind a gate, and the first, cold one waits on it (up to twenty seconds
             // on an unwell sandbox), which the board must not. One reading at a time; a turn that

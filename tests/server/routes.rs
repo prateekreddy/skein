@@ -184,7 +184,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     // ---- one producer, and the stream opens with a snapshot ----
     // One producer for every client, not a snapshot per tab. The wire proof is the opening event: a client is *given* the
     // picture rather than computing one, which is only possible when a producer already holds it.
-    let (st, body) = http_get_for(&addr, "/api/events", Duration::from_secs(6));
+    let (st, body) = http_get_until(&addr, "/api/events", "queue", Duration::from_secs(30));
     assert_eq!(st, 200);
     assert!(
         body.contains("event: snapshot"),
@@ -195,7 +195,8 @@ fn server_serves_ui_vendor_and_guards_routes() {
         body.contains("\"event\":\"snapshot\""),
         "the event name and the payload's tag must agree, or a client switches on two things: {body}"
     );
-    // And the Inbox beside it, as `/api/queue` answers it, so the page asks neither route (SKEIN-1523).
+    // And the Inbox after it, as `/api/queue` answers it, so the page asks neither route (SKEIN-1523).
+    // After, because it holds a health report and the board does not wait for one (SKEIN-2070).
     assert!(
         body.contains("event: queue") && body.contains("\"waiting\":["),
         "the stream must carry the Inbox, not only say the board moved: {}",

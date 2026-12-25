@@ -559,10 +559,9 @@ fn cmd_archive(id: &str, now: bool) -> Result<(), String> {
 /// `Err` naming the running boxes of repo `id` that have work running, each with what it runs, and
 /// `go`, the line that stops them anyway; `Ok` when none has any.
 fn refuse_over_work(id: &str, go: &str) -> Result<(), String> {
-    let live = skein::fleet::fleet_liveness();
-    let working: Vec<(String, Vec<String>)> = skein::volume::repo_boxes(id)
+    let boxes = skein::fleet::may_be_running(skein::volume::repo_boxes(id));
+    let working: Vec<(String, Vec<String>)> = boxes
         .into_iter()
-        .filter(|name| live.get(name).copied().unwrap_or(false))
         .map(|name| (name.clone(), skein::board::work_now(&name)))
         .collect();
     match over_work(&working, go) {
@@ -588,17 +587,12 @@ fn over_work(boxes: &[(String, Vec<String>)], go: &str) -> Option<String> {
 
 /// [`cmd_archive`] with no server to ask: what `POST /api/repos/:id/archive` does, in this process.
 fn archive_here(id: &str) -> Result<skein::repos::ArchivedRepo, String> {
-    let live = skein::fleet::fleet_liveness();
     let boxes: Vec<String> = skein::board::load_views()
         .into_iter()
         .filter(|v| v.repo == id)
         .map(|v| v.name)
         .collect();
-    let running: Vec<String> = boxes
-        .iter()
-        .filter(|name| live.get(*name).copied().unwrap_or(false))
-        .cloned()
-        .collect();
+    let running = skein::fleet::may_be_running(boxes.iter().cloned());
     skein::repos::archive_repo(id, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
         skein::sandbox::stop_box(
@@ -791,8 +785,8 @@ fn cmd_migrate_rollback(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// This fleet's boxes, as a rollback or a move's source stops them: running by the fleet's
-/// liveness, idle by `fleet::idle`, and stopped by `sandbox::stop_box`, the stop `send-repo` stops
+/// This fleet's boxes, as a rollback or a move's source stops them: running, or not known to be
+/// stopped, by the fleet's liveness (`fleet::may_be_running`), idle by `fleet::idle`, and stopped by `sandbox::stop_box`, the stop `send-repo` stops
 /// a repo's boxes with. Starts are held by the rollback's VM-local marker, or for a move by the
 /// record on the volume the new fleet's cutover reads (`fence::hold_for_move`).
 struct FleetBoxes {
@@ -801,12 +795,17 @@ struct FleetBoxes {
 
 impl skein::volume::RollbackBoxes for FleetBoxes {
     fn running(&self) -> Vec<String> {
-        let mut up: Vec<String> = skein::fleet::fleet_liveness()
-            .into_iter()
-            .filter_map(|(name, running)| running.then_some(name))
-            .collect();
-        up.sort();
-        up
+        let mut names: std::collections::BTreeSet<String> =
+            skein::fleet::fleet_liveness().into_keys().collect();
+        let placed = skein::place::placed_boxes(&skein::place::fleet_sandbox());
+        names.extend(
+            placed
+                .unwrap_or_default()
+                .boxes
+                .into_iter()
+                .map(|(name, _)| name.to_string()),
+        );
+        skein::fleet::may_be_running(names)
     }
     fn idle(&self, name: &str) -> skein::fleet::idle::Idle {
         skein::fleet::idle::idle(
@@ -875,12 +874,7 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
         refuse_over_work(id, &format!("skein send-repo {} --now", args.join(" ")))?;
     }
     let boxes = skein::volume::repo_boxes(id);
-    let live = skein::fleet::fleet_liveness();
-    let running: Vec<String> = boxes
-        .iter()
-        .filter(|name| live.get(*name).copied().unwrap_or(false))
-        .cloned()
-        .collect();
+    let running = skein::fleet::may_be_running(boxes.iter().cloned());
     let to = match machine {
         Some(name) => skein::repos::MoveTo::Machine(name),
         None => skein::repos::MoveTo::File(file.to_string()),

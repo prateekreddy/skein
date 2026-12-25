@@ -101,7 +101,7 @@ grant, disk, a restart, a measurement, more time before a restart, and a withdra
 ### 2.3 Signal
 
 **Turn state** is what a box is doing and whether it waits on you (`src/signals.rs`). It has one
-writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs:152`)
+writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs:156`)
 reads three things in order: the launch record, where the shell that ran the agent says its process
 is gone; the engine file skein's mod writes, which hears the moments a hook misses (a prompt
 answered, a dialog dismissed, a turn interrupted); and last the plugin's command-hook edge, exactly
