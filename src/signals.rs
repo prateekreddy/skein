@@ -141,6 +141,9 @@ pub(crate) struct TurnState {
     pub blocked_kind: &'static str,
     /// Where `status` came from; see [`StatusFrom`].
     pub from: StatusFrom,
+    /// When the box entered `status`, as whatever decided it says: the engine's `at`, when the
+    /// hook edge was written, or when the launch record was. `None` when it gives no time.
+    pub since: Option<DateTime<Utc>>,
     /// What the box's own engine last said, through skein's mod ([`engine_signal`]), and whether
     /// it is still being said. [`engine_health`] needs it to say "mod not loaded".
     pub engine: EngineRead,
@@ -168,6 +171,9 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             status: Some("ended".to_string()),
             blocked_kind: "",
             from: StatusFrom::Launcher,
+            since: launch
+                .as_ref()
+                .and_then(|l| DateTime::from_timestamp(l.at, 0)),
             engine,
             launch,
         };
@@ -189,6 +195,9 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             status: Some(status.to_string()),
             blocked_kind: "",
             from: StatusFrom::Launcher,
+            since: launch
+                .as_ref()
+                .and_then(|l| DateTime::from_timestamp(l.at, 0)),
             engine,
             launch,
         };
@@ -206,6 +215,12 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             status: Some(status.to_string()),
             blocked_kind,
             from: StatusFrom::Engine,
+            since: match &engine {
+                EngineRead::Fresh(sig) | EngineRead::Stale(sig) => {
+                    DateTime::parse_from_rfc3339(&sig.at).ok().map(Into::into)
+                }
+                EngineRead::Absent => None,
+            },
             engine,
             launch,
         };
@@ -224,6 +239,10 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // at or above the floor that passed `tools/plugin-check.sh`, which loads the module
     // (`fleet::versions::candidate`).
     TurnState {
+        since: edge
+            .as_ref()
+            .filter(|(_, at)| *at > 0)
+            .and_then(|(_, at)| DateTime::from_timestamp(*at, 0)),
         status: edge.map(|(status, _)| status),
         blocked_kind: "",
         from: StatusFrom::Edge,

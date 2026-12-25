@@ -1745,3 +1745,53 @@ fn an_agent_that_has_not_started_says_what_it_waits_on() {
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// **How long a box has waited is counted from what it waits on** (SKEIN-2070), and the Inbox puts
+/// the longest wait first by it. The box's registry entry was last written when its turn began, 40
+/// minutes ago; its question came one minute ago. Each source of the row's state says its own time.
+///
+/// What would make it fail: the wait taken from the registry entry (40 minutes for each), or from
+/// the engine's heartbeat, which is always new; or a box at work given a time that moves.
+#[test]
+fn a_box_has_waited_since_what_it_waits_on_and_not_since_its_turn_began() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-waiting-since");
+    let mut pins = env_pins();
+    fleet_with_the_box(&root, &mut pins);
+    let now = chrono::Utc::now();
+    let ago = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    fs::write(
+        own_report(NAME, skein::reports::REGISTRY),
+        serde_json::json!({ "branch": "main", "lastSeen": ago(40) }).to_string(),
+    )
+    .unwrap();
+    let waited = || {
+        let since = row().waiting_since;
+        chrono::DateTime::parse_from_rfc3339(&since)
+            .map(|t| (now - t.to_utc()).num_minutes())
+            .map_err(|_| since)
+    };
+
+    // The hook edge, for a session with no mod.
+    fs::write(
+        own_report(NAME, skein::reports::TURN),
+        serde_json::json!({ "status": "blocked", "ts": ago(3), "box": NAME }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(waited(), Ok(3), "since the hook said it was blocked");
+
+    for state in ["question", "permission", "waiting", "error"] {
+        let mut asked = signal(state, 5);
+        asked["at"] = ago(1).into();
+        write_mod(asked);
+        assert_eq!(waited(), Ok(1), "since the engine entered {state}");
+        assert!(row().age_secs.is_some_and(|s| s >= 40 * 60), "the premise");
+    }
+
+    write_mod(signal("working", 0));
+    assert_eq!(
+        waited(),
+        Err(String::new()),
+        "a box at work waits on nobody"
+    );
+}
