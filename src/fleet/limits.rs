@@ -925,7 +925,7 @@ mod tests {
     /// **Every size a person can save reaches the kernel as one it takes** (SKEIN-2090).
     ///
     /// The kernel reads digits, at most one of `K`, `M`, `G` in either case, and nothing after it
-    /// (`memparse`, and `page_counter_memparse` refusing what is left over). What would make it
+    /// (its page counters refuse whatever is left over). What would make it
     /// fail: `box_limits` passing a saved spelling on as typed, so `26gi` is refused by the kernel
     /// and the box starts with no limit; or a spelling written as another size than it says.
     #[test]

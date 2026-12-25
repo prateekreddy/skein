@@ -1227,7 +1227,7 @@ mod tests {
         let body = |pieces: Vec<Piece>| {
             let (say, hear) = tokio::sync::mpsc::channel::<Piece>(4);
             for piece in pieces {
-                say.try_send(piece).unwrap();
+                say.blocking_send(piece).unwrap();
             }
             let stream = tokio_stream::wrappers::ReceiverStream::new(hear);
             (say, axum::body::Body::from_stream(stream))
