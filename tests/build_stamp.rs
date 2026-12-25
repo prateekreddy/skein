@@ -67,6 +67,8 @@ fn a_build_in_a_linked_worktree_compiles_only_when_something_changed() {
             .args(["build", "--offline"])
             .current_dir(&linked)
             .env("CARGO_TARGET_DIR", scratch.join("target"))
+            // Its words are read below, and CI asks for them coloured.
+            .env("CARGO_TERM_COLOR", "never")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .output()

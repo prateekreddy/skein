@@ -1346,7 +1346,9 @@ impl<'a> Held<'a> {
     /// Hold `flag`, or `None` while the work it stands for is already out. Move what this returns
     /// into the work.
     pub fn take(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
-        (!flag.swap(true, std::sync::atomic::Ordering::AcqRel)).then_some(Held(flag))
+        // `then`, not `then_some`: a `Held` made for a take that is refused lets go of the flag as
+        // it is dropped, while the work that holds it is still out.
+        (!flag.swap(true, std::sync::atomic::Ordering::AcqRel)).then(|| Held(flag))
     }
 }
 
@@ -2826,13 +2828,17 @@ mod tests {
     /// **A flag taken for a piece of work is let go when that work panics**, which is what the
     /// producer of the live board, its gauges, the jobs list and the update check lean on.
     ///
-    /// What would make it fail: [`Held`] not clearing its flag when dropped, or `take` handing out
-    /// a flag that is held.
+    /// What would make it fail: [`Held`] not clearing its flag when its work panics, `take` handing
+    /// out a flag that is held, or a take that is refused letting go of it.
     #[test]
     fn a_held_flag_is_let_go_when_its_work_panics() {
         static OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let held = Held::take(&OUT).expect("nothing holds it yet");
         assert!(Held::take(&OUT).is_none(), "two pieces of work held it");
+        assert!(
+            Held::take(&OUT).is_none(),
+            "a take that was refused let go of the flag"
+        );
         let work = std::thread::spawn(move || {
             let _held = held;
             panic!("the work this test breaks");
