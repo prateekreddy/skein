@@ -7,7 +7,7 @@
 //! A visit lasts while the Inbox is on screen, and goes on over a short absence: only one of
 //! [`AWAY_SECS`] or more ends it. What came after the last visit ended is new. The server stamps
 //! both times and answers in seconds since, so a page's clock decides nothing
-//! (docs/decisions/surfaces-are-designed-from-five-jobs.md, §11.3). The first visit there ever is
+//! (docs/decisions/surfaces-are-designed-from-five-jobs.md §11.3). The first visit there ever is
 //! marks nothing new; a file that cannot be read marks everything new, since a mark that hides is
 //! worse than one that shows too much.
 //!
