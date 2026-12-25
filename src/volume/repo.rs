@@ -460,6 +460,15 @@ struct Import {
 }
 
 impl Import {
+    /// The import of repo `id` with `boxes` on this machine.
+    fn here(id: &str, boxes: &[String]) -> Import {
+        Import {
+            home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
+            fleet: PathBuf::from(fleet_root()),
+            id: id.to_string(),
+            boxes: boxes.to_vec(),
+        }
+    }
     fn work_home(&self) -> PathBuf {
         self.home.join(IMPORT_DIR).join(&self.id)
     }
@@ -633,14 +642,10 @@ pub fn import_refusal(
              second name would rename every box. Remove it there first, then move it again."
         ));
     }
-    let import = Import {
-        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
-        fleet: PathBuf::from(fleet_root()),
-        id: id.to_string(),
-        boxes: boxes.to_vec(),
-    };
+    let import = Import::here(id, boxes);
     // Only an import kept for a rerun of the same file leaves an unfinished receipt: every other
-    // failure takes back what it placed ([`discard`]). A finished one says nothing of the next.
+    // failure takes back what it placed ([`discard`]), and so does [`take_back_import`] for one that
+    // was cut off with skein. A finished one says nothing of the next.
     if import.unfinished() {
         return Some(format!(
             "{machine} holds part of an earlier import of {id}, kept so that importing the \
@@ -834,12 +839,7 @@ pub fn take_back_import(file: &Path) -> Option<String> {
     if !named.into_iter().all(|name| valid_name(name)) || load_repos().iter().any(|r| r.id == *id) {
         return None;
     }
-    let import = Import {
-        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
-        fleet: PathBuf::from(fleet_root()),
-        id: id.clone(),
-        boxes: note.boxes.clone(),
-    };
+    let import = Import::here(id, &note.boxes);
     let receipt: Receipt = serde_json::from_slice(&fs::read(import.receipt()).ok()?).ok()?;
     if receipt.bundle != hex(&digest) || receipt.complete {
         return None;
@@ -943,12 +943,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             plain(&note.fleet_root)
         ));
     }
-    let import = Import {
-        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
-        fleet: PathBuf::from(&fleet),
-        id: id.clone(),
-        boxes: note.boxes.clone(),
-    };
+    let import = Import::here(&id, &note.boxes);
     let bundle_id = hex(&digest);
     let registered = load_repos().iter().any(|r| r.id == id);
 

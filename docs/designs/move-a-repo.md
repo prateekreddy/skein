@@ -172,7 +172,8 @@ where things land:
   receipt (`src/volume/repo.rs`), so the next move of the repo is taken. Only a rerun of the
   same file keeps them: a file cut short, or the Holds switch turned off while it ran, by file. The
   link removes the file it was sent however the import ends, so its import keeps nothing
-  (SKEIN-1833);
+  (SKEIN-1833), and one cut off because skein stopped is taken back when skein starts, from the
+  file it was sent (SKEIN-2081);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
   paths. The local volume move rewrites it this way (`src/volume.rs`); the whole-skein receive
   does not, which is one more reason an import is not a receive;

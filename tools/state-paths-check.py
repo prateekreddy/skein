@@ -132,7 +132,7 @@ HOME_USERS = {
     "src/repos/visiting.rs": (1, "the visiting list is given the home"),
     "src/volume.rs": (4, "the volume's owner and usability checks, and the move, repoint and settle, which "
                        "act on the home as the volume it is; its files are `state::home`'s"),
-    "src/volume/repo.rs": (6, "a repo's move between volumes reads the home whole and spells it in its manifest"),
+    "src/volume/repo.rs": (5, "a repo's move between volumes reads the home whole and spells it in its manifest"),
     "src/volume/receive.rs": (1, "a move received onto this fleet lands skein's half in the home whole"),
     "src/volume/rollback.rs": (1, "the volume move's rollback, which restores the whole home"),
     "src/volume/send.rs": (4, "a backup reads the home whole and refuses a destination inside it"),
