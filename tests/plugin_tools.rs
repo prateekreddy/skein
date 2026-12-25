@@ -4536,7 +4536,6 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
     env.set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     // The fleet's own reading answers for a roomy disk: this machine's real one may be over its
     // line, and then every box is asked for the fleet's sake, which is not this test's subject.
-    // Anything else the tick would run does nothing.
     let _seam = skein::place::seam::install(Box::new(|argv| {
         let fleet = argv.iter().any(|a| a.contains("/proc/meminfo"));
         let out = match fleet {
@@ -4544,7 +4543,7 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
                 "printf 'mem_total 8192\\nmem_used 1024\\ncpus 4\\ndisk_dev /dev/x\\n\
                      disk_total 102400\\ndisk_used 1024\\ndisk_avail 101376\\n'"
             }
-            false => "true",
+            false => return None,
         };
         Some(vec!["sh".to_string(), "-c".to_string(), out.to_string()])
     }));
@@ -4918,7 +4917,7 @@ fn an_approved_disk_ask_whose_allowance_was_lowered_is_not_shown_approved() {
     env.set("SKEIN_HOME", b.at("home"));
     env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
     env.set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
-    // The fleet's own reading answers for a roomy disk; anything else the tick runs does nothing.
+    // The fleet's own reading answers for a roomy disk.
     let _seam = skein::place::seam::install(Box::new(|argv| {
         let fleet = argv.iter().any(|a| a.contains("/proc/meminfo"));
         let out = match fleet {
@@ -4926,7 +4925,7 @@ fn an_approved_disk_ask_whose_allowance_was_lowered_is_not_shown_approved() {
                 "printf 'mem_total 8192\\nmem_used 1024\\ncpus 4\\ndisk_dev /dev/x\\n\
                      disk_total 102400\\ndisk_used 1024\\ndisk_avail 101376\\n'"
             }
-            false => "true",
+            false => return None,
         };
         Some(vec!["sh".to_string(), "-c".to_string(), out.to_string()])
     }));
