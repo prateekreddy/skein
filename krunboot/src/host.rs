@@ -2,6 +2,7 @@
 //! privileged. Each step is one a person could type themselves, and `up` prints each command it
 //! runs before it runs it.
 //!
+//! 0. Take the volumes, so no VM starts beside one that still has them open (`volumes.rs`).
 //! 1. Check the release: `skein-fleet.{vmlinuz,initrd,raw,cmdline}` (image/README.md), and which
 //!    of libkrun's formats the kernel is (`kernel.rs`).
 //! 2. Lay out `<state>/jail/`, the jail's image: this binary and the fleet's three files, linked
@@ -435,6 +436,8 @@ fn inside(jail_path: &str, real: &Path) -> String {
 
 pub fn up(cfg: &Config) -> Result<u8, String> {
     let t0 = Instant::now();
+    let volumes_dir = cfg.state.join("volumes");
+    let mut held = volumes::take(&volumes_dir, Duration::from_secs(5))?;
     let kernel_bytes = fs::read(cfg.release.join("skein-fleet.vmlinuz"))
         .map_err(|e| format!("{}: {e}", cfg.release.join("skein-fleet.vmlinuz").display()))?;
     let format = kernel::detect(&kernel_bytes)?;
@@ -448,9 +451,8 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
         cmdline.push_str(&cfg.cmdline_append);
     }
 
-    fs::create_dir_all(&cfg.state).map_err(|e| format!("mkdir {}: {e}", cfg.state.display()))?;
     let jail = lay_out_jail(cfg)?;
-    let vols = volumes::ensure(&cfg.state.join("volumes"), cfg.volume_bytes)?;
+    let vols = volumes::ensure(&volumes_dir, cfg.volume_bytes)?;
     socket_dir(&cfg.sockets)?;
     let mut helper = start_network(cfg)?;
 
@@ -506,13 +508,26 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
     c.arg("--cpus").arg(cfg.cpus.to_string());
     c.arg("--memory").arg(cfg.memory_mib.to_string());
     c.stdin(Stdio::null());
+    // The jail keeps the lock on the volumes too, so that it outlives this process where the VM does.
+    let fd = held.fd();
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut c, move || {
+            match libc::fcntl(fd, libc::F_SETFD, 0) {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    }
 
     eprintln!(
         "skein-krun: kernel format {format}; prepared in {} ms",
         t0.elapsed().as_millis()
     );
-    let status = spawn(c, "the jail")
-        .and_then(|mut j| j.wait().map_err(|e| format!("wait for the jail: {e}")));
+    let status = spawn(c, "the jail").and_then(|mut jail| {
+        let _ = held.name(jail.id());
+        jail.wait()
+            .map_err(|e| format!("wait for the jail: {e}"))
+    });
     let _ = helper.kill();
     let _ = helper.wait();
     let status = status?;

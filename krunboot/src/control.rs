@@ -8,6 +8,8 @@
 //!   where the image's `skein-ready.service` connects once the guest is up and writes `ready`. It
 //!   keeps the connection open, and `stop` writes `poweroff` down it.
 //!
+//! [`finish`] is a whole stop, over `control.sock`: it returns once the VM has gone.
+//!
 //! The socket directory is the jail's `--sockets`, which the jail refuses unless it is the
 //! person's own and mode 0700, so the directory's permissions are the whole access check: anyone
 //! who can enter it can already stop the VM.
@@ -22,6 +24,8 @@ use std::time::{Duration, Instant};
 pub const READY_PORT: u32 = 1025;
 pub const CONTROL: &str = "control.sock";
 pub const READY: &str = "ready.sock";
+/// How long a stop gives the VM: to finish booting, when it is asked during a boot, and to power off.
+pub const POWER_OFF: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -168,17 +172,82 @@ pub fn serve_guest(l: UnixListener, state: &State) {
     }
 }
 
-/// `skein-krun status|stop --sockets DIR`: send one request and print the reply.
+/// End the VM whose control socket is in `sockets`, and return once it has gone. The guest is asked
+/// to power off as soon as it can be, which is once it has said it is ready, so a stop during a
+/// boot waits for the boot; a VM still there after `limit` is ended as it is. With no VM there,
+/// nothing happens.
+pub fn finish(sockets: &Path, limit: Duration) -> Result<(), String> {
+    let path = sockets.join(CONTROL);
+    let deadline = Instant::now() + limit;
+    let (mut asked, mut said) = (false, false);
+    while !gone(&path) {
+        if !asked {
+            match ask(&path, Request::Stop) {
+                Ok(r) if r.starts_with("ok") => {
+                    eprintln!("skein-krun: the guest was asked to power off");
+                    asked = true;
+                }
+                // Not ready yet, or its connection is being made again.
+                Ok(_) if !said => {
+                    eprintln!(
+                        "skein-krun: the guest cannot be asked to power off yet; asking until it can"
+                    );
+                    said = true;
+                }
+                _ => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            eprintln!(
+                "skein-krun: the VM has not powered off in {} s; ending it",
+                limit.as_secs()
+            );
+            let _ = ask(&path, Request::Kill);
+            let end = Instant::now() + Duration::from_secs(10);
+            while !gone(&path) {
+                if Instant::now() >= end {
+                    return Err("the VM did not end when it was told to".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
+/// Whether nothing listens on the socket at `path`: its VMM has ended, or never started.
+fn gone(path: &Path) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    match UnixStream::connect(path) {
+        Ok(_) => false,
+        Err(e) => matches!(e.kind(), ConnectionRefused | NotFound),
+    }
+}
+
+/// `skein-krun status|stop --sockets DIR`: send one request and print the reply; with
+/// `stop --wait SECONDS`, [`finish`].
 pub fn client(args: Vec<String>, req: Request) -> Result<u8, String> {
     let mut sockets: Option<PathBuf> = None;
+    let mut wait: Option<Duration> = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--sockets" => sockets = Some(it.next().ok_or("--sockets needs a value")?.into()),
+            "--wait" if req == Request::Stop => {
+                let s = it.next().ok_or("--wait needs a value")?;
+                let s = s.parse().map_err(|_| format!("--wait {s:?}"))?;
+                wait = Some(Duration::from_secs(s));
+            }
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    let path = sockets.ok_or("--sockets is required")?.join(CONTROL);
+    let sockets = sockets.ok_or("--sockets is required")?;
+    if let Some(limit) = wait {
+        return finish(&sockets, limit).map(|()| 0);
+    }
+    let path = sockets.join(CONTROL);
     let reply = ask(&path, req)?;
     println!("{reply}");
     Ok(if reply.starts_with("ok") { 0 } else { 1 })
@@ -271,6 +340,49 @@ mod tests {
         let mut got = [0u8; 9];
         guest.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"poweroff\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// **A stop during a boot powers the guest off once it can be asked, and a guest that never can
+    /// be is ended.**
+    ///
+    /// What would make it fail: a stop that ends at the first refusal; one that returns while the
+    /// VM is there; one that ends a guest which was about to be ready.
+    #[test]
+    fn a_stop_ends_the_vm_whether_or_not_the_guest_is_ready() {
+        let d = dir("finish");
+        let killed = serve(&d);
+        let at = d.clone();
+        let guest = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            let mut guest = UnixStream::connect(at.join(READY)).unwrap();
+            guest.write_all(b"ready\n").unwrap();
+            let mut got = String::new();
+            BufReader::new(guest).read_line(&mut got).unwrap();
+            // The VM has gone: nothing answers any more.
+            std::fs::remove_file(at.join(CONTROL)).unwrap();
+            got
+        });
+        finish(&d, Duration::from_secs(20)).unwrap();
+        assert_eq!(guest.join().unwrap(), "poweroff\n");
+        assert!(!killed.load(Ordering::SeqCst), "the guest was ended");
+        std::fs::remove_dir_all(&d).unwrap();
+
+        let d = dir("finish-never");
+        let state: &'static State = Box::leak(Box::new(State::new(Instant::now())));
+        let c = bind(&d, CONTROL).unwrap();
+        let at = d.clone();
+        std::thread::spawn(move || {
+            serve_control(c, state, || {
+                std::fs::remove_file(at.join(CONTROL)).unwrap();
+            })
+        });
+        let t = Instant::now();
+        finish(&d, Duration::from_secs(1)).unwrap();
+        assert!(gone(&d.join(CONTROL)));
+        assert!(t.elapsed() < Duration::from_secs(9), "{:?}", t.elapsed());
+        // And with nothing there at all.
+        finish(&d, Duration::from_secs(1)).unwrap();
         std::fs::remove_dir_all(&d).unwrap();
     }
 

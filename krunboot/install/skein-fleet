@@ -373,6 +373,8 @@ fi
 cmd_stop() {
     if [ "$os" = Linux ]; then
         run systemctl --user stop skein-fleet.service
+        # A VM started by hand (`skein-fleet run`) is not the service's.
+        if [ -n "$(vm_state)" ]; then cmd_halt; fi
     else
         cmd_halt || true
         run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -560,21 +562,10 @@ cmd_run() {
         --volume-size "$SKEIN_FLEET_DISK_GIB" --cmdline-append "$cmdline" "$@"
 }
 
-# What the service runs to stop the VM: ask the guest to power off, and wait until the VM has gone,
-# so a start after it never finds the volumes still in use.
+# What the service runs to stop the VM: ask the guest to power off, once it has booted far enough to
+# be asked, and return when the VM has gone. A VM still there after 60 s is ended.
 cmd_halt() {
-    "$current/skein-krun" status --sockets "$state/sockets" >/dev/null 2>&1 || return 0
-    run "$current/skein-krun" stop --sockets "$state/sockets"
-    n=0
-    while "$current/skein-krun" status --sockets "$state/sockets" >/dev/null 2>&1; do
-        n=$((n + 1))
-        if [ "$n" -ge 60 ]; then
-            say "the VM has not powered off in 60 s; ending it"
-            run "$current/skein-krun" stop --force --sockets "$state/sockets" || true
-            return 0
-        fi
-        sleep 1
-    done
+    run "$current/skein-krun" stop --wait 60 --sockets "$state/sockets"
 }
 
 # ## The actions
@@ -677,6 +668,7 @@ cmd_uninstall() {
             run systemctl --user daemon-reload
             run systemctl --user reset-failed skein-fleet.service 2>/dev/null || true
         fi
+        if [ -n "$(vm_state)" ]; then cmd_halt; fi
     else
         cmd_halt || true
         run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true

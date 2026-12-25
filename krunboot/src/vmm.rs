@@ -167,7 +167,15 @@ pub fn run(cfg: Config) -> Result<u8, String> {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(level);
 
-    // The control sockets first, so `status` answers while the guest boots.
+    // Before the sockets, which a VM still running answers on: its volumes are not this one's.
+    #[cfg(target_os = "linux")]
+    let _locks = cfg
+        .volumes
+        .iter()
+        .map(|(_, path)| crate::volumes::lock(path))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // The control sockets before the VM, so `status` answers while the guest boots.
     let state: &'static State = Box::leak(Box::new(State::new(start)));
     let control_l = control::bind(&cfg.sockets, control::CONTROL)?;
     let ready_l = control::bind(&cfg.sockets, control::READY)?;

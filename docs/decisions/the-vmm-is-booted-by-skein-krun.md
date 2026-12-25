@@ -61,6 +61,11 @@ of (his answers are in its §12); this record is how it was built.
   every option tried and nothing denied. The same binary at a root-owned path under
   `krunboot/apparmor/skein-passt`, which grants a user namespace and nothing else, answered at
   once. passt still confines itself.
+- *One VM on the volumes, by the kernel's locks* (SKEIN-2078). libkrun 2.0.0 and its disk library take
+  no lock, and two kernels writing one ext4 destroy it. `up` takes a lock beside the volumes before it
+  changes anything and hands it to the jail, and on Linux the VMM locks each volume itself, since
+  the jail lets no descriptor of its caller's through. Both go when their holder ends, however it
+  ends, so no stale one has to be cleared.
 - *ACPI on x86_64.* Debian's kernel has `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` off, so without ACPI
   tables it finds none of libkrun's devices.
 
@@ -68,6 +73,7 @@ of (his answers are in its §12); this record is how it was built.
 
 - Starting libkrun anywhere but in `skein-krun vmm` inside the jail.
 - TSI, or a TCP control endpoint.
+- A VMM that opens a volume it has not locked.
 - Opening a volume as anything but raw: a guest can write any bytes to it.
 - A share with cache timeouts above 0 while #888 is open.
 

@@ -12,6 +12,8 @@ guest.sh doing the guest's half through files on the share:
   - checks the volumes, the share and image/probe.sh inside the guest;
   - checks the network: egress works, the forwarded port answers on 127.0.0.1 and on no other host
     address, and the host's own loopback is out of the guest's reach;
+  - starts a second VM on the same state, which must be refused, with the first left running and
+    each volume locked by its VMM;
   - runs git under load on the share from the host and the guest at once (many small commits with
     renames, and a checkout of a big tree), and has each side verify everything both sides wrote;
   - measures file speed on the share against a data volume, and the VMM's resident memory idle,
@@ -28,6 +30,7 @@ counts, for the seccomp derivation, where `--seccomp log` and `--trace` put the 
 """
 import argparse
 import base64
+import fcntl
 import http.server
 import json
 import os
@@ -35,6 +38,7 @@ import re
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -251,6 +255,9 @@ def main():
     m = {"params": params}
     vm = start(a, jail, state, share, sockets, canary_outside, work, "console.log", 1, ci)
     try:
+        wait_ready(vm, vm.t0, sockets)
+        m["ready_wall_ms"] = int((time.monotonic() - vm.t0) * 1000)
+        refused(up_command(a, jail, state, share, sockets, canary_outside), state, sockets)
         run(a, vm, vm.t0, share, sockets, ci, token, sampler, m)
     except Exception as e:  # noqa: BLE001 - every failure is a result, and the VM is stopped below
         record(False, "the run finished", str(e))
@@ -272,6 +279,34 @@ def main():
     return 0 if all(ok for ok, _, _ in results) else 1
 
 
+def up_command(a, jail, state, share, sockets, canary_outside):
+    return [
+        a.krun, "up",
+        "--release", a.release, "--state", state, "--share", share, "--sockets", sockets,
+        "--cpus", str(a.cpus), "--memory", str(a.memory), "--volume-size", "32",
+        "--port", str(a.port), "--jail", jail, "--seccomp", a.seccomp,
+        "--jail-file", canary_outside, "--cmdline-append", credential_unit() + " " + SHOW,
+    ] + (["--no-scope"] if a.trace else []) + (["--passt", a.passt] if a.passt else [])
+
+
+def refused(cmd, state, sockets):
+    """A second VM on the state a running one has: refused, and the first is as it was."""
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    record(r.returncode == 125 and "still running (process " in r.stderr,
+           "a second VM on the same volumes is refused", "exit %d: %s" % (r.returncode, r.stderr.strip()[-300:]))
+    record("state=ready" in ask(sockets, "status"), "the first VM still answers")
+    # struct flock: whose lock is in the way of an exclusive one? None would read F_UNLCK.
+    free = []
+    vols = os.path.join(state, "volumes")
+    for f in sorted(os.listdir(vols)):
+        if f.endswith(".img"):
+            with open(os.path.join(vols, f), "r+b") as v:
+                got = fcntl.fcntl(v, fcntl.F_OFD_GETLK, struct.pack("hhqqi4x", fcntl.F_WRLCK, 0, 0, 0, 0))
+            if struct.unpack("hhqqi4x", got)[0] == fcntl.F_UNLCK:
+                free.append(f)
+    record(not free, "the VMM has a lock on each volume", "not locked: %s" % free)
+
+
 def start(a, jail, state, share, sockets, canary_outside, work, log, phase, ci):
     """`skein-krun up` on the same state each time; PHASE tells guest.sh which boot this is."""
     with open(os.path.join(ci, "params"), "a") as f:
@@ -282,17 +317,7 @@ def start(a, jail, state, share, sockets, canary_outside, work, log, phase, ci):
             os.unlink(os.path.join(ci, "flags", name))
         except FileNotFoundError:
             pass
-    cmd = [
-        a.krun, "up",
-        "--release", a.release, "--state", state, "--share", share, "--sockets", sockets,
-        "--cpus", str(a.cpus), "--memory", str(a.memory), "--volume-size", "32",
-        "--port", str(a.port), "--jail", jail, "--seccomp", a.seccomp,
-        "--jail-file", canary_outside, "--cmdline-append", credential_unit() + " " + SHOW,
-    ]
-    if a.trace:
-        cmd.append("--no-scope")
-    if a.passt:
-        cmd += ["--passt", a.passt]
+    cmd = up_command(a, jail, state, share, sockets, canary_outside)
     console = open(os.path.join(work, log), "wb")
     t0 = time.monotonic()
     env = dict(os.environ, SKEIN_CI_BOOT=str(phase))
@@ -354,7 +379,6 @@ def second_boot(vm, share, sockets, m):
 def run(a, vm, t0, share, sockets, ci, token, sampler, m):
     # ---- boot to ready ----
     reply = wait_ready(vm, t0, sockets)
-    m["ready_wall_ms"] = int((time.monotonic() - t0) * 1000)
     m["ready_vmm_ms"] = int(re.search(r"boot_ms=(\d+)", reply).group(1))
     record(True, "the guest said it was ready", "%d ms from `up`, %d ms from the VMM's start"
            % (m["ready_wall_ms"], m["ready_vmm_ms"]))
