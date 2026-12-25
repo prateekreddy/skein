@@ -120,9 +120,9 @@ fn row_of(addr: &str, id: &str) -> serde_json::Value {
 /// the question and the label chosen. The row says the question in a sentence a chat can send.
 ///
 /// **What would make it fail**, one per assertion, in order: the gate letting an unauthenticated
-/// call through to the reply route; `reply::floor` letting chat allow a permission row, or
+/// call through to the reply route; `request::floor` letting chat allow a permission row, or
 /// `permask::check_answers` letting a question be allowed (the dialog would be answered with
-/// nothing); an answer naming a question the box did not ask taken; `reply::floor` holding a
+/// nothing); an answer naming a question the box did not ask taken; `request::floor` holding a
 /// question's answer to the cockpit (the phone could not answer it); the answers not carried to the
 /// file the plugin reads; `util::write_once` not refusing a second answer.
 #[test]

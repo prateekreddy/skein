@@ -527,7 +527,7 @@ test("a repo waiting for its identity is a question answered with an identity or
   assert.deepEqual([...new Set(choices.map(c => c.send.url))], ["/api/repos/web/settings"]);
 });
 
-// SKEIN-1646: a box's ask to change a standing rule, as `queue::rule_decisions` spells its row.
+// SKEIN-1646: a box's ask to change a standing rule, as `request::waiting::rules` spells its row.
 const ruleAsk = (extra = {}) => row("rule", {
   name: "web-two", id: "p-1", headline: "Change a standing rule to: branch from master",
   why: "main is gone", asked: "2026-12-09T10:00:00Z",

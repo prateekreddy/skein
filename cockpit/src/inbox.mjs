@@ -18,25 +18,34 @@
 // **Every word a box wrote is escaped by the page**: the question, its options, the packages, the
 // repository, the reason and the box's name are all the box's, and nothing here formats them.
 
-// A row's kind: the tag drawn on it and what answers it. `box` rows are the agent's own dialog on
-// its screen, which only its terminal can take.
+// What the page knows of each kind of row, one record each. `tag` is drawn on it. A box's request
+// (`request::KINDS`) also has `answers`, what the owner can answer it (`inboxAnswers`), and:
+// * `record`: the list its own record is in, for one whose answers are built from that;
+// * `decided`: the list its decided ones are in, and what is said of one, or nothing for one that is
+//   not said (`inboxDecided`).
+// `box` rows are not here: the agent's own dialog on its screen, which only its terminal can take.
 const INBOX_KINDS = {
-  "question": "Question",
-  "package": "Package",
-  "git-write": "Write access",
-  "disk": "Disk",
-  "setup": "Failed check",
-  "permission": "Permission",
-  "rule": "Standing rule",
+  "question": { tag: "Question", record: "asks", answers: inboxQuestionAnswers, decided: ["asks", inboxQuestionDecided] },
+  "package": { tag: "Package", record: "packages", answers: inboxPackageAnswers, decided: ["packages", p =>
+    [{ approved: "Approved", installed: "Approved", failed: "Approved", denied: "Denied" }[p.state],
+      `${p.kind || "package"} ${(p.packages || []).join(" ")}`.trim()]] },
+  "git-write": { tag: "Write access", record: "writes", answers: inboxWriteAnswers, decided: ["writes", w =>
+    [{ granted: "Allowed", denied: "Denied" }[w.state], `write to ${w.repo || ""}`]] },
+  "disk": { tag: "Disk", answers: inboxDiskAnswers, decided: ["disks", d =>
+    [{ approved: "Approved", denied: "Denied" }[d.state], `a disk allowance of ${inboxGb(d.mb)}`]] },
+  "permission": { tag: "Permission", answers: inboxPermissionAnswers },
+  "rule": { tag: "Standing rule", answers: inboxRuleAnswers, decided: ["rules", r =>
+    [{ accepted: "Accepted", declined: "Declined" }[r.state], inboxRuleLine(r)]] },
+  "setup": { tag: "Failed check" },
   // CI on a repository's default branch (`crate::ci`): red at a commit. CI skein cannot read is no
   // row (SKEIN-1920); the repository's page says it.
-  "ci": "CI failed",
+  "ci": { tag: "CI failed" },
   // A request queue the server could not read (`queue::unread_rows`, SKEIN-1567): what is waiting
   // in it is missing from this list, so it is said here rather than read as nothing waiting.
-  "unread": "Could not read",
+  "unread": { tag: "Could not read" },
   // Which GitHub identity acts for a repo nobody has chosen one for (`queue::identity_rows`,
   // SKEIN-2031): a question about a repo, not a box, and not a fault.
-  "identity": "Choose an identity",
+  "identity": { tag: "Choose an identity" },
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -85,7 +94,7 @@ export function inboxItems(rows) {
   const questioned = new Set(list.filter(r => carried(r) && asked(r)).map(r => r.name));
   for (const r of list) {
     if (!r || !r.source) continue;
-    let tag = INBOX_KINDS[r.source];
+    let { tag } = INBOX_KINDS[r.source] || {};
     if (r.source === "box") {
       if (r.need !== "you" || !r.name) continue;
       if (r.blocked === "permission" && prompted.has(r.name)) continue;
@@ -433,7 +442,7 @@ export function inboxRecord(item, lists) {
   if (!item || !lists) return null;
   // The identities to pick from are the same for every repo waiting for one.
   if (item.source === "identity") return Array.isArray(lists.identities) ? { identities: lists.identities } : null;
-  const list = { "question": lists.asks, "package": lists.packages, "git-write": lists.writes }[item.source];
+  const list = lists[(INBOX_KINDS[item.source] || {}).record];
   if (!Array.isArray(list)) return null;
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
 }
@@ -459,8 +468,7 @@ export function inboxAnswerSaid(box, posted) {
     : { ok: false, text: `Sent to ${box}, but not posted on ${posted.item}: ${String(posted.why || "the tracker did not say why").replace(/[.\s]+$/, "")}.` };
 }
 
-// The kinds answered by their ref (`skein::reply::answerable`).
-const INBOX_BY_REF = new Set(["question", "package", "git-write", "disk", "permission", "rule"]);
+const INBOX_NO_ANSWERS = { choices: [], reply: false, dismiss: null };
 
 // What follows each grant of write access: hours to the route, where 0 means no expiry, and
 // `pair` for every box of this box's repo that asks for the same one (`gitgate::decide_for_pair`).
@@ -483,12 +491,12 @@ export function inboxAnswers(item, record) {
   const answers = inboxOwnAnswers(item, record);
   if (!item || !item.box || answers.reply) return answers;
   // Not before its record is read: the field would turn into the answer's under what was typed.
-  if (["question", "package", "git-write"].includes(item.source) && !record) return answers;
+  if ((INBOX_KINDS[item.source] || {}).record && !record) return answers;
   return { ...answers, words: text => ({ url: `/api/boxes/${encodeURIComponent(item.box)}/say`, method: "POST",
     body: { text, ...(item.group === "finished" ? { finish: item.finish } : {}) } }) };
 }
 function inboxOwnAnswers(item, record) {
-  const none = { choices: [], reply: false, dismiss: null };
+  const none = INBOX_NO_ANSWERS;
   if (!item) return none;
   const enc = encodeURIComponent;
   if (item.source === "turn") {
@@ -526,112 +534,112 @@ function inboxOwnAnswers(item, record) {
   // the request, and the body is what the card showed and what was chosen (src/reply.rs). A row
   // the server gave no ref has nothing it could be answered by, so it offers no answer.
   const answer = body => ({ url: `/api/queue/${enc(item.ref)}`, method: "POST", body });
-  if (INBOX_BY_REF.has(item.source) && !item.ref) return none;
-  if (item.source === "permission") {
-    const p = item.permission;
-    if (!p || !item.id) return none;
-    const dialog = inboxDialog(item);
-    if (dialog) {
-      // The agent's own question: answered with what was chosen for each question, or dismissed;
-      // never allowed. The questions are echoed back as they came, as a prompt's input is.
-      const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
-      const answering = answers => say({ decision: "answer", answers });
-      const dismiss = { label: "Dismiss", send: say({ decision: "deny" }) };
-      if (dialog.form) return { ...none, dismiss, form: dialog, formSend: answering };
-      const one = dialog.questions[0];
-      return {
-        choices: one.options.map(o => ({ label: o.label, note: o.note, send: answering({ [one.question]: o.label }) })),
-        reply: true,
-        dismiss,
-        // The typed line's answer (`inboxReply`), the dialog's "Other".
-        send: ({ answer: line }) => answering({ [one.question]: line }),
-      };
-    }
-    // A question dialog with no question in it has nothing to answer, and is never a tool to allow.
-    if (p.tool === INBOX_QUESTION_TOOL) return none;
-    if (p.tool === INBOX_PLAN_TOOL) {
-      // The agent's plan (SKEIN-2028): approved once, which lets it leave plan mode and act, or
-      // sent back, with words for the agent or without. Never "always": a rule would approve the
-      // plans to come, unseen. Only the cockpit approves; a chat may send it back.
-      const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
-      return {
-        choices: [{ label: "Approve", note: "It leaves plan mode and starts on this plan", send: say({ decision: "allow" }) }],
-        reply: true,
-        replyLabel: "Send back",
-        replyHint: "Send it back with what to change…",
-        dismiss: { label: "Send back without a word", send: say({ decision: "deny" }) },
-        send: ({ answer: line }) => say({ decision: "deny", said: line }),
-      };
-    }
-    // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
-    const send = decision => answer({ tool: p.tool, input: p.input, rules: p.rules, decision });
-    const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];
-    return { ...none, choices: [
-      { label: "Allow", note: "It runs, this once", send: send("allow") },
-      // Only when the engine offered rules to save: "always" saves exactly those.
-      ...(saves.length ? [{ label: "Always allow", note: `Also saves ${saves.join("; ")}`, send: send("always") }] : []),
-      { label: "Deny", note: "It does not run", send: send("deny") },
-    ] };
-  }
-  if (item.source === "rule") {
-    if (!item.rule || !item.id || !item.box) return none;
-    // The ask's id is all either answer sends: skein answers its own copy of the ask, which is what
-    // the panel showed, and refuses an accept when the box's record says something else by then.
-    const send = action => answer({ action });
-    const notes = inboxRuleNotes(inboxRule(item));
-    return { ...none, choices: [
-      { label: "Accept", note: notes.accept, send: send("accept") },
-      { label: "Decline", note: notes.decline, send: send("decline") },
-    ] };
-  }
-  if (item.source === "disk") {
-    if (!item.disk || !item.disk.id || !item.disk.mb) return none;
-    const send = approve => answer({ mb: Number(item.disk.mb), approve });
-    return { ...none, choices: [
-      { label: "Approve", note: `Raise its allowance to ${inboxGb(item.disk.mb)}`, send: send(true) },
-      { label: "Deny", note: "Its allowance stays as it is", send: send(false) },
-    ] };
-  }
-  if (!record) return none;
-  if (item.source === "question") {
-    const q = inboxQuestion(record);
-    const shown = { question: record.question || "", options: record.options || [],
-      recommended: q.recommended, item: q.item };
-    const send = body => answer({ ...shown, ...body });
-    // The box's recommendation first and marked; the rest in the box's order. Only the order
-    // drawn changes: what is sent is the options as the box wrote them.
-    const order = q.recommended ? [q.recommended, ...shown.options.filter(o => o !== q.recommended)] : shown.options;
+  const kind = INBOX_KINDS[item.source];
+  if (!kind || !kind.answers || !item.ref || (kind.record && !record)) return none;
+  return kind.answers(item, record, answer);
+}
+function inboxQuestionAnswers(_, record, answer) {
+  const q = inboxQuestion(record);
+  const shown = { question: record.question || "", options: record.options || [],
+    recommended: q.recommended, item: q.item };
+  const send = body => answer({ ...shown, ...body });
+  // The box's recommendation first and marked; the rest in the box's order. Only the order
+  // drawn changes: what is sent is the options as the box wrote them.
+  const order = q.recommended ? [q.recommended, ...shown.options.filter(o => o !== q.recommended)] : shown.options;
+  return {
+    choices: order.map(o => ({ label: o, note: o === q.recommended ? "Recommended" : "", recommended: o === q.recommended,
+      send: send({ answer: o }) })),
+    reply: true,
+    dismiss: { label: "Dismiss", send: send({ dismiss: true }) },
+    // The typed line's answer, built the same way (`inboxReply`).
+    send,
+  };
+}
+function inboxPackageAnswers(_, record, answer) {
+  const shown = { kind: record.kind || "", packages: record.packages || [] };
+  const send = (approve, remember) => answer({ approve, remember, ...shown });
+  return { ...INBOX_NO_ANSWERS, choices: [
+    { label: "Approve once", note: "Installed now; a rebuilt sandbox comes back without it", send: send(true, false) },
+    { label: "Approve", note: "Installed for every box, and again after a rebuild", send: send(true, true) },
+    // A denial never records anything (`decideSubq`'s rule on the current page).
+    { label: "Deny", note: "Nothing is installed", send: send(false, false) },
+  ] };
+}
+function inboxWriteAnswers(item, record, answer) {
+  const shown = { repo: record.repo || "" };
+  const send = (approve, hours, pair = false) => answer({ approve, hours, ...(pair ? { pair } : {}), ...shown });
+  // A grant the host says it cannot serve is not offered: the route can only refuse it
+  // (`inboxWriteBlocked` says why, and what to do).
+  const grants = inboxWriteBlocked(item, record) ? [] : INBOX_WRITE_GRANTS;
+  return { ...INBOX_NO_ANSWERS, choices: [
+    ...grants.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
+    { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
+  ] };
+}
+function inboxDiskAnswers(item, _, answer) {
+  if (!item.disk || !item.disk.id || !item.disk.mb) return INBOX_NO_ANSWERS;
+  const send = approve => answer({ mb: Number(item.disk.mb), approve });
+  return { ...INBOX_NO_ANSWERS, choices: [
+    { label: "Approve", note: `Raise its allowance to ${inboxGb(item.disk.mb)}`, send: send(true) },
+    { label: "Deny", note: "Its allowance stays as it is", send: send(false) },
+  ] };
+}
+function inboxPermissionAnswers(item, _, answer) {
+  const p = item.permission;
+  if (!p || !item.id) return INBOX_NO_ANSWERS;
+  const dialog = inboxDialog(item);
+  if (dialog) {
+    // The agent's own question: answered with what was chosen for each question, or dismissed;
+    // never allowed. The questions are echoed back as they came, as a prompt's input is.
+    const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
+    const answering = answers => say({ decision: "answer", answers });
+    const dismiss = { label: "Dismiss", send: say({ decision: "deny" }) };
+    if (dialog.form) return { ...INBOX_NO_ANSWERS, dismiss, form: dialog, formSend: answering };
+    const one = dialog.questions[0];
     return {
-      choices: order.map(o => ({ label: o, note: o === q.recommended ? "Recommended" : "", recommended: o === q.recommended,
-        send: send({ answer: o }) })),
+      choices: one.options.map(o => ({ label: o.label, note: o.note, send: answering({ [one.question]: o.label }) })),
       reply: true,
-      dismiss: { label: "Dismiss", send: send({ dismiss: true }) },
-      // The typed line's answer, built the same way (`inboxReply`).
-      send,
+      dismiss,
+      // The typed line's answer (`inboxReply`), the dialog's "Other".
+      send: ({ answer: line }) => answering({ [one.question]: line }),
     };
   }
-  if (item.source === "package") {
-    const shown = { kind: record.kind || "", packages: record.packages || [] };
-    const send = (approve, remember) => answer({ approve, remember, ...shown });
-    return { ...none, choices: [
-      { label: "Approve once", note: "Installed now; a rebuilt sandbox comes back without it", send: send(true, false) },
-      { label: "Approve", note: "Installed for every box, and again after a rebuild", send: send(true, true) },
-      // A denial never records anything (`decideSubq`'s rule on the current page).
-      { label: "Deny", note: "Nothing is installed", send: send(false, false) },
-    ] };
+  // A question dialog with no question in it has nothing to answer, and is never a tool to allow.
+  if (p.tool === INBOX_QUESTION_TOOL) return INBOX_NO_ANSWERS;
+  if (p.tool === INBOX_PLAN_TOOL) {
+    // The agent's plan (SKEIN-2028): approved once, which lets it leave plan mode and act, or
+    // sent back, with words for the agent or without. Never "always": a rule would approve the
+    // plans to come, unseen. Only the cockpit approves; a chat may send it back.
+    const say = body => answer({ tool: p.tool, input: p.input, rules: p.rules, ...body });
+    return {
+      choices: [{ label: "Approve", note: "It leaves plan mode and starts on this plan", send: say({ decision: "allow" }) }],
+      reply: true,
+      replyLabel: "Send back",
+      replyHint: "Send it back with what to change…",
+      dismiss: { label: "Send back without a word", send: say({ decision: "deny" }) },
+      send: ({ answer: line }) => say({ decision: "deny", said: line }),
+    };
   }
-  if (item.source === "git-write") {
-    const shown = { repo: record.repo || "" };
-    const send = (approve, hours, pair = false) => answer({ approve, hours, ...(pair ? { pair } : {}), ...shown });
-    // A grant the host says it cannot serve is not offered: the route can only refuse it
-    // (`inboxWriteBlocked` says why, and what to do).
-    const grants = inboxWriteBlocked(item, record) ? [] : INBOX_WRITE_GRANTS;
-    return { ...none, choices: [
-      ...grants.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
-      { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
-    ] };
-  }
-  return none;
+  // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
+  const send = decision => answer({ tool: p.tool, input: p.input, rules: p.rules, decision });
+  const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];
+  return { ...INBOX_NO_ANSWERS, choices: [
+    { label: "Allow", note: "It runs, this once", send: send("allow") },
+    // Only when the engine offered rules to save: "always" saves exactly those.
+    ...(saves.length ? [{ label: "Always allow", note: `Also saves ${saves.join("; ")}`, send: send("always") }] : []),
+    { label: "Deny", note: "It does not run", send: send("deny") },
+  ] };
+}
+function inboxRuleAnswers(item, _, answer) {
+  if (!item.rule || !item.id || !item.box) return INBOX_NO_ANSWERS;
+  // The ask's id is all either answer sends: skein answers its own copy of the ask, which is what
+  // the panel showed, and refuses an accept when the box's record says something else by then.
+  const send = action => answer({ action });
+  const notes = inboxRuleNotes(inboxRule(item));
+  return { ...INBOX_NO_ANSWERS, choices: [
+    { label: "Accept", note: notes.accept, send: send("accept") },
+    { label: "Decline", note: notes.decline, send: send("decline") },
+  ] };
 }
 
 // Why a write-access request cannot be granted yet, and what the owner can do about it, or null
@@ -703,36 +711,28 @@ function inboxGb(mb) {
 // read is left out, since it cannot be placed.
 export function inboxDecided(lists) {
   const out = [];
-  const add = (what, text, box, decided) => {
-    const at = new Date(decided || "").getTime();
-    if (Number.isNaN(at)) return;
-    out.push({ what, text, box: box || "", at });
-  };
-  for (const a of (lists && lists.asks) || []) {
-    // `late`: the box had gone on to another turn when the answer reached it, and was told so.
-    if (a.state === "answered") add(`Answered "${a.answer || ""}"${a.late ? ", after the box had moved on" : ""}`, a.question || "", a.box, a.decided);
-    else if (a.state === "dismissed") add("Dismissed", a.question || "", a.box, a.decided);
-    // Taken back by the box before anyone answered (SKEIN-1517). A replaced one is not listed:
-    // its newer version is the card, and its answer is that one's.
-    else if (a.state === "withdrawn") add(`Withdrawn by ${a.box || "the box"}`, a.question || "", a.box, a.decided);
-  }
-  for (const p of (lists && lists.packages) || []) {
-    const what = { approved: "Approved", installed: "Approved", failed: "Approved", denied: "Denied" }[p.state];
-    if (what) add(what, `${p.kind || "package"} ${(p.packages || []).join(" ")}`.trim(), p.box, p.decided);
-  }
-  for (const w of (lists && lists.writes) || []) {
-    const what = { granted: "Allowed", denied: "Denied" }[w.state];
-    if (what) add(what, `write to ${w.repo || ""}`, w.box, w.decided);
-  }
-  for (const d of (lists && lists.disks) || []) {
-    const what = { approved: "Approved", denied: "Denied" }[d && d.state];
-    if (what) add(what, `a disk allowance of ${inboxGb(d.mb)}`, d.box, d.decided);
-  }
-  for (const r of (lists && lists.rules) || []) {
-    const what = { accepted: "Accepted", declined: "Declined" }[r && r.state];
-    if (what) add(what, inboxRuleLine(r), r.box, r.decided);
+  for (const { decided } of Object.values(INBOX_KINDS)) {
+    if (!decided) continue;
+    const [list, says] = decided;
+    for (const d of (lists && lists[list]) || []) {
+      const [what, text] = (d && says(d)) || [];
+      const at = new Date((d && d.decided) || "").getTime();
+      if (what && !Number.isNaN(at)) out.push({ what, text, box: d.box || "", at });
+    }
   }
   return out.sort((x, y) => y.at - x.at);
+}
+
+function inboxQuestionDecided(a) {
+  const what = {
+    // `late`: the box had gone on to another turn when the answer reached it, and was told so.
+    answered: `Answered "${a.answer || ""}"${a.late ? ", after the box had moved on" : ""}`,
+    dismissed: "Dismissed",
+    // Taken back by the box before anyone answered (SKEIN-1517). A replaced one is not listed:
+    // its newer version is the card, and its answer is that one's.
+    withdrawn: `Withdrawn by ${a.box || "the box"}`,
+  }[a.state];
+  return [what, a.question || ""];
 }
 
 // An answered rule ask in one line: the change and the rule's words, the box's or the owner's.

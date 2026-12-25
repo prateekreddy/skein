@@ -112,21 +112,21 @@ mod tests {
     }
 
     /// **A disk ask's card sends back the ask the server drew it from**, on the row the server
-    /// really sends (SKEIN-1425): `Source::Disk` spelled `disk`, `disk.mb` and `ref` on the wire
-    /// where the card's buttons read them.
+    /// really sends (SKEIN-1425): the disk kind's `source` spelled `disk`, `disk.mb` and `ref` on the
+    /// wire where the card's buttons read them.
     ///
-    /// What would make it fail: `Source::Disk` renamed on either side, `Row::disk`, its fields or
-    /// `Row::ref` renamed, or the card not carrying them on both buttons.
+    /// What would make it fail: the disk kind's `source` renamed on either side, `Row::disk`,
+    /// its fields or `Row::ref` renamed, or the card not carrying them on both buttons.
     #[test]
     fn a_disk_card_sends_back_the_ask_the_server_drew_it_from() {
         let mut disk = decision_row(
-            crate::queue::Source::Disk,
+            crate::queue::Source::Asked("disk"),
             "web-main",
             "asks for 20 GB disk (now 10 GB, using 12.6 GB)",
         );
         disk.why = "the index is 14G".into();
         disk.r#ref = "a7k3m".into();
-        disk.disk = Some(crate::queue::DiskRef {
+        disk.disk = Some(crate::request::DiskRef {
             id: "d-0000aaaa".into(),
             mb: 20480,
         });
@@ -225,7 +225,11 @@ mod tests {
     /// renamed, or `inboxItems` reading another name.
     #[test]
     fn an_inbox_item_carries_what_the_servers_row_says() {
-        let mut row = decision_row(crate::queue::Source::Question, "web-main", "which branch?");
+        let mut row = decision_row(
+            crate::queue::Source::Asked("question"),
+            "web-main",
+            "which branch?",
+        );
         row.id = "q-0000bbbb".into();
         row.asked = "2026-12-15T09:00:00Z".into();
         row.waiting_secs = Some(600);
@@ -321,16 +325,16 @@ mod tests {
         ];
         let mut asking = boxed("asking", Need::You);
         asking.blocked = "permission".into();
-        let mut prompt = decision_row(Source::Permission, "asking", "Bash: cargo test");
+        let mut prompt = decision_row(Source::Asked("permission"), "asking", "Bash: cargo test");
         prompt.id = "p-1".into();
-        prompt.permission = Some(crate::queue::PermissionRef {
+        prompt.permission = Some(crate::request::PermissionRef {
             tool: "Bash".into(),
             input: serde_json::json!({ "command": "cargo test" }),
             rules: vec![],
             rule_lines: vec![],
             agent: String::new(),
         });
-        let mut question = decision_row(Source::Question, "web-main", "which branch?");
+        let mut question = decision_row(Source::Asked("question"), "web-main", "which branch?");
         question.id = "q-1".into();
         let mut check = decision_row(Source::Setup, "sbx", "sbx is not installed.");
         check.need = Need::You;

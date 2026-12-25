@@ -240,6 +240,49 @@ fn manifest_path() -> std::path::PathBuf {
 /// The kind of the envelope a package request is filed as (`crate::outbox`).
 pub const KIND: &str = "package";
 
+/// A package request, filed in the box's outbox (`crate::substrate`, SKEIN-1517 slice 7):
+/// `granted` and then `installed` or `not-installed`, or `denied`; `withdrawn` or `superseded`
+/// when the box ended it while it waited.
+pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
+    name: KIND,
+    states: &[
+        "received",
+        "granted",
+        "denied",
+        "installed",
+        "not-installed",
+        "withdrawn",
+        "superseded",
+        "refused",
+    ],
+    sentence,
+};
+
+fn sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::{plain_sentence, reason};
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => {
+            format!("package request {id}, received: it waits for the owner in the Inbox")
+        }
+        "withdrawn" => {
+            format!("package request {id}, withdrawn: you took it back before the owner answered")
+        }
+        "superseded" => {
+            format!(
+                "package request {id}, superseded by {}: the owner is asked that one instead",
+                a.by.as_deref().unwrap_or("a newer request")
+            )
+        }
+        "refused" => {
+            format!("package request {id}, refused: {}", reason(a))
+        }
+        // `granted`, `denied`, `installed` and `not installed` in the words every request is
+        // answered in.
+        _ => plain_sentence(a),
+    }
+}
+
 /// What a `package` envelope's body holds: the manager (`apt`, `npm` or `playwright`), the
 /// packages, and the box's reason in one line.
 #[derive(Deserialize)]
@@ -297,19 +340,6 @@ fn copied_requests(box_name: &str) -> Vec<Request> {
         .collect()
 }
 
-/// Whether this module judges `env`: a package request, or a withdrawal of one skein holds.
-pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
-    match env.kind.as_str() {
-        KIND => true,
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(box_name, t))
-            .is_some_and(|k| k == KIND),
-        _ => false,
-    }
-}
-
 /// A decision's state as the box is told it: `granted`, `installed`, `not installed`, `denied`.
 fn told_as(state: &str) -> &str {
     match state {
@@ -333,11 +363,11 @@ pub fn judge(
     env: &crate::outbox::Envelope,
 ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
     use crate::outbox::{Refusal, Take};
-    if env.kind == "withdraw" {
+    if env.kind == crate::outbox::WITHDRAW {
         let target = env.withdraws.as_deref().unwrap_or_default();
         let refused = |why: String| {
             Err(Refusal {
-                queue: "withdraw".into(),
+                queue: crate::outbox::WITHDRAW.into(),
                 why,
             })
         };
@@ -407,11 +437,7 @@ pub fn copy_every_box() {
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
     let n = name.as_str();
-    crate::outbox::copy_box(name, |env| match reads(n, env) {
-        true => judge(n, env),
-        false => Ok(crate::outbox::Take::NotMine),
-    })
-    .map(|p| p.copied)
+    crate::outbox::copy_kind(name, KIND, |env| judge(n, env)).map(|p| p.copied)
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -712,6 +738,7 @@ fn decide_once(
         // `not installed: <why>` ([`install_outcome`]).
         if let Err(e) = crate::mailbox::send_fields(
             &rendered.box_name,
+            &QUEUE,
             &told(
                 &decided,
                 if approve { "granted" } else { "denied" },
@@ -861,9 +888,12 @@ pub(crate) fn install_outcome_recorded(
     // The answer the box can believe, after the record and for `decide`'s reason: the owner's
     // words.
     let (answer, why) = install_outcome(&done.state, &done.log);
-    if let Err(e) =
-        crate::mailbox::send_fields(&done.box_name, &told(done, answer, why), &done.decided)
-    {
+    if let Err(e) = crate::mailbox::send_fields(
+        &done.box_name,
+        &QUEUE,
+        &told(done, answer, why),
+        &done.decided,
+    ) {
         eprintln!(
             "skein: the answer to package request {} did not reach {}'s inbox: {e}",
             done.id, done.box_name

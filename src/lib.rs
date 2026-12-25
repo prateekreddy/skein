@@ -65,6 +65,7 @@ pub mod remotejob;
 pub mod reply;
 pub mod reports;
 pub mod repos;
+pub mod request;
 pub mod resource_signal;
 pub mod runtime;
 pub mod sandbox;
