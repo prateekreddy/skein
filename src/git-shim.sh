@@ -46,7 +46,8 @@ skein_git_run() {
 
 # Find the verb, and how many words come before it. It is not always $1 — `git -C dir push` and
 # `git -c k=v push` are ordinary — and an option that takes its value as a separate word must not
-# have that value mistaken for the verb.
+# have that value mistaken for the verb. An option that has git print something and stop leaves no
+# verb at all: `git --help push` shows a page.
 verb=''
 before=0
 skip=0
@@ -56,6 +57,8 @@ for arg in "$@"; do
   else
     case "$arg" in
       -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source) skip=1 ;;
+      -h | --help | -v | --version | --exec-path | --html-path | --man-path | --info-path | --list-cmds=*)
+        exec "$skein_git" "$@" ;;
       -*) ;;
       *) verb="$arg"; break ;;
     esac
@@ -63,19 +66,29 @@ for arg in "$@"; do
   before=$((before + 1))
 done
 
-# Ask git three words, as the command would be run: `skein_asked W1 W2 W3 "$@"` gives the real git
-# the options the command has before its verb, so `git -C dir push` is asked about in `dir`.
+# Ask git something, as the command would be run: `skein_asked N W1 .. WN "$@"` gives the real git
+# the options the command has before its verb and then the N words, so `git -C dir push` is asked
+# about in `dir`.
 skein_asked() {
-  one="$1" two="$2" three="$3"
-  shift 3
+  words="$1"
+  shift
+  n=0
+  while [ "$n" -lt "$words" ]; do
+    set -- "$@" "$1"
+    shift
+    n=$((n + 1))
+  done
+  # Now the command's own words, then the N.
+  last=$(($# - words))
   n=0
   for arg in "$@"; do
     [ "$n" = 0 ] && set --
-    [ "$n" -lt "$before" ] || break
-    set -- "$@" "$arg"
+    if [ "$n" -lt "$before" ] || [ "$n" -ge "$last" ]; then
+      set -- "$@" "$arg"
+    fi
     n=$((n + 1))
   done
-  "$skein_git" "$@" "$one" "$two" "$three" 2>/dev/null
+  "$skein_git" "$@" 2>/dev/null
 }
 
 # Push falls through to the write-request logic below. The other GitHub-reaching verbs run through
@@ -87,56 +100,92 @@ case "$verb" in
   *) exec "$skein_git" "$@" ;;
 esac
 
-# The remote is the first bare word after the verb; absent, whatever this branch pushes to, and
-# `origin` if even that is unset. Every one of these resolutions runs the REAL git
-# (`skein_asked`), and an option of `push` that takes a separate value is not the remote.
+# Where the push goes: the first bare word after the verb, else what `--repo` names, else what the
+# configuration says. An option of `push` that takes a separate value is not the remote, and a push
+# asked for its help is not a push.
 remote=''
+repo=''
 n=0
-skip=0
+skip=''
 for arg in "$@"; do
   n=$((n + 1))
   [ "$n" -gt "$((before + 1))" ] || continue
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  if [ -n "$skip" ]; then
+    [ "$skip" = repo ] && repo="$arg"
+    skip=''
+    continue
+  fi
   case "$arg" in
-    --repo | -o | --push-option | --receive-pack | --exec) skip=1 ;;
+    -h | --help) exec "$skein_git" "$@" ;;
+    --repo) skip=repo ;;
+    --repo=*) repo="${arg#--repo=}" ;;
+    -o | --push-option | --receive-pack | --exec | --recurse-submodules) skip=value ;;
     -*) ;;
     *) remote="$arg"; break ;;
   esac
 done
+[ -n "$remote" ] || remote="$repo"
+# No command of git's names the remote of a bare push on every HEAD (`@{push}` and `for-each-ref`
+# need a branch with a commit, and the first a branch the other side has), so its settings are read
+# in the order `git push` reads them. With none set it is the only remote there is, else `origin`.
 if [ -z "$remote" ]; then
-  branch="$(skein_asked rev-parse --abbrev-ref HEAD "$@" || true)"
-  remote="$(skein_asked config --get "branch.$branch.remote" "$@" || true)"
-  [ -n "$remote" ] || remote=origin
+  branch="$(skein_asked 3 symbolic-ref -q HEAD "$@" || true)"
+  branch="${branch#refs/heads/}"
+  for key in "branch.$branch.pushRemote" remote.pushDefault "branch.$branch.remote"; do
+    remote="$(skein_asked 3 config --get "$key" "$@" || true)"
+    [ -z "$remote" ] || break
+  done
+fi
+if [ -z "$remote" ]; then
+  remote="$(skein_asked 1 remote "$@" || true)"
+  case "$remote" in
+    '' | *"
+"*) remote=origin ;;
+  esac
 fi
 
-# A name becomes a URL; a URL is already one. `get-url` also applies the insteadOf rewrite, so an
-# `git@github.com:` remote arrives here in the same shape as an HTTPS one.
-case "$remote" in
-  *://* | *@*:* | *:*/*) url="$remote" ;;
-  *) url="$(skein_asked remote get-url "$remote" "$@" || true)" ;;
-esac
-[ -n "$url" ] || exec "$skein_git" "$@"
-
-# owner/name, and only for github.com — anything else is not ours to have an opinion about.
-rest="${url#*://}"
-rest="${rest##*@}"
-case "$rest" in
-  github.com[:/]*) ;;
-  *) exec "$skein_git" "$@" ;;
-esac
-path="${rest#github.com}"
-path="${path#:}"
-path="${path#/}"
-owner="${path%%/*}"
-name="${path#*/}"
-name="${name%%/*}"
-name="${name%.git}"
-case "$owner" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
-case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
+# Git says which URLs that is: `remote show -n` reads the configuration and not the network, takes
+# a URL as well as a name, and applies `pushurl`, `pushInsteadOf` and `insteadOf` as a push does. A
+# remote can have several push URLs, and one push goes to them all: the ask is for the first this
+# box has no token for. Only github.com's count; anything else is not ours to have an opinion about.
+held=''
+asks=''
+while IFS= read -r line; do
+  case "$line" in
+    '  Push  URL: '*) rest="${line#'  Push  URL: '}" ;;
+    *) continue ;;
+  esac
+  rest="${rest#*://}"
+  rest="${rest##*@}"
+  case "$rest" in
+    github.com[:/]*) ;;
+    *) continue ;;
+  esac
+  path="${rest#github.com}"
+  path="${path#:}"
+  path="${path#/}"
+  owner="${path%%/*}"
+  name="${path#*/}"
+  name="${name%%/*}"
+  name="${name%.git}"
+  case "$owner" in '' | *[!A-Za-z0-9._-]* | -*) continue ;; esac
+  case "$name" in '' | *[!A-Za-z0-9._-]* | -*) continue ;; esac
+  if [ -r "$SKEIN_GIT_TOKENS/${owner}%2F${name}" ]; then
+    held=1
+  else
+    asks=1
+    break
+  fi
+done <<URLS
+$(LC_ALL=C; export LC_ALL; skein_asked 4 remote show -n "$remote" "$@")
+URLS
 
 # A token for it means this box may write it: nothing to say, get out of the way (but still add the
 # blocked-egress hint if the direct push cannot reach GitHub at all).
-[ -r "$SKEIN_GIT_TOKENS/${owner}%2F${name}" ] && skein_git_run "$@"
+if [ -z "$asks" ]; then
+  [ -z "$held" ] || skein_git_run "$@"
+  exec "$skein_git" "$@"
+fi
 
 # **One push files one ask, however many shims it passes through** (SKEIN-956). A box started from a
 # box runs the git behind the outer box's shim (`binds::behind_shim`), but where the start could not
@@ -154,7 +203,7 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
 # for it exists here.
 filed=1
 if [ -x "$skein_asks" ]; then
-  branch="$(skein_asked rev-parse --abbrev-ref HEAD "$@" || echo '?')"
+  branch="$(skein_asked 3 rev-parse --abbrev-ref HEAD "$@" || echo '?')"
   out=$("$skein_asks" box-request write "$skein_box" "$owner/$name" "pushing $branch" 2>&1)
   filed=$?
   [ -n "$out" ] && printf '%s\n' "$out" >&2

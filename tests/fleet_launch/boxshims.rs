@@ -14,14 +14,16 @@ set -u
 export SKEIN_FLEET_ROOT=@FLEET@
 w=/tmp/shims; rm -rf "$w"; mkdir -p "$w"
 outbox="$SKEIN_FLEET_ROOT/.skein/outbox/$SKEIN_BOX"
-# No configuration of the machine's or the box's own, no prompt and no ssh: every push below goes
-# into a bare repository on this disk through `pushurl`, while the fetch URL is what the shim reads.
+# No configuration of the machine's or the box's own, and no prompt. The ssh is the script below: each
+# push goes to the URL the shim reads, and lands in a bare repository on this disk.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 \
-  GIT_ASKPASS=/bin/false GIT_SSH_COMMAND=false GIT_AUTHOR_NAME=shims \
+  GIT_ASKPASS=/bin/false GIT_SSH="$w/ssh" GIT_SSH_VARIANT=simple GIT_AUTHOR_NAME=shims \
   GIT_AUTHOR_EMAIL=shims@example.invalid GIT_COMMITTER_NAME=shims \
   GIT_COMMITTER_EMAIL=shims@example.invalid
 # The real git, where the start bound it behind the shim and baked its path into it.
 real="$(sed -n "s/^skein_git=//p" "$(command -v git)" | tr -d "'")"
+printf '#!/bin/sh\nexec "%s" receive-pack "$SHIMS_LANDS"\n' "$real" > "$w/ssh"
+chmod 755 "$w/ssh"
 
 # Whether the `git` and `sudo` on this box's PATH are the shims the start wrote.
 grep -c '^skein_box=' "$(command -v git)" > "$w/git.shim" 2>&1
@@ -43,8 +45,7 @@ push_case() {
   "$real" -C "$d/work" add a.txt
   "$real" -C "$d/work" commit -qm "something to push"
   "$real" -C "$d/work" remote add origin "$url"
-  "$real" -C "$d/work" remote set-url --push origin "$d/remote.git"
-  (cd "$d/work" && "$@" push origin HEAD) > /dev/null 2> "$w/$c.err"
+  (cd "$d/work" && SHIMS_LANDS="$d/remote.git" "$@" push origin HEAD) > /dev/null 2> "$w/$c.err"
   echo $? > "$w/$c.rc"
   head="$("$real" -C "$d/work" rev-parse HEAD)"
   if "$real" --git-dir "$d/remote.git" for-each-ref --format='%(objectname)' refs/heads/ \
@@ -52,7 +53,7 @@ push_case() {
 }
 
 push_case foreign git@github.com:someone-else/private.git git
-push_case own https://github.com/acme/thing.git git
+push_case own ssh://git@github.com/acme/thing.git git
 push_case gitlab git@gitlab.com:a/b.git git
 push_case unscoped git@github.com:someone-else/unscoped.git env -u SKEIN_GIT_TOKENS git
 # A shim in front of this box's shim, as a box started from a box has: the bytes the start wrote,
