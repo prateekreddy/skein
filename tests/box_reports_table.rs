@@ -255,6 +255,12 @@ fn table() -> Vec<Case> {
         ("limit-stopped", Stopped, vec![engine("error", 500, 30).with(limit("<+7200>"))], "stale 5 | from engine | says Stopped at its 5-hour usage limit, which resets at <+7200>. It needs nothing from you until then. | beat -30s | engine stale"),
         ("agents-stopped", Stopped, vec![engine("waiting", 500, 30).with(json!({"turn": {"complete": true, "asks": 0, "subagents": 3}})), said("Started three.")], "stale 5 | from engine | says Started three. | pause Statement | beat -30s | engine stale | turn true/0/3"),
         // The hooks' health, in its own order: whose, whether any ran, which revision.
+        (
+            "hooks-of-another-only",
+            Up,
+            vec![said("All green.").of_another(), old_hooks()],
+            "live 3 | from edge | hooks misfiled | engine unknown",
+        ),
         ("hooks-ran", Up, vec![hook(600)], "live 3 | from edge | engine unknown"),
         ("hooks-old", Up, vec![t(), old_hooks()], "waiting 1 | from edge | since -600s | hooks stale | mod absent | engine unknown"),
         ("hooks-old-never", Up, vec![old_hooks()], "live 3 | from edge | hooks never | engine unknown"),
