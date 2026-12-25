@@ -348,6 +348,15 @@ pub fn creating(box_name: &str) -> String {
     format!("create-{box_name}")
 }
 
+/// The boxes whose create is running now, by [`creating`]'s ids.
+pub fn creates_running() -> Vec<String> {
+    let acts = registry().lock().unwrap_or_else(|e| e.into_inner());
+    acts.iter()
+        .filter(|(_, act)| *act.state.lock().unwrap_or_else(|e| e.into_inner()) == State::Running)
+        .filter_map(|(id, _)| id.strip_prefix(&creating("")).map(str::to_string))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

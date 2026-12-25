@@ -1248,6 +1248,9 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     if shared_record(name).is_some() {
         return None;
     }
+    if start_in_progress(name) {
+        return Some(being_made(name));
+    }
     // Only speak when sbx has answered at least once. `None` is "cannot tell", and refusing a
     // terminal on that would be worse than letting sbx speak for itself.
     //
@@ -1285,6 +1288,11 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
          Starting it again is what would place it.\r\n",
         absent_start_line(name)
     ))
+}
+
+/// What is said of a box with no placement whose first start is under way.
+pub fn being_made(name: &str) -> String {
+    format!("box {name} is still being made: its first start is under way.\r\n")
 }
 
 /// What [`absent_box_reason`] says about the last start of a box with no placement.
