@@ -1015,6 +1015,89 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     );
 }
 
+/// **A job and a repo's first question reach a machine paired through SSH**, through its tunnel's
+/// near end as its status does: each is answered by that machine's own refusal, with its two
+/// switches off. The job is filed as a box's wrapper files one and sent by the server's own queue.
+///
+/// What would make it fail: `machine::call::call` dialling the peer's `address`, which for this
+/// peer is the `ssh://` text (both then say mini-01 did not answer).
+#[test]
+fn a_job_and_a_repos_first_question_go_through_the_tunnel() {
+    let (mini_home, max_home) = (token_home("ssh-job-mini"), token_home("ssh-job-max"));
+    std::fs::write(
+        mini_home.join("config.json"),
+        r#"{"takes_jobs":false,"holds_repos":false}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        max_home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.invalid/acme/web.git",
+            "store": max_home.join("store/web"), "jobs_may_leave": true}])
+        .to_string(),
+    )
+    .unwrap();
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let mac = the_macs_loopback("127.0.0.4");
+    let (_max, max) = machine_asking(&max_home, "m3-max", None, &format!("{mac}:1"));
+    let port = machine_port(&mini_home);
+    let far = port.rsplit(':').next().unwrap();
+    let typed = format!("ssh://agent@mini-01.example.net/{far}");
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": "mini-01.example.net" }),
+    );
+    let ask = serde_json::json!({
+        "address": typed, "code": json_body(&offered)["code"].as_str().unwrap()
+    });
+    let (_, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    let line = json_body(&raw)["tunnel"]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _tunnel = forward(mac, local_port_in(&line), port.clone());
+    let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    assert_eq!(status, 200, "{raw}");
+
+    let (status, raw) = post_json(
+        &max,
+        "/api/repos/web/move-to-machine",
+        &serde_json::json!({ "machine": "mini-01" }),
+    );
+    assert_eq!(status, 409, "{raw}");
+    assert!(
+        raw.contains("mini-01 is set to hold no repos"),
+        "the repo's first question was not answered by mini-01: {raw}"
+    );
+
+    let fleet = fleet_root_in(&max_home);
+    std::fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
+    std::fs::write(fleet.join("web-main/tree/a.rs"), "\n").unwrap();
+    let drop = fleet.join(".skein/jobs/requests/web-main");
+    std::fs::create_dir_all(&drop).unwrap();
+    std::fs::write(drop.join("j-1.files"), b"a.rs\0").unwrap();
+    // Its wrapper is this test's process, so the job stays while the test runs.
+    let request = serde_json::json!({
+        "id": "j-1", "argv": ["true"], "cwd": "/", "pid": std::process::id(),
+        "state": "waiting", "on": "mini-01",
+    });
+    std::fs::write(drop.join("j-1.json"), request.to_string()).unwrap();
+    let queue = skein::state::home::jobs_queue(max_home.path());
+    let mut said = String::new();
+    until("the job never came back from its send", || {
+        said = skein::jobs::read_queue(&queue)
+            .ok()
+            .and_then(|q| q.jobs.into_iter().find(|j| j.id == "j-1"))
+            .map(|j| j.on_said)
+            .unwrap_or_default();
+        !said.is_empty()
+    });
+    assert_eq!(
+        said,
+        "mini-01 does not take jobs from other machines now; running here"
+    );
+}
+
 /// **A warden that keeps the tunnel is asked first, and the pairing then runs through it with
 /// nobody given a line.** The warden here is a stand-in that answers `/v1/tunnel` by opening the
 /// forward the line names, as the real one's `ssh` would. What would make it fail: the warden not

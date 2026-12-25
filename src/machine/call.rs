@@ -6,7 +6,7 @@
 //! same handshake, over both pins, with the body streamed and the wait and the answer's size the
 //! caller's to choose.
 
-use super::pair::{only_loopback_in_a_test, open, parse_address, peers, Peer};
+use super::pair::{only_loopback_in_a_test, open, peers, reach_of, Peer};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -50,7 +50,7 @@ pub struct Wait {
     pub max_reply: u64,
 }
 
-/// Send one request to `peer`'s machine port over both pins: the body written as it goes, and the
+/// Send one request to `peer`'s machine port, where [`reach_of`] says it is, over both pins: the body written as it goes, and the
 /// answer read for as long and as far as `wait` says.
 pub fn call(
     home: &Path,
@@ -61,14 +61,7 @@ pub fn call(
     wait: Wait,
 ) -> Result<Reply, String> {
     let pin = peer.fingerprint.clone();
-    let address = peer.address.as_deref().ok_or_else(|| {
-        format!(
-            "this machine does not know where {} is reached: {} paired with this one, so it \
-             reaches this one and not the other way round",
-            peer.name, peer.name
-        )
-    })?;
-    let at = parse_address(address)?;
+    let at = reach_of(peer)?;
     only_loopback_in_a_test(&at)?;
     let id = super::pair::identity(home)?;
     let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
