@@ -396,4 +396,22 @@ mod tests {
             assert!(asked >= at_least, "it gave up on a yes, after {asked}");
         }
     }
+
+    /// **A machine that is only starting has not said it is taking a repo in** (SKEIN-2120): it
+    /// restarted, and what it was taking in ended with it. What would make it fail: its 503 read as
+    /// the answer of a skein that does not know the question, which is waited on.
+    #[test]
+    fn a_machine_that_is_starting_is_not_importing() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let said = |status: u16, body: &'static str| {
+            let answers = Box::new(move |_: &str, _: &[u8]| Some((status, body.into())));
+            let protocol = Some(crate::machine::pair::PROTOCOL);
+            let peer = crate::machine::call::tests::stand_in(&home, protocol, answers);
+            still_importing(&home, &peer)
+        };
+        let starting = said(503, r#"{"error":"skein is starting.","starting":true}"#);
+        assert!(starting.unwrap_err().contains("skein is starting"));
+        assert_eq!(said(404, "{}"), Ok(true));
+    }
 }

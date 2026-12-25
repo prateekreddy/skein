@@ -40,7 +40,7 @@
 //! warden's outcome store does: something has to say when a finished thing may be forgotten, and the
 //! answer must not be "never".
 
-use crate::drain::{Drain, Lines};
+use crate::drain::{Drain, Lines, DRAIN};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
@@ -50,14 +50,6 @@ use std::time::{Duration, Instant};
 /// How much of an act's output is kept. Enough for a create's whole transcript, bounded so a runaway
 /// one cannot take the process down with it.
 pub const KEPT: usize = 256 * 1024;
-
-/// How long the transcript may still be arriving after the command itself has exited.
-///
-/// The child's exit closes its ends of the pipes, so in the ordinary case the pumps see EOF within
-/// microseconds and this is never waited on at all. It exists for the case that is not ordinary — a
-/// command that leaves a grandchild holding stdout — where the choice is between an act that never
-/// ends and a transcript that is short. Two seconds buys the first without risking the second.
-pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
 /// How long a finished act stays readable. A person who reloads a browser gets their answer; a
 /// server that has been up for a month does not accumulate every box it ever made.

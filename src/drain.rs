@@ -8,6 +8,14 @@ use std::io::Read;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+/// How long what a command wrote may still be arriving after the command itself has exited.
+///
+/// Its exit closes its ends of the pipes, so in the ordinary case their end is seen within
+/// microseconds and this is never waited on at all. It is for a command that leaves a grandchild
+/// holding stdout, where the choice is between a wait that never ends and output that is short. Two
+/// seconds buys the first without risking the second.
+pub const DRAIN: Duration = Duration::from_secs(2);
+
 /// The pipes of one command, each read on a thread of its own so that none of them fills.
 pub struct Drain {
     /// Held by each reader for as long as it reads, and never sent on.

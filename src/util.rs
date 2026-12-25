@@ -695,7 +695,7 @@ fn run_bounded(
     // hold them open, and is waited for no longer than the command itself would have been: past that,
     // what was read is the answer (SKEIN-2120). It is not killed: its group's leader is reaped, so
     // the group's number may be another's by now.
-    drain.finish(|| match over(crate::act::DRAIN) {
+    drain.finish(|| match over(crate::drain::DRAIN) {
         Some(_) => None,
         None => Some(Duration::from_millis(50)),
     });

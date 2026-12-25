@@ -156,7 +156,7 @@ fn hold_the_repairs(home: &Path, shims: &Path) {
     std::fs::write(home.join("hold"), "").unwrap();
     let h = home.display();
     common::write_executable(
-        &shims.join("env"),
+        shims.join("env"),
         format!("#!/bin/sh\n: > '{h}/held'\nwhile [ -e '{h}/hold' ]; do sleep 0.1; done\nexit 1\n"),
     );
 }

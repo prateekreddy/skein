@@ -60,8 +60,9 @@ the binaries (bootstrap.sh, "the release"); the server path this is given is a l
 it gives any HTTP answer at all — a 401 is an answer, since it proves the server is accepting —
 except one that says it is still starting (`STARTING`): a server answers from the first of its
 repairs on, and one that never ends them does not work. If it exits first, or has given no other
-answer after `ANSWER_SECONDS`, the doorway swaps the two links and starts `previous` instead, and writes what happened to `release-state` beside them, where the
-install's closing check and the cockpit read it. If `previous` does not answer either, or there is
+answer after `ANSWER_SECONDS`, the doorway swaps the two links and starts `previous` instead, and
+writes what happened to `release-state` beside them, where the install's closing check and the
+cockpit read it. If `previous` does not answer either, or there is
 none, the links are put back as the install left them and the doorway itself answers every request
 with one page: both errors, and the command that makes it try again. Only a reload ends that, and
 when the build it starts then answers, the `stopped` record goes too. What is written is the event
