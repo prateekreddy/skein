@@ -260,6 +260,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
   await check(`the reply field is above the keyboard, and what is typed is sent (${how})`, async () => {
     await p.press(row(p, "web-checkout"));
     await p.on("ask");
+    p.entries = await page.evaluate(() => history.length);
     const left = height - 300;
     const keyboard = h => page.evaluate(h => { Object.defineProperty(visualViewport, "height", { configurable: true, get: () => h }); visualViewport.dispatchEvent(new Event("resize")); }, h);
     await p.press("#inboxreply");
@@ -311,6 +312,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.back();
     await p.on("list");
     same(await page.locator("#inboxneeds .qrow").count(), 1, "asks left");
+    same(await page.evaluate(() => history.length), p.entries, "history entries, as when the first was opened");
   });
 
   // What would make this fail: Back leaving the page from a box, going to the Inbox whatever came
