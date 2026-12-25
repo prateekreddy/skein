@@ -9,9 +9,11 @@ use super::*;
 /// the cap on a running box with no restart, no snapshot and nothing to restore. 200 with the boxes
 /// that could not be adjusted — one box missing its cgroup must not stop the rest being corrected.
 pub(super) async fn api_fleet_limits() -> Response {
-    match skein::fleet::apply_box_limits() {
-        Ok(failed) => Json(serde_json::json!({ "failed": failed })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    // Blocking: a command in the sandbox for each box, up to 30 s each.
+    match blocking(skein::fleet::apply_box_limits).await {
+        Ok(Ok(failed)) => Json(serde_json::json!({ "failed": failed })).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(died) => died.into_response(),
     }
 }
 

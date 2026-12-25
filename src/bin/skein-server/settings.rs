@@ -37,7 +37,13 @@ pub(super) async fn api_set_box_tracking(
     {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
-    match skein::tracking::set_box_tracking(&name, r.connection.as_deref()) {
+    // Blocking: the box's old token is revoked at its gateway.
+    let set = move || skein::tracking::set_box_tracking(&name, r.connection.as_deref());
+    let set = match blocking(set).await {
+        Ok(set) => set,
+        Err(died) => return died.into_response(),
+    };
+    match set {
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         // Changed, with something the person has to know: the old token could not be revoked yet
         // (SKEIN-1333, save and warn). Said the way destroy says its own.
@@ -86,21 +92,30 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         )
             .into_response();
     };
-    let repo = skein::repos::repo_for_box(&name);
-    let (git_name, git_email) = skein::fleet::box_identity(&name);
-    let own_identity = skein::fleet::box_identity_override(&name);
-    Json(serde_json::json!({
+    // Blocking: it runs a command in the box, and a box that does not answer holds it for 15 s.
+    match blocking(move || box_settings(&name)).await {
+        Ok(settings) => Json(settings).into_response(),
+        Err(died) => died.into_response(),
+    }
+}
+
+/// [`api_box_settings`]'s answer for `name`.
+fn box_settings(name: &skein::util::Name) -> serde_json::Value {
+    let repo = skein::repos::repo_for_box(name);
+    let (git_name, git_email) = skein::fleet::box_identity(name);
+    let own_identity = skein::fleet::box_identity_override(name);
+    serde_json::json!({
         "name": name.as_str(),
         "repo": repo.as_ref().map(|r| r.id.clone()).unwrap_or_default(),
         // the box's own choice, empty when it inherits
-        "connection": skein::tracking::box_tracking(&name).unwrap_or_default(),
+        "connection": skein::tracking::box_tracking(name).unwrap_or_default(),
         // "" is a real answer (claims nowhere); absent is inheritance. A bare string cannot say which.
-        "has_tracking_override": skein::tracking::box_tracking(&name).is_some(),
+        "has_tracking_override": skein::tracking::box_tracking(name).is_some(),
         "own_git_name": own_identity.clone().map(|(n, _)| n).unwrap_or_default(),
         "own_git_email": own_identity.map(|(_, e)| e).unwrap_or_default(),
         // The workshop box sees every box's files and can act at fleet scope. Reported per box so
         // the cockpit can say which one carries it without anyone opening a settings pane to check.
-        "privileged": skein::fleet::box_is_privileged(&name),
+        "privileged": skein::fleet::box_is_privileged(name),
         // SURFACE 3 of SKEIN-846 — the one field this lane added to the box record, and it is the
         // whole of what the cockpit needs to render the state.
         //
@@ -115,39 +130,38 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         // `fleet::box_exposure` is the single definition, shared with the refusal and with the
         // manifest the launcher is actually handed, so this cannot say "covered" over a box the
         // launcher is about to hand an empty manifest.
-        "exposure": skein::fleet::box_exposure(&name).spelled(),
+        "exposure": skein::fleet::box_exposure(name).spelled(),
         // Whether somebody has allowed this box to start uncovered anyway (SKEIN-863): the switch
         // under the Mount cover row, and what `fleet::refuse_if_uncovered` reads.
-        "uncovered_allowed": skein::fleet::uncovered_is_allowed(&name),
+        "uncovered_allowed": skein::fleet::uncovered_is_allowed(name),
         // "GitHub through the broker" (SKEIN-2002): the box's own switch, from its next start.
         "gh_broker": skein::ghbroker::on_for(&skein::config::skein_home(), name.as_str()),
         // **Through `declared_read`, not out of the box's own directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). This was read
         // straight from `box_state`, which a box writes — so a box could not change what was
         // *enforced* but could change what this panel told you its setting was, and the next thing
         // a person does with a settings panel is press Save.
-        "own_disk": skein::fleet::declared_read(&name, "disk").unwrap_or_default().trim().to_string(),
+        "own_disk": skein::fleet::declared_read(name, "disk").unwrap_or_default().trim().to_string(),
         // and what is actually in force
-        "effective_connection": skein::tracking::connection_for_box(&name).map(|c| c.label).unwrap_or_default(),
+        "effective_connection": skein::tracking::connection_for_box(name).map(|c| c.label).unwrap_or_default(),
         "effective_git_name": git_name,
         "effective_git_email": git_email,
-        "effective_disk_mb": skein::fleet::box_disk_limit(&name),
+        "effective_disk_mb": skein::fleet::box_disk_limit(name),
         // Asked of the box, because nothing host-side records it: the token lands in the box's own
         // `~/.config/sync/env`. One round trip, and only when someone opens this panel — the board
         // refreshes every 2s and could never pay for this per box.
-        "wired": skein::place::located(&name)
+        "wired": skein::place::located(name)
             .and_then(|p| p.exec(
                 "test -s \"$HOME/.config/sync/env\" && echo wired",
                 std::time::Duration::from_secs(15),
             ))
             .unwrap_or_default()
         .contains("wired"),
-        "agent": skein::repos::agent_for_box(&name),
+        "agent": skein::repos::agent_for_box(name),
         "repo_connection": repo
             .and_then(|r| skein::tracking::connection_for_repo(&r))
             .map(|c| c.label)
             .unwrap_or_default(),
-    }))
-    .into_response()
+    })
 }
 
 /// Change one box's disk allowance. Live — nothing restarts, and the next board refresh reads it.
@@ -249,14 +263,20 @@ pub(super) struct ConnectionReq {
 /// write-only by design: no route reads one back, so a credential that reaches the host cannot
 /// leave it again.
 pub(super) async fn api_save_connection(Json(req): Json<ConnectionReq>) -> Response {
-    match skein::tracking::upsert_connection(
-        req.id.as_deref(),
-        &req.label,
-        &req.gateway_url,
-        req.token.as_deref().filter(|t| !t.trim().is_empty()),
-    ) {
-        Ok(_) => Json(skein::tracking::sync_status()).into_response(),
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    // Blocking, as the two below: the gateway is asked over the network.
+    let saved = blocking(move || {
+        skein::tracking::upsert_connection(
+            req.id.as_deref(),
+            &req.label,
+            &req.gateway_url,
+            req.token.as_deref().filter(|t| !t.trim().is_empty()),
+        )
+        .map(|_| skein::tracking::sync_status())
+    });
+    match saved.await {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
+        Err(died) => died.into_response(),
     }
 }
 
@@ -276,9 +296,11 @@ pub(super) async fn api_remove_connection(
     ) {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
-    match skein::tracking::remove_connection(&id) {
-        Ok(warning) => status_with_warning(warning),
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    let gone = blocking(move || skein::tracking::remove_connection(&id).map(status_with_warning));
+    match gone.await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
+        Err(died) => died.into_response(),
     }
 }
 
@@ -304,9 +326,12 @@ pub(super) async fn api_forget_connection_token(
     {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
-    match skein::tracking::forget_connection_token(&id) {
-        Ok(warning) => status_with_warning(warning),
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    let gone =
+        blocking(move || skein::tracking::forget_connection_token(&id).map(status_with_warning));
+    match gone.await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
+        Err(died) => died.into_response(),
     }
 }
 
@@ -445,6 +470,60 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Opening a box's settings does not hold up the thread every terminal is on** (SKEIN-2080):
+    /// they are read by a command in the box, which a box in trouble takes 15 s not to answer.
+    ///
+    /// One thread carries both here, as a few carry everything in the server. What would make it
+    /// fail: `api_box_settings` crossing into the box on it, so nothing else runs until it is back.
+    #[test]
+    fn reading_a_boxs_settings_leaves_the_other_connections_running() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("2080-worker");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_WARDEN", "127.0.0.1:1");
+        let record = skein::place::PlaceRecord {
+            sandbox: "skein-fleet".into(),
+            ns_pid: 1,
+            home: "/boxes/thing-x/home".into(),
+            tree: "/boxes/thing-x/tree".into(),
+            sock: "/boxes/thing-x/session.sock".into(),
+            generation: "test-boot".into(),
+            ns_start: 1,
+            ..Default::default()
+        };
+        skein::place::record_place("thing-x", &record).unwrap();
+        let _stood_in = skein::place::seam::install(Box::new(|_: &[String]| {
+            let slow = "sleep 1; echo wired";
+            Some(vec!["sh".into(), "-c".into(), slow.into()])
+        }));
+        let mut turns = 0;
+        let settings = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime for this test's body")
+            .block_on(async {
+                let asked = api_box_settings(Path("thing-x".into()));
+                tokio::pin!(asked);
+                let answer = loop {
+                    tokio::select! {
+                        biased;
+                        answer = &mut asked => break answer,
+                        _ = tokio::time::sleep(Duration::from_millis(20)) => turns += 1,
+                    }
+                };
+                let body = axum::body::to_bytes(answer.into_body(), 1 << 16).await;
+                serde_json::from_slice::<serde_json::Value>(&body.unwrap()).unwrap()
+            });
+        assert_eq!(settings["wired"], true, "the box was not asked: {settings}");
+        assert!(
+            turns >= 5,
+            "nothing else ran while the box was asked: {turns} turns in a second"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     /// **A per-box memory size that does not parse is refused on save, with the sentence in a 400
     /// and nothing written; a size is saved** (SKEIN-1942).
