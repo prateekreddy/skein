@@ -17,8 +17,9 @@ type Written = { path: string; signal: Record<string, unknown> }
 
 type Box = {
   clock: MockClock
-  /** The session's agents as the engine lists them; `null` is an engine that cannot say. */
-  agents: { list: AgentInfo[] | null }
+  /** The session's agents as the engine lists them; `null` is an engine that cannot say. `asked`
+   * counts the askings, and the next one takes until `slow` is over. */
+  agents: { list: AgentInfo[] | null; asked: number; slow?: Promise<void> }
   /** The session `$.session.id()` answers: a /clear moves it with no start. */
   session: { id: string }
   writes: Written[]
@@ -38,8 +39,12 @@ function engine(
 ): Box {
   const writes: Written[] = []
   const ran: (readonly string[])[] = []
-  const agents: Box['agents'] = { list: [] }
-  on('agent.list', () => {
+  const agents: Box['agents'] = { list: [], asked: 0 }
+  on('agent.list', async () => {
+    agents.asked += 1
+    const { slow } = agents
+    agents.slow = undefined
+    await slow
     if (agents.list === null) throw new Error('the engine cannot list its agents')
 
     return { value: agents.list }
@@ -811,4 +816,85 @@ test('an ended session does not beat, and one that then runs a turn beats again'
   await $.turn.start({ text: 'still here', turnId: 't1' })
   await quiet(box, 300_000)
   expect(box.last().state).toBe('working')
+})
+
+// Two events at once (SKEIN-2070): the engine raises one while another is still being handled, and
+// each reads what is held, waits, and writes.
+
+/** A promise to wait on and the function that ends the wait. */
+function gate(): { held: Promise<void>; open: () => void } {
+  let open = (): void => undefined
+  const held = new Promise<void>(done => {
+    open = done
+  })
+
+  return { held, open }
+}
+
+/** Turns of the real event loop, for what was set going to run as far as it can. */
+async function settled(): Promise<void> {
+  const later = (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => void }).setTimeout
+  for (let turn = 0; turn < 20; turn += 1) await new Promise<void>(done => later(done, 0))
+}
+
+// What would make it fail: a heartbeat that writes what it read before it waited on the engine for
+// the agents: `waiting`, with a fresh `seen`, over the `working` of the turn that began meanwhile.
+test('a slow heartbeat does not write the state before a turn over the turn', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  const list = gate()
+  const asked = box.agents.asked
+  box.agents.slow = list.held
+
+  const beating = box.clock.advance(30_000)
+  await settled()
+  // The premise: the heartbeat is waiting on the engine.
+  expect(box.agents.asked).toBe(asked + 1)
+  const turn = $.turn.start({ text: 'hi', turnId: 't1' })
+  await settled()
+  list.open()
+  await Promise.all([beating, turn])
+  await settled()
+
+  expect(box.last().state).toBe('working')
+  expect(box.states()).toEqual(['waiting', 'waiting', 'working'])
+})
+
+// What would make it fail: a change stored from what it read before it waited, over what another
+// stored meanwhile. The box then reads `waiting` with its turn complete for the whole of a turn,
+// which is what lets skein restart it unattended (`fleet::idle`).
+test('a slow usage measure does not undo the turn that began meanwhile', async ($, on) => {
+  const clock = gate()
+  let asked = 0
+  let slow = 0
+  const box = engine(on, undefined, on => {
+    on('clock.now', async () => {
+      asked += 1
+      if (asked === slow) await clock.held
+
+      return { value: NOON }
+    })
+    on('clock.every', () => new Promise<{ value: undefined }>(() => undefined))
+
+    return { now: () => NOON } as unknown as MockClock
+  })
+  await $.session.start(START)
+
+  // The measure's second look at the clock stamps its change; the first is the heartbeat's.
+  slow = asked + 2
+  const measure = $.session.measure({
+    context: { window: 200000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 91, resetsAt: '2026-10-30T15:00:00Z' }],
+    changed: ['rateLimits'],
+  })
+  await settled()
+  expect(asked).toBe(slow)
+  const turn = $.turn.start({ text: 'hi', turnId: 't1' })
+  await settled()
+  clock.open()
+  await Promise.all([measure, turn])
+
+  expect(box.last().state).toBe('working')
+  expect(box.last().turn).toEqual({ complete: false, asks: 0, subagents: 0 })
+  expect((box.last().limit as { mark: number }).mark).toBe(90)
 })
