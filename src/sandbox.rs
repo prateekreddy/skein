@@ -961,25 +961,31 @@ fn first_task_marker(task: &str) -> String {
 }
 
 /// The command a session is made with while a first task is pending: `first`, the first-task
-/// start, after writing [`first_task_marker`], when the box has no marker yet; `otherwise` when it
-/// has. The marker is written in the session's own shell, after the attach has found the CLI and
-/// just before the agent is started with the task, the one point that knows the task is being
-/// given, so a first shell that never got there leaves the task for the next.
+/// start, when the box has no [`first_task_marker`] yet; `otherwise` when it has.
 ///
-/// An agent that fails within [`FIRST_TASK_TAKES_SECS`] did not start, so its marker goes again and
-/// `kept` is said (SKEIN-2082). One that fails later was at work on the task and is not given it
-/// twice. Either way this ends with the agent's own status, which the launch guard reads.
+/// The marker is written once the agent has had the task for [`FIRST_TASK_TAKES_SECS`], or has ended
+/// well before that. Until then the task counts as not given, so a session killed sooner, by a stop
+/// or a signal no shell can act on, leaves it for the next (SKEIN-2097), as does a first shell that
+/// never started the agent. An agent that fails that soon did not start, and `kept` is said
+/// (SKEIN-2082). One that fails later was at work on the task and is not given it twice. This ends
+/// with the agent's own status, which the launch guard reads.
+///
+/// The wait is a child of the session's shell with none of its streams, so it holds no terminal
+/// open, and it writes nothing once that shell is gone.
 fn first_task_command(task: &str, first: &str, otherwise: &str, kept: &str) -> String {
     let marker = first_task_marker(task);
     format!(
-        "if [ -e {marker} ]; then {otherwise}; else : >{marker}; skein_at=$(date +%s); {first}; \
-         skein_first=$?; if [ \"$skein_first\" != 0 ] && \
+        "if [ -e {marker} ]; then {otherwise}; else skein_at=$(date +%s); \
+         (sleep {FIRST_TASK_TAKES_SECS}; kill -0 $$ && : >{marker}) </dev/null >/dev/null 2>&1 & \
+         skein_wait=$!; {first}; \
+         skein_first=$?; kill \"$skein_wait\" 2>/dev/null; if [ \"$skein_first\" != 0 ] && \
          [ $(($(date +%s) - skein_at)) -lt {FIRST_TASK_TAKES_SECS} ]; then rm -f {marker}; \
-         {kept}; fi; (exit \"$skein_first\"); fi"
+         {kept}; else : >{marker}; fi; (exit \"$skein_first\"); fi"
     )
 }
 
-/// How soon an agent given a first task must have failed for the task to count as not given.
+/// How soon an agent given a first task must have failed, or its session been killed, for the task
+/// to count as not given.
 const FIRST_TASK_TAKES_SECS: u32 = 10;
 
 pub(crate) fn agent_attach_argv(
@@ -5085,6 +5091,81 @@ mod tests {
                 && !third[second.len()..].iter().flatten().any(|a| a == task),
             "a third start opened on the first task again, or never started: {third:?}\n{said}"
         );
+    }
+
+    /// **A first task is not lost with a session killed as it started** (SKEIN-2097).
+    ///
+    /// Runs the command [`first_task_command`] makes, under `sh`, and kills that shell with a signal
+    /// it cannot act on: once as its agent starts, and once after the wait is over. The first leaves
+    /// the task to give, the second does not. A stub `sleep` ends the wait when the test says so.
+    ///
+    /// What would make it fail: the marker written before the agent has had the task a while (the
+    /// first kill leaves it); the wait not asking whether its session is still there (it writes the
+    /// marker of a dead one); or the wait never writing it (the second start is given the task again).
+    #[test]
+    fn a_first_task_is_not_lost_with_a_session_killed_as_it_starts() {
+        let dir = tempdir();
+        let (bin, home) = (dir.join("bin"), dir.join("home"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let (up, over, waited) = (dir.join("up"), dir.join("over"), dir.join("waited"));
+        // Each wait ends when `over` is there, and says it has.
+        crate::testutil::write_executable(
+            &bin.join("sleep"),
+            format!(
+                "#!/bin/sh\nuntil [ -e '{}' ]; do /bin/sleep 0.02; done\n: >'{}'\n",
+                over.display(),
+                waited.display()
+            ),
+        );
+        let first = format!(": >'{}'; /bin/sleep 5", up.display());
+        let command = first_task_command("fix it", &first, "echo later", "echo kept");
+        let marker = home.join(
+            first_task_marker("fix it")
+                .trim_matches('"')
+                .replace("$HOME/", ""),
+        );
+        let shell = |command: &str| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", command])
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("HOME", &home);
+            sh
+        };
+        let until = |what: &str, there: &dyn Fn() -> bool| {
+            let from = std::time::Instant::now();
+            while !there() {
+                assert!(from.elapsed().as_secs() < 5, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        let mut session = shell(&command).spawn().unwrap();
+        until("the agent never started", &|| up.exists());
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert!(
+            !marker.exists(),
+            "a session killed as it started took the task with it"
+        );
+        fs::write(&over, "").unwrap();
+        until("the wait never ended", &|| waited.exists());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !marker.exists(),
+            "the wait of a dead session counted the task as given"
+        );
+
+        let mut session = shell(&command).spawn().unwrap();
+        until(
+            "an agent that had the task a while is not said to have it",
+            &|| marker.exists(),
+        );
+        session.kill().unwrap();
+        session.wait().unwrap();
+        let said = shell(&command).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "later\n");
     }
 
     /// **The add dialog's field stops where the server does**: the length the page's bundle
