@@ -125,7 +125,7 @@ WRITERS = {
         "for a file it creates, `chmod 600` for one that was there. Not a rename — see the comment "
         "there on the symlink a `cat` writes through.",
     ),
-    "src/tracking.rs::sync_provision_box": (
+    "src/tracking.rs::provision_box": (
         2,
         "the box's sync env file, written inside the box over stdin: `umask 077` so it is born "
         "0600, and a chmod for a file that already existed",
