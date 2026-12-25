@@ -8,141 +8,114 @@
 //! [`super::places`]' and [`super::starts`]', what skein decided about a box is
 //! [`super::declared`]'s, and the grants files are [`super::access`]'s.
 
+use super::belongs::{self, Moves::*, Part};
 use std::path::{Path, PathBuf};
 
-/// skein's settings: `config.json`.
-pub fn config(home: &Path) -> PathBuf {
-    home.join("config.json")
+/// The files and directories of the home that are no one box's and no one repo's. Each line is one of
+/// them whole: its path function, its name, whether it goes with a move of the whole skein, and the
+/// lock its writers take. The line is its row in [`belongs`] too, so there is no path without one.
+macro_rules! home_files {
+    ($($(#[$doc:meta])* $of:ident = $name:literal, $moves:expr $(, $lock:literal)?;)*) => {
+        $($(#[$doc])* pub fn $of(home: &Path) -> PathBuf {
+            home.join($name)
+        })*
+
+        pub(super) const FILES: &[Part] = &[$(
+            belongs::of_home(concat!("home/", $name), $moves, &[$($lock)?])
+        ),*];
+    };
 }
 
-/// The repositories skein knows: `repos.json`.
-pub fn repos(home: &Path) -> PathBuf {
-    home.join("repos.json")
-}
-
-/// The git identities and their tokens: `identities.json`.
-pub fn identities(home: &Path) -> PathBuf {
-    home.join("identities.json")
-}
-
-/// The work-tracking connections: `connections.json`.
-pub fn connections(home: &Path) -> PathBuf {
-    home.join("connections.json")
-}
-
-/// Agent tokens still to be revoked at the connection that minted them: `tracking-revocations`.
-pub fn tracking_revocations(home: &Path) -> PathBuf {
-    home.join("tracking-revocations")
-}
-
-/// The entry each component's new boxes start on: `versions.json`.
-pub fn versions(home: &Path) -> PathBuf {
-    home.join("versions.json")
-}
-
-/// The boxes being restarted onto this build, and each one's notice: `restarts.json`.
-pub fn restarts(home: &Path) -> PathBuf {
-    home.join("restarts.json")
-}
-
-/// The sandbox's pauses skein-server has seen, whose contents `jobs::pulse` owns: `pauses.json`.
-pub fn pauses(home: &Path) -> PathBuf {
-    home.join("pauses.json")
-}
-
-/// `ci.json`, whose contents the `ci` module owns.
-pub fn ci(home: &Path) -> PathBuf {
-    home.join("ci.json")
-}
-
-/// `browsers.json`, whose contents `fleet::browsers` owns.
-pub fn browsers(home: &Path) -> PathBuf {
-    home.join("browsers.json")
-}
-
-/// `substrate.json`, whose contents the `substrate` module owns.
-pub fn substrate(home: &Path) -> PathBuf {
-    home.join("substrate.json")
-}
-
-/// `substrate-failed.json`, whose contents `fleet::substrate` owns.
-pub fn substrate_failed(home: &Path) -> PathBuf {
-    home.join("substrate-failed.json")
-}
-
-/// `queue-refs.json`, whose contents the `reply` module owns.
-pub fn queue_refs(home: &Path) -> PathBuf {
-    home.join("queue-refs.json")
-}
-
-/// `inbox-seen.json`, whose contents the `seen` module owns.
-pub fn inbox_seen(home: &Path) -> PathBuf {
-    home.join("inbox-seen.json")
-}
-
-/// `github-app-reads.json`, whose contents `gitgate::mint` owns.
-pub fn github_app_reads(home: &Path) -> PathBuf {
-    home.join("github-app-reads.json")
-}
-
-/// `disk-announced.json`, whose contents the `announce` module owns.
-pub fn disk_announced(home: &Path) -> PathBuf {
-    home.join("disk-announced.json")
-}
-
-/// `usage.json`, the tally the `usage` module keeps.
-pub fn usage(home: &Path) -> PathBuf {
-    home.join("usage.json")
-}
-
-/// `usage-digests.json`, the per-file digests beside the `usage` tally.
-pub fn usage_digests(home: &Path) -> PathBuf {
-    home.join("usage-digests.json")
-}
-
-/// `update.log`, the `update` module's log.
-pub fn update_log(home: &Path) -> PathBuf {
-    home.join("update.log")
-}
-
-/// `update.done`, which the `update` module writes when an update ends.
-pub fn update_done(home: &Path) -> PathBuf {
-    home.join("update.done")
-}
-
-/// `update.run`, the `update` module's record of an update under way.
-pub fn update_run(home: &Path) -> PathBuf {
-    home.join("update.run")
+home_files! {
+    /// skein's settings: `config.json`.
+    config = "config.json", Goes, ".config.lock";
+    /// The repositories skein knows: `repos.json`.
+    repos = "repos.json", Goes, ".repos.lock";
+    /// The git identities and their tokens: `identities.json`.
+    identities = "identities.json", Goes, ".identities.json.lock";
+    /// The work-tracking connections: `connections.json`.
+    connections = "connections.json", Goes, ".connections.json.lock";
+    /// Agent tokens still to be revoked at the connection that minted them: `tracking-revocations`.
+    tracking_revocations = "tracking-revocations", Stays("work-tracking tokens still to be withdrawn, which are secrets"), ".tracking-revocations.lock";
+    /// The entry each component's new boxes start on: `versions.json`.
+    versions = "versions.json", Goes, ".versions.json.lock";
+    /// The boxes being restarted onto this build, and each one's notice: `restarts.json`.
+    restarts = "restarts.json", Stays("restarts under way: every box starts afresh on the new fleet"), ".restarts.json.lock";
+    /// The sandbox's pauses skein-server has seen, whose contents `jobs::pulse` owns: `pauses.json`.
+    pauses = "pauses.json", Here;
+    /// `ci.json`, whose contents the `ci` module owns.
+    ci = "ci.json", Here, ".ci.json.lock";
+    /// `browsers.json`, whose contents `fleet::browsers` owns.
+    browsers = "browsers.json", Here, ".browsers.json.lock";
+    /// `substrate.json`, whose contents the `substrate` module owns.
+    substrate = "substrate.json", Goes, ".substrate.json.lock";
+    /// `substrate-failed.json`, whose contents `fleet::substrate` owns.
+    substrate_failed = "substrate-failed.json", Here;
+    /// `queue-refs.json`, whose contents the `reply` module owns.
+    queue_refs = "queue-refs.json", Here, ".queue-refs.json.lock";
+    /// `inbox-seen.json`, whose contents the `seen` module owns.
+    inbox_seen = "inbox-seen.json", Here, ".inbox-seen.json.lock";
+    /// `github-app-reads.json`, whose contents `gitgate::mint` owns.
+    github_app_reads = "github-app-reads.json", Here, ".github-app-reads.json.lock";
+    /// `disk-announced.json`, whose contents the `announce` module owns.
+    disk_announced = "disk-announced.json", Here;
+    /// `usage.json`, the tally the `usage` module keeps.
+    usage = "usage.json", Goes;
+    /// `usage-digests.json`, the per-file digests beside the `usage` tally.
+    usage_digests = "usage-digests.json", Goes;
+    /// `update.log`, the `update` module's log.
+    update_log = "update.log", Here;
+    /// `update.done`, which the `update` module writes when an update ends.
+    update_done = "update.done", Here;
+    /// `update.run`, the `update` module's record of an update under way.
+    update_run = "update.run", Here;
+    /// `fleet-kit/`, which `fleet::kit` owns.
+    fleet_kit = "fleet-kit", Here;
+    /// `moves/`, which `repos::moved` owns.
+    moves = "moves", Here;
+    /// `.skein-unsealed/`, which `volume::carry` owns.
+    unsealed = ".skein-unsealed", Here;
+    /// `.skein-import-files/`, which skein-server's repository move owns.
+    import_files = ".skein-import-files", Here;
+    /// What no box may read, the half of the home the cover keeps from every box: `private/`.
+    private = "private", Stays("tokens, logins and pairings, which never travel");
+    /// The warden's home on this volume: `warden/`.
+    warden = "warden", Here;
+    /// The folders a person handed skein to make repos of, while they are staged: `repo-folders/`.
+    repo_folders = "repo-folders", Here;
+    /// The git configuration skein's own git runs with: `gitconfig`.
+    gitconfig = "gitconfig", Here;
+    /// The heavy-work queue's directory: `jobs/`.
+    jobs = "jobs", Stays("the queue of heavy work: nothing runs across a move");
+    /// The server's own log: `server.log`.
+    server_log = "server.log", Here;
+    /// The volume's schema version, one number: `VERSION`.
+    version = "VERSION", Goes;
+    /// Left in a volume by a copy an earlier skein started and did not finish: `MIGRATING`. Nothing
+    /// writes it now; a volume holding it is refused (`volume::ensure_volume`).
+    migrating = "MIGRATING", Here;
+    /// Left in a volume an earlier skein copied elsewhere, naming where it went: `moved-to`. Nothing
+    /// writes it now, and it is not a pointer skein follows: a volume holding it is refused, with the new
+    /// path named.
+    moved_to = "moved-to", Here;
+    /// Where a volume records the path it was written at: `written-at`.
+    ///
+    /// A separate marker from `moved-to`, which answers the opposite question — that one is left on the
+    /// volume somebody *left*, this one is on the volume somebody is using. A single file could not say
+    /// both: an installation that was moved away from and then copied somewhere is two facts.
+    written_at = "written-at", Here;
+    /// The grants file, `git-grants.json`, on the host beside `repos.json`: never in the fleet root,
+    /// which dies with the sandbox, so a rebuild does not have every box asking again for access its
+    /// owner already approved.
+    git_grants = "git-grants.json", Goes, ".git-grants.json.lock";
+    /// The standing grants for a pair of repositories, beside [`git_grants`] and for its reasons:
+    /// `git-pair-grants.json`.
+    git_pair_grants = "git-pair-grants.json", Goes, ".git-pair-grants.json.lock";
 }
 
 /// A box's first task, kept by `sandbox`: `first-tasks/<name>`.
 pub fn first_task(home: &Path, name: &str) -> PathBuf {
     home.join("first-tasks").join(name)
-}
-
-/// `fleet-kit/`, which `fleet::kit` owns.
-pub fn fleet_kit(home: &Path) -> PathBuf {
-    home.join("fleet-kit")
-}
-
-/// `moves/`, which `repos::moved` owns.
-pub fn moves(home: &Path) -> PathBuf {
-    home.join("moves")
-}
-
-/// `.skein-unsealed/`, which `volume::carry` owns.
-pub fn unsealed(home: &Path) -> PathBuf {
-    home.join(".skein-unsealed")
-}
-
-/// `.skein-import-files/`, which skein-server's repository move owns.
-pub fn import_files(home: &Path) -> PathBuf {
-    home.join(".skein-import-files")
-}
-
-/// What no box may read, the half of the home the cover keeps from every box: `private/`.
-pub fn private(home: &Path) -> PathBuf {
-    home.join("private")
 }
 
 /// The GitHub broker's CA, book and egress logs, under [`private`]: `private/ghbroker/`.
@@ -153,11 +126,6 @@ pub fn ghbroker(home: &Path) -> PathBuf {
 /// This machine's own pairing and visiting records, under [`private`]: `private/machine/`.
 pub fn machine(home: &Path) -> PathBuf {
     private(home).join("machine")
-}
-
-/// The warden's home on this volume: `warden/`.
-pub fn warden(home: &Path) -> PathBuf {
-    home.join("warden")
 }
 
 /// The secret skein and the warden share: `warden/secret`.
@@ -181,11 +149,6 @@ pub fn person_rules(home: &Path) -> PathBuf {
     rules(home).join(".person.jsonl")
 }
 
-/// The folders a person handed skein to make repos of, while they are staged: `repo-folders/`.
-pub fn repo_folders(home: &Path) -> PathBuf {
-    home.join("repo-folders")
-}
-
 /// The history skein keeps of every repo's memory files: `memory-history/`.
 pub fn memory_history(home: &Path) -> PathBuf {
     home.join("memory-history")
@@ -206,11 +169,6 @@ pub fn gitgate_box(home: &Path, name: &str) -> PathBuf {
     gitgate(home).join(name)
 }
 
-/// The git configuration skein's own git runs with: `gitconfig`.
-pub fn gitconfig(home: &Path) -> PathBuf {
-    home.join("gitconfig")
-}
-
 /// skein's decisions on each box's package requests: `substrate/`.
 pub fn substrate_dir(home: &Path) -> PathBuf {
     home.join("substrate")
@@ -219,11 +177,6 @@ pub fn substrate_dir(home: &Path) -> PathBuf {
 /// skein's decisions on box `name`'s package requests: `substrate/<name>/`.
 pub fn substrate_box(home: &Path, name: &str) -> PathBuf {
     substrate_dir(home).join(name)
-}
-
-/// The heavy-work queue's directory: `jobs/`.
-pub fn jobs(home: &Path) -> PathBuf {
-    home.join("jobs")
 }
 
 /// The heavy-work queue: `jobs/queue.json`.
@@ -282,11 +235,6 @@ pub fn start_record(home: &Path) -> PathBuf {
     home.join(START_RECORD)
 }
 
-/// The server's own log: `server.log`.
-pub fn server_log(home: &Path) -> PathBuf {
-    home.join("server.log")
-}
-
 /// What one box is launched with, which only the host reads: `launch/<name>.json`.
 pub fn launch_spec(home: &Path, name: &str) -> PathBuf {
     home.join("launch").join(format!("{name}.json"))
@@ -302,33 +250,6 @@ pub fn asks_box(home: &Path, name: &str) -> PathBuf {
 /// one.
 pub fn decisions_of(home: &Path, kind: &str, name: &str) -> PathBuf {
     home.join(kind).join(name)
-}
-
-/// The volume's schema version, one number: `VERSION`.
-pub fn version(home: &Path) -> PathBuf {
-    home.join("VERSION")
-}
-
-/// Left in a volume by a copy an earlier skein started and did not finish: `MIGRATING`. Nothing
-/// writes it now; a volume holding it is refused (`volume::ensure_volume`).
-pub fn migrating(home: &Path) -> PathBuf {
-    home.join("MIGRATING")
-}
-
-/// Left in a volume an earlier skein copied elsewhere, naming where it went: `moved-to`. Nothing
-/// writes it now, and it is not a pointer skein follows: a volume holding it is refused, with the new
-/// path named.
-pub fn moved_to(home: &Path) -> PathBuf {
-    home.join("moved-to")
-}
-
-/// Where a volume records the path it was written at: `written-at`.
-///
-/// A separate marker from `moved-to`, which answers the opposite question — that one is left on the
-/// volume somebody *left*, this one is on the volume somebody is using. A single file could not say
-/// both: an installation that was moved away from and then copied somewhere is two facts.
-pub fn written_at(home: &Path) -> PathBuf {
-    home.join("written-at")
 }
 
 /// **Credential files an older skein left at the top of the home**, which belong under

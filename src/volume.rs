@@ -27,6 +27,8 @@ use std::process::Command;
 mod bundle;
 mod carry;
 pub mod jobfiles;
+#[cfg(test)]
+mod kept;
 mod plan;
 mod receive;
 mod repo;

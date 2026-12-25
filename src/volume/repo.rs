@@ -54,6 +54,7 @@ const IMPORT_DIR: &str = ".skein-import";
 /// The unit of a repo's bundle that row `part` is in, up to the name after the colon.
 fn unit_of(part: &Part) -> &'static str {
     match (part.whose, part.in_home()) {
+        (Whose::Home, _) => "",
         (Whose::Box, true) => "box-state",
         (Whose::Box, false) => "box",
         (Whose::Repo, _) if part.path == "home/repos/{}" => "repo",
@@ -183,17 +184,12 @@ fn plan_repo_units(
     units.push(whole);
 
     let mut state = Unit::new(format!("repo-state:{id}"));
-    let rules = crate::state::home::repo_rules(&home, id);
-    if fs::symlink_metadata(&rules).is_ok_and(|m| m.is_file()) {
-        state
-            .roots
-            .push(root(rules, &format!("home/rules/{id}.jsonl")));
-    }
-    let history = crate::state::home::repo_memory_history(&home, id);
-    if real_dir(&history) {
-        state
-            .roots
-            .push(root(history, &format!("home/memory-history/{id}")));
+    for part in belongs::of(Whose::Repo).filter(|part| part.with_repo == Moves::Goes) {
+        let source = belongs::at(&home, &fleet, part, id);
+        let there = fs::symlink_metadata(&source).is_ok_and(|m| !m.is_symlink());
+        if there && source != repo_dir {
+            state.roots.push(root(source, &part.tar(id)));
+        }
     }
     units.push(state);
 
@@ -215,11 +211,20 @@ fn plan_repo_units(
             match part.with_repo {
                 Moves::Goes if part.in_home() => held.roots.push(root(source, &part.tar(key))),
                 // Its root and its reports, below; and what the manifest says of it ([`told_of`]).
-                Moves::Goes | Moves::Told => {}
+                Moves::Goes | Moves::Told | Moves::Here => {}
                 Moves::Stays(why) => stays.entry(why).or_default().push(plain(&part.tar(key))),
             }
         }
         units.push(held);
+        // What is beside them that no row knows; `stays_here` names a saved copy.
+        let own = crate::state::boxes::of_box(&home, key);
+        for name in sorted_names(&own).unwrap_or_default() {
+            let name = name.to_string_lossy();
+            let known = |part: &Part| part.in_box_dir() == Some(name.as_ref());
+            if !name.ends_with(".tar") && !belongs::of(Whose::Box).any(known) {
+                (left.not_on_allow_list).push(plain(&format!("home/boxes/{key}/{name}")));
+            }
+        }
 
         let path = fleet.join(key);
         let mut unit = Unit::new(format!("box:{key}"));
@@ -614,8 +619,7 @@ impl Import {
             "repo" | "repo-state" => of == self.id,
             _ => self.boxes.iter().any(|b| b == of),
         };
-        belongs::PARTS
-            .iter()
+        belongs::all()
             .filter(move |part| ours && unit_of(part) == unit)
             .filter(|part| !matches!(part.with_repo, Moves::Stays(_)))
             .map(move |part| (part, of))
