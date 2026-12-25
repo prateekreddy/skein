@@ -750,7 +750,7 @@ impl Place {
     }
 
     /// [`Self::spawning`], for [`Self::write`]: a command that is sent a body on its stdin, so a
-    /// stand-in for it has to read that body (SKEIN-1168, see `seam::doing_nothing`).
+    /// stand-in for it has to read that body (SKEIN-1168, see `seam::nothing`).
     pub(crate) fn spawning_write(&self, argv: Vec<String>) -> Vec<String> {
         self.spawning_as(argv, seam::taken_writing)
     }
@@ -780,9 +780,8 @@ impl Place {
              running skein, where five tests once installed uncommitted code (SKEIN-530). \
              Install one first:\n    \
              let _seam = skein::place::seam::install(Box::new(|argv| Some(vec![..])));\n\
-             A substitution that returns `None` for an argv still lets it run, which is how a \
-             fixture says it meant that one. If the real command IS the subject — an end-to-end \
-             suite against a fixture fleet — say so instead:\n    \
+             `seam::as_asked` lets one command run as it is. If the real command IS the \
+             subject — an end-to-end suite against a fixture fleet — say so instead:\n    \
              let _real = skein::place::seam::real_crossings();\n\
              The argv this would have spawned: {argv:?}",
             marker = crate::util::TEST_MARKER,

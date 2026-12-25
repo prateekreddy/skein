@@ -83,21 +83,21 @@ use std::time::Duration;
 #[cfg(debug_assertions)]
 pub mod seam {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    /// Given the argv a fleet-scope command would have run, the argv to run instead — or `None` to
-    /// leave it alone. A rewrite rather than a replacement of the whole execution, so the timeout,
-    /// the output capture and the exit-code handling stay exactly the ones production uses.
+    /// Given the argv a fleet-scope command would have run, the argv to run instead. `None` is **"this
+    /// test was not told about that command"**: nothing runs, the command is answered as a failure,
+    /// and the test fails with the command printed when its [`Installed`] is dropped (SKEIN-2081).
+    /// A stand-in that answered yes to whatever it did not know let a restart break unseen.
+    ///
+    /// So a test names what it expects: a command that does nothing with [`nothing`], one that is to
+    /// run for real with [`as_asked`]. A rewrite rather than a replacement of the whole execution, so
+    /// the timeout, the output capture and the exit-code handling stay exactly the ones production uses.
     pub type Substitute = Box<dyn Fn(&[String]) -> Option<Vec<String>> + Send + Sync>;
 
-    /// What is standing in: a fixture's own rewrite, or [`doing_nothing`]'s.
-    ///
-    /// `doing_nothing` is its own arm rather than one more [`Substitute`] because it answers a
-    /// write differently from a command, and a `Substitute` is only shown the argv — which for a
-    /// write and for a command is the same shape (see [`super::Place::write_argv`]).
-    enum Stand {
-        Rewrite(Substitute),
-        Nothing,
+    struct Stand {
+        answer: Substitute,
+        unexpected: Arc<Mutex<Vec<String>>>,
     }
 
     static INSTALLED: Mutex<Option<Stand>> = Mutex::new(None);
@@ -107,47 +107,85 @@ pub mod seam {
     /// A guard rather than a bare `install`/`clear` pair: a test that panics between them would
     /// leave the substitution in place for whatever ran next in the same process, which is the same
     /// shape of cross-test leak as an environment variable nobody put back.
-    pub fn install(f: Substitute) -> Installed {
-        stand(Stand::Rewrite(f))
+    pub fn install(answer: Substitute) -> Installed {
+        let unexpected = Arc::new(Mutex::new(Vec::new()));
+        *INSTALLED.lock().unwrap() = Some(Stand {
+            answer,
+            unexpected: unexpected.clone(),
+        });
+        Installed { unexpected }
     }
 
-    fn stand(what: Stand) -> Installed {
-        *INSTALLED.lock().unwrap() = Some(what);
-        Installed
+    /// The substitution for a test that reaches a crossing only on the way to something else: each
+    /// command one of `acts` names succeeds, silently, having done nothing. With no acts, the test
+    /// says that nothing crosses.
+    ///
+    /// An act is a few words that only that command holds, not its text, with ` … ` between words
+    /// that stand apart in it. The ones many tests share are named once, in
+    /// `src/testutil/crossings.rs`.
+    pub fn expecting(acts: &'static [&'static [&'static str]]) -> Installed {
+        install(Box::new(move |argv| nothing(argv, acts)))
     }
 
-    /// The substitution for a test that reaches a crossing only on the way to something else:
-    /// every fleet-scope command succeeds, silently, having done nothing.
-    ///
-    /// One implementation rather than one per suite, because there were about to be two — the lib's
-    /// `testutil` and `tests/common/mod.rs` cannot see each other, and a second copy of a rule is
-    /// the copy that stops agreeing. It lives beside [`install`] so both can reach it.
-    ///
-    /// `:` rather than a recording fake: what these tests assert is the DECISION in front of the
-    /// crossing — who was asked about, what was spent — and something that succeeds having done
-    /// nothing is the smallest thing that lets the decision be reached. A test that asserts on the
-    /// argv writes its own substitution and reads it back, which is what `tests/fleet_move.rs` and
-    /// `tests/resize_rules.rs` do.
-    ///
-    /// **A write is read to the end and thrown away, not met with `:`** (SKEIN-1168).
+    /// Whether one of `acts` names this command, as [`expecting`] says.
+    pub fn asks(argv: &[String], acts: &[&[&str]]) -> bool {
+        let holds = |script: &String, act: &str| {
+            let mut rest = Some(script.as_str());
+            for words in act.split(" … ") {
+                rest = rest
+                    .and_then(|r| r.split_once(words))
+                    .map(|(_, after)| after);
+            }
+            rest.is_some()
+        };
+        acts.iter()
+            .copied()
+            .flatten()
+            .any(|act| argv.iter().any(|script| holds(script, act)))
+    }
+
+    /// The answer of a [`Substitute`] to a command that is to succeed having done nothing, if one of
+    /// `acts` names it.
+    pub fn nothing(argv: &[String], acts: &[&[&str]]) -> Option<Vec<String>> {
+        asks(argv, acts).then(|| vec![NOTHING.to_string()])
+    }
+
+    /// The answer of a [`Substitute`] to a command that is to run as it is.
+    pub fn as_asked(argv: &[String]) -> Option<Vec<String>> {
+        Some(argv.to_vec())
+    }
+
+    /// What [`nothing`] answers with, for [`taken_as`] to turn into a script that does nothing. **A
+    /// write is read to the end and thrown away, not met with `:`** (SKEIN-1168):
     /// [`super::Place::write`] sends its body from a thread of its own, and a `:` that has already
-    /// exited leaves that thread writing into a pipe nobody holds: `EPIPE`, and the write fails. So
-    /// `:` made a write succeed only when the thread won the race, and always failed one whose body
-    /// outgrew the pipe. Only the write is drained: every other crossing is handed no body, and a
-    /// `cat` stood in for those would end only because each caller happens to give its child
-    /// `/dev/null` today. The first one to pass its own stdin through would wait on a terminal, or
-    /// on a pipe that never closes, until its deadline.
-    pub fn doing_nothing() -> Installed {
-        stand(Stand::Nothing)
-    }
+    /// exited leaves that thread writing into a pipe nobody holds, so the write fails. Only the write
+    /// is drained: a `cat` stood in for a command that is handed no body would wait on whatever stdin
+    /// its caller gave it.
+    const NOTHING: &str = "skein-seam-does-nothing";
 
-    /// Removes the substitution on drop.
-    pub struct Installed;
+    /// Removes the substitution on drop, and fails the test if a command it did not name was asked
+    /// for. At the drop and not at the command, because the code that asked may be on another thread,
+    /// or may take a failure in its stride.
+    pub struct Installed {
+        unexpected: Arc<Mutex<Vec<String>>>,
+    }
 
     impl Drop for Installed {
         fn drop(&mut self) {
             if let Ok(mut held) = INSTALLED.lock() {
                 *held = None;
+            }
+            let asked = std::mem::take(&mut *self.unexpected.lock().unwrap());
+            // A test that is failing already has said so, and each command is in its output.
+            if !asked.is_empty() && !std::thread::panicking() {
+                panic!(
+                    "{} the test's stand-in was not told of. If it is meant, name it there:\n{}",
+                    match asked.len() {
+                        1 => "a command crossed that".to_string(),
+                        n => format!("{n} commands crossed that"),
+                    },
+                    asked.join("\n\n")
+                );
             }
         }
     }
@@ -162,21 +200,26 @@ pub mod seam {
         taken_as(argv, "cat >/dev/null")
     }
 
-    /// `nothing` is the script [`doing_nothing`] runs in this command's place.
-    fn taken_as(argv: &[String], nothing: &str) -> Option<Vec<String>> {
-        match INSTALLED.lock().ok()?.as_ref()? {
-            Stand::Rewrite(f) => f(argv),
-            Stand::Nothing => Some(vec!["sh".to_string(), "-c".into(), nothing.into()]),
+    /// `idle` is the script that does nothing in this command's place.
+    fn taken_as(argv: &[String], idle: &str) -> Option<Vec<String>> {
+        let held = INSTALLED.lock().ok()?;
+        let stand = held.as_ref()?;
+        let script = |s: &str| Some(vec!["sh".to_string(), "-c".into(), s.into()]);
+        match (stand.answer)(argv) {
+            Some(answer) if answer == [NOTHING] => script(idle),
+            Some(answer) => Some(answer),
+            None => {
+                let command = argv.join(" ");
+                eprintln!("skein: a command this test's stand-in was not told of: {command}");
+                stand.unexpected.lock().unwrap().push(command);
+                script("echo 'the stand-in of this test was not told of this command' >&2; exit 97")
+            }
         }
     }
 
     /// Is there a stand-in at all — which is **not** the question [`taken`] answers.
     ///
-    /// `taken` returning `None` has two readings and only one of them is a mistake: a substitution
-    /// that inspects the argv and hands this one back is a fixture deciding to let it run
-    /// (`tests/fleet_move.rs`'s `run` arm does exactly that), while no substitution at all is a
-    /// fixture that never thought about it. [`super::Place::spawning`] refuses the second and
-    /// allows the first, so it has to be able to tell them apart.
+    /// `taken` answers for one command, and [`super::may_change_this_machine`] has none to ask about.
     pub fn installed() -> bool {
         INSTALLED.lock().is_ok_and(|held| held.is_some())
     }
@@ -304,7 +347,7 @@ mod tests {
             let _real = seam::real_crossings();
             assert!(!may_change_this_machine());
         }
-        let _stood_in = seam::doing_nothing();
+        let _stood_in = seam::expecting(&[]);
         assert!(may_change_this_machine());
     }
 
@@ -354,29 +397,65 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// **`doing_nothing` lets a write succeed, whatever the timing** (SKEIN-1168).
+    /// **A command that does nothing lets a write succeed, whatever the timing** (SKEIN-1168).
     ///
     /// [`Place::write`] sends its body from a thread of its own, and a stand-in that exits without
-    /// reading it closes the pipe under that thread: `EPIPE`, and the write fails. With a small
-    /// body that happened only when the thread was slower than `sh -c :`, which is a test going red
-    /// at random under load. A body larger than any pipe buffer takes the timing out of it: it can
-    /// never all be accepted unread, so this fails every time against a stand-in that does not drain.
+    /// reading it closes the pipe under that thread. A body larger than any pipe buffer can never all
+    /// be accepted unread, so this fails every time against a stand-in that does not drain.
     ///
-    /// What would make it fail: `doing_nothing` answering a write with `:` again, as it answers a
-    /// command. Proved by planting exactly that.
+    /// What would make it fail: a write answered with `:`, as a command is.
     #[test]
-    fn doing_nothing_reads_a_write_s_body_rather_than_breaking_the_pipe() {
+    fn a_write_that_does_nothing_reads_its_body_rather_than_breaking_the_pipe() {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
             .set("SKEIN_HOME", dir.join("home"));
-        let _crossing = seam::doing_nothing();
+        let _crossing = seam::expecting(&[&["cat > /dev/null"]]);
 
         let here = sandbox_itself("skein-fleet");
         let body = vec![b'x'; 4 << 20];
         here.write("cat > /dev/null", &body, Duration::from_secs(20))
-            .expect("a write through doing_nothing failed");
+            .expect("a write that does nothing failed");
+    }
+
+    /// **A command the test did not name fails the test and is printed** (SKEIN-2081), a command and
+    /// a write alike, though the code that asked went on without it; and it is not run. One it did
+    /// name is answered and fails nothing.
+    ///
+    /// What would make it fail: an unnamed command answered with success, or let run; or the guard
+    /// dropped without a word about it.
+    #[test]
+    fn a_command_the_test_did_not_name_fails_it_and_is_printed() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let here = sandbox_itself("skein-fleet");
+        let wait = Duration::from_secs(20);
+        let mark = dir.join("ran");
+
+        let named = seam::expecting(&[&["the-named-one"]]);
+        assert_eq!(here.exec("the-named-one", wait), Ok(String::new()));
+        drop(named);
+
+        let guard = seam::expecting(&[&["the-named-one"]]);
+        let touch = format!("touch {}", sh_quote(&mark.to_string_lossy()));
+        assert!(here.exec(&touch, wait).is_err());
+        assert!(here.write("the-new-write", b"body", wait).is_err());
+        assert!(!mark.exists(), "a command the test did not name was run");
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(guard)));
+        std::panic::set_hook(hook);
+        let said = failed.expect_err("the test was not failed");
+        let said = said.downcast_ref::<String>().expect("words");
+        assert!(
+            said.contains(&touch) && said.contains("the-new-write"),
+            "{said}"
+        );
+        assert!(!seam::installed());
     }
 }

@@ -39,6 +39,14 @@ pub(crate) use github::{FakeGithub, GithubRoute};
 mod executable;
 #[allow(unused_imports)]
 pub(crate) use executable::{private_copy_of_this_test, write_executable};
+// What skein's acts ask of the sandbox, for a stand-in to expect.
+#[path = "../../src/testutil/crossings.rs"]
+pub mod crossings;
+// The one stand-in for a `docker` that answers, for the same reason.
+#[path = "../../src/testutil/docker.rs"]
+mod docker;
+#[allow(unused_imports)]
+pub(crate) use docker::{docker_stand_in, DockerStandIn};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 

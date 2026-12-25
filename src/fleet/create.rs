@@ -967,7 +967,10 @@ mod tests {
         let _g = env_lock();
         // The steps stand in for what they send: a fleet-scope command must not run on this machine
         // (SKEIN-530), and with the fleet root at `/boxes` one of them would make it with sudo.
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[
+            crate::testutil::crossings::FLEET,
+            crate::testutil::crossings::INSTALL,
+        ]);
         let home = crate::testutil::tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -1433,7 +1436,13 @@ mod tests {
         let seen = spawned.clone();
         let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
             seen.lock().unwrap().push(argv.join(" "));
-            Some(vec!["true".to_string()])
+            crate::place::seam::nothing(
+                argv,
+                &[
+                    crate::testutil::crossings::FLEET,
+                    crate::testutil::crossings::INSTALL,
+                ],
+            )
         }));
 
         // A sandbox that is not the one this process is standing in: unseeable from in here, so it

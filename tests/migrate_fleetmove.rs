@@ -113,6 +113,7 @@ fn usable() -> bool {
 }
 
 struct Move {
+    _docker: common::DockerStandIn,
     _scratch: Scratch,
     base: PathBuf,
     /// The sbx fleet's volume, at the host's path as sbx mounts it.
@@ -129,12 +130,20 @@ impl Move {
         let scratch = Scratch::temp(&format!("migrate-fleetmove-{tag}"));
         // Canonical, so the paths the fixture's git records are the ones skein resolves.
         let base = scratch.path().canonicalize().unwrap();
+        let bin = base.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let docker = common::docker_stand_in(
+            bin.join("docker"),
+            "case \"$1 $2\" in\n\"volume ls\") ;;\n\"image ls\") ;;\n\
+             \"system df\") echo '{}' ;;\n\"ps -aq\") ;;\n*) not_told ;;\nesac",
+        );
         let mv = Move {
+            _docker: docker,
             old_home: base.join("Users/pro/.skein"),
             old_fleet: base.join("sbx/boxes"),
             new_home: base.join("vm/mnt/host/.skein"),
             new_fleet: base.join("vm/boxes"),
-            bin: base.join("bin"),
+            bin,
             base,
             _scratch: scratch,
         };
@@ -150,11 +159,6 @@ impl Move {
         }
         // What bootstrap leaves in receive mode: its install and the marker, nothing on the volume.
         write(&mv.new_fleet.join(".skein/receive-mode"), "");
-        common::write_executable(
-            mv.bin.join("docker"),
-            "#!/bin/sh\ncase \"$1 $2\" in\n\"volume ls\") ;;\n\"image ls\") ;;\n\
-             \"system df\") echo '{}' ;;\n\"ps -aq\") ;;\n*) exit 1 ;;\nesac\n",
-        );
         mv.plant();
         mv
     }

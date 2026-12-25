@@ -1151,3 +1151,62 @@ fn a_session_a_failed_start_left_unrecorded_is_ended_by_the_next_start_or_a_dele
         "the deleted box's session is still running"
     );
 }
+
+/// **A restart that nobody has a terminal waiting on leaves the box up with its agent open**: the
+/// whole of `restart_box_and_reopen` against a real box and its real tmux server, which is what the
+/// rollout runs.
+///
+/// What would make it fail: the reopen taking the just-started box's want of an agent session for a
+/// failure (tmux exits 1 with "can't find session", SKEIN-2067), when it says the agent was not
+/// reopened; the old session kept (the same anchor); or the agent never started.
+#[test]
+fn a_restart_with_nobody_waiting_leaves_the_box_up_with_its_agent_open() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");
+    }
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        .set("SKEIN_WARDEN", "127.0.0.1:1");
+    let fleet = super::realbox::RealFleet::realbox("reopened");
+    let store = fleet.store("demo");
+    ensure_probe_in(&store).expect("seed the store's scripts");
+    let repo = Repo {
+        id: "demo".into(),
+        source: write_remote(&fleet.root),
+        store: store.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    save_repos(std::slice::from_ref(&repo)).expect("register the repo");
+    // An agent that stays, as one does: the fixture's own says its version and exits, and its session
+    // would end with it.
+    plant_claude_that("[ \"$1\" = --version ] || exec sleep 300");
+    let name = skein::util::Name::new("demo-main").unwrap();
+    start_box(
+        &name,
+        &repo,
+        "",
+        "exec sleep 300",
+        skein::place::Purpose::Manual,
+    )
+    .expect("the box starts");
+    let before = shared_record(&name).expect("its record").ns_pid;
+
+    let restarted =
+        skein::sandbox::restart_box_and_reopen(&name, skein::reports::StopReason::Restart);
+    let after = shared_record(&name).map(|r| r.ns_pid);
+    let open = sh(&format!(
+        "tmux -S {} list-sessions -F '#{{session_name}}' 2>&1 | sort",
+        box_sock(&name)
+    ));
+    let stopped = stop_box(&name, skein::reports::StopReason::Cockpit);
+
+    if let Err(why) = restarted {
+        panic!("the restart: {why}");
+    }
+    assert_ne!(after, Some(before), "the box was not restarted");
+    assert_eq!(open, "skein-agent\nskein-shell", "what the box has open");
+    stopped.expect("and it can be stopped");
+    anchor_gone(after.unwrap());
+}

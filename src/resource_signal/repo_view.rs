@@ -993,8 +993,7 @@ mod tests {
         env.set("SKEIN_TEST_CGROUP_ROOT", "/nonexistent/cgroup");
         env.set("SKEIN_WARDEN", "127.0.0.1:1");
         // The fleet's memory and disk reading answers nothing: the view does not use it.
-        let _crossing =
-            crate::place::seam::install(Box::new(|_argv: &[String]| Some(vec!["true".into()])));
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
 
         let repo = |id: &str| {
             let store = home.join("stores").join(id);

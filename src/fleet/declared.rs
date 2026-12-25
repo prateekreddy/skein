@@ -523,7 +523,13 @@ mod tests {
                 // process is in the box (SKEIN-1492): the verdict, then the stamp itself.
                 "echo 'SKEIN_BELONGS own 901'; echo 'boot-b 901'".to_string()
             } else {
-                String::new()
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                    ],
+                );
             };
             Some(vec![
                 "sh".to_string(),
@@ -652,8 +658,8 @@ mod tests {
             } else if all.contains("/proc/5002/stat") {
                 "echo 'boot-b 902'"
             } else {
-                // The old anchor, /proc/4250, answers nothing: it is gone.
-                ""
+                // The old anchor answers nothing: it is gone.
+                return crate::place::seam::nothing(argv, &[&["/proc/4250/stat"]]);
             };
             Some(vec![
                 "sh".to_string(),

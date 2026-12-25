@@ -186,7 +186,7 @@ impl Place {
         // one — which is the hazard `seam` exists for, on the path that carries a body. Through
         // `spawning` for the same reason: the refusal has to be on every path that spawns, or the
         // one it is missing from is the one a fixture reaches the real fleet through. The `_write`
-        // twin because a stand-in for a write has to read the body (`seam::doing_nothing`).
+        // twin because a stand-in for a write has to read the body (`seam::nothing`).
         let argv = self.spawning_write(self.write_argv(script));
         let mut child = Command::new(&argv[0])
             .args(&argv[1..])

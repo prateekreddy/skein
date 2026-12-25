@@ -1768,18 +1768,21 @@ mod tests {
     /// with one unlabelled container, for the scripts to run instead of this machine's daemon
     /// (SKEIN-1408). Pinned as `$SKEIN_TEST_DOCKER`, which `fleet::docker_program` refuses a test
     /// without.
-    fn recording_docker(dir: &std::path::Path, pins: &mut crate::testutil::EnvPins) -> PathBuf {
+    fn recording_docker(
+        dir: &std::path::Path,
+        pins: &mut crate::testutil::EnvPins,
+    ) -> crate::testutil::DockerStandIn {
         let docker = dir.join("docker");
-        crate::testutil::write_executable(
+        pins.set("SKEIN_TEST_DOCKER", &docker);
+        crate::testutil::docker_stand_in(
             &docker,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> {log}\n\
-                 case \"$*\" in \"ps --format\"*) echo stray-db ;; esac\n",
+            &format!(
+                "echo \"$*\" >> {log}\n\
+                 case \"$*\" in \"ps --format \"*) echo stray-db ;; \
+                 \"ps --filter label=\"* | \"ps -q --filter label=\"* | \"ps -aq --filter label=\"*) ;; *) not_told ;; esac",
                 log = sh_quote(&dir.join("docker.log").to_string_lossy()),
             ),
-        );
-        pins.set("SKEIN_TEST_DOCKER", &docker);
-        docker
+        )
     }
 
     /// **What failed SKEIN-1408 is the last assertion**: the stop's docker calls reach the fixture,
@@ -1791,7 +1794,7 @@ mod tests {
         let _g = env_lock();
         let mut pins = crate::testutil::env_pins();
         let dir = tempdir();
-        recording_docker(&dir, &mut pins);
+        let _docker = recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
@@ -1855,7 +1858,7 @@ mod tests {
         let _g = env_lock();
         let mut pins = crate::testutil::env_pins();
         let dir = tempdir();
-        recording_docker(&dir, &mut pins);
+        let _docker = recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         let stop = |sock: &std::path::Path| {
             let script = crate::fleet::stop_script("thing-x", &placed_at(sock));
@@ -1894,7 +1897,7 @@ mod tests {
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
-        recording_docker(&dir, &mut pins);
+        let _docker = recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let cg = dir.join("cgroup/skein/thing-x");
@@ -2003,7 +2006,7 @@ mod tests {
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
-        recording_docker(&dir, &mut pins);
+        let _docker = recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let cg = dir.join("cgroup/skein/thing-x");
@@ -2174,7 +2177,10 @@ mod tests {
     /// place, and every argv that reached it is kept for the test to read. How these tests stop and
     /// destroy a box since `$SKEIN_STOP_CMD` and `$SKEIN_DESTROY_CMD` went (SKEIN-1200): through the
     /// path a person's button takes, with only the last hop replaced.
+    ///
+    /// `acts` are the commands it answers for ([`crate::place::seam::expecting`]).
     fn crossing_answering(
+        acts: &'static [&'static [&'static str]],
         answer: &str,
     ) -> (
         crate::place::seam::Installed,
@@ -2185,7 +2191,8 @@ mod tests {
         let answer = answer.to_string();
         let guard = crate::place::seam::install(Box::new(move |argv: &[String]| {
             kept.lock().unwrap().push(argv.join(" "));
-            Some(vec!["sh".into(), "-c".into(), answer.clone()])
+            crate::place::seam::asks(argv, acts)
+                .then(|| vec!["sh".into(), "-c".into(), answer.clone()])
         }));
         (guard, seen)
     }
@@ -2210,7 +2217,7 @@ mod tests {
         }])
         .unwrap();
         placed("thing-x");
-        let (_crossing, seen) = crossing_answering(":");
+        let (_crossing, seen) = crossing_answering(&[], ":");
         let why = restart_box(
             &crate::util::Name::new("thing-x").unwrap(),
             None,
@@ -2274,7 +2281,7 @@ mod tests {
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
-        let (_crossing, seen) = crossing_answering("cat >/dev/null; echo ok");
+        let (_crossing, seen) = crossing_answering(&[], "cat >/dev/null; echo ok");
         let why = crate::fleet::start_box(
             &crate::util::Name::new("thing-x").unwrap(),
             &repo,
@@ -2306,7 +2313,7 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         placed("thing-x");
-        let (_crossing, seen) = crossing_answering(":");
+        let (_crossing, seen) = crossing_answering(&[crate::testutil::crossings::STOP], ":");
         let why = restart_box(
             &crate::util::Name::new("thing-x").unwrap(),
             None,
@@ -2326,7 +2333,7 @@ mod tests {
 
     /// **A failed create's row can be removed, and removing it touches nothing in the fleet**
     /// (SKEIN-1627). The start fails for real, through `fleet::start_box` against a crossing that
-    /// answers every command with `ok` and does nothing, so the record removed is the one a failed
+    /// answers each command of a start with `ok` and does nothing, so the record removed is the one a failed
     /// create leaves, step and all — and the step is the one `start_box` kept.
     ///
     /// What would make this fail: a destroy that refuses a name with no placement whatever records
@@ -2362,7 +2369,14 @@ mod tests {
         // Every command "succeeds" and says `ok`, having read whatever it was sent: enough for the
         // fleet, the store check, the clone and the credentials, and not for the launch, which has
         // to report the box's anchor.
-        let (_crossing, seen) = crossing_answering("cat >/dev/null; echo ok");
+        let (_crossing, seen) = crossing_answering(
+            &[
+                crate::testutil::crossings::FLEET,
+                crate::testutil::crossings::INSTALL,
+                crate::testutil::crossings::START,
+            ],
+            "cat >/dev/null; echo ok",
+        );
         crate::fleet::start_box(
             &crate::util::Name::new("thing-x").unwrap(),
             &repo,
@@ -2418,7 +2432,7 @@ mod tests {
 
     /// **A restart whose start failed says the box was stopped** (SKEIN-1326), because that is
     /// what the person who pressed Restart now has — the reason alone reads as though nothing
-    /// happened. The crossing answers every command and does nothing, so the stop "succeeds" and
+    /// happened. The crossing answers each command and does nothing, so the stop "succeeds" and
     /// the start fails at the first thing it needed the launcher to say.
     ///
     /// What would make this fail: returning `start_box`'s error bare.
@@ -2446,7 +2460,15 @@ mod tests {
         }])
         .unwrap();
         placed("thing-x");
-        let (_crossing, seen) = crossing_answering(":");
+        let (_crossing, seen) = crossing_answering(
+            &[
+                crate::testutil::crossings::STOP,
+                crate::testutil::crossings::FLEET,
+                crate::testutil::crossings::INSTALL,
+                crate::testutil::crossings::START,
+            ],
+            ":",
+        );
         let why = restart_box(
             &crate::util::Name::new("thing-x").unwrap(),
             Some("feat/x"),
@@ -2574,8 +2596,18 @@ mod tests {
                 "echo 'boot-b 902'".into()
             } else if all.contains("printf %s \"$HOME\"") {
                 "printf %s /home/agent".into()
-            } else {
+            } else if all.contains("test -d ") {
                 "echo ok".into()
+            } else {
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::FLEET,
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                        crate::testutil::crossings::REOPEN,
+                    ],
+                );
             };
             Some(vec![
                 "sh".into(),
@@ -3122,7 +3154,7 @@ mod tests {
 
         // a failed stop surfaces an error and changes nothing.
         {
-            let (_crossing, _) = crossing_answering("false");
+            let (_crossing, _) = crossing_answering(&[crate::testutil::crossings::STOP], "false");
             assert!(stop_box(
                 &crate::util::Name::new("thing-x").unwrap(),
                 crate::reports::StopReason::Cockpit
@@ -3132,8 +3164,10 @@ mod tests {
         assert!(!filed.exists(), "a stop that failed filed the box's run");
 
         // a successful stop runs the box's stop script but leaves the box listed (stop ≠ delist).
-        let (_crossing, seen) =
-            crossing_answering(&format!("touch {}", sh_quote(marker.to_str().unwrap())));
+        let (_crossing, seen) = crossing_answering(
+            &[crate::testutil::crossings::STOP],
+            &format!("touch {}", sh_quote(marker.to_str().unwrap())),
+        );
         stop_box(
             &crate::util::Name::new("thing-x").unwrap(),
             crate::reports::StopReason::Cockpit,
@@ -3191,7 +3225,7 @@ mod tests {
         let name = crate::util::Name::new("thing-x").unwrap();
 
         {
-            let (_crossing, _) = crossing_answering("false");
+            let (_crossing, _) = crossing_answering(&[crate::testutil::crossings::STOP], "false");
             assert!(stop_box(&name, StopReason::Command).is_err());
         }
         assert_eq!(
@@ -3200,7 +3234,7 @@ mod tests {
             "a stop that did not run said the box was stopped"
         );
 
-        let (_crossing, _) = crossing_answering(":");
+        let (_crossing, _) = crossing_answering(&[crate::testutil::crossings::STOP], ":");
         stop_box(&name, StopReason::Command).unwrap();
         let launch = agent_launch("thing-x").expect("the record reads after the stop");
         assert_eq!(launch.event, LaunchEvent::Stopped(StopReason::Command));
@@ -3304,7 +3338,8 @@ mod tests {
         assert_eq!(box_liveness("thing-x"), Some(Liveness::Stopped));
 
         {
-            let (_crossing, seen) = crossing_answering("printf '3\\n2\\n1\\n'");
+            let (_crossing, seen) =
+                crossing_answering(&[&["g=\"$t/.git\""]], "printf '3\\n2\\n1\\n'");
             assert_eq!(
                 destroy_loss(&crate::util::Name::new("thing-x").unwrap()),
                 Loss::Known {
@@ -3328,7 +3363,7 @@ mod tests {
             "echo 'its HEAD names no commit skein can read' >&2; exit 1",
             "echo 0",
         ] {
-            let (_crossing, _) = crossing_answering(answer);
+            let (_crossing, _) = crossing_answering(&[&["g=\"$t/.git\""]], answer);
             match destroy_loss(&crate::util::Name::new("thing-x").unwrap()) {
                 Loss::Unknown { why } => assert!(
                     why.starts_with("skein could not read thing-x's checkout: "),
@@ -3338,8 +3373,10 @@ mod tests {
             }
         }
         {
-            let (_crossing, _) =
-                crossing_answering("echo 'its HEAD names no commit skein can read' >&2; exit 1");
+            let (_crossing, _) = crossing_answering(
+                &[&["g=\"$t/.git\""]],
+                "echo 'its HEAD names no commit skein can read' >&2; exit 1",
+            );
             assert_eq!(
                 destroy_loss(&crate::util::Name::new("thing-x").unwrap()),
                 Loss::Unknown {
@@ -3356,7 +3393,10 @@ mod tests {
         let _server = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         assert_eq!(box_liveness("thing-x"), Some(Liveness::Running));
         {
-            let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
+            let (_crossing, seen) = crossing_answering(
+                &[crate::testutil::crossings::UNPUSHED],
+                "printf '0\\n0\\n0\\n'",
+            );
             assert_eq!(
                 destroy_loss(&crate::util::Name::new("thing-x").unwrap()),
                 Loss::Known {
@@ -3378,7 +3418,7 @@ mod tests {
             );
         }
 
-        let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
+        let (_crossing, seen) = crossing_answering(&[], "printf '0\\n0\\n0\\n'");
         match destroy_loss(&crate::util::Name::new("thing-never").unwrap()) {
             Loss::Unknown { why } => assert!(
                 why.contains("skein has not placed thing-never")
@@ -3423,7 +3463,7 @@ mod tests {
 
         // failed teardown must NOT delist — the box stays on the board to retry.
         {
-            let (_crossing, _) = crossing_answering("false");
+            let (_crossing, _) = crossing_answering(&[crate::testutil::crossings::DELETE], "false");
             assert!(destroy_box(&crate::util::Name::new("thing-x").unwrap()).is_err());
         }
         assert!(turn.exists(), "a failed teardown delisted the box");
@@ -3437,8 +3477,10 @@ mod tests {
         );
 
         // successful teardown runs the box's destroy script, then delists.
-        let (_crossing, seen) =
-            crossing_answering(&format!("touch {}", sh_quote(marker.to_str().unwrap())));
+        let (_crossing, seen) = crossing_answering(
+            &[crate::testutil::crossings::DELETE],
+            &format!("touch {}", sh_quote(marker.to_str().unwrap())),
+        );
         destroy_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
         assert!(marker.exists()); // teardown ran
         assert!(
@@ -3498,10 +3540,13 @@ mod tests {
         assert!(spec.exists(), "the fixture never wrote the launch spec");
 
         placed("web-api-x");
-        let (_crossing, _) = crossing_answering(&format!(
-            "rm -rf {}",
-            sh_quote(&fleet.join("web-api-x").display().to_string())
-        ));
+        let (_crossing, _) = crossing_answering(
+            &[crate::testutil::crossings::DELETE],
+            &format!(
+                "rm -rf {}",
+                sh_quote(&fleet.join("web-api-x").display().to_string())
+            ),
+        );
         destroy_box(&crate::util::Name::new("web-api-x").unwrap()).unwrap();
         assert!(
             !spec.exists(),
@@ -3593,10 +3638,13 @@ mod tests {
         // what a real teardown does to the register above: `destroy_script`'s
         // `rm -rf <fleet root>/<box>`.
         placed("web-main");
-        let (_crossing, _) = crossing_answering(&format!(
-            "rm -rf {}",
-            sh_quote(&fleet.join("web-main").display().to_string())
-        ));
+        let (_crossing, _) = crossing_answering(
+            &[crate::testutil::crossings::DELETE],
+            &format!(
+                "rm -rf {}",
+                sh_quote(&fleet.join("web-main").display().to_string())
+            ),
+        );
         destroy_box(&crate::util::Name::new("web-main").unwrap()).unwrap();
         assert!(
             !fleet.join("web-main").exists(),
@@ -3659,7 +3707,7 @@ mod tests {
             "a repo keeps this box's record, so the destroy below has nothing to fail on"
         );
         placed("thing-x");
-        let (_crossing, _) = crossing_answering("true"); // teardown "succeeds"
+        let (_crossing, _) = crossing_answering(&[crate::testutil::crossings::DELETE], "true"); // teardown "succeeds"
         assert_eq!(destroy_box(&name), Ok(None));
         assert!(shared_record("thing-x").is_none());
     }
@@ -4071,8 +4119,7 @@ mod tests {
 
         // Answered by the stand-in.
         {
-            let _stood_in =
-                crate::place::seam::install(Box::new(|_: &[String]| Some(vec!["true".into()])));
+            let _stood_in = crate::place::seam::expecting(&[crate::testutil::crossings::REOPEN]);
             restart_agent_session(&crate::util::Name::new("thing-x").unwrap(), None)
                 .expect("the stand-in answered the restart");
         }
@@ -4143,7 +4190,7 @@ mod tests {
             let ran = ran.clone();
             let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
                 ran.lock().unwrap().push(argv.join(" "));
-                Some(vec!["true".into()])
+                crate::place::seam::nothing(argv, &[crate::testutil::crossings::REOPEN])
             }));
             reopen_agent_session(&crate::util::Name::new("thing-x").unwrap())
         };
@@ -4250,7 +4297,7 @@ mod tests {
                 if all.contains("new-session -d -s skein-agent") {
                     made.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
-                Some(vec!["true".into()])
+                crate::place::seam::nothing(argv, &[crate::testutil::crossings::REOPEN])
             }));
             let out = reopen_agent_session(&name);
             (out, created.load(std::sync::atomic::Ordering::SeqCst))

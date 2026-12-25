@@ -326,7 +326,19 @@ fn opening_a_box_on_a_fleet_stopped_for_a_move_starts_nothing() {
                     _ => "echo boot-b 900",
                 }
             }
-            false => ":",
+            false => {
+                seen.lock().unwrap().push(all);
+                return skein::place::seam::nothing(
+                    argv,
+                    &[
+                        common::crossings::FLEET,
+                        common::crossings::INSTALL,
+                        common::crossings::STOP,
+                        common::crossings::START,
+                        common::crossings::READINGS,
+                    ],
+                );
+            }
         };
         seen.lock().unwrap().push(all);
         Some(vec![

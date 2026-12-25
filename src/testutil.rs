@@ -11,6 +11,9 @@ mod github;
 pub(crate) use github::{FakeGithub, GithubRoute};
 mod executable;
 pub(crate) use executable::write_executable;
+pub(crate) mod crossings;
+mod docker;
+pub(crate) use docker::{docker_stand_in, DockerStandIn};
 
 use crate::place::{record_place, PlaceRecord};
 use crate::registry::Sandbox;

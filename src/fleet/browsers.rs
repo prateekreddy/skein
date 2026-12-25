@@ -933,6 +933,9 @@ mod tests {
         std::fs::create_dir_all(&kept).unwrap();
         let into = kept.clone();
         let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            if !crate::place::seam::asks(argv, &[crate::testutil::crossings::INSTALL]) {
+                return None;
+            }
             let n = std::fs::read_dir(&into).map(|d| d.count()).unwrap_or(0) / 2;
             std::fs::write(into.join(format!("{n}.argv")), argv.join("\n")).unwrap();
             Some(vec![

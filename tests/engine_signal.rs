@@ -1180,7 +1180,7 @@ fn the_trust_and_login_prompts_are_failed_checks() {
         // And the cgroup tree where nothing is: the report reads the fleet's resources, whose
         // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
         .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
-    let _crossing = skein::place::seam::doing_nothing();
+    let _crossing = skein::place::seam::expecting(&[common::crossings::READINGS]);
     // The box's repo, so its boot record and its mod's signal are read from this store.
     let store = root.join("store");
     let boot = skein::reports::report(NAME, skein::reports::BOOT);

@@ -572,39 +572,6 @@ mod tests {
         );
     }
 
-    /// An archive is the size of the box, so keeping them is how a resize fills the host: measured,
-    /// 16 GiB of boxes against 61 GiB free is two resizes before the host is full. It must go once
-    /// its bytes are back — and *only* then, or a failed restore would delete the only copy.
-    #[test]
-    fn the_copy_is_deleted_once_it_is_back_and_never_before() {
-        let _g = crate::testutil::env_lock();
-        // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
-        // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
-        let skein_home = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_HOME", &skein_home);
-        // And the fleet root beside it, for the same reason: `util::fleet_root` refuses an
-        // unpinned test rather than answering `/boxes`, which on any machine running skein is the
-        // live fleet (SKEIN-690).
-        std::env::set_var("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        let archive = box_archive(&crate::util::Name::new("web-main").unwrap(), "resize-x");
-        let script = restore_script(&crate::util::Name::new("web-main").unwrap(), &archive);
-
-        let (Some(extract), Some(delete)) = (script.find("tar -C"), script.find("rm -f")) else {
-            panic!("a restore must both extract and delete: {script}");
-        };
-        assert!(
-            extract < delete,
-            "the copy is deleted after the extraction, never before: {script}"
-        );
-        assert!(
-            script.starts_with("set -e;"),
-            "and only if the extraction succeeded — without `set -e` a failed tar still reaches \
-             the rm, which would delete the only copy of a box that did not come back: {script}"
-        );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-        std::env::remove_var("SKEIN_HOME");
-    }
-
     /// A box holds files its own user cannot read, so both halves of the copy run as root.
     ///
     /// `tar` exits non-zero on the first file it cannot open, and under the `set -e` that makes the

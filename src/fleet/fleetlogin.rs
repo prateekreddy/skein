@@ -1264,7 +1264,10 @@ mod tests {
         // a fleet-scope command passes through, standing in with a command that refuses. The timeout
         // and the exit-code handling stay production's, so the `Err` arm is reached the way a real
         // failure reaches it.
-        let _stood_in = crate::place::seam::install(Box::new(|_argv: &[String]| {
+        let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            if !crate::place::seam::asks(argv, &[&["SKEIN_SHARE"]]) {
+                return None;
+            }
             Some(vec![
                 "sh".to_string(),
                 "-c".into(),
@@ -1402,7 +1405,13 @@ mod tests {
         let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let script = argv.last().cloned().unwrap_or_default();
             if !script.contains(LOGIN_FILES[0]) {
-                return Some(vec!["true".to_string()]);
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::FLEET,
+                        crate::testutil::crossings::INSTALL,
+                    ],
+                );
             }
             *count.lock().unwrap() += 1;
             Some(vec![

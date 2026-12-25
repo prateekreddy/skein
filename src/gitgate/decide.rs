@@ -1503,7 +1503,7 @@ mod tests {
     #[test]
     fn an_answer_to_one_box_is_not_an_answer_to_another_box_using_the_same_id() {
         let (_lock, _dir, _env) = fresh_fleet();
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[]);
         let id = "20260922-120000-5";
         decide(
             &asked_by("other-main", id, "acme/thing", "pending"),
@@ -1532,7 +1532,7 @@ mod tests {
     #[test]
     fn a_request_is_answered_once_and_a_second_answer_changes_nothing() {
         let (_lock, _dir, _env) = fresh_fleet();
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[]);
         let asked = asked_by("web-main", "20260922-120000-6", "acme/thing", "pending");
         decide(&asked, true, Some(24)).expect("the first answer");
         let path = decision_path(&asked.box_name, &asked.id).expect("a nameable request");
@@ -1786,7 +1786,7 @@ mod tests {
     #[test]
     fn a_grant_no_credential_could_serve_is_refused_and_the_request_keeps_waiting() {
         let (_lock, dir, _env) = fleet_with_no_way_to_mint();
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[]);
         let asked = asked_by("web-main", "20261113-100505-1", "acme/thing", "pending");
 
         let refused = decide(&asked, true, Some(24));

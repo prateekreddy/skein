@@ -2387,7 +2387,7 @@ mod tests {
     fn a_write_grant_is_refused_when_the_boxs_identity_cannot_reach_the_repo() {
         let (_lock, _home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[]);
         identities_and_repos(
             &[
                 (

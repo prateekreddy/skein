@@ -71,12 +71,11 @@ fn record_fleet_scope(log: PathBuf, run: bool) -> skein::place::seam::Installed 
             .expect("the transcript");
         writeln!(f, "{}", argv.join(" ")).expect("record the crossing");
         match run {
-            true => None,
-            false => Some(vec![
-                "sh".to_string(),
-                "-c".into(),
-                "cat >/dev/null 2>&1".into(),
-            ]),
+            true => skein::place::seam::as_asked(argv),
+            false => skein::place::seam::nothing(
+                argv,
+                &[common::crossings::FLEET, common::crossings::INSTALL],
+            ),
         }
     }))
 }

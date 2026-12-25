@@ -203,6 +203,9 @@ mod tests {
         let seen = ran.clone();
         let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             seen.lock().unwrap().push(argv.to_vec());
+            if !crate::place::seam::asks(argv, &[&["new-window"]]) {
+                return None;
+            }
             Some(vec!["echo".into(), "@7".into()])
         }));
         let command = ["sh".to_string(), "-c".to_string(), "echo 'a b'".to_string()];

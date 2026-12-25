@@ -526,3 +526,124 @@ fn saving_one_box_that_fits_is_not_refused_for_the_size_of_the_whole_fleet() {
         saved[0].error
     );
 }
+
+/// Everything under `root`, each by its path with what a copy has to keep of it: what it is, its
+/// mode, when it was last written, how many names it has, and what it holds or points at.
+fn everything_under(root: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = std::collections::BTreeMap::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(path) = left.pop() {
+        let is = std::fs::symlink_metadata(&path).expect("what is there");
+        let holds = if is.is_dir() {
+            left.extend(
+                std::fs::read_dir(&path)
+                    .expect("a folder of the box")
+                    .map(|e| e.expect("an entry").path()),
+            );
+            "a folder".to_string()
+        } else if is.is_symlink() {
+            format!("a link to {:?}", std::fs::read_link(&path).unwrap())
+        } else {
+            format!(
+                "{} names, holding {:?}",
+                is.nlink(),
+                std::fs::read(&path).unwrap()
+            )
+        };
+        let line = format!("{:o}, written {}, {holds}", is.mode(), is.mtime());
+        found.insert(path.strip_prefix(root).unwrap().to_path_buf(), line);
+    }
+    found
+}
+
+/// Run a saved box's restore line as a person pastes it into the rebuilt sandbox, and say whether
+/// it succeeded. The `sudo` is the fixture's, so `tar` is told `-p`, which it takes as given when root
+/// runs it: the modes it recorded, rather than what the umask leaves of them.
+fn paste(root: &Path, restore: &str) -> bool {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "TAR_OPTIONS=-p; export TAR_OPTIONS; PATH={}:$PATH; {restore}",
+            shell_quote(&root.join("bin").to_string_lossy())
+        ))
+        .status()
+        .expect("a shell")
+        .success()
+}
+
+/// **A saved box put back into a rebuilt fleet is the box that was saved, and its copy is deleted
+/// only then**: the script deletes the one copy of somebody's work, and is run here as it is.
+///
+/// What would make it fail: the copy extracted anywhere but the box's root, or losing a mode, a
+/// time, a link or an odd name on the way; the copy deleted before it is extracted, or after an
+/// extraction that failed (the `set -e` gone); or kept once the box is back.
+#[test]
+fn a_saved_box_is_put_back_as_it_was_and_its_copy_is_deleted_only_then() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = env_lock();
+    let (root, _log, _stood_in) = stage("back", &["web-main"]);
+    let boxes = root.join("boxes");
+    let its = boxes.join("web-main");
+    let tree = its.join("tree");
+    let write = |path: PathBuf, holds: &str, mode: u32| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, holds).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::File::options()
+            .read(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .unwrap();
+    };
+    write(tree.join("run.sh"), "#!/bin/sh\n", 0o755);
+    write(
+        tree.join("-a name 'with' \"quotes\"\nand a line"),
+        "odd\n",
+        0o644,
+    );
+    write(its.join("home/.config/secret"), "private\n", 0o600);
+    write(tree.join("large"), &"x".repeat(200_000), 0o644);
+    std::fs::create_dir(tree.join("empty")).unwrap();
+    std::fs::set_permissions(tree.join("empty"), std::fs::Permissions::from_mode(0o2770)).unwrap();
+    std::fs::hard_link(tree.join("run.sh"), tree.join("same.sh")).unwrap();
+    std::os::unix::fs::symlink("gone/nowhere", tree.join("dangling")).unwrap();
+    std::fs::write(its.join("anchor.pid"), "4242\n").unwrap();
+    // The anchor names a process of the sandbox that went, so it alone is not to come back.
+    let mut before = everything_under(&its);
+    before.remove(Path::new("anchor.pid")).unwrap();
+
+    let saved = skein::fleet::save_boxes(&[]).expect("the save");
+    unstage();
+    assert_eq!(saved[0].error, "", "the box was not saved");
+    let archive = PathBuf::from(&saved[0].archive);
+    let whole = std::fs::read(&archive).expect("the copy");
+
+    // The sandbox is rebuilt: nothing of the fleet is there. A copy that ends inside a file
+    // comes back as a failure, and is still there to try again with.
+    std::fs::remove_dir_all(&boxes).unwrap();
+    std::fs::write(&archive, &whole[..100_000]).unwrap();
+    assert!(
+        !paste(&root, &saved[0].restore),
+        "a copy cut short was put back as though it were whole"
+    );
+    assert!(
+        archive.exists(),
+        "a box that did not come back lost its only copy"
+    );
+
+    let _ = std::fs::remove_dir_all(&boxes);
+    std::fs::write(&archive, &whole).unwrap();
+    assert!(paste(&root, &saved[0].restore), "the box was not put back");
+    let after = everything_under(&its);
+    for path in before.keys().chain(after.keys()) {
+        assert!(
+            before.get(path) == after.get(path),
+            "{path:?} was saved as {:.200?} and came back as {:.200?}",
+            before.get(path),
+            after.get(path)
+        );
+    }
+    assert!(!archive.exists(), "the box is back and its copy was kept");
+}

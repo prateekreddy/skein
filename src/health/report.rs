@@ -1192,7 +1192,7 @@ mod tests {
         // fleet-scope command, and `Place::spawning` refuses a test process that installed no
         // stand-in rather than running one for real (SKEIN-530). It is also what makes the
         // disk verdict below the same on every machine — see the note there.
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // A fleet root with nothing at it, for the reason spelled out in
@@ -1370,7 +1370,7 @@ mod tests {
         // fleet-scope command, and `Place::spawning` refuses a test process that installed no
         // stand-in rather than running one for real (SKEIN-530). It is also what makes the
         // disk verdict below the same on every machine — see the note there.
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // **A fleet root that does not exist, and the "does not exist" is the load-bearing half.**
@@ -1389,7 +1389,7 @@ mod tests {
         // rather than left as a happy accident.
         //
         // **By which route** (SKEIN-770): not `disk_verdict`'s `disk_total == 0` arm.
-        // `seam::doing_nothing` above substitutes `sh -c :`, so the measuring command succeeds
+        // The measuring command is stood in for above by one that does nothing, so it succeeds
         // with EMPTY output, `parse_resources` finds no `mem_total` and `fleet_resources` answers
         // `None`, which is `disk_health`'s own arm. The assertion below holds by either route; the
         // pin on `SKEIN_FLEET_ROOT` is load-bearing for every other check in the report.
@@ -1453,7 +1453,7 @@ mod tests {
         // fleet-scope command, and `Place::spawning` refuses a test process that installed no
         // stand-in rather than running one for real (SKEIN-530). It is also what makes the
         // disk verdict below the same on every machine — see the note there.
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // Both, because this reaches a fleet path as well as a home: `$SKEIN_FLEET_ROOT` unset is

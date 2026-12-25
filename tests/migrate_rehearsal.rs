@@ -482,11 +482,6 @@ mod linux {
         fs::write(path, text).unwrap();
     }
 
-    fn executable(path: &Path, text: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        crate::common::write_executable(path, text);
-    }
-
     fn said(out: &Output) -> String {
         format!(
             "{}{}",
@@ -523,6 +518,7 @@ mod linux {
     const SANDBOXES: &str = "sandboxes";
 
     struct Rig {
+        _docker: crate::common::DockerStandIn,
         scratch: Scratch,
         base: PathBuf,
         volume: PathBuf,
@@ -563,12 +559,23 @@ mod linux {
         }
         let scratch = Scratch::temp(&format!("migrate-rehearsal-{tag}"));
         let base = scratch.path().to_path_buf();
+        let bin = base.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let docker = crate::common::docker_stand_in(
+            bin.join("docker"),
+            &format!(
+                "case \"$1 $2\" in\n\"volume ls\") printf '{DOCKER_VOLUME}\\n' ;;\n\
+                 \"image ls\") ;;\n\"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n\
+                 *) not_told ;;\nesac"
+            ),
+        );
         let rig = Rig {
+            _docker: docker,
             base: base.clone(),
             volume: base.join("volume"),
             old: base.join("old-fleet"),
             new: base.join("arrived/fleet"),
-            bin: base.join("bin"),
+            bin,
             state: base.join(SANDBOXES),
             phrase: base.join("keys/phrase"),
             scratch,
@@ -584,14 +591,6 @@ mod linux {
             fs::create_dir_all(dir).unwrap();
         }
         write(&rig.phrase, &format!("{PASSPHRASE}\n"));
-        executable(
-            &rig.bin.join("docker"),
-            &format!(
-                "#!/bin/sh\ncase \"$1 $2\" in\n\"volume ls\") printf '{DOCKER_VOLUME}\\n' ;;\n\
-                 \"image ls\") ;;\n\"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n*) exit 1 ;;\n\
-                 esac\n"
-            ),
-        );
         write(
             &rig.state.join(format!("{OLD}.root")),
             &format!("{}\n", rig.old.display()),

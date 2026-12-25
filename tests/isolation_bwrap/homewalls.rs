@@ -143,8 +143,7 @@ impl HomeFleet {
         .unwrap();
         // What a start asks the sandbox along the way (its memory and disk, for the box's
         // limits) answers nothing: the walls are what is under test, not the limits.
-        let _seam =
-            skein::place::seam::install(Box::new(|_: &[String]| Some(vec!["true".to_string()])));
+        let _seam = skein::place::seam::expecting(&[crate::common::crossings::READINGS]);
         let name = skein::util::Name::new("web-main").unwrap();
         let mut spec = skein::fleet::BoxSpec::for_box(&name, &mut |_| {});
         drop(env);

@@ -177,7 +177,15 @@ fn a_relaunch_that_fails_after_its_launch_still_settles_liveness() {
                 Some(std::os::unix::net::UnixListener::bind(&launched_at).expect("a listener"));
             "echo launched"
         } else {
-            ":"
+            return skein::place::seam::nothing(
+                argv,
+                &[
+                    common::crossings::FLEET,
+                    common::crossings::INSTALL,
+                    common::crossings::START,
+                    common::crossings::READINGS,
+                ],
+            );
         };
         Some(vec![
             "sh".to_string(),
@@ -283,7 +291,7 @@ fn a_stop_settles_what_its_declaration_names() {
         if argv.join(" ").contains("cgroup.kill") {
             held.lock().unwrap().take();
         }
-        Some(vec!["sh".to_string(), "-c".into(), "cat >/dev/null".into()])
+        skein::place::seam::nothing(argv, &[common::crossings::STOP])
     }));
     assert_eq!(
         fleet_liveness().get(STOPPED),
@@ -327,7 +335,7 @@ fn a_destroy_settles_what_its_declaration_names() {
             held.lock().unwrap().take();
             std::fs::remove_dir_all(&dir).unwrap();
         }
-        Some(vec!["sh".to_string(), "-c".into(), "cat >/dev/null".into()])
+        skein::place::seam::nothing(argv, &[common::crossings::DELETE])
     }));
     assert_eq!(fleet_liveness().get(DESTROYED), Some(&true));
     assert!(
@@ -369,7 +377,7 @@ fn the_board_after_a_start_does_not_wait_for_the_walk_it_owes() {
     let _env = env_lock();
     let (root, _none, _pins) = place_one("shown", OLD, false);
     // The board also reads the sandbox's figures, which are not what this asserts.
-    let _stood_in = skein::place::seam::doing_nothing();
+    let _stood_in = skein::place::seam::expecting(&[common::crossings::READINGS]);
     let boxes = root.join("boxes");
     assert!(
         fleet_disk_usage().contains_key(OLD),
