@@ -224,11 +224,11 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    queue rests on today (`src/jobs.rs:23`): a job is in the box's cgroup by birth, and a crossing
    only joins it where the write is allowed (SKEIN-1902). The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1307`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1310`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:182`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs:183`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is
@@ -334,6 +334,34 @@ the measurements as rows, with the commands that repeat them.
   queue keeps an ended job for an hour, so a sending machine down longer than that does not tell
   the stop, and the far machine stops the job itself after 30 minutes unread.
 
+**As built (SKEIN-2076).** A job runs once, and its caller is told what became of it, in
+`src/remotejob.rs`:
+
+- **A job runs at most once.** Its id is what both machines go by. The far machine keeps what
+  became of each id it was sent (`private/machine/visiting-sent/<box>/<id>`: started, with its
+  window, or given up) and answers a repeat with that, so asking and sending again are safe. It
+  starts nothing on part of a body. When every byte has gone and no answer comes, the sending
+  machine asks again by the id, for 60 s, and runs the job here only when the other one says that
+  it gave the job up and never will run it. The box is told meanwhile that mini-01 may have it.
+  With no word in 60 s the job ends 75: "lost touch with mini-01 while this job was being sent; it
+  may be running there, so it was not run here". A note on disk, written before the first byte, has
+  a skein that was restarted in the middle ask as well.
+- **The wrapper keeps to the same rule.** When skein here stops answering while it is sending the
+  job, the wrapper does not run it here: it cancels it and exits 75. A job skein never began to send
+  runs here, as before.
+- **A job its machine lost ends.** The far wrapper holds a lock on `<id>.out` for as long as it
+  runs. An output with no status whose lock is free is of a job whose box or session is gone, and
+  the caller hears "mini-01 lost this job before it ended".
+- **A Stop while it is being sent** is told to the far machine too, which gives up a job that has
+  not arrived.
+- **Its files arrive whole, apart from any other job's**, in `private/machine/incoming/<box>/<id>`,
+  before its visiting box is started, and one job at a time puts its files in the checkout.
+- **It does not wait for this box's own heavy job.** It is filed first, as waiting for the box's
+  lock, and the wrapper takes that lock only for a job that comes back to run here.
+- **The protocol version is on every job and repo request and its answer** (`x-skein-protocol`),
+  checked in one place on each side. The status and the forget cross between versions: the first is
+  how the other's version is learnt, and the second must work whatever it is.
+
 ## Which primitives it composes
 
 - **State.** Declared: the two switches, the repo's switch, the peer records. Requested: the box's
@@ -347,8 +375,8 @@ the measurements as rows, with the commands that repeat them.
   the four Sources there are, so the primitive set does not change.
 - **Operation.** "The visiting box exists and runs", launching a box as today. "The machine port is
   published", whose doer is the warden's and prompted.
-- **Act.** Sending a job: running tests twice is running them twice. It is retried only before its
-  command starts; after that a lost job is reported, and the agent decides.
+- **Act.** Sending a job: running tests twice is running them twice. A send is repeated by the job's
+  id, which the far machine starts once; a lost job is reported, and the agent decides.
 
 ## Failure cases and what the person is told
 
@@ -358,11 +386,13 @@ the measurements as rows, with the commands that repeat them.
 | mini-01 not heard from for 30 s, before sending | "mini-01 has not answered since 14:02; running here" |
 | mini-01 is a different architecture | "mini-01 is x86_64 and this box is aarch64; running here" |
 | The job's window opens on mini-01 but its wrapper never starts | after 60 s, exits 75: "the job did not start on mini-01; it was not run there" |
+| mini-01 takes the job's files and does not answer | asks again for 60 s, then exits 75: "lost touch with mini-01 while this job was being sent; it may be running there, so it was not run here" |
+| The visiting box or its session stops mid-job | exits 75 with the output so far: "mini-01 lost this job before it ended: its box or session there stopped, or it was killed. How far its command got is not known" |
 | mini-01 stops answering mid-job | waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |
 | The job reads git history | no `.git` is sent, so git commands in it fail; said in the job's first line |
-| The two machines run different skein versions | "mini-01 runs a different skein; it updates itself when idle" (no older protocol is spoken) |
+| The two machines run different skein versions | "mini-01 runs a different skein from the machine asking it, so no job or repo goes between them until both are updated; running here" (no older protocol is spoken) |
 
 Exit 75 is the wrapper's existing status for a job that ended without running
 (`src/plugin/bin/skein-job:573`).
