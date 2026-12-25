@@ -204,6 +204,18 @@ await check("opening another repo's memories over text not saved shows this page
   await page.evaluate(() => openMemories("alpha"));
   await open("gates.md");
 });
+// SKEIN-2097. What would make it fail: the refusal said over the earlier version, which has neither.
+await check("another file asked for from an earlier version, with text not saved, shows the text with Save and Discard", async () => {
+  await page.locator("#memtext").fill("half a thought");
+  await page.locator("#memhist .mmstep").last().click();
+  if (!(await until(() => visible("#mempast")))) throw new Error("the earlier version is not shown");
+  await page.locator('#memlist .mmrow[data-mem="Aside.md"]').click();
+  if (!(await until(async () => (await text("#memsaid")).includes("Save or discard them first")))) throw new Error(`it says ${JSON.stringify(await text("#memsaid"))}`);
+  if (!(await visible("#memsave")) || !(await visible("#memdiscard"))) throw new Error("it says to save or discard, with neither to press");
+  if (!(await editorHas("half a thought"))) throw new Error("what was typed is gone");
+  await page.locator("#memdiscard").click();
+  if (!(await until(() => editorHas("The owner's own words.\n")))) throw new Error("Discard did not bring the saved text back");
+});
 await check("a step in the history shows how the file read then, and puts that version back", async () => {
   await page.locator("#memhist .mmstep").last().click();
   if (!(await until(async () => (await visible("#mempast")) && (await text("#mempast")).includes("Run the gates before every push.")))) throw new Error("the first version is not shown");

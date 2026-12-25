@@ -326,10 +326,10 @@ arEl.addEventListener("click", e => {
   // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
   if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
-  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.failed = ""; renderAddRepo(); return; }
+  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
   const start = e.target.closest("[data-arstart]");
-  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.failed = ""; renderAddRepo(); return; }
+  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
   const row = e.target.closest("[data-slug]");
   if (row && !row.disabled) {
     AR.pick = arRows().find(r => r.slug === row.dataset.slug) || null;

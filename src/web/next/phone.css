@@ -1,7 +1,7 @@
 /* A phone, up to 720px wide (SKEIN-2086): one screen at a time over the bar, and every control 44px
    tall. The last of the page's stylesheets, so it answers for what the others say. phone.js sets
    `--ph-h` and `--ph-top`, what the keyboard leaves, and `typing` while it is up. */
-  #phbar, #phkeys, .idpos { display:none; }
+  #phbar, #phkeys, .idpos, .setback { display:none; }
   .idclosew { display:inline-flex; align-items:center; gap:6px; }
   /* The item's parts are boxes of their own on a phone alone. */
   .idread, .idact, .idrest { display:contents; }
@@ -30,6 +30,17 @@
     :is(.txall, .idtick, .archeck, .rlscope label) { min-height:44px; }
     .rrepo { padding-left:0; }
     .rrepo .chev { width:40px; text-align:center; font-size:12px; }
+
+    /* A few lines of a command here, and all of it in the ask. */
+    .qrow[data-item^="permission/"] .qtext { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+    /* In sight wherever the list was left. */
+    #inboxleft { position:sticky; top:0; z-index:1; flex:none; border-bottom:1px solid var(--line); background:var(--elevated); color:var(--text); }
+
+    /* Settings: the list of its pages, or one of them. */
+    .setpage { flex-direction:column; }
+    .setnav { flex:1 1 0; min-height:0; overflow:auto; border-right:0; }
+    .setpage.open .setnav { display:none; }
+    .setpage.open #setback { display:flex; flex:none; justify-content:flex-start; border-radius:0; border-bottom:1px solid var(--line); padding:0 16px; font-size:14px; }
 
     /* An item over its list, which keeps its place under it. */
     .inbox.open .ilist { visibility:hidden; }

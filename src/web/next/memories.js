@@ -201,6 +201,8 @@ async function loadMemories() {
 // Open one file. A file with changes not saved is not left without a word.
 function pickMemory(name) {
   if (name !== MM.sel && memDirty()) {
+    // From an earlier version back to the text typed, where Save and Discard are.
+    MM.past = null;
     MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first.`, tone: "bad" };
     renderMemories();
     return;

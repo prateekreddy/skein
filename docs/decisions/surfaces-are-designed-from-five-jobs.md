@@ -26,7 +26,7 @@ at most.
 
 On a phone, up to 720px wide, the cockpit shows one screen at a time over a bar with Inbox, Boxes and
 Fleet (the owner, 2026-12-25, SKEIN-2086). An ask fills the screen with its answers held at the
-bottom, a terminal has Esc, up, down and Enter, every control is 44px tall, and the first Inbox row is
+bottom, Settings is a list of its pages and a page is the next screen, a terminal has Esc, up, down and Enter, every control is 44px tall, and the first Inbox row is
 on the first screen. This takes back the 2026-12 review's cut of the phone's terminal keys, for those
 four.
 

@@ -19,6 +19,5 @@ function drawKeySheet() {
     + `</div>`;
 }
 function openKeySheet() {
-  NX.setting = "keys";
-  go("settings");
+  go("settings", "keys");
 }

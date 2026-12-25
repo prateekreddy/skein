@@ -3,12 +3,13 @@
 // Leaf functions: which screen the page is on, from what it knows, and what the browser's history is
 // to be told when that changes. src/web/next/phone.js tells it.
 
-// What is on the screen: `{ place, of, item }`, the place, the box or repo it shows, and the Inbox
-// item open in it, "" for the Inbox's list. `s` is `{ place, box, repo, open, item }`, as the page
-// holds them.
+// What is on the screen: `{ place, of, item }`, the place, the box or repo it shows, and what is open
+// over its list: the Inbox's item or Settings' page, "" for the list. `s` is `{ place, box, repo,
+// open, item, setting, settingOpen }`, as the page holds them.
 export function phoneScreen(s) {
   const of = s.place === "box" ? s.box : s.place === "repo" || s.place === "memories" ? s.repo : "";
-  return { place: s.place, of: of || "", item: (s.place === "inbox" && s.open && s.item) || "" };
+  const item = s.place === "inbox" ? s.open && s.item : s.place === "settings" ? s.settingOpen && s.setting : "";
+  return { place: s.place, of: of || "", item: item || "" };
 }
 export const phoneSame = (a, b) => !!a && !!b && a.place === b.place && a.of === b.of && a.item === b.item;
 
@@ -18,7 +19,8 @@ export const phoneSame = (a, b) => !!a && !!b && a.place === b.place && a.of ===
 // - "replace": the same entry, now showing something else. An answer brings the next item, and Back
 //   from any item is the list, not the item answered before it;
 // - "back": the item was put away, so its entry goes with it. Without that, the next Back would
-//   lead from the list to the list. Only an entry pushed over the list (`over`) has one under it;
+//   lead from the list to the list. Only an entry pushed over the list (`over`, `phoneOver`) has one
+//   under it: a page of Settings opened from the Inbox has the Inbox;
 // - "none".
 //
 // `settle` when the page came to `now` by itself (its load, or a Back to what is gone): a new screen
@@ -26,9 +28,12 @@ export const phoneSame = (a, b) => !!a && !!b && a.place === b.place && a.of ===
 export function phoneStep(was, now, settle = false) {
   if (!was) return "replace";
   if (phoneSame(was, now)) return "none";
-  if (was.place === "inbox" && now.place === "inbox" && was.item) return now.item || !was.over ? "replace" : "back";
+  if (was.place === now.place && was.item) return now.item || !was.over ? "replace" : "back";
   return settle ? "replace" : "push";
 }
+
+// Whether `now`, pushed after `was`, is an item over its own list.
+export const phoneOver = (was, now) => !!now.item && !!was && was.place === now.place && !was.item;
 
 // Which of the bottom bar's three a place is under: a box, a repo and everything else reached from
 // the list of boxes is under Boxes.

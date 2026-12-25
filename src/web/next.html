@@ -1095,7 +1095,7 @@
 /* A phone, up to 720px wide (SKEIN-2086): one screen at a time over the bar, and every control 44px
    tall. The last of the page's stylesheets, so it answers for what the others say. phone.js sets
    `--ph-h` and `--ph-top`, what the keyboard leaves, and `typing` while it is up. */
-  #phbar, #phkeys, .idpos { display:none; }
+  #phbar, #phkeys, .idpos, .setback { display:none; }
   .idclosew { display:inline-flex; align-items:center; gap:6px; }
   /* The item's parts are boxes of their own on a phone alone. */
   .idread, .idact, .idrest { display:contents; }
@@ -1124,6 +1124,17 @@
     :is(.txall, .idtick, .archeck, .rlscope label) { min-height:44px; }
     .rrepo { padding-left:0; }
     .rrepo .chev { width:40px; text-align:center; font-size:12px; }
+
+    /* A few lines of a command here, and all of it in the ask. */
+    .qrow[data-item^="permission/"] .qtext { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+    /* In sight wherever the list was left. */
+    #inboxleft { position:sticky; top:0; z-index:1; flex:none; border-bottom:1px solid var(--line); background:var(--elevated); color:var(--text); }
+
+    /* Settings: the list of its pages, or one of them. */
+    .setpage { flex-direction:column; }
+    .setnav { flex:1 1 0; min-height:0; overflow:auto; border-right:0; }
+    .setpage.open .setnav { display:none; }
+    .setpage.open #setback { display:flex; flex:none; justify-content:flex-start; border-radius:0; border-bottom:1px solid var(--line); padding:0 16px; font-size:14px; }
 
     /* An item over its list, which keeps its place under it. */
     .inbox.open .ilist { visibility:hidden; }
@@ -1298,6 +1309,7 @@ const NX = {
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js) | boxes (phone.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
+  settingOpen: true,  // whether that page is open; on a phone Settings is first the list of its pages
   repo: "",           // the repo on screen when place is "repo" (repo.js)
   repoSlugs: [],      // every registered repo's GitHub slug, for the add dialog's "Already added"
   tabs: [],           // box names open in a tab, in strip order
@@ -1315,7 +1327,7 @@ const NX_SAVED = "skein.next.view";
 function saveView() {
   try {
     localStorage.setItem(NX_SAVED, JSON.stringify({
-      tabs: NX.tabs, place: NX.place, box: NX.box, repo: NX.repo, folds: NX.folds, setting: NX.setting, gaugesAll: NX.gaugesAll,
+      tabs: NX.tabs, place: NX.place, box: NX.box, repo: NX.repo, folds: NX.folds, setting: NX.setting, settingOpen: NX.settingOpen, gaugesAll: NX.gaugesAll,
     }));
   } catch { /* a convenience */ }
 }
@@ -1327,6 +1339,7 @@ function loadView() {
     if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup", "boxes"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
     if (settingPage(v.setting)) NX.setting = v.setting;
+    NX.settingOpen = v.settingOpen !== false;
     if (typeof v.box === "string") NX.box = v.box;
     NX.gaugesAll = v.gaugesAll === true;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
@@ -1334,11 +1347,15 @@ function loadView() {
 }
 
 // Go to a place. Every view change goes through here so the rail, the strip and the view agree.
-// `asked` when the person chose this box (`showBox`), rather than the page coming to it.
+// `asked` when the person chose this box (`showBox`), rather than the page coming to it. For Settings
+// `box` is the page to open, by its key.
 function go(place, box, asked = false) {
   if (place === "boxes" && !phOn()) place = "inbox";
   // A phone comes to the Inbox by its list (phone.js).
-  if (place === "inbox" && NX.place !== "inbox" && phOn()) { IB.open = false; renderInbox(); }
+  if (place === "inbox" && NX.place !== "inbox" && phOn()) { IB.open = false; IB.left = ""; renderInbox(); }
+  // And to Settings by its list, unless a page of it is named.
+  if (place === "settings" && settingPage(box)) { NX.setting = box; NX.settingOpen = true; }
+  else if (place === "settings" && NX.place !== "settings") NX.settingOpen = !phOn();
   NX.place = place;
   boxMovedTo = "";
   if (place === "box") NX.box = box;
@@ -1922,6 +1939,11 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
     body.setAttribute("aria-label", p.label);
     page.appendChild(body);
   });
+  // On a phone a page covers the list, with this over it (phone.css).
+  const back = document.createElement("button");
+  back.type = "button"; back.className = "btn quiet setback"; back.id = "setback"; back.textContent = "‹ Settings";
+  back.addEventListener("click", () => { NX.settingOpen = false; showSetting(); });
+  page.insertBefore(back, nav);
   nav.addEventListener("click", e => {
     const b = e.target.closest("[data-setting]");
     if (b) showSetting(b.dataset.setting);
@@ -1932,20 +1954,25 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
 function settingsLeft(shown = null) {
   for (const p of SETTING_PAGES) if (p !== shown && p.left) p.left();
 }
-// Which of Settings' pages is on screen. `go("settings")` comes here; a key the list does not
-// name shows its first page.
+const settingShown = key => NX.place === "settings" && NX.settingOpen && NX.setting === key;
+// Which of Settings' pages is on screen, or on a phone the list of them. `go("settings")` comes here;
+// a key the list does not name shows its first page.
 function showSetting(which) {
   if (which) NX.setting = which;
-  const on = settingPage(NX.setting) || SETTING_PAGES[0];
+  if (which || !phOn()) NX.settingOpen = true;
+  const on = NX.settingOpen ? settingPage(NX.setting) || SETTING_PAGES[0] : null;
+  document.querySelector(".setpage").classList.toggle("open", !!on);
   for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    b.classList.toggle("on", b.dataset.setting === on.key);
-    if (b.dataset.setting === on.key) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    const it = !!on && b.dataset.setting === on.key;
+    b.classList.toggle("on", it);
+    if (it) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on.body;
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = !on || el.id !== on.body;
   if (NX.place !== "settings") return;
   settingsLeft(on);
-  on.show();
+  if (on) on.show();
   saveView();
+  phNote();
 }
 // ---------- Notices (SKEIN-1651) ----------
 //
@@ -2140,7 +2167,8 @@ for (const el of document.querySelectorAll(".navi[data-place]")) {
 // while a page is open and sends when they changed; nothing here asks on a clock.
 //
 // A gauge shows by itself only when it is high (GAUGE_HIGH, cockpit/src/narrow.mjs), and the button
-// over them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance.
+// under them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance. Under,
+// because the rail's foot stays put and a gauge that turns high would push a button over them up.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
@@ -2165,8 +2193,8 @@ function renderGauges() {
     const g = limGauge(NX.limits, which, now);
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
-  redraw(document.getElementById("gauges"), `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
-    + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>` + rows.join(""));
+  redraw(document.getElementById("gauges"), rows.join("") + `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
+    + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>`);
   renderStrip();
 }
 document.getElementById("gauges").addEventListener("click", e => {
@@ -2347,6 +2375,7 @@ window.addEventListener("keydown", e => {
 const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
+  left: "",             // on a phone, the key of an ask that went away while it filled the screen, which the list says
   open: false,          // whether the item is open as a panel over the list (narrow window)
   moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   movedAt: 0,           // when it did, for a press meant for the item before (IB_PRESS_MS)
@@ -2458,6 +2487,8 @@ function renderInbox() {
   const groups = ibGroups();
   const items = groups.needs;
   const all = ibListed(groups);
+  // A Restart being asked goes with its item.
+  if (IB.restart && IB.restart.asking && !all.some(i => i.key === IB.restart.key)) IB.restart = null;
   ibHeadline(groups.finished.length);
   // A request whose record is not in hand has nothing to press, so the lists are read again when
   // the set of requests changes, and at most every 20 seconds besides.
@@ -2488,6 +2519,8 @@ function renderInbox() {
     // be answered by a key, or a click, meant for the one that was there (SKEIN-2072).
     else {
       if (IB.sel) IB.gone = IB.sel;
+      // Not one this page is answering or restarting: what became of that is said where it lands.
+      if (IB.sel && IB.open && phOn() && NX.place === "inbox" && IB.sel !== IB.sending && IB.sel !== (IB.restart || {}).key) IB.left = IB.sel;
       const first = NX.queueAt ? ibWaiting(groups)[0] : null;
       if (!first) IB.gone = "";
       IB.sel = first && !IB.gone ? first.key : null;
@@ -2510,7 +2543,9 @@ function renderInbox() {
 // The list: the four groups, then what was answered today.
 function ibListHtml(g, calm) {
   const done = g.finished.length;
-  return (g.needs.length ? ibGroupHtml("inboxneeds", "Needs you", g.needs, ibNeedRow) : `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
+  const left = inboxLeftSays(IB.left, IB.lists);
+  return (left ? `<div class="note" id="inboxleft" role="status">${esc(left)}</div>` : "")
+    + (g.needs.length ? ibGroupHtml("inboxneeds", "Needs you", g.needs, ibNeedRow) : `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
       + `<div class="dim">${done ? `${done === 1 ? "One box has" : `${done} boxes have`} finished and wait${done === 1 ? "s" : ""} for your next word.`
         : "New questions, requests and failed checks appear here as they arrive, and the tab title shows the count."}</div></div>`)
     + (done ? ibGroupHtml("inboxfinished", "Finished, waiting for you", g.finished, ibBoxRow) : "")
@@ -2806,6 +2841,11 @@ function ibPick(item, i, label) {
   kept.picks[i] = had.includes(label) ? had.filter(l => l !== label) : q.multi ? [...had, label] : [label];
   renderInbox();
 }
+// Whether an answer is picked in a form still listed and not sent, for the reload after an update.
+function ibPicked() {
+  const listed = new Set(ibItems().map(i => i.key));
+  return [...IB.picks].some(([key, k]) => listed.has(key) && Object.values(k.picks).some(labels => labels.length));
+}
 function ibFormSend(item) {
   const answers = inboxAnswers(item, null);
   const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
@@ -3016,6 +3056,7 @@ function ibSelect(key, open) {
   ibLooked(ibSelected(all), all.find(i => i.key === key));
   IB.sel = key;
   IB.gone = "";
+  IB.left = "";
   IB.moved = false;
   IB.open = !!open;
   IB.said = "";
@@ -3047,7 +3088,7 @@ ibDetail.addEventListener("click", e => {
   if (t.closest("#ibrestartno")) { ibRestartCancel(); return; }
   if (t.closest("#ibrestartyes")) { const r = IB.restart; if (r && r.asking && item && item.key === r.key) ibRestartNow(item, r.name, r.plan); return; }
   const setting = t.closest("[data-setting-open]");
-  if (setting) { NX.setting = setting.dataset.settingOpen; go("settings"); return; }
+  if (setting) { go("settings", setting.dataset.settingOpen); return; }
   const box = t.closest("[data-open]");
   if (box) { openBox(box.dataset.open); return; }
   const c = t.closest("[data-choice]");
@@ -7186,7 +7227,7 @@ if (repoEl) {
     const use = e.target.closest("[data-tracker-use]");
     if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
     if (e.target.closest("#rpgidoff")) { saveRepoSetting("identity", { identity: "" }); return; }
-    if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
+    if (e.target.closest("#rptrackopen")) go("settings", "tracking");
   });
 }
 // ---------- Move to another machine (SKEIN-1750, `docs/designs/move-a-repo.md` screen 13) ----------
@@ -7913,10 +7954,10 @@ arEl.addEventListener("click", e => {
   // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
   if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
-  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.failed = ""; renderAddRepo(); return; }
+  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
   const start = e.target.closest("[data-arstart]");
-  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.failed = ""; renderAddRepo(); return; }
+  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
   const row = e.target.closest("[data-slug]");
   if (row && !row.disabled) {
     AR.pick = arRows().find(r => r.slug === row.dataset.slug) || null;
@@ -8557,7 +8598,7 @@ function idsInstallLine() {
 function idsWatchInstall() {
   const open = IDS.open;
   const holds = ((idsIdentity(open) || {}).credentials || []).some(c => c.kind === "app");
-  const showing = NX.place === "settings" && NX.setting === "identities";
+  const showing = settingShown("identities");
   if (!holds || !showing || !idnAppInstall(IDS.grants, IDS.listing[open], IDS.listErr[open]).watch || IDS.listing[open] === null) {
     if (idsInstallTimer && (!holds || !showing)) { clearTimeout(idsInstallTimer); idsInstallTimer = 0; }
     return;
@@ -8915,7 +8956,7 @@ const UPD = {
   said: null,       // what the last version press said: { tone, text }
   oldKey: "",       // the server-new-boxes-old line as last drawn, so a new box list redraws only on a change
 };
-const updShown = () => NX.place === "settings" && NX.setting === "update";
+const updShown = () => settingShown("update");
 
 // `showSetting("update")` comes here.
 function showUpdate() {
@@ -9151,16 +9192,16 @@ async function pressUpdateSkein() {
   tailUpdate();
 }
 
-// The page as the new build serves it. Never over what is typed on it, or a dialog that is open: the
-// reload is then the person's press.
-function updReload() {
-  const free = () => !rdPageTyped && !dlgOpen();
-  const said = free() ? notice(UPD_WORDS.updated) : 0;
+// The page as the build now serving it has it, after `did` (what the notice says happened). Never
+// over what is typed or picked on it, or a dialog that is open: the reload is then the person's press.
+function updReload(did = UPD_WORDS.updated) {
+  const free = () => !rdPageTyped && !ibPicked() && !dlgOpen();
+  const said = free() ? notice(UPD_WORDS.reloading(did)) : 0;
   // After a beat: the new binary has to be the one that answers the reload.
   setTimeout(() => {
     if (free()) { location.reload(); return; }
     closeNotice(said);
-    notice(UPD_WORDS.updatedHeld, "", { label: UPD_WORDS.reload, run: () => location.reload() });
+    notice(UPD_WORDS.reloadHeld(did), "", { label: UPD_WORDS.reload, run: () => location.reload() });
   }, 2500);
 }
 
@@ -9252,7 +9293,7 @@ async function pressRestartBuild() {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
     try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
-    if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); return; }
+    if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
   try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
@@ -9278,7 +9319,7 @@ async function pressRoll() {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
     try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
-    if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); return; }
+    if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
   try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
@@ -9834,6 +9875,8 @@ async function loadMemories() {
 // Open one file. A file with changes not saved is not left without a word.
 function pickMemory(name) {
   if (name !== MM.sel && memDirty()) {
+    // From an earlier version back to the text typed, where Save and Discard are.
+    MM.past = null;
     MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first.`, tone: "bad" };
     renderMemories();
     return;
@@ -10162,8 +10205,7 @@ function drawKeySheet() {
     + `</div>`;
 }
 function openKeySheet() {
-  NX.setting = "keys";
-  go("settings");
+  go("settings", "keys");
 }
 // ---------- First run (screen 9, SKEIN-1606) ----------
 //
@@ -10423,14 +10465,14 @@ frEl && frEl.addEventListener("click", e => {
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
     frDo("access", async () => { await frAnswer(fetch(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", ...frJson() })); FR.listing = null; });
-  } else if (what === "token" || what === "appsetup") { go("settings"); showSetting("identities"); }
+  } else if (what === "token" || what === "appsetup") go("settings", "identities");
   else if (what === "skip") {
     FR.skipped = true;
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
     drawFirstRun();
   } else if (what === "repo") openAddRepo();
   else if (what.startsWith("repo-")) openAddRepo(what.slice(5));
-  else if (what === "addidentity") { go("settings"); showSetting("identities"); }
+  else if (what === "addidentity") go("settings", "identities");
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
 });
@@ -10458,7 +10500,8 @@ function frAfterBoxes() {
 // ---------- a phone: one screen at a time (SKEIN-2086) ----------
 //
 // Up to 720px wide the page is one screen over a bar of three: Inbox, Boxes and Fleet. Boxes is the
-// rail, as a place of its own (`boxes`), and an Inbox item covers its list. phone.css lays it out;
+// rail, as a place of its own (`boxes`), and an Inbox item and a page of Settings each cover their
+// list. phone.css lays it out;
 // this draws the bar, keeps the page inside what the keyboard leaves, sends the terminal's keys, and
 // makes Back lead to the screen before. Which step the history takes is `phoneStep`
 // (cockpit/src/phone.mjs). A wider window has none of it: no bar, no keys, no entries.
@@ -10490,18 +10533,18 @@ function focusFilter() {
 
 // ---------- Back ----------
 //
-// Each history entry holds its screen in `state.skein`, with `over` on an item opened from the list.
+// Each history entry holds its screen in `state.skein`, with `over` on one opened from its list.
 // While the page itself steps through the history (`phMoving`), or shows what an entry holds
 // (`phShowing`), nothing is noted: the arrival does it. Nor until the page has settled on its first
 // screen (`phLoaded`, boot.js).
 let phMoving = false, phShowing = false, phLoaded = false;
-const phNow = () => phoneScreen({ place: NX.place, box: NX.box, repo: NX.repo, open: IB.open, item: IB.sel || IB.gone });
+const phNow = () => phoneScreen({ place: NX.place, box: NX.box, repo: NX.repo, open: IB.open, item: IB.sel || IB.gone, setting: NX.setting, settingOpen: NX.settingOpen });
 function phNote(settle = false) {
   if (!phLoaded || !phOn() || phMoving || phShowing) return;
   const was = (history.state && history.state.skein) || null, now = phNow();
   const step = phoneStep(was, now, settle);
   if (step === "back") { phMoving = true; history.back(); return; }
-  if (step === "push") history.pushState({ skein: { ...now, over: !!now.item } }, "");
+  if (step === "push") history.pushState({ skein: { ...now, over: phoneOver(was, now) } }, "");
   if (step === "replace") history.replaceState({ skein: { ...now, over: !!now.item && !!was && !!was.over } }, "");
 }
 function phBegin() { phLoaded = true; phNote(true); }
@@ -10524,6 +10567,9 @@ function phShow(to) {
       IB.open = false;
       go("inbox");
       if (to.item && ibListed(ibGroups()).some(i => i.key === to.item)) ibSelect(to.item, true); else renderInbox();
+    } else if (to.place === "settings") {
+      NX.settingOpen = false;
+      go("settings", to.item);
     } else go(to.place);
   } finally { phShowing = false; }
   phNote(true);
@@ -10540,6 +10586,7 @@ window.addEventListener("popstate", e => {
 // Made wider, the page has no Boxes screen; made narrower, its present screen is noted.
 PHONE.addEventListener("change", () => {
   if (!phOn() && NX.place === "boxes") go("inbox");
+  if (NX.place === "settings") showSetting();   // a wide window always has a page beside the list
   phFit();
   phNote(true);
 });
@@ -10611,7 +10658,7 @@ function palCommands() {
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
     ...SETTING_PAGES.map(p => ({
-      sec: "Places", label: p.find || p.label, meta: p.hint || "Settings", run: () => { NX.setting = p.key; go("settings"); },
+      sec: "Places", label: p.find || p.label, meta: p.hint || "Settings", run: () => go("settings", p.key),
     })),
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
@@ -11184,7 +11231,8 @@ loadView();
 renderGauges();
 renderAll();
 if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
-else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
+else if (NX.place === "box" && NX.tabs.includes(NX.box)) go("box", NX.box);
+else go(NX.place === "box" || NX.place === "repo" ? "inbox" : NX.place);
 if (NX.place === "memories") openMemories(NX.repo);
 phBegin();
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());

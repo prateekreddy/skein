@@ -4219,6 +4219,22 @@ function inboxRefused(status, body, when) {
   return { text: said || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: false };
 }
 
+// What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),
+// or "" for an item that is no ask. Only the requests skein keeps a record of say what became of
+// them; a prompt answered in its box's terminal, and one whose turn was stopped, both just go.
+const INBOX_ANSWERED = new Set(["answered", "dismissed", "approved", "installed", "failed", "granted", "denied", "accepted", "declined"]);
+function inboxLeftSays(key, lists) {
+  const m = /^(question|permission|package|git-write|rule|disk|identity|box)\/([^/]*)\/(.*)$/.exec(String(key || ""));
+  if (!m) return "";
+  const [, source, name, id] = m;
+  const of = lists || {};
+  const list = { "question": of.asks, "package": of.packages, "git-write": of.writes, "rule": of.rules, "disk": of.disks }[source];
+  const state = ((Array.isArray(list) && list.find(x => x && x.id === id && x.box === name)) || {}).state;
+  if (state === "withdrawn") return `${name} withdrew the request you had open.`;
+  if (INBOX_ANSWERED.has(state)) return `The request you had open from ${name} was answered elsewhere.`;
+  return `The request you had open from ${name} is no longer waiting. It may have been answered elsewhere.`;
+}
+
 // The item that took over a question's card, when the item `key` names is gone from `items`: the
 // question of the same box whose record says it supersedes that one. Its key, or null. So the
 // selection, and what the owner was typing, stay on the card as it changes (the owner's answer 3).
@@ -5361,12 +5377,13 @@ function newBoxRepos(repos, archived, here) {
 // Leaf functions: which screen the page is on, from what it knows, and what the browser's history is
 // to be told when that changes. src/web/next/phone.js tells it.
 
-// What is on the screen: `{ place, of, item }`, the place, the box or repo it shows, and the Inbox
-// item open in it, "" for the Inbox's list. `s` is `{ place, box, repo, open, item }`, as the page
-// holds them.
+// What is on the screen: `{ place, of, item }`, the place, the box or repo it shows, and what is open
+// over its list: the Inbox's item or Settings' page, "" for the list. `s` is `{ place, box, repo,
+// open, item, setting, settingOpen }`, as the page holds them.
 function phoneScreen(s) {
   const of = s.place === "box" ? s.box : s.place === "repo" || s.place === "memories" ? s.repo : "";
-  return { place: s.place, of: of || "", item: (s.place === "inbox" && s.open && s.item) || "" };
+  const item = s.place === "inbox" ? s.open && s.item : s.place === "settings" ? s.settingOpen && s.setting : "";
+  return { place: s.place, of: of || "", item: item || "" };
 }
 const phoneSame = (a, b) => !!a && !!b && a.place === b.place && a.of === b.of && a.item === b.item;
 
@@ -5376,7 +5393,8 @@ const phoneSame = (a, b) => !!a && !!b && a.place === b.place && a.of === b.of &
 // - "replace": the same entry, now showing something else. An answer brings the next item, and Back
 //   from any item is the list, not the item answered before it;
 // - "back": the item was put away, so its entry goes with it. Without that, the next Back would
-//   lead from the list to the list. Only an entry pushed over the list (`over`) has one under it;
+//   lead from the list to the list. Only an entry pushed over the list (`over`, `phoneOver`) has one
+//   under it: a page of Settings opened from the Inbox has the Inbox;
 // - "none".
 //
 // `settle` when the page came to `now` by itself (its load, or a Back to what is gone): a new screen
@@ -5384,9 +5402,12 @@ const phoneSame = (a, b) => !!a && !!b && a.place === b.place && a.of === b.of &
 function phoneStep(was, now, settle = false) {
   if (!was) return "replace";
   if (phoneSame(was, now)) return "none";
-  if (was.place === "inbox" && now.place === "inbox" && was.item) return now.item || !was.over ? "replace" : "back";
+  if (was.place === now.place && was.item) return now.item || !was.over ? "replace" : "back";
   return settle ? "replace" : "push";
 }
+
+// Whether `now`, pushed after `was`, is an item over its own list.
+const phoneOver = (was, now) => !!now.item && !!was && was.place === now.place && !was.item;
 
 // Which of the bottom bar's three a place is under: a box, a repo and everything else reached from
 // the list of boxes is under Boxes.
@@ -6711,8 +6732,10 @@ const UPD_WORDS = {
   starting: "Starting…",
   updateSays: "Fetches, rebuilds in the sandbox and restarts the cockpit. It takes minutes, and this page reconnects by itself.",
   startFailed: why => `Could not start the update: ${why}`,
-  updated: "skein is updated. Reloading…",
-  updatedHeld: "skein is updated. This page has not reloaded by itself, because a reload drops anything typed here and not sent or saved.",
+  updated: "skein is updated.",
+  // After what happened, `updated` or `nowRunning`.
+  reloading: did => `${did} Reloading…`,
+  reloadHeld: did => `${did} This page has not reloaded by itself, because a reload drops anything typed or picked here and not sent or saved.`,
   reload: "Reload",
   failed: "The update failed. The log says where.",
   stalled: mins => `No progress: nothing has been written to the update log for ${mins} minutes.`,

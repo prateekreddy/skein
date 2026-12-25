@@ -145,7 +145,8 @@ for (const el of document.querySelectorAll(".navi[data-place]")) {
 // while a page is open and sends when they changed; nothing here asks on a clock.
 //
 // A gauge shows by itself only when it is high (GAUGE_HIGH, cockpit/src/narrow.mjs), and the button
-// over them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance.
+// under them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance. Under,
+// because the rail's foot stays put and a gauge that turns high would push a button over them up.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
@@ -170,8 +171,8 @@ function renderGauges() {
     const g = limGauge(NX.limits, which, now);
     rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
   }
-  redraw(document.getElementById("gauges"), `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
-    + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>` + rows.join(""));
+  redraw(document.getElementById("gauges"), rows.join("") + `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
+    + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>`);
   renderStrip();
 }
 document.getElementById("gauges").addEventListener("click", e => {

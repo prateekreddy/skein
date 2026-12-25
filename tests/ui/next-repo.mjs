@@ -789,6 +789,9 @@ await check("after a repository is made and its clone fails, another repo chosen
   await page.locator("#argo").click();
   if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the clone step did not fail on screen");
   await page.locator('#arseg [data-armode="github"]').click();
+  // SKEIN-2097. What would make this fail: the failure forgotten and its step still under way.
+  const going = await page.locator("#addrepo .arstep.doing").allInnerTexts();
+  if (going.length) throw new Error(`nothing is running, and a step reads as running: ${JSON.stringify(going)}`);
   await page.locator('#addrepo [data-slug="acme/web"]').click();
   if (await page.locator('#addrepo [data-step="create"]').count()) throw new Error("a repo picked from GitHub is said to be made there first");
   await page.locator("#argo").click();

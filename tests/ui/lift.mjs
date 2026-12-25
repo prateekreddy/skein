@@ -423,6 +423,11 @@ export function openDoor(port = 0) {
 // the page's own read has the newer one. The check and the send are one step, with nothing awaited
 // between them, so a read that begins after the check is answered after the stream.
 //
+// The page also applies a stream's board over a read of its own that is on its way (`boardOver`), so
+// a board read before a change can still land over a read sent after it, until the next open. A
+// check that acts on a box's state just after changing its stub waits for that open first
+// (`streamAskedAgain`).
+//
 // Call it after the suite's own `page.route`s and before the page is opened.
 const STREAMED = ["/api/boxes", "/api/queue", "/api/fleet/resources", "/api/fleet/claude-limits"];
 // The stream's own reads carry this header, so the count is of the page's alone.
@@ -461,6 +466,10 @@ export async function streamFromRoutes(page, { tries = 3 } = {}) {
     await route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" }, body }).catch(() => {});
   });
 }
+
+// The stream opened once more, after now. The one before it has been read to its end by then, and this
+// one reads the stubs as they are now, so nothing older than now is drawn after this.
+export const streamAskedAgain = page => page.waitForRequest(r => /\/api\/events(\?|$)/.test(r.url()), { timeout: 40000 });
 
 // The tiny assert harness both suites share.
 export function harness() {

@@ -69,11 +69,11 @@ async function phone(width, height, touch) {
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   page.seen = erring(page);
-  const p = { page, width, height, queue: [...ROWS], sent: [], typed: [], terminals: new Map() };
+  const p = { page, width, height, queue: [...ROWS], asks: ASKS, sent: [], typed: [], terminals: new Map() };
   await page.route("**/api/boxes", r => r.fulfill(json(BOXES)));
   await page.route("**/api/queue", r => r.fulfill(json({ standing: { standing: "needs-you", rows: p.queue.filter(q => q.need === "you").length }, waiting: p.queue })));
   await page.route("**/api/fleet/jobs", r => r.fulfill(json({ running: true, jobs: [] })));
-  await page.route("**/api/fleet/asks", r => r.fulfill(json(ASKS)));
+  await page.route("**/api/fleet/asks", r => r.fulfill(json(p.asks)));
   await page.route("**/api/fleet/resources", r => r.fulfill(json({ cpus: 8, cpu_busy: 2, mem_total: 32768, mem_used: 8192, disk_total: 1024000, disk_used: 204800 })));
   await page.route("**/api/boxes/*/transcript?*", r => r.fulfill(json({ messages: [
     { role: "user", ts: ago(20 * MIN), text: "let a guest pay without an account" }, { role: "assistant", ts: ago(10 * MIN), text: "The form is in its own step now." }] })));
@@ -105,7 +105,7 @@ async function phone(width, height, touch) {
   // Which screen is up, by what a finger at its middle would touch rather than by the page's word.
   p.screen = () => page.evaluate(() => {
     const at = document.elementFromPoint(innerWidth / 2, 200);
-    const of = [["#inboxdetail", "ask"], [".ilist", "list"], ["#rail", "boxes"], ["#pal, .rpover", "popup"], [".bset", "box settings"], [".place", ""]];
+    const of = [["#inboxdetail", "ask"], [".ilist", "list"], ["#rail", "boxes"], ["#pal, .rpover", "popup"], [".bset", "box settings"], [".setnav", "settings list"], [".setbody", "settings page"], [".place", ""]];
     for (const [sel, name] of of) { const e = at.closest(sel); if (e) return name || e.id.slice(6); }
     return at.tagName;
   });
@@ -197,8 +197,9 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await look("repo", () => openRepo("web"), "#rpmove");
     await look("memory", () => openMemories("web"), "#mempage .phead");
     for (const key of await page.evaluate(() => SETTING_PAGES.map(s => s.key))) {
-      await look(`settings ${key}`, `go("settings"); showSetting(${JSON.stringify(key)})`, `.navi[data-setting="${key}"].on`);
+      await look(`settings ${key}`, `go("settings", ${JSON.stringify(key)})`, ".setpage .setbody:not([hidden])");
     }
+    await look("settings list", () => { go("boxes"); go("settings"); }, ".setnav .navi");
     await look("box", () => openBox("web-checkout"), "#boxsetbtn");
     await look("box rules", () => { setPane("web-checkout", "rules"); showBox("web-checkout"); }, "#bp-rules.on");
     await look("box transcript", () => { setPane("web-checkout", "transcript"); showBox("web-checkout"); }, "#bp-transcript.on");
@@ -241,6 +242,54 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.shot("ask-long");
     await p.back();
     await p.on("list");
+  });
+  // SKEIN-2097. What would make this fail: the row as tall as its command, or the ask cut as the row is.
+  await check(`a long command is a few lines in the list and whole in its ask (${how})`, async () => {
+    const whole = ROWS.find(r => r.name === "api-limits").permission.input.command;
+    const text = row(p, "api-limits").locator(".qtext");
+    const [tall, line] = await text.evaluate(e => [e.getBoundingClientRect().height, parseFloat(getComputedStyle(e).lineHeight) || parseFloat(getComputedStyle(e).fontSize) * 1.5]);
+    if (tall > line * 3.5) throw new Error(`its row's words are ${tall}px tall, over three lines of ${line}px`);
+    await p.press(row(p, "api-limits"));
+    await p.on("ask");
+    same(await p.ask(), whole.trim(), "the ask");
+    const cut = await page.locator("#inboxdetail .idask").evaluate(e => e.scrollHeight - e.clientHeight);
+    if (cut > 1) throw new Error(`${cut}px of the command are cut off in its ask`);
+    await p.back();
+    await p.on("list");
+  });
+  // SKEIN-2097. What would make this fail: the list back with nothing said, a prompt nobody keeps a
+  // record of said to be answered for certain, or the line left up once another ask was opened.
+  await check(`an ask answered elsewhere while it is open is said on the list (${how})`, async () => {
+    const draw = () => page.evaluate(() => Promise.all([loadQueue(), loadInboxLists()]));
+    const says = async want => {
+      const left = page.locator("#inboxleft");
+      if (!(await p.until(async () => (await left.count()) === 1 && (await left.innerText()) === want))) throw new Error(`the list says ${JSON.stringify(await left.allInnerTexts())}`);
+      await p.reach("#inboxleft");
+    };
+    await p.press(row(p, "api-limits"));
+    await p.on("ask");
+    p.queue = ROWS.filter(r => r.name !== "api-limits");
+    await draw();
+    await p.on("list");
+    await says("The request you had open from api-limits is no longer waiting. It may have been answered elsewhere.");
+    await p.shot("left");
+    await p.press(row(p, "web-checkout"));
+    await p.on("ask");
+    if (await page.locator("#inboxleft").count()) throw new Error("the line is still up under the next ask");
+    p.queue = p.queue.filter(r => r.name !== "web-checkout");
+    p.asks = [{ ...ASKS[0], state: "answered", answer: "No", decided: new Date().toISOString() }];
+    await draw();
+    await p.on("list");
+    await says("The request you had open from web-checkout was answered elsewhere.");
+    p.queue = [...ROWS];
+    p.asks = ASKS;
+    await draw();
+    await p.until(async () => (await page.locator("#inboxneeds .qrow").count()) === 4);
+    await p.press(bar("fleet"));
+    await p.on("fleet");
+    await p.press(bar("inbox"));
+    await p.on("list");
+    if (await page.locator("#inboxleft").count()) throw new Error("the line is still up on coming back to the Inbox");
   });
   // What would make this fail: a form held at the foot, which leaves its questions a sliver.
   await check(`an ask of several questions scrolls, with its Send in reach (${how})`, async () => {
@@ -334,6 +383,43 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.on("boxes");
     await p.back();
     await p.on("list");
+  });
+  // SKEIN-2097. What would make this fail: the list and a page of it side by side, Back from a page
+  // leaving Settings, or one opened from elsewhere going back to a list that was never shown.
+  await check(`Settings is a list of its pages, then a page, and Back is the list again (${how})`, async () => {
+    await p.press(bar("boxes"));
+    await p.press("#nav-settings");
+    await p.on("settings list");
+    if (await page.locator(".setbody:visible").count()) throw new Error("a page is beside its list");
+    const n = await page.evaluate(() => history.length);
+    const wide = async () => {
+      await p.on("settings page");
+      if (await page.locator(".setnav").isVisible()) throw new Error("the list is beside its page");
+      const b = await p.box("#fleetset");
+      same([b.x, b.width], [0, width], "the page");
+    };
+    await p.press('.setnav [data-setting="fleet"]');
+    await wide();
+    await p.reach("#setback");
+    await p.back();
+    await p.on("settings list");
+    await p.press('.setnav [data-setting="fleet"]');
+    await wide();
+    await p.press("#setback");
+    await p.on("settings list");
+    if (!(await p.until(() => page.evaluate(() => !history.state.skein.item)))) throw new Error("the page put away is still the entry");
+    same(await page.evaluate(() => history.length), n + 1, "history entries: the page's one, taken back");
+    await p.back();
+    await p.on("boxes");
+    await page.evaluate(() => go("settings", "fleet"));
+    await wide();
+    await p.back();
+    await p.on("boxes");
+    await page.evaluate(() => go("settings", "fleet"));
+    await p.press("#setback");
+    await p.on("settings list");
+    await p.back();
+    await p.on("boxes");
   });
   // What would make this fail: Back leaving the screen under a popup or a box's settings.
   await check(`Back closes a popup and a box's settings, and stays where they were opened (${how})`, async () => {

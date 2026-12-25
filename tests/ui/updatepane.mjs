@@ -398,8 +398,24 @@ await page.click('.setnav [data-setting="update"]');
     await page.evaluate(() => tailUpdate());
     check("with nothing typed but a filter, it reloads by itself", await reloaded(), true);
     await ready();
+    // SKEIN-2097. A question dialog's options are buttons, so a pick is no `input` event. What would
+    // make this fail: the reload asking only whether anything was typed.
+    const ask = { source: "permission", need: "you", repo: "alpha", name: "alpha-main", id: "toolu_1", ref: "pickd", headline: "It asks", state: "waiting", waiting_secs: 5, url: "", asked: new Date().toISOString(),
+      permission: { tool: "AskUserQuestion", rules: [], rule_lines: [], agent: "", input: { questions: ["Which format?", "How often?"].map(question => ({ question, header: "", multiSelect: false,
+        options: [{ label: "The first", description: "" }, { label: "The second", description: "" }] })) } } };
+    await page.route("**/api/queue", r => r.fulfill({ json: { standing: { standing: "needs-you", rows: 1 }, waiting: [ask] } }));
+    await page.route("**/api/events*", r => r.abort());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await ready();
+    await page.evaluate(() => { window.__stayed = true; go("inbox"); return loadQueue(); });
+    const pick = page.locator("#inboxdetail [data-pick]").first();
+    await pick.click();
+    await page.evaluate(() => tailUpdate());
+    const held = await offer.waitFor({ timeout: 8000 }).then(() => true, () => false);
+    check("with an option picked and not sent, a finished update offers the reload and does not do it",
+      [held, await stayed(), await pick.getAttribute("aria-pressed").catch(() => null)], [true, true, "true"]);
   } finally {
-    await page.unroute("**/api/update/log?*");
+    for (const at of ["**/api/update/log?*", "**/api/queue", "**/api/events*"]) await page.unroute(at);
   }
 }
 

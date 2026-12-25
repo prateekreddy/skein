@@ -255,10 +255,14 @@ await check("the key hints are the ones that work on the item open", async () =>
 await check("the rail shows a gauge only when it is high, and the others when asked", async () => {
   const shown = () => page.locator("#gauges .gauge:visible .gk").allInnerTexts();
   same(await shown(), [], "with nothing high");
+  // SKEIN-2097. What would make this fail: the button over the gauges, pushed up as one turns high.
+  const button = () => page.locator("#gaugesmore").evaluate(e => Math.round(e.getBoundingClientRect().top));
+  const at = await button();
   gauges = { ...gauges, mem_used: 27000 };
   await page.evaluate(() => loadMachine());
   if (!(await until(async () => (await shown()).length === 1))) throw new Error(`shown: ${JSON.stringify(await shown())}`);
   same(await shown(), ["Mem"], "with memory at 82%");
+  same(await button(), at, "where All gauges is, once one is high");
   await page.locator("#gaugesmore").click();
   same((await shown()).length, 5, "all of them");
   await page.locator("#gaugesmore").click();

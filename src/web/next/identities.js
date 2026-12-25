@@ -602,7 +602,7 @@ function idsInstallLine() {
 function idsWatchInstall() {
   const open = IDS.open;
   const holds = ((idsIdentity(open) || {}).credentials || []).some(c => c.kind === "app");
-  const showing = NX.place === "settings" && NX.setting === "identities";
+  const showing = settingShown("identities");
   if (!holds || !showing || !idnAppInstall(IDS.grants, IDS.listing[open], IDS.listErr[open]).watch || IDS.listing[open] === null) {
     if (idsInstallTimer && (!holds || !showing)) { clearTimeout(idsInstallTimer); idsInstallTimer = 0; }
     return;

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { phoneBar, phoneKeyBytes, phoneScreen, phoneStep } from "../src/phone.mjs";
+import { phoneBar, phoneKeyBytes, phoneOver, phoneScreen, phoneStep } from "../src/phone.mjs";
 
 const at = (place, more = {}) => ({ place, of: "", item: "", ...more });
 
@@ -21,6 +21,19 @@ test("Back leads from an item to the list, however many were answered in between
   assert.equal(phoneStep(one, at("inbox", { item: "q/2" })), "replace");
   assert.equal(phoneStep(one, at("inbox")), "back");
   assert.equal(phoneStep(one, at("box", { of: "a" })), "push");
+});
+
+// SKEIN-2097. What would make it fail: Settings' list and its pages one screen, or a page opened from
+// elsewhere taken for one over the list, whose Back would lead there.
+test("a page of Settings is over its list, and only when it was opened from it", () => {
+  assert.deepEqual(phoneScreen({ place: "settings", setting: "cost", settingOpen: false, open: true, item: "q/1" }), at("settings"));
+  const cost = at("settings", { item: "cost" });
+  assert.deepEqual(phoneScreen({ place: "settings", setting: "cost", settingOpen: true }), cost);
+  assert.equal(phoneStep(at("settings"), cost), "push");
+  assert.equal(phoneOver(at("settings"), cost), true);
+  assert.equal(phoneStep({ ...cost, over: true }, at("settings")), "back");
+  assert.equal(phoneOver(at("inbox"), cost), false);
+  assert.equal(phoneStep({ ...cost, over: false }, at("settings")), "replace");
 });
 
 // What would make it fail: a step back from an entry with no list under it, which leaves the page.

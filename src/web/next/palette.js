@@ -33,7 +33,7 @@ function palCommands() {
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
     ...SETTING_PAGES.map(p => ({
-      sec: "Places", label: p.find || p.label, meta: p.hint || "Settings", run: () => { NX.setting = p.key; go("settings"); },
+      sec: "Places", label: p.find || p.label, meta: p.hint || "Settings", run: () => go("settings", p.key),
     })),
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
