@@ -149,6 +149,50 @@ pub fn box_memory_problem(max: &str, high: &str) -> Option<String> {
         })
 }
 
+/// Why `value` cannot be saved as the fleet-wide size setting `key`, in a sentence, or `None` when
+/// it can: the sandbox's memory and disk, and the per-box disk share, which may also be `none`.
+/// Empty is no size stated, and is fine for each; a key that is no such setting is not judged here.
+pub fn fleet_size_problem(key: &str, value: &str) -> Option<String> {
+    let (label, or) = match key {
+        "fleet_memory" => ("Memory", "."),
+        "fleet_disk" => ("Disk", "."),
+        "box_disk_max" => ("Per-box disk share", ", or none for no limit."),
+        _ => return None,
+    };
+    let value = value.trim();
+    let fine = value.is_empty()
+        || size_is_readable(value)
+        || (key == "box_disk_max" && says_no_limit(value));
+    (!fine).then(|| {
+        format!("{label}: {value:?} is not a size. Write a whole number with g or m, like 20g{or}")
+    })
+}
+
+/// The words for "no limit" where a disk size is asked for.
+pub(super) fn says_no_limit(value: &str) -> bool {
+    ["none", "unlimited"].contains(&value.trim().to_lowercase().as_str())
+}
+
+/// The fleet-wide per-box disk share in MiB, `None` for no limit: what every box without one of its
+/// own gets. A stored value that is not a size is no limit nobody chose, so skein's own default
+/// stands in for it, and [`default_box_disk_problem`] says so.
+pub fn default_box_disk_mib() -> Option<u64> {
+    let set = load_config().box_disk_max;
+    if fleet_size_problem("box_disk_max", &set).is_some() {
+        return parse_mib(&crate::state::settings::default_box_disk_max());
+    }
+    parse_mib(&set)
+}
+
+/// What is wrong with the stored fleet-wide per-box disk share, and what is used instead.
+pub fn default_box_disk_problem() -> Option<String> {
+    let why = fleet_size_problem("box_disk_max", &load_config().box_disk_max)?;
+    Some(format!(
+        "{why} skein uses {} until it is fixed, in Settings.",
+        crate::state::settings::default_box_disk_max()
+    ))
+}
+
 /// [`box_memory_problem`] of the settings as they are now.
 pub fn box_limits_problem() -> Option<String> {
     let c = load_config();

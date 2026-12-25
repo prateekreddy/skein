@@ -88,6 +88,9 @@ impl BoxSpec {
                 "{why} {name} starts with skein's own share until it is fixed."
             ));
         }
+        if let Some(why) = super::limits::default_box_disk_problem() {
+            tell(&why);
+        }
         BoxSpec {
             limits: box_limits(),
             fleet_limits: fleet_limits(),

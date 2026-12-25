@@ -114,7 +114,7 @@ pub fn box_disk_limit(name: &Name) -> Option<u64> {
         // An empty override is a decision — this box is allowed to use the whole disk.
         Some(v) if v.is_empty() => None,
         Some(v) => parse_mib(&v),
-        None => parse_mib(&load_config().box_disk_max),
+        None => super::limits::default_box_disk_mib(),
     }
 }
 
@@ -125,9 +125,9 @@ pub fn set_box_disk_limit(name: &Name, limit: Option<&str>) -> Result<(), String
     };
     // Three states, and only two of them are a size: `none` says this box may use the whole disk,
     // which is different from having no opinion (that is `None`, and inherits the default).
-    let limit = match limit.trim().to_lowercase().as_str() {
-        "none" | "unlimited" => "",
-        _ => limit.trim(),
+    let limit = match super::limits::says_no_limit(limit) {
+        true => "",
+        false => limit.trim(),
     };
     if !limit.is_empty() && parse_mib(limit).is_none() {
         return Err(format!(
@@ -933,6 +933,26 @@ mod tests {
             None,
             "blank default ⇒ unlimited"
         );
+
+        // A default that is not a size is not unlimited: skein's own stands in, and is said.
+        for (typed, limit) in [
+            ("10gb", Some(10 * 1024)),
+            ("none", None),
+            ("5g", Some(5120)),
+        ] {
+            save_config(&Config {
+                box_disk_max: typed.into(),
+                ..Config::default()
+            })
+            .unwrap();
+            assert_eq!(
+                box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+                limit,
+                "a fleet-wide share of {typed:?}"
+            );
+            let said = crate::fleet::default_box_disk_problem();
+            assert_eq!(said.is_some(), typed == "10gb", "{typed:?}: {said:?}");
+        }
         std::env::remove_var("SKEIN_HOME");
     }
 }

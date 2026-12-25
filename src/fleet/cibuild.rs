@@ -72,7 +72,7 @@ pub fn ci_builds(id: &str) -> CiBuilds {
 /// The cap a repo gets when it names none: the fleet's default box allowance, `None` when that is
 /// unlimited.
 pub fn default_cap_mib() -> Option<u64> {
-    parse_mib(&load_config().box_disk_max)
+    super::limits::default_box_disk_mib()
 }
 
 /// A declared directory, checked: relative, plain components only, and not the home itself.
