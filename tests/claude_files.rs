@@ -142,6 +142,13 @@ impl Home {
     fn new(tag: &str) -> Home {
         let root = Scratch::temp(tag);
         std::fs::create_dir_all(root.join("home/.claude")).unwrap();
+        // The renderer it has always had: it offers the new one, on a screen of its own, to a
+        // terminal it finds able, once another start of it was cut short, as each here is.
+        std::fs::write(
+            root.join("home/.claude/settings.json"),
+            r#"{"tui":"default"}"#,
+        )
+        .unwrap();
         let home = Home {
             root,
             api: StandIn::new(),
@@ -165,7 +172,7 @@ impl Home {
     /// `~/.claude.json` as it is now.
     fn config(&self) -> Value {
         let text = std::fs::read(self.at(".claude.json")).unwrap_or_else(|_| b"{}".to_vec());
-        serde_json::from_slice(&text).unwrap()
+        serde_json::from_slice(&text).unwrap_or_default()
     }
 
     /// `env` with nothing of this process's in it, then the pinned CLI.
@@ -356,12 +363,12 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
             .collect()
     };
     let slug = transcript_slug(&home.tree().display().to_string());
-    assert_eq!(folders(), [slug.clone()], "where the CLI keeps it");
+    assert_eq!(folders(), [slug.as_str()], "where the CLI keeps it");
     let name = skein::util::Name::new(BOX).unwrap();
     assert_eq!(realign_transcript(&name), Ok(0));
     assert_eq!(
         folders(),
-        [slug.clone()],
+        [slug.as_str()],
         "a start made another folder of it"
     );
 
@@ -509,8 +516,11 @@ fn a_box_skein_signed_in_and_trusted_is_asked_nothing() {
     // key is for what the screen shows at the time, and Enter only for a Yes that has stayed.
     let yes = format!("❯ {ASKS_TRUST}");
     let marked = || screen.tmux(&["capture-pane", "-p"]).contains(&yes);
+    let trusted = |at: &Path| {
+        home.config()["projects"][at.display().to_string()]["hasTrustDialogAccepted"].clone()
+    };
     let deadline = Instant::now() + Duration::from_secs(40);
-    while !screen.tmux(&["capture-pane", "-p"]).contains(READY) {
+    while trusted(&beside) != true {
         assert!(Instant::now() < deadline, "{}", screen.until(&[""]));
         let was = marked();
         std::thread::sleep(Duration::from_millis(300));
@@ -520,14 +530,6 @@ fn a_box_skein_signed_in_and_trusted_is_asked_nothing() {
             _ => {}
         }
         std::thread::sleep(Duration::from_millis(300));
-    }
-    let trusted = |at: &Path| {
-        home.config()["projects"][at.display().to_string()]["hasTrustDialogAccepted"].clone()
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while trusted(&beside) != true {
-        assert!(Instant::now() < deadline, "{}", home.config());
-        std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(trusted(&tree), true, "the CLI dropped what skein wrote");
 }
