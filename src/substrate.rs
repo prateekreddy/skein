@@ -1538,6 +1538,43 @@ mod tests {
         assert_eq!(installs_run(&installs), 1, "a second pass installs nothing");
     }
 
+    /// **An approved package is remembered once it is installed, where the owner left "remember"
+    /// on**, and is then part of every later start; one the owner did not keep, and one whose
+    /// install failed, are not. A package apt cannot find, once remembered, would fail every start
+    /// and take the other packages down with it.
+    ///
+    /// What would make it fail: `install_leased` not calling `record`, or calling it whatever the
+    /// owner chose, or whatever the install came to.
+    #[test]
+    fn a_package_is_remembered_once_installed_and_only_where_the_owner_kept_it() {
+        let (_g, _home, _env, crossing, _installs) = counting_installs("0");
+        let ask = |id: &str, package: &str, remember: bool| {
+            let rendered = Request {
+                id: id.into(),
+                ..req("apt", &[package])
+            };
+            decided(&rendered, true, remember).expect("decided");
+        };
+        ask("20260924-110000-1", "libkept1", true);
+        ask("20260924-110000-2", "libonce1", false);
+        ask("20260924-110000-3", "libabsent1", true);
+        assert!(
+            manifest().apt.is_empty(),
+            "remembered before it was installed"
+        );
+        for id in ["20260924-110000-1", "20260924-110000-2"] {
+            install("skein-fleet", "web-main", id).expect("installed");
+        }
+        assert_eq!(manifest().apt, ["libkept1"]);
+
+        drop(crossing);
+        let _crossing = crate::place::seam::install(Box::new(|_: &[String]| {
+            Some(vec!["sh".into(), "-c".into(), "exit 100".into()])
+        }));
+        install("skein-fleet", "web-main", "20260924-110000-3").expect_err("not installed");
+        assert_eq!(manifest().apt, ["libkept1"]);
+    }
+
     /// File `body` as `id` in `box_name`'s outbox, the way the launcher and `skein_withdraw` write
     /// an envelope.
     fn envelope(box_name: &str, id: &str, kind: &str, extra: serde_json::Value) {

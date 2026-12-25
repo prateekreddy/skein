@@ -272,6 +272,11 @@ fn skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet() {
             "the warden is listening on {port}, which is not where skein looks, so its pairing \
              hint must tell skein to look at {port}:\n{seen}"
         );
+        // And where the warden says skein looks is where it does. The two crates do not depend on
+        // each other, so each has the number: if they drifted, a warden started on its own default
+        // port would be one skein never asks.
+        let looks = format!("they keep asking {}", skein::warden_client::DEFAULT_PORT);
+        assert!(seen.contains(&looks), "not {looks:?}:\n{seen}");
     }
 
     // **NAMED: two checkouts can run `cargo test` at once, which is what SKEIN-436 is.** Asked of
@@ -352,11 +357,6 @@ fn skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet() {
             "/v1/{gone} answered: {said}"
         );
     }
-    assert!(
-        !seen.contains("Type the operation id"),
-        "something was put to the person at the warden's terminal:\n{seen}"
-    );
-
     // And a caller that cannot read the secret is refused, on the endpoint that only reports.
     std::env::set_var("SKEIN_WARDEN_HOME", root.join("nowhere"));
     let stranger = skein::warden_client::Warden::at("127.0.0.1", port).look();
@@ -369,6 +369,15 @@ fn skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet() {
 
     let _ = child.kill();
     let _ = child.wait();
+    // All it printed while it was asked, which ends once nothing holds the terminal open.
+    drop(pty.slave);
+    let mut rest = Vec::new();
+    let _ = screen.read_to_end(&mut rest);
+    let rest = String::from_utf8_lossy(&rest);
+    assert!(
+        !rest.contains("Type the operation id"),
+        "something was put to the person at the warden's terminal:\n{rest}"
+    );
     let ran = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
         !ran.lines().any(|l| l.starts_with("argv")),

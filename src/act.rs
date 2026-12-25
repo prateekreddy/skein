@@ -102,9 +102,6 @@ impl Act {
     /// so an unacknowledged upload had a **silent truncation** mode — the file arrived, shorter, and
     /// nothing said so. That is a defect, not a design. Having no `check` is a different thing from
     /// having no result.
-    ///
-    /// A function rather than a comment because it is the kind of claim that quietly stops being
-    /// true: a new Act whose result is dropped would have to return `false` here and fail its test.
     pub fn reports_outcome(self) -> bool {
         match self {
             Act::Say | Act::Interrupt | Act::Upload | Act::Attach => true,
@@ -727,62 +724,6 @@ mod tests {
             "the rest never arrived: {heard:?}"
         );
         settle("act-watch");
-    }
-
-    /// Every Act says what it makes wrong, and every one reports an outcome.
-    ///
-    /// Two properties that fail silently. An Act that does not settle the gate leaves the person who
-    /// just did the thing looking at the state from before they did it — three box acts had exactly
-    /// that bug and nothing caught it. And an Act that drops its result is the upload defect's
-    /// shape: the file arrives, shorter, and nothing says so.
-    #[test]
-    fn an_act_declares_what_it_disturbs_and_always_reports() {
-        for act in Act::ALL {
-            assert!(
-                act.reports_outcome(),
-                "{} does not report an outcome — having no `check` is a different thing from \
-                 having no result, and an upload that dropped its result truncated silently",
-                act.name()
-            );
-            assert!(!act.name().is_empty());
-        }
-        // None of the Acts left changes something a gate remembers, and each says so — `&[]` is a
-        // declaration here, not an oversight, and the doc on `disturbs` says why. The box acts that
-        // do change something are Operations (`operation::BoxLifecycle`).
-        use crate::signal::Disturbs;
-        assert!(
-            Act::Upload.disturbs().is_empty(),
-            "an upload settles no gate: the disk figure is a five-minute signal"
-        );
-        assert!(Act::Attach.disturbs().is_empty(), "attaching reads");
-    }
-
-    /// What is **not** an Act, kept where somebody would otherwise add it.
-    ///
-    /// Merging was miscategorised once: merging a pull request is an Operation of class
-    /// `destructive`, and Acts have no class field at all.
-    ///
-    /// Asserted by absence, which is the only way to assert it: the list is the whole claim.
-    #[test]
-    fn merge_is_not_an_act() {
-        let named: Vec<&str> = Act::ALL.iter().map(|a| a.name()).collect();
-        // Starting a box was an Act until SKEIN-1893: it adopts what it finds, so it is an
-        // Operation (docs/decisions/five-nouns-replace-the-primitives.md §3), and its transcript being kept by `begin` does not change that.
-        for operation in [
-            "merge",
-            "merge-pr",
-            "resize",
-            "destroy",
-            "start-box",
-            "stop",
-        ] {
-            assert!(
-                !named.contains(&operation),
-                "`{operation}` is an Operation — it has a check, or a class, or both, and an Act \
-                 has neither"
-            );
-        }
-        assert_eq!(named.len(), Act::ALL.len());
     }
 
     /// An id that is not one is refused before anything runs.

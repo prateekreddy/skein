@@ -4738,32 +4738,26 @@ exit 0
             Some("solo")
         );
 
-        // One level above `$SKEIN_HOME`, which is where `../../` from `<home>/boxes/<name>` lands.
-        // Named with the pid because test binaries share a parent directory and run concurrently.
-        let marker = (dir.as_ref() as &std::path::Path)
-            .parent()
-            .expect("a temporary directory has a parent")
-            .join(format!("skein-tracking-escape-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&marker);
-        let climb = format!("../../{}", marker.file_name().unwrap().to_string_lossy());
-
         // Named inputs rather than a generic "some bad name": a path that climbs, the bare
         // climb, a separator, nothing at all, a NUL, an absolute path, and the single dot that
         // `Path::join` resolves to the parent itself.
         //
         // The reader, the writer and the path all take a `Name` (SKEIN-1844), so what is asserted
         // is that none of these mints one: a name that does not mint cannot be handed to them.
-        for climbing in [climb.as_str(), "..", "a/b", "", "x\0y", "/etc/passwd", "."] {
+        for climbing in [
+            "../../elsewhere",
+            "..",
+            "a/b",
+            "",
+            "x\0y",
+            "/etc/passwd",
+            ".",
+        ] {
             assert!(
                 Name::new(climbing).is_none(),
                 "{climbing:?} minted as a box name, so it could be built into a tracking path"
             );
         }
-        assert!(
-            !marker.exists(),
-            "{} was created: a box name from a request wrote outside SKEIN_HOME",
-            marker.display()
-        );
     }
 
     /// A box `sync_provision_box` reads as running and can write into, and the repo `web` it

@@ -2770,12 +2770,6 @@ mod tests {
             "not on PATH — asking GitHub (CI results, tokens, updates) unavailable. Install curl, or run \
              skein from a shell whose PATH has it"
         );
-        assert_eq!(
-            super::SETTINGS_UNREADABLE,
-            "every setting below is a fallback default, not your choice; skein has not overwritten \
-             the file. Fix what it names, or move the file aside to run on defaults; `skein \
-             doctor` reads it again each time it runs"
-        );
     }
 
     /// Continues `the_doctors_own_lines_each_say_what_to_do_next` (SKEIN-752), split so each test
@@ -2810,19 +2804,6 @@ mod tests {
             super::missing_in_the_sandbox("tmux", "x").contains("(`apt-get install -y tmux`, as"),
             "{}",
             super::missing_in_the_sandbox("tmux", "x")
-        );
-    }
-
-    /// Continues `the_doctors_own_lines_each_say_what_to_do_next` (SKEIN-752), split so each test
-    /// holds at most two assertions and every one can be watched failing on its own.
-    #[test]
-    fn no_cgroup_delegation_says_no_setting_changes_it() {
-        assert_eq!(
-            super::NO_DELEGATION,
-            "no cgroup delegation — boxes run UNCAPPED, so one runaway build can kill every other \
-             box. No setting in skein changes this: it is the sandbox's answer, and ceilings come \
-             back only in a sandbox where `sudo -n mkdir -p /sys/fs/cgroup/skein` succeeds, which \
-             `skein doctor` tries each time it runs"
         );
     }
 

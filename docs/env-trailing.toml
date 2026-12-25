@@ -43,9 +43,6 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/fleet/create::a_refusal_that_could_not_count_the_boxes_says_so_rather_than_saying_none"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/fleet/create::a_repo_that_lives_outside_the_workspace_is_still_mounted"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/fleet/create::a_repos_store_is_reachable_at_the_same_path_inside_the_fleet_sandbox"]
 vars = ["SKEIN_HOME"]
 

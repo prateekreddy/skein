@@ -567,19 +567,6 @@ mod tests {
         assert_eq!(cookie_token(&HeaderMap::new()), None);
     }
 
-    /// The comparison this module authenticates with is `Secret::same`, and it is checked here as
-    /// well as in `secret` because *which* comparison is used is a fact about this file: the `==`
-    /// that used to sit in the `?t=` exchange is why [`exchange`] compares here.
-    #[test]
-    fn comparison_rejects_near_misses_and_length_games() {
-        let want = crate::secret::Secret::new("skein-test-abc");
-        assert!(want.same("skein-test-abc"));
-        assert!(!want.same("skein-test-abd"));
-        assert!(!want.same("skein-test-abcd"));
-        assert!(!crate::secret::Secret::new("").same("a"));
-        assert!(crate::secret::Secret::new("").same(""));
-    }
-
     /// **Every refusal that tells a person how to open the cockpit gives the same line, and it is
     /// the one that works from the host** (SKEIN-1185): the API's 401 and the off-switch refusal.
     /// The install's last words give it too (`fleet::install`'s

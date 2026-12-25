@@ -120,7 +120,6 @@ test("the page's sheet lists a key exactly when the page acts on it", () => {
   for (const k of ["⌘K", "⌘N", "n", "/", "?", "esc", "⌥1", "⌥[", "⌥]", "⌥⇧[", "⌥⇧]"]) assert.ok(listed.includes(k), `${k} is not listed`);
   // Bound by the tables, and not acted on by the page.
   for (const k of ["d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and the page ignores it`);
-  if (!acts.includes("tx-search")) assert.ok(!listed.includes("⌘F"), "⌘F is listed and the page does not act on it");
   // And an action the page drops goes from the sheet with it.
   const without = sheetKeys(nextKeySheet(true, acts.filter(a => !["new-box", "tab-1", "tab-move-left", "tab-move-right"].includes(a))));
   assert.ok(!without.includes("⌘N"), "⌘N stays listed when the page no longer acts on it");

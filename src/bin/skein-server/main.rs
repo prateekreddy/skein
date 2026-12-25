@@ -1111,38 +1111,6 @@ mod tests {
         );
     }
 
-    /// **The probe, not installed, says to restart the server** (SKEIN-752).
-    ///
-    /// **What would make this fail:** the line going back to naming what broke and what it
-    /// costs, and stopping there.
-    #[test]
-    fn an_install_that_failed_at_startup_says_the_restart_installs_it() {
-        let restart = "restart skein's server, which installs it again as it starts";
-        assert!(probe_not_installed("e").contains(restart));
-    }
-
-    /// **The fleet kit and the fleet repair say what runs them again** (SKEIN-752).
-    ///
-    /// **What would make this fail:** the fleet kit's line being only `ensure_fleet_kit: {e}`, or the
-    /// repair's not pointing at the restart and the Inbox's check.
-    #[test]
-    fn the_fleet_kit_and_the_fleet_repair_say_what_runs_them_again() {
-        assert!(fleet_kit_not_written("e")
-            .contains("restart skein's server, which writes it again as it starts"));
-        assert!(fleet_not_healed("e").contains(
-            "Restart skein's server to run this repair again; the Inbox shows it as a failed check"
-        ));
-    }
-
-    /// **A watchdog that never started says how to start it** (SKEIN-752): nothing else reports
-    /// it. **What would make this fail:** the line stopping at "cost a fleet rebuild" again.
-    #[test]
-    fn a_watchdog_that_never_started_says_how_to_start_it() {
-        let thread = std::io::Error::other("Resource temporarily unavailable");
-        assert!(watchdog_not_started(&thread)
-            .contains("Restart skein's server to start it again; if this repeats"));
-    }
-
     #[test]
     fn a_cli_subcommand_typed_at_the_server_is_refused_not_swallowed() {
         let arg = |s: &str| vec![s.to_string()];

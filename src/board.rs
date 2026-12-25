@@ -794,6 +794,71 @@ mod tests {
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// **The board lists what waits on you first, by what each box ended on, then by name**: a box
+    /// that asked something is above one that only reported, and both are above one at work.
+    ///
+    /// What would make it fail: `load_views` ordering by any one of the three alone or in another
+    /// order. The names run against the first two.
+    #[test]
+    fn the_board_is_in_the_order_of_what_waits_on_you() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        for (name, state, message) in [
+            ("a-working", "working", ""),
+            ("b-report", "waiting", "The parser is fixed."),
+            (
+                "c-proceed",
+                "waiting",
+                "The plan is above. Shall I proceed?",
+            ),
+            ("e-question", "waiting", "Which of the two databases is it?"),
+            ("d-question", "waiting", "Which of the two names is it?"),
+        ] {
+            // Not this process's placement, so that the box's own word decides its row.
+            record_place(
+                name,
+                &PlaceRecord {
+                    sandbox: "skein-fleet".into(),
+                    ns_pid: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            last_said(name, state);
+            fs::write(
+                crate::reports::report(name, crate::reports::SESSION),
+                serde_json::json!({ "box": name, "kind": "stop", "lastMessage": message,
+                                    "ts": chrono::Utc::now().to_rfc3339() })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let views = load_views();
+        let order: Vec<(&str, &str)> = views
+            .iter()
+            .map(|v| (v.name.as_str(), v.state.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("d-question", "waiting"),
+                ("e-question", "waiting"),
+                ("c-proceed", "waiting"),
+                ("b-report", "waiting"),
+                ("a-working", "working"),
+            ]
+        );
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// **A box whose placement record will not parse is a row that says so, not a missing row**
     /// (SKEIN-360), and a `places` that cannot be listed leaves the checkouts on disk as rows that
     /// say that.

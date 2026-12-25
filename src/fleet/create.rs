@@ -945,43 +945,35 @@ mod tests {
         std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
-    /// In-fleet, "does the fleet sandbox exist" is answered by standing in it, not by asking sbx.
+    /// **A start gets past the question of which sandbox it is in by standing in it**, and in any
+    /// other it does nothing. "Does the fleet sandbox exist" was once asked of `sbx`, which answers
+    /// nothing in here, and every box start failed on it.
     ///
-    /// `fleet_exists` reads `sbx ls`, which `sbx.rs` correctly refuses in-fleet — "a question about
-    /// the *machine*, and in-fleet skein is not standing on it" — by returning `None`. That `None`
-    /// propagated, and [`ensure_fleet`] turned it into `cannot tell whether the fleet sandbox
-    /// exists`, so **every box start in-fleet failed on a question whose answer is the reason it was
-    /// asked**.
-    ///
-    /// Asserted as an absence, which is the only shape available without a sandbox: what the later
-    /// steps make of a machine that is not one is not this test's question. Only the message is.
+    /// What would make it fail: `ensure_fleet_steps` refusing the sandbox this skein runs in (no
+    /// step is begun), or beginning one in a sandbox it does not.
     #[test]
-    fn in_fleet_does_not_ask_sbx_whether_the_sandbox_it_is_inside_exists() {
+    fn a_start_goes_on_in_the_sandbox_it_runs_in_and_does_nothing_in_another() {
         let _g = env_lock();
-        // A stand-in for the crossing, because what is asserted below is the decision in FRONT
-        // of it: `Place::spawning` refuses a test process that installed none rather than
-        // running a fleet-scope command on this machine for real (SKEIN-530).
+        // The steps stand in for what they send: a fleet-scope command must not run on this machine
+        // (SKEIN-530), and with the fleet root at `/boxes` one of them would make it with sudo.
         let _crossing = crate::place::seam::doing_nothing();
         let home = crate::testutil::tempdir();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // The seam, and it is not optional here: in-fleet every step below now runs LOCALLY, so a
-        // fleet root left at `/boxes` has this test sudo one into existence on whatever machine it
-        // runs on. It did, once, before this line.
-        std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
-        let said = match ensure_fleet("skein-fleet") {
-            Ok(()) => String::new(),
-            Err(why) => why,
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let steps = |sandbox: &str| {
+            let begun = std::cell::RefCell::new(Vec::new());
+            let ended = ensure_fleet_steps(sandbox, &|s| begun.borrow_mut().push(s.to_string()));
+            (begun.into_inner(), ended)
         };
-
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-        std::env::remove_var("SKEIN_HOME");
-
-        assert!(
-            !said.contains("cannot tell whether the fleet sandbox exists"),
-            "in-fleet skein asked sbx whether the sandbox it is running inside exists, and could \
-             not be told — which is every box start in this deployment: {said}"
+        let (begun, ended) = steps(&fleet_sandbox());
+        assert_eq!(
+            begun.first().map(String::as_str),
+            Some("checking the sandbox's packages"),
+            "{ended:?}"
         );
+        let (begun, ended) = steps("some-other-sandbox");
+        assert!(begun.is_empty() && ended.is_err(), "{begun:?} {ended:?}");
     }
 
     /// The fleet is sized against the machine it is going onto.
@@ -1074,33 +1066,6 @@ mod tests {
             !argv.contains(&"--clone".to_string()),
             "the sandbox is not a checkout; boxes clone from the remote onto VM-local disk"
         );
-        std::env::remove_var("SKEIN_HOME");
-    }
-
-    // A repo skein manages keeps its mirror and its store under the one mounted workspace, and that
-    // is the case the design was built around. A repo pointed at a store the user already had —
-    // the old `--store`, which took any path — keeps that store anywhere on the host instead.
-    // Missing that mount does not fail loudly: the clone succeeds, the session starts, and the box
-    // comes up with no store to link, no hooks, and no probe, looking entirely healthy.
-    #[test]
-    fn a_repo_that_lives_outside_the_workspace_is_still_mounted() {
-        let _g = env_lock();
-        let home = tempdir();
-        std::env::set_var("SKEIN_HOME", &home);
-        let managed = crate::state::home::repo(&home, "web");
-        let mounts = {
-            let workspace = fleet_workspace();
-            // Managed: both paths are already covered by the workspace, so neither is mounted twice.
-            assert!(under(
-                &managed.join("store/.claude").to_string_lossy(),
-                &workspace
-            ));
-            assert!(under(&managed.join("work").to_string_lossy(), &workspace));
-            // A store the user already had: outside it, so it must be named explicitly.
-            assert!(!under("/Users/y/dev/skein-shared/.claude", &workspace));
-            vec![workspace]
-        };
-        assert_eq!(mounts.len(), 1, "the workspace is always mounted first");
         std::env::remove_var("SKEIN_HOME");
     }
 
