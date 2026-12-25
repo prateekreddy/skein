@@ -1304,7 +1304,13 @@ mod tests {
             } else if all.contains("/proc/5001/stat") {
                 "echo 'SKEIN_BELONGS own 901'; echo 'boot-b 901'"
             } else {
-                ""
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                    ],
+                );
             };
             Some(vec![
                 "sh".into(),
@@ -1457,7 +1463,14 @@ mod tests {
             } else if all.contains(&format!("/proc/{pid}/stat")) {
                 format!("echo 'SKEIN_BELONGS own {started}'; echo '{boot} {started}'")
             } else {
-                String::new()
+                return crate::place::seam::nothing(
+                    argv,
+                    &[
+                        crate::testutil::crossings::INSTALL,
+                        crate::testutil::crossings::START,
+                        crate::testutil::crossings::STOP,
+                    ],
+                );
             };
             Some(vec![
                 "sh".into(),
@@ -1530,9 +1543,7 @@ mod tests {
         let _g = env_lock();
         let (home, pins) = relaunch_fixture(None);
         let name = crate::util::Name::new("demo-task").unwrap();
-        let _crossing = crate::place::seam::install(Box::new(|_: &[String]| {
-            Some(vec!["sh".into(), "-c".into(), "cat >/dev/null".into()])
-        }));
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::STOP]);
         fs::create_dir_all(crate::reports::box_reports_dir("demo-task")).unwrap();
         let killed = starts::Starting {
             boot: Some("an-earlier-boot".into()),
