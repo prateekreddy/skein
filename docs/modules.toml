@@ -930,11 +930,16 @@ depends_on = []
 # under, which `state::boxes` owns (SKEIN-1975).
 depends_on = ["config", "place", "repos", "sbx", "secret", "state", "util"]
 
+[current.readagain]
+# One record at a time, and no file: its readers open those.
+depends_on = []
+
 [current.transcript]
 # `boxfile` for the conversation tail, read out of a directory the box writes (SKEIN-1257).
 # `state` for a box's `claude-projects/` path, `state::boxes::projects`, given skein's home from
 # `config` (SKEIN-1975); that replaced the edge to `fleet`.
-depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
+# `readagain` for what a compaction wrote twice, which every reader of a record leaves out.
+depends_on = ["boxfile", "config", "place", "readagain", "repos", "state", "util"]
 
 [current.volume]
 # `fleet` for the boxes a backup and a move read, stop and start.
@@ -1060,7 +1065,8 @@ depends_on = ["config", "health", "mailbox", "reconcile", "state", "util"]
 # scan reads it (SKEIN-1841).
 # `state` for the state root and a box's `claude-projects/` path, which `state::boxes` owns, so
 # where a box's transcripts are is not restated here (SKEIN-1975).
-depends_on = ["boxfile", "config", "fleet", "repos", "state", "util"]
+# `readagain` so a call that a compaction wrote again is replayed once.
+depends_on = ["boxfile", "config", "fleet", "readagain", "repos", "state", "util"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores

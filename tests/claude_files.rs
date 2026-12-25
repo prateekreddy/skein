@@ -28,8 +28,12 @@ const BOX: &str = "my_app-main";
 /// A pipe in the tree: the turn that reads it runs until it is written to.
 const GO: &str = "go";
 
+/// What an answer says it took in, that has the CLI compact before it asks again.
+const FULL: u64 = 990_000;
+
 /// The API, as far as the CLI asks it here. A first turn sends a subagent on an errand, or reads
-/// [`GO`]; every other answer is a line of text. Each answer has an id of its own, and the same use of tokens.
+/// [`GO`], or runs a command and says the context is [`FULL`]; asked for a summary it gives one; every
+/// other answer is a line of text. Each has an id of its own, and but for that one the same use of tokens.
 struct StandIn {
     url: String,
 }
@@ -75,7 +79,27 @@ impl StandIn {
         let n = asked.fetch_add(1, Ordering::SeqCst) + 1;
         let said = request["messages"].to_string();
         let text = |t: &str| json!({ "type": "text", "text": t });
-        let (blocks, stop) = if said.contains("the errand itself") && !said.contains("tool_use") {
+        let mut used = 11;
+        // What was said since the last answer.
+        let new: Vec<&Value> = request["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .take_while(|m| m["role"] != "assistant")
+            .collect();
+        let new = json!(new).to_string();
+        let (blocks, stop) = if new.contains("detailed summary") {
+            (
+                vec![text("<summary>The door is painted.</summary>")],
+                "end_turn",
+            )
+        } else if new.contains("fill it up") {
+            used = FULL;
+            let call = json!({ "type": "tool_use", "id": "toolu_1", "name": "Bash",
+                "input": { "command": "echo full", "description": "fill it" } });
+            (vec![text("Filling it."), call], "tool_use")
+        } else if said.contains("the errand itself") && !said.contains("tool_use") {
             (vec![text("The errand is done.")], "end_turn")
         } else if said.contains("send someone") && !said.contains("tool_use") {
             let errand = json!({ "description": "an errand", "prompt": "the errand itself",
@@ -93,7 +117,7 @@ impl StandIn {
         let mut events = vec![json!({ "type": "message_start", "message": {
             "id": format!("msg_{n}"), "type": "message", "role": "assistant",
             "model": request["model"], "content": [], "stop_reason": null, "stop_sequence": null,
-            "usage": { "input_tokens": 11, "output_tokens": 1, "cache_read_input_tokens": 7,
+            "usage": { "input_tokens": used, "output_tokens": 1, "cache_read_input_tokens": 7,
                 "cache_creation_input_tokens": 5, "cache_creation": {
                     "ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": 3 } } } })];
         for (index, block) in blocks.iter().enumerate() {
@@ -579,6 +603,97 @@ fn what_is_typed_while_a_turn_runs_reads_as_the_persons_once() {
         ],
         "{view:?}"
     );
+}
+
+/// **What the CLI writes again as it compacts is shown and counted once** (SKEIN-2113): the answer,
+/// its call and the call's result, which it keeps because they came last. A plugin that adds to
+/// what a compaction keeps, as skein's does, is what has it write them again.
+///
+/// What would make it fail: the CLI writing a copy otherwise than skein knows one, or no longer
+/// writing any, which the first check of the record would say.
+#[test]
+fn what_the_cli_writes_again_as_it_compacts_is_shown_once() {
+    if !pinned_claude() {
+        return skip(NO_CLAUDE);
+    }
+    let home = Home::new("claude-files-compacted");
+    home.sign_in(&login(3_600_000));
+    let plugin = home.root.join("adds");
+    let put = |rel: &str, text: &str| {
+        let at = plugin.join(rel);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    put(
+        ".claude-plugin/plugin.json",
+        r#"{"name":"adds","version":"0.0.1","description":"adds a line"}"#,
+    );
+    put("hooks/hooks.json", r#"{"modules":["./adds.ts"]}"#);
+    put(
+        "hooks/adds.ts",
+        "export function register(on: any): void {
+  on('session.compact', { trigger: ['auto'] }, async ($: any, e: any, next: any) => {
+    const done = await next(e)
+    if (done.skip !== undefined) return done
+    return { ...done, messages: [...done.messages, { role: 'user', text: 'the door is blue', toolUses: [] }] }
+  })
+}
+",
+    );
+    // It keeps nothing of a conversation's first turn.
+    let one = home.run(&["-p", "paint the door"]);
+    assert!(one.status.success(), "{one:?}");
+    let adds = plugin.display().to_string();
+    let two = home.run(&["--plugin-dir", &adds, "-p", "--continue", "fill it up"]);
+    assert!(two.status.success(), "{two:?}");
+
+    let _env = env_lock();
+    let mut pins = env_pins();
+    let skein_home = home.root.join("skein");
+    pins.set("SKEIN_HOME", &skein_home)
+        .set("SKEIN_FLEET_ROOT", home.root.join("boxes"));
+    let projects = skein::state::boxes::projects(&skein_home, BOX);
+    std::fs::create_dir_all(projects.parent().unwrap()).unwrap();
+    std::fs::rename(home.at(".claude/projects"), &projects).unwrap();
+    let place = json!({ "sandbox": "test-fleet", "ns_pid": 1, "home": "/", "tree": home.tree() });
+    skein::place::record_place(BOX, &serde_json::from_value(place).unwrap()).unwrap();
+
+    let own: Vec<Value> = jsonl_under(&projects)
+        .iter()
+        .flat_map(|at| records(at))
+        .collect();
+    let written = |kind: &str, block: &str| {
+        let is = |r: &&Value| r["type"] == kind && r["message"]["content"][0]["type"] == block;
+        own.iter().filter(is).count()
+    };
+    assert_eq!(written("assistant", "tool_use"), 2, "the call, again");
+    assert_eq!(written("user", "tool_result"), 2, "its result, again");
+
+    let view = skein::transcript::read_transcript(BOX, 1 << 20).unwrap();
+    let said: Vec<String> = view
+        .messages
+        .iter()
+        .filter(|m| m.role != "harness")
+        .map(|m| format!("{}{}", m.text, m.tools.join(",")))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "paint the door",
+            "The stand-in answers.",
+            "fill it up",
+            "Filling it.",
+            "Bash(echo full)",
+            "the door is blue",
+            "The stand-in answers."
+        ],
+        "{view:?}"
+    );
+    let ids: std::collections::BTreeSet<&str> =
+        own.iter().filter_map(|r| r["requestId"].as_str()).collect();
+    let (cells, _) = skein::usage::cells_for(&projects);
+    let input: u64 = cells.values().map(|t| t.input).sum();
+    assert_eq!(input, FULL + 11 * (ids.len() as u64 - 1), "{cells:?}");
 }
 
 fn jsonl_under(dir: &Path) -> Vec<PathBuf> {
