@@ -936,7 +936,8 @@ fn git_base() -> String {
 /// fetch half (`git-upload-pack`) answers anyone — measured from a box on 2026-11-13 against
 /// `octocat/Hello-World`: upload-pack 200, receive-pack 401 with no credential and 401 with a
 /// garbage one. A real token without push rights was not measured: no token here may be spent on
-/// it. So 200 is "this token can push here", and 401, 403 or 404 are "it cannot".
+/// it. So 200 is "this token can push here", and 401, 403 or 404 are "it cannot", but for a 403
+/// that is a rate limit: that one answers nothing about the token.
 ///
 /// Not `GET /repos/{slug}`'s `permissions.push`: on a public repository that reports what the
 /// **account** may do there, whatever the token was granted.
@@ -955,7 +956,7 @@ pub(crate) fn can_push_by_git(slug: &str, token: &crate::secret::Secret) -> Resu
     let (status, body, _) = ask_twice(|| call_as("GET", &url, token, None, how()))?;
     match status {
         200..=299 => Ok(true),
-        401 | 403 | 404 => Ok(false),
+        401 | 403 | 404 if rate_limited(status, &body).is_none() => Ok(false),
         _ => Err(complaint(status, &body)),
     }
 }
@@ -2014,6 +2015,33 @@ mod tests {
             &["rate limiting skein"],
             &[crate::testutil::NO_CURL],
             "the diagnosis is in the sentence",
+        );
+    }
+
+    /// **Git's push endpoint saying 403 for a rate limit is not GitHub saying the token cannot push**
+    /// (SKEIN-2069): the save would be refused, and the token called one that cannot write, over a
+    /// question GitHub declined to answer.
+    ///
+    /// What fails it: [`can_push_by_git`] answering `Ok(false)` for every 403.
+    #[test]
+    fn a_rate_limited_push_question_is_not_a_no() {
+        let _g = crate::testutil::env_lock();
+        let _hold = HoldClear::new();
+        let api = one_shot_github(
+            403,
+            b"You have exceeded a secondary rate limit.".to_vec(),
+            false,
+        );
+        std::env::set_var("SKEIN_GITHUB_API", &api);
+        let got = can_push_by_git("a/one", &fixture_token());
+        std::env::remove_var("SKEIN_GITHUB_API");
+        let why = got.expect_err("a rate limit was read as an answer about the token");
+        // The last check: whether it skipped or held, nothing follows it.
+        let _held = crate::testutil::pinned_refusal(
+            &why,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "a rate limit at git's push endpoint is named as one",
         );
     }
 

@@ -1157,12 +1157,14 @@ fn an_sso_address_that_is_not_on_github_is_not_served() {
 
 /// A GitHub that lets any token push to `acme/api` and has nothing else. Never the real one.
 fn accepting_github() -> String {
-    common::FakeGithub::start(vec![(
-        "/repos/acme/api".into(),
-        200,
-        r#"{"permissions":{"push":true}}"#.into(),
-        String::new(),
-    )])
+    let answer = |path: &str| {
+        let body = r#"{"permissions":{"push":true}}"#;
+        (path.into(), 200, body.into(), String::new())
+    };
+    common::FakeGithub::start(vec![
+        answer("/repos/acme/api"),
+        answer("/acme/api.git/info/refs"),
+    ])
     .url
 }
 

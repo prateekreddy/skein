@@ -1114,8 +1114,9 @@ mod tests {
         );
     }
 
-    /// A GitHub API on loopback answering every request with `body` — where a share's push check
-    /// goes, so no token leaves the machine.
+    /// A GitHub on loopback answering every request with `body`, and git's push endpoint with 403
+    /// when `body` says the token cannot push — where a share's push check goes, so no token leaves
+    /// the machine.
     fn github_answering(body: &'static str) -> String {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1123,10 +1124,15 @@ mod tests {
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let git = String::from_utf8_lossy(&buf[..n]).contains(".git/info/refs?");
+                let status = match git && body.contains(r#""push":false"#) {
+                    true => "403 Forbidden",
+                    false => "200 OK",
+                };
                 let _ = stream.write_all(
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
                          {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
