@@ -53,7 +53,7 @@ use std::sync::{Mutex, OnceLock};
 ///
 /// - one board event, `changed` (or `snapshot`), however many boxes moved: one tick carries them
 ///   all, so the count does not grow with the fleet, only the event's size does;
-/// - one `queue`, when the Inbox's substance changed, which a turn whose board moved may do;
+/// - one `queue`, when the Inbox's substance changed, which one built since the last turn may do;
 /// - one `stale /api/fleet/jobs`, from `jobs::watch_jobs`, on its own two-second tick, when a job
 ///   started, ended, moved up or was granted (never for a reading);
 /// - one `gauges` every fifth turn ([`GAUGES_EVERY`]), when the machine's figures or the Claude
@@ -64,8 +64,8 @@ use std::sync::{Mutex, OnceLock};
 /// And less often: `stale /api/machine/peers` once per look at the paired machines (ten seconds)
 /// and once per hello from a peer this machine has no address for (each on its own ten seconds);
 /// `stale /api/acts/<id>` when a box create ends and `pty-freed` when a terminal closes, each a
-/// person's doing; `stale /api/update` at most every ten minutes; `alive` only on a quiet turn,
-/// never one with a board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + 6 + 15 + a
+/// person's doing; `stale /api/update` at most every ten minutes; `alive` only on a turn
+/// with no board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + 6 + 15 + a
 /// person's few ≈ 132 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs
 /// every third, one paired machine, the gauges, a reconciler's pass every ten seconds, mail every
 /// twenty) about 30 + 10 + 10 + 6 + 6 + 6 + 3 = 71; eight turns of the first is
@@ -256,18 +256,13 @@ fn producer() -> &'static Producer {
 /// page is watching and none while nobody is.
 pub const QUEUE_EVERY: u64 = 30;
 
-/// Whether the producer should compute the Inbox this turn: the board moved, the request lists did
-/// ([`crate::queue::take_moved`], which this clears), or the floor in [`QUEUE_EVERY`] came round.
+/// Whether the Inbox may have moved since it was last asked for: the board did, the request lists
+/// did ([`crate::queue::take_moved`], which this clears), or the floor in [`QUEUE_EVERY`] came
+/// round. The first is [`InboxBuild`]'s to notice.
 pub fn queue_due(board_moved: bool) -> bool {
-    let producer = producer();
     let said = crate::queue::take_moved();
-    let never = producer
-        .queue
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_none();
-    let ticks = producer.ticks.load(std::sync::atomic::Ordering::Relaxed);
-    board_moved || said || never || ticks.is_multiple_of(QUEUE_EVERY)
+    let ticks = producer().ticks.load(std::sync::atomic::Ordering::Relaxed);
+    board_moved || said || ticks.is_multiple_of(QUEUE_EVERY)
 }
 
 /// Whether `views` differs from the board last published, by the rule [`transition`] applies.
@@ -295,8 +290,7 @@ fn queue_substance(rows: &[Row]) -> String {
 }
 
 /// Publish the Inbox when it changed. `rows` is [`crate::queue::who_needs_you_from`]'s answer.
-///
-/// Returns whether anything was sent, so the producer's heartbeat knows the stream was not quiet.
+/// Returns whether anything was sent.
 pub fn publish_queue(rows: Vec<Row>) -> bool {
     let producer = producer();
     let mut held = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -317,37 +311,77 @@ fn queue_differs(held: Option<&[Row]>, rows: &[Row]) -> bool {
     held.is_none_or(|was| queue_substance(was) != queue_substance(rows))
 }
 
-/// **The rest of one producer turn once the board is read, in the order a page must hear it**
-/// (SKEIN-1523): the board first, then the Inbox, and only then what can be slow, the mailbox look
-/// and the reconcilers' read. A page that has just subscribed is waiting for the picture, and
-/// nothing slow is allowed ahead of it: with the board published last, a cold producer's first turn
-/// spent the mailbox's walk of every box's files before the page heard anything, and
-/// `routes::server_serves_ui_vendor_and_guards_routes` saw no snapshot in its six seconds under
-/// coverage.
+/// **The Inbox, built off the producer's turn** (SKEIN-2070). It holds a health report, which asks
+/// github.com and forks, and may take many seconds; built inside the turn, before the board was
+/// published, it held back a moved row exactly when a row moved, and every turn after it.
 ///
-/// `mailbox` and `reconcilers` are `None` on a turn they are not due. The caller decides that
-/// before this publishes, because [`publish`] moves the count [`mailbox_due`] and
-/// [`reconcilers_due`] read: decided after, the first turn would never look at the mailbox.
+/// One is built at a time. A turn that finds one still out owes another, built from the board of
+/// the turn that finds it done, so the Inbox always ends at a board no older than what made it due.
+#[derive(Default)]
+pub struct InboxBuild {
+    out: Option<tokio::task::JoinHandle<()>>,
+    owed: bool,
+}
+
+impl InboxBuild {
+    /// Whether one is still being built. The producer does not stop while it is ([`forget`] would
+    /// run first, and the next page be sent this one's rows as today's).
+    pub fn is_out(&self) -> bool {
+        self.out.as_ref().is_some_and(|out| !out.is_finished())
+    }
+
+    /// Build the Inbox with `build` and publish it when it comes, if this turn is `due` one, an
+    /// earlier turn is still owed one, or none has been published yet.
+    fn follow(&mut self, due: bool, build: impl FnOnce() -> Vec<Row> + Send + 'static) {
+        self.owed |= due;
+        if self.is_out() {
+            return;
+        }
+        let held = producer()
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !self.owed && held {
+            return;
+        }
+        self.owed = false;
+        self.out = Some(tokio::task::spawn_blocking(move || {
+            let _name = crate::util::thread_named("inbox");
+            publish_queue(build());
+        }));
+    }
+}
+
+/// **The rest of one producer turn once the board is read, in the order a page must hear it**
+/// (SKEIN-1523): the board first, then what can be slow: the Inbox, which this starts and does not
+/// wait for ([`InboxBuild`]), the mailbox look and the reconcilers' read. A page that has just
+/// subscribed is waiting for the picture, and nothing slow is allowed ahead of it: with the board
+/// published last, a cold producer's first turn spent the mailbox's walk of every box's files
+/// before the page heard anything, and `routes::server_serves_ui_vendor_and_guards_routes` saw no
+/// snapshot in its six seconds under coverage.
+///
+/// `build` makes the Inbox from this turn's board, when `inbox_due` ([`queue_due`]). `mailbox` and
+/// `reconcilers` are `None` on a turn they are not due. The caller decides all three before this
+/// publishes, because [`publish`] moves the board and the count they read: decided after, the
+/// first turn would never look at the mailbox.
 ///
 /// The mailbox look is before the reconcilers, so a page that has heard this turn's reconcilers
 /// has its baseline too (`tests/ui/next-mailbox.mjs` waits on them before a box writes).
-pub async fn finish_turn<M, R>(
+pub async fn finish_turn<Q, M, R>(
     views: Vec<BoxView>,
-    rows: Option<Vec<Row>>,
+    inbox: &mut InboxBuild,
+    inbox_due: bool,
+    build: Q,
     mailbox: Option<M>,
     reconcilers: Option<R>,
 ) where
+    Q: FnOnce(&[BoxView]) -> Vec<Row> + Send + 'static,
     M: FnOnce() -> u64 + Send + 'static,
     R: FnOnce() -> Vec<Status> + Send + 'static,
 {
-    let queue_moves = rows.as_deref().is_some_and(|rows| {
-        let held = producer().queue.lock().unwrap_or_else(|e| e.into_inner());
-        queue_differs(held.as_deref(), rows)
-    });
-    publish(views, queue_moves);
-    if let Some(rows) = rows {
-        publish_queue(rows);
-    }
+    publish(views.clone());
+    inbox.follow(inbox_due, move || build(&views));
     if let Some(mark) = mailbox {
         if let Ok(mark) = tokio::task::spawn_blocking(mark).await {
             stale_when_moved("/api/mailbox", mark);
@@ -513,10 +547,7 @@ pub fn stale(route: &str) {
 
 /// Publish one tick to every client. Called by the producer loop; separate so the loop's *policy*
 /// (how often, where the snapshot comes from) lives in the server and the fan-out lives here.
-///
-/// `queue_sent` is whether [`publish_queue`] sent the Inbox this turn: a turn that sent that is not
-/// a quiet one, so it needs no heartbeat.
-pub fn publish(views: Vec<BoxView>, queue_sent: bool) {
+pub fn publish(views: Vec<BoxView>) {
     let producer = producer();
     let ticks = producer
         .ticks
@@ -541,7 +572,7 @@ pub fn publish(views: Vec<BoxView>, queue_sent: bool) {
         // Still not box data — but not silence either. `Alive` is the stream saying it is turning,
         // which is a different fact from anything about the fleet and is the one a board needs to
         // tell "calm" from "gone". See [`ALIVE_EVERY`].
-        if ticks.is_multiple_of(ALIVE_EVERY) && !queue_sent {
+        if ticks.is_multiple_of(ALIVE_EVERY) {
             let _ = producer.say.send(Tick::Alive);
         }
         return;
@@ -766,8 +797,7 @@ mod tests {
     /// send on the shared channel without [`board_lock`] can be heard in between.
     ///
     /// What would make it fail: [`finish_turn`] publishing the board after the mailbox look or the
-    /// reconcilers' read (no snapshot while they are held), or after the Inbox (the queue heard
-    /// first).
+    /// reconcilers' read (no snapshot while they are held).
     #[test]
     fn a_turn_says_its_board_first_however_slow_the_mailbox_and_the_reconcilers_are() {
         let _board = board_lock();
@@ -781,9 +811,12 @@ mod tests {
         let (let_mailbox, mailbox_held) = std::sync::mpsc::channel::<()>();
         let (let_loops, loops_held) = std::sync::mpsc::channel::<()>();
         let row = crate::queue::box_row(&view("first-turn-inbox", "waiting"));
+        let inbox: &'static mut InboxBuild = Box::leak(Box::default());
         let turn = rt.spawn(finish_turn(
             vec![view("first-turn", "working")],
-            Some(vec![row]),
+            inbox,
+            true,
+            move |_: &[BoxView]| vec![row],
             Some(move || {
                 let _ = mailbox_held.recv();
                 7
@@ -820,6 +853,99 @@ mod tests {
             matches!(&first, Some(Tick::Snapshot { boxes }) if boxes.iter().any(|b| b.name == "first-turn")),
             "the first thing this turn said, with the mailbox look and the reconcilers' read held, \
              was not its board's snapshot: {first:?}"
+        );
+    }
+
+    /// **A row that moved is heard while the Inbox is still being built, and so is the next turn's**
+    /// (SKEIN-2070). The Inbox holds a health report, which waits on github.com: here its building
+    /// is held, two turns are published, and a page hears both rows and no Inbox. Then the Inbox
+    /// comes, and the turn that came due meanwhile gets its own, from a board as new as its own.
+    ///
+    /// What would make it fail: the Inbox built or waited for before [`publish`] (the first
+    /// assertion hears nothing in five seconds), waited for at a turn's end (the second), or a turn
+    /// due while one is out forgotten (the last: no Inbox ever holds the second board's row).
+    #[test]
+    fn a_moved_row_is_heard_while_the_inbox_is_still_being_built() {
+        let _board = board_lock();
+        let (_opening, mut rest) = subscribe();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (let_inbox, inbox_held) = std::sync::mpsc::channel::<()>();
+        let rows = |views: &[BoxView]| views.iter().map(crate::queue::box_row).collect::<Vec<_>>();
+        let state_of = |tick: &Tick| match tick {
+            Tick::Snapshot { boxes } | Tick::Changed { boxes, .. } => boxes
+                .iter()
+                .find(|b| b.name == "slow-inbox")
+                .map(|b| format!("board {}", b.state)),
+            Tick::Queue { waiting, .. } => waiting
+                .iter()
+                .find(|r| r.name == "slow-inbox")
+                .map(|r| format!("inbox {}", r.state)),
+            _ => None,
+        };
+        let mut hear = || {
+            rt.block_on(async {
+                loop {
+                    let five = std::time::Duration::from_secs(5);
+                    match tokio::time::timeout(five, rest.recv()).await {
+                        Ok(Ok(tick)) => match state_of(&tick) {
+                            Some(said) => return Some(said),
+                            None => continue,
+                        },
+                        _ => return None,
+                    }
+                }
+            })
+        };
+        let none = || (None::<fn() -> u64>, None::<fn() -> Vec<Status>>);
+        let mut inbox = InboxBuild::default();
+        let (mail, loops) = none();
+        let held = move |views: &[BoxView]| {
+            let _ = inbox_held.recv_timeout(std::time::Duration::from_secs(60));
+            rows(views)
+        };
+        let first = vec![view("slow-inbox", "working")];
+        // On a thread of its own, so an Inbox waited for in the turn is a failed assertion below
+        // and not a test that hangs.
+        let turn = rt.spawn(async move {
+            finish_turn(first, &mut inbox, true, held, mail, loops).await;
+            inbox
+        });
+        assert_eq!(
+            hear().as_deref(),
+            Some("board working"),
+            "the row was not heard while the Inbox was being built"
+        );
+        let second = vec![view("slow-inbox", "waiting")];
+        let (mail, loops) = none();
+        let turn = rt.spawn(async move {
+            let mut inbox = turn.await.unwrap();
+            finish_turn(second, &mut inbox, true, rows, mail, loops).await;
+            inbox
+        });
+        assert_eq!(
+            hear().as_deref(),
+            Some("board waiting"),
+            "the next turn's row waited for the Inbox of the turn before"
+        );
+        let mut inbox = rt.block_on(turn).unwrap();
+        assert!(inbox.is_out(), "the premise: the first Inbox is still held");
+        let_inbox.send(()).unwrap();
+        assert_eq!(hear().as_deref(), Some("inbox working"));
+        while inbox.is_out() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Not due itself: the turn before it was, and found one out.
+        let (mail, loops) = none();
+        let third = vec![view("slow-inbox", "waiting")];
+        rt.block_on(finish_turn(third, &mut inbox, false, rows, mail, loops));
+        assert_eq!(
+            hear().as_deref(),
+            Some("inbox waiting"),
+            "the Inbox of a turn that found one out was never built"
         );
     }
 
@@ -865,12 +991,12 @@ mod tests {
         // The first publish is a real change — the box was not there a moment ago — so it is the
         // baseline, not the case under test. Drained rather than tolerated, so "no box data" below
         // means exactly that.
-        publish(same.clone(), false);
+        publish(same.clone());
         while rest.try_recv().is_ok() {}
         // Enough ticks to cross the cadence whatever the global counter started at, and few enough
         // that the channel (BEHIND) cannot lag this reader.
         for _ in 0..ALIVE_EVERY + 1 {
-            publish(same.clone(), false);
+            publish(same.clone());
         }
         let mut heard = Vec::new();
         while let Ok(tick) = rest.try_recv() {
@@ -986,8 +1112,8 @@ mod tests {
         for turn in 0..30usize {
             board[turn % 40].headline = Some(format!("step {turn}"));
             let state = if turn % 2 == 0 { "waiting" } else { "working" };
-            let sent = publish_queue(vec![crate::queue::box_row(&view("busy-q", state))]);
-            publish(board.clone(), sent);
+            publish(board.clone());
+            publish_queue(vec![crate::queue::box_row(&view("busy-q", state))]);
             stale("/api/fleet/jobs");
             if turn % 5 == 0 {
                 stale("/api/machine/peers");
