@@ -134,7 +134,7 @@ pub struct Usage {
 impl Usage {
     /// The cores used on average over `secs` seconds of running.
     pub fn average_cores(&self, secs: i64) -> Option<f64> {
-        (secs > 0).then(|| self.cpu_usec as f64 / 1e6 / secs as f64)
+        (secs > 0).then_some(self.cpu_usec as f64 / 1e6 / secs as f64)
     }
 }
 
