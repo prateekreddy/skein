@@ -1,7 +1,8 @@
 // ---------- a phone: one screen at a time (SKEIN-2086) ----------
 //
 // Up to 720px wide the page is one screen over a bar of three: Inbox, Boxes and Fleet. Boxes is the
-// rail, as a place of its own (`boxes`), and an Inbox item covers its list. phone.css lays it out;
+// rail, as a place of its own (`boxes`), and an Inbox item and a page of Settings each cover their
+// list. phone.css lays it out;
 // this draws the bar, keeps the page inside what the keyboard leaves, sends the terminal's keys, and
 // makes Back lead to the screen before. Which step the history takes is `phoneStep`
 // (cockpit/src/phone.mjs). A wider window has none of it: no bar, no keys, no entries.
@@ -33,18 +34,18 @@ function focusFilter() {
 
 // ---------- Back ----------
 //
-// Each history entry holds its screen in `state.skein`, with `over` on an item opened from the list.
+// Each history entry holds its screen in `state.skein`, with `over` on one opened from its list.
 // While the page itself steps through the history (`phMoving`), or shows what an entry holds
 // (`phShowing`), nothing is noted: the arrival does it. Nor until the page has settled on its first
 // screen (`phLoaded`, boot.js).
 let phMoving = false, phShowing = false, phLoaded = false;
-const phNow = () => phoneScreen({ place: NX.place, box: NX.box, repo: NX.repo, open: IB.open, item: IB.sel || IB.gone });
+const phNow = () => phoneScreen({ place: NX.place, box: NX.box, repo: NX.repo, open: IB.open, item: IB.sel || IB.gone, setting: NX.setting, settingOpen: NX.settingOpen });
 function phNote(settle = false) {
   if (!phLoaded || !phOn() || phMoving || phShowing) return;
   const was = (history.state && history.state.skein) || null, now = phNow();
   const step = phoneStep(was, now, settle);
   if (step === "back") { phMoving = true; history.back(); return; }
-  if (step === "push") history.pushState({ skein: { ...now, over: !!now.item } }, "");
+  if (step === "push") history.pushState({ skein: { ...now, over: phoneOver(was, now) } }, "");
   if (step === "replace") history.replaceState({ skein: { ...now, over: !!now.item && !!was && !!was.over } }, "");
 }
 function phBegin() { phLoaded = true; phNote(true); }
@@ -67,6 +68,9 @@ function phShow(to) {
       IB.open = false;
       go("inbox");
       if (to.item && ibListed(ibGroups()).some(i => i.key === to.item)) ibSelect(to.item, true); else renderInbox();
+    } else if (to.place === "settings") {
+      NX.settingOpen = false;
+      go("settings", to.item);
     } else go(to.place);
   } finally { phShowing = false; }
   phNote(true);
@@ -83,6 +87,7 @@ window.addEventListener("popstate", e => {
 // Made wider, the page has no Boxes screen; made narrower, its present screen is noted.
 PHONE.addEventListener("change", () => {
   if (!phOn() && NX.place === "boxes") go("inbox");
+  if (NX.place === "settings") showSetting();   // a wide window always has a page beside the list
   phFit();
   phNote(true);
 });

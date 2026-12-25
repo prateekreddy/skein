@@ -340,10 +340,19 @@ async function placesAt(page, w) {
   });
 
   await page.evaluate(() => go("settings"));
+  const list = ['.setnav [data-setting="cost"]', '.setnav [data-setting="identities"]'];
+  // On a phone the list of pages is a screen of its own, before the page (SKEIN-2097).
+  if (w <= 720) {
+    await check(`Settings' list of pages is on screen, and does not scroll sideways (${w})`, async () => {
+      await reachAll(page, list);
+      await noSideways(page, [".setpage", ".setnav"]);
+    });
+    await page.locator(list[0]).click();
+  }
   await page.locator("#costrefresh").waitFor();
-  await check(`Settings does not scroll sideways, and its pages and Cost's Refresh and period are on screen (${w})`, async () => {
+  await check(`Settings does not scroll sideways, and Cost's Refresh and period are on screen, with its pages beside it but on a phone (${w})`, async () => {
     await noSideways(page, [".setpage", "#cost"]);
-    await reachAll(page, ['.setnav [data-setting="cost"]', '.setnav [data-setting="identities"]', "#costrefresh", "#costkind button"]);
+    await reachAll(page, [...(w <= 720 ? ["#setback"] : list), "#costrefresh", "#costkind button"]);
     await noSideways(page, [".setpage", "#cost"]);
   });
 }

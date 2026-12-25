@@ -147,8 +147,7 @@ try {
       { installed: await page.evaluate(() => UPD.state.skein.installed), button: await buttonShown(page) },
       { installed: NEW, button: true });
 
-    // A mark on this page, so "the page is served by the new build" cannot be satisfied by a reload
-    // that threw the page away and loaded a fresh one.
+    // A mark on this page, gone once it reloads onto the new build's page.
     await page.evaluate(() => { window.__before_restart = 1; });
     await page.locator("#updrestart").first().click();
     let text = "";
@@ -156,10 +155,12 @@ try {
     // **The check the sabotage fails by name.** With the reload never sent, the pane's own wait runs
     // out and it says "The restart did not take: … still served by <old>".
     value("one click, and the page says it is now running the new build", text, `Now running ${NEW}.`);
-    value("and the page really is served by it, from the same page and the same doorway",
-      { build: await health(port), samePage: await page.evaluate(() => window.__before_restart === 1),
-        sameDoorway: doorPid() === doorBefore },
-      { build: NEW, samePage: true, sameDoorway: true });
+    value("and the page really is served by it, from the same doorway",
+      { build: await health(port), sameDoorway: doorPid() === doorBefore }, { build: NEW, sameDoorway: true });
+    // SKEIN-2097. What would make this fail: only an update reloading the page, so this one is the old
+    // build's page over the new build's server.
+    const fresh = () => page.evaluate(() => window.__before_restart !== 1 && typeof updShown === "function" && updShown()).catch(() => false);
+    value("and the page reloads by itself onto the new build's, on Update still", await until(page, fresh, 15000), true);
     // The pane reads the update state again after the restart; the offer goes when that read lands,
     // which can trail "Now running" on a slow runner.
     await until(page, async () => !(await buttonShown(page)), 10000);

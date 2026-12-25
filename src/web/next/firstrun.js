@@ -256,14 +256,14 @@ frEl && frEl.addEventListener("click", e => {
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
     frDo("access", async () => { await frAnswer(fetch(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", ...frJson() })); FR.listing = null; });
-  } else if (what === "token" || what === "appsetup") { go("settings"); showSetting("identities"); }
+  } else if (what === "token" || what === "appsetup") go("settings", "identities");
   else if (what === "skip") {
     FR.skipped = true;
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
     drawFirstRun();
   } else if (what === "repo") openAddRepo();
   else if (what.startsWith("repo-")) openAddRepo(what.slice(5));
-  else if (what === "addidentity") { go("settings"); showSetting("identities"); }
+  else if (what === "addidentity") go("settings", "identities");
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
 });

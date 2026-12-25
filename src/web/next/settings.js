@@ -44,6 +44,11 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
     body.setAttribute("aria-label", p.label);
     page.appendChild(body);
   });
+  // On a phone a page covers the list, with this over it (phone.css).
+  const back = document.createElement("button");
+  back.type = "button"; back.className = "btn quiet setback"; back.id = "setback"; back.textContent = "‹ Settings";
+  back.addEventListener("click", () => { NX.settingOpen = false; showSetting(); });
+  page.insertBefore(back, nav);
   nav.addEventListener("click", e => {
     const b = e.target.closest("[data-setting]");
     if (b) showSetting(b.dataset.setting);
@@ -54,18 +59,23 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
 function settingsLeft(shown = null) {
   for (const p of SETTING_PAGES) if (p !== shown && p.left) p.left();
 }
-// Which of Settings' pages is on screen. `go("settings")` comes here; a key the list does not
-// name shows its first page.
+const settingShown = key => NX.place === "settings" && NX.settingOpen && NX.setting === key;
+// Which of Settings' pages is on screen, or on a phone the list of them. `go("settings")` comes here;
+// a key the list does not name shows its first page.
 function showSetting(which) {
   if (which) NX.setting = which;
-  const on = settingPage(NX.setting) || SETTING_PAGES[0];
+  if (which || !phOn()) NX.settingOpen = true;
+  const on = NX.settingOpen ? settingPage(NX.setting) || SETTING_PAGES[0] : null;
+  document.querySelector(".setpage").classList.toggle("open", !!on);
   for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    b.classList.toggle("on", b.dataset.setting === on.key);
-    if (b.dataset.setting === on.key) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    const it = !!on && b.dataset.setting === on.key;
+    b.classList.toggle("on", it);
+    if (it) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on.body;
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = !on || el.id !== on.body;
   if (NX.place !== "settings") return;
   settingsLeft(on);
-  on.show();
+  if (on) on.show();
   saveView();
+  phNote();
 }

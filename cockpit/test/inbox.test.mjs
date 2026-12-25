@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
-  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
+  INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxLeftSays, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them, each with the ref the server gives a row the
@@ -674,6 +674,20 @@ test("the card that replaced a question takes over its selection", () => {
   assert.equal(inboxSuccessor(items, "question/web-main/q-1", lists), "question/web-main/q-2");
   assert.equal(inboxSuccessor(items, "question/web-main/q-7", lists), null);
   assert.equal(inboxSuccessor(items, "package/web-main/q-1", lists), null);
+});
+
+// SKEIN-2097. What would make it fail: a request said to be answered when its box withdrew it or
+// nothing says so, another box's record of the same id read for this one's, or a check spoken of.
+test("what a phone's list says of the ask that was open is what its record says", () => {
+  const lists = { asks: [{ id: "q-1", box: "web-main", state: "answered" }, { id: "q-1", box: "web-two", state: "withdrawn" }, { id: "q-2", box: "web-main", state: "waiting" }] };
+  const answered = "The request you had open from web-main was answered elsewhere.";
+  const maybe = "The request you had open from web-main is no longer waiting. It may have been answered elsewhere.";
+  assert.equal(inboxLeftSays("question/web-main/q-1", lists), answered);
+  assert.equal(inboxLeftSays("question/web-two/q-1", lists), "web-two withdrew the request you had open.");
+  assert.equal(inboxLeftSays("question/web-main/q-2", lists), maybe);
+  assert.equal(inboxLeftSays("permission/web-main/toolu_1", lists), maybe);
+  assert.equal(inboxLeftSays("package/web-main/p-1", {}), maybe);
+  for (const key of ["", null, "setup/agent_login/", "login/claude", "turn/web-main"]) assert.equal(inboxLeftSays(key, lists), "");
 });
 
 // What would make it fail: a withdrawn question missing from what was decided today, said without

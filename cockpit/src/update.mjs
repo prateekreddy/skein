@@ -79,8 +79,10 @@ export const UPD_WORDS = {
   starting: "Starting…",
   updateSays: "Fetches, rebuilds in the sandbox and restarts the cockpit. It takes minutes, and this page reconnects by itself.",
   startFailed: why => `Could not start the update: ${why}`,
-  updated: "skein is updated. Reloading…",
-  updatedHeld: "skein is updated. This page has not reloaded by itself, because a reload drops anything typed here and not sent or saved.",
+  updated: "skein is updated.",
+  // After what happened, `updated` or `nowRunning`.
+  reloading: did => `${did} Reloading…`,
+  reloadHeld: did => `${did} This page has not reloaded by itself, because a reload drops anything typed or picked here and not sent or saved.`,
   reload: "Reload",
   failed: "The update failed. The log says where.",
   stalled: mins => `No progress: nothing has been written to the update log for ${mins} minutes.`,

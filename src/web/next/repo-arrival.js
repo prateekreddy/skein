@@ -58,6 +58,6 @@ if (repoEl) {
     const use = e.target.closest("[data-tracker-use]");
     if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
     if (e.target.closest("#rpgidoff")) { saveRepoSetting("identity", { identity: "" }); return; }
-    if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
+    if (e.target.closest("#rptrackopen")) go("settings", "tracking");
   });
 }

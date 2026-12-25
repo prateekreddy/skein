@@ -398,8 +398,38 @@ await page.click('.setnav [data-setting="update"]');
     await page.evaluate(() => tailUpdate());
     check("with nothing typed but a filter, it reloads by itself", await reloaded(), true);
     await ready();
+    // SKEIN-2097. A roll back is another build's page as much as an update is. What would make this
+    // fail: the page saying which build runs and staying the other one's.
+    const passed = change => async r => { const res = await r.fetch(); await r.fulfill({ response: res, json: change(await res.json()) }); };
+    let rolled = false;
+    await page.route("**/api/update", passed(u => ({ ...u, skein: { ...u.skein, previous: { name: "r-1", build: "1234567" }, release: null } })));
+    await page.route("**/api/health", passed(h => (rolled ? { ...h, build: "1234567" } : h)));
+    await page.route("**/api/update/rollback", r => { rolled = true; return r.fulfill({ json: { ok: true } }); });
+    await page.evaluate(() => { window.__stayed = true; go("settings"); showSetting("update"); });
+    await page.click("#updroll");
+    await page.click("#updrollgo");
+    check("a roll back reloads the page onto the build that answers", [await reloaded(), rolled], [true, true]);
+    await ready();
+    // SKEIN-2097. A question dialog's options are buttons, so a pick is no `input` event. What would
+    // make this fail: the reload asking only whether anything was typed.
+    const ask = { source: "permission", need: "you", repo: "alpha", name: "alpha-main", id: "toolu_1", ref: "pickd", headline: "It asks", state: "waiting", waiting_secs: 5, url: "", asked: new Date().toISOString(),
+      permission: { tool: "AskUserQuestion", rules: [], rule_lines: [], agent: "", input: { questions: ["Which format?", "How often?"].map(question => ({ question, header: "", multiSelect: false,
+        options: [{ label: "The first", description: "" }, { label: "The second", description: "" }] })) } } };
+    await page.route("**/api/queue", r => r.fulfill({ json: { standing: { standing: "needs-you", rows: 1 }, waiting: [ask] } }));
+    await page.route("**/api/events*", r => r.abort());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await ready();
+    // The first boxes read can open the setup walk, so the Inbox is gone to after it.
+    await page.waitForFunction(() => NX.boxesAt > 0);
+    await page.evaluate(() => { window.__stayed = true; go("inbox"); return loadQueue(); });
+    const pick = page.locator("#inboxdetail [data-pick]").first();
+    await pick.click();
+    await page.evaluate(() => tailUpdate());
+    const held = await offer.waitFor({ timeout: 8000 }).then(() => true, () => false);
+    check("with an option picked and not sent, a finished update offers the reload and does not do it",
+      [held, await stayed(), await pick.getAttribute("aria-pressed").catch(() => null)], [true, true, "true"]);
   } finally {
-    await page.unroute("**/api/update/log?*");
+    for (const at of ["**/api/update/log?*", "**/api/queue", "**/api/events*", "**/api/update", "**/api/health", "**/api/update/rollback"]) await page.unroute(at);
   }
 }
 

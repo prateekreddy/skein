@@ -29,7 +29,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
+import { fixtureRoot, freshFixture, openDoor, streamAskedAgain, streamFromRoutes } from "./lift.mjs";
 import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -1125,6 +1125,7 @@ await check("once the fleet's login works, the row offers a restart of its box, 
 // a question that does not say why the whole box, or Escape not taking the question back.
 await check("its Restart is the whole box's, asked first as the box view asks it, and Escape takes it back", async () => {
   boxState.state = "idle";
+  await streamAskedAgain(page);
   await page.evaluate(() => loadBoxes());
   await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
   if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 1))) throw new Error("nothing was asked");
@@ -1134,6 +1135,24 @@ await check("its Restart is the whole box's, asked first as the box view asks it
   if (!(await page.evaluate(() => document.activeElement && document.activeElement.id === "ibrestartno"))) throw new Error("Cancel does not have the focus");
   await page.keyboard.press("Escape");
   if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 0))) throw new Error("Escape left the question up");
+  if (restarts.length) throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
+
+// SKEIN-2097. What would make this fail: the question kept when its item goes, so it is up again on
+// the next item of the kind, whose Restart then takes no press until Escape.
+await check("a Restart being asked goes with its item, and the next one asks for itself", async () => {
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 1))) throw new Error("nothing was asked");
+  const draw = async (boxes, queue) => { signIn.boxes = boxes; fakeQueue = queue; await page.evaluate(() => Promise.all([loadQueue(), loadInboxLists()])); };
+  await draw([], []);
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  await draw([BOX], [SIGNIN_ROW]);
+  const restart = detail.locator(".opt", { hasText: `Restart ${BOX}` });
+  await restart.waitFor();
+  if (await page.locator("#ibrestartask").count()) throw new Error("the question asked before is up again");
+  await restart.click();
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 1))) throw new Error("its Restart asked nothing");
+  await page.locator("#ibrestartno").click();
   if (restarts.length) throw new Error(`sent ${JSON.stringify(restarts)}`);
 });
 

@@ -868,6 +868,22 @@ export function inboxRefused(status, body, when) {
   return { text: said || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: false };
 }
 
+// What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),
+// or "" for an item that is no ask. Only the requests skein keeps a record of say what became of
+// them; a prompt answered in its box's terminal, and one whose turn was stopped, both just go.
+const INBOX_ANSWERED = new Set(["answered", "dismissed", "approved", "installed", "failed", "granted", "denied", "accepted", "declined"]);
+export function inboxLeftSays(key, lists) {
+  const m = /^(question|permission|package|git-write|rule|disk|identity|box)\/([^/]*)\/(.*)$/.exec(String(key || ""));
+  if (!m) return "";
+  const [, source, name, id] = m;
+  const of = lists || {};
+  const list = { "question": of.asks, "package": of.packages, "git-write": of.writes, "rule": of.rules, "disk": of.disks }[source];
+  const state = ((Array.isArray(list) && list.find(x => x && x.id === id && x.box === name)) || {}).state;
+  if (state === "withdrawn") return `${name} withdrew the request you had open.`;
+  if (INBOX_ANSWERED.has(state)) return `The request you had open from ${name} was answered elsewhere.`;
+  return `The request you had open from ${name} is no longer waiting. It may have been answered elsewhere.`;
+}
+
 // The item that took over a question's card, when the item `key` names is gone from `items`: the
 // question of the same box whose record says it supersedes that one. Its key, or null. So the
 // selection, and what the owner was typing, stay on the card as it changes (the owner's answer 3).

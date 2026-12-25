@@ -12,6 +12,7 @@
 const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
+  left: "",             // on a phone, the key of an ask that went away while it filled the screen, which the list says
   open: false,          // whether the item is open as a panel over the list (narrow window)
   moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   movedAt: 0,           // when it did, for a press meant for the item before (IB_PRESS_MS)
@@ -123,6 +124,8 @@ function renderInbox() {
   const groups = ibGroups();
   const items = groups.needs;
   const all = ibListed(groups);
+  // A Restart being asked goes with its item.
+  if (IB.restart && IB.restart.asking && !all.some(i => i.key === IB.restart.key)) IB.restart = null;
   ibHeadline(groups.finished.length);
   // A request whose record is not in hand has nothing to press, so the lists are read again when
   // the set of requests changes, and at most every 20 seconds besides.
@@ -153,6 +156,8 @@ function renderInbox() {
     // be answered by a key, or a click, meant for the one that was there (SKEIN-2072).
     else {
       if (IB.sel) IB.gone = IB.sel;
+      // Not one this page is answering or restarting: what became of that is said where it lands.
+      if (IB.sel && IB.open && phOn() && NX.place === "inbox" && IB.sel !== IB.sending && IB.sel !== (IB.restart || {}).key) IB.left = IB.sel;
       const first = NX.queueAt ? ibWaiting(groups)[0] : null;
       if (!first) IB.gone = "";
       IB.sel = first && !IB.gone ? first.key : null;
@@ -175,7 +180,9 @@ function renderInbox() {
 // The list: the four groups, then what was answered today.
 function ibListHtml(g, calm) {
   const done = g.finished.length;
-  return (g.needs.length ? ibGroupHtml("inboxneeds", "Needs you", g.needs, ibNeedRow) : `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
+  const left = inboxLeftSays(IB.left, IB.lists);
+  return (left ? `<div class="note" id="inboxleft" role="status">${esc(left)}</div>` : "")
+    + (g.needs.length ? ibGroupHtml("inboxneeds", "Needs you", g.needs, ibNeedRow) : `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
       + `<div class="dim">${done ? `${done === 1 ? "One box has" : `${done} boxes have`} finished and wait${done === 1 ? "s" : ""} for your next word.`
         : "New questions, requests and failed checks appear here as they arrive, and the tab title shows the count."}</div></div>`)
     + (done ? ibGroupHtml("inboxfinished", "Finished, waiting for you", g.finished, ibBoxRow) : "")
@@ -471,6 +478,11 @@ function ibPick(item, i, label) {
   kept.picks[i] = had.includes(label) ? had.filter(l => l !== label) : q.multi ? [...had, label] : [label];
   renderInbox();
 }
+// Whether an answer is picked in a form still listed and not sent, for the reload after an update.
+function ibPicked() {
+  const listed = new Set(ibItems().map(i => i.key));
+  return [...IB.picks].some(([key, k]) => listed.has(key) && Object.values(k.picks).some(labels => labels.length));
+}
 function ibFormSend(item) {
   const answers = inboxAnswers(item, null);
   const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
@@ -683,6 +695,7 @@ function ibSelect(key, open) {
   ibLooked(ibSelected(all), all.find(i => i.key === key));
   IB.sel = key;
   IB.gone = "";
+  IB.left = "";
   IB.moved = false;
   IB.open = !!open;
   IB.said = "";
@@ -714,7 +727,7 @@ ibDetail.addEventListener("click", e => {
   if (t.closest("#ibrestartno")) { ibRestartCancel(); return; }
   if (t.closest("#ibrestartyes")) { const r = IB.restart; if (r && r.asking && item && item.key === r.key) ibRestartNow(item, r.name, r.plan); return; }
   const setting = t.closest("[data-setting-open]");
-  if (setting) { NX.setting = setting.dataset.settingOpen; go("settings"); return; }
+  if (setting) { go("settings", setting.dataset.settingOpen); return; }
   const box = t.closest("[data-open]");
   if (box) { openBox(box.dataset.open); return; }
   const c = t.closest("[data-choice]");

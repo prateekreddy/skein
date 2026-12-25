@@ -30,7 +30,7 @@ const UPD = {
   said: null,       // what the last version press said: { tone, text }
   oldKey: "",       // the server-new-boxes-old line as last drawn, so a new box list redraws only on a change
 };
-const updShown = () => NX.place === "settings" && NX.setting === "update";
+const updShown = () => settingShown("update");
 
 // `showSetting("update")` comes here.
 function showUpdate() {
@@ -266,16 +266,16 @@ async function pressUpdateSkein() {
   tailUpdate();
 }
 
-// The page as the new build serves it. Never over what is typed on it, or a dialog that is open: the
-// reload is then the person's press.
-function updReload() {
-  const free = () => !rdPageTyped && !dlgOpen();
-  const said = free() ? notice(UPD_WORDS.updated) : 0;
+// The page as the build now serving it has it, after `did` (what the notice says happened). Never
+// over what is typed or picked on it, or a dialog that is open: the reload is then the person's press.
+function updReload(did = UPD_WORDS.updated) {
+  const free = () => !rdPageTyped && !ibPicked() && !dlgOpen();
+  const said = free() ? notice(UPD_WORDS.reloading(did)) : 0;
   // After a beat: the new binary has to be the one that answers the reload.
   setTimeout(() => {
     if (free()) { location.reload(); return; }
     closeNotice(said);
-    notice(UPD_WORDS.updatedHeld, "", { label: UPD_WORDS.reload, run: () => location.reload() });
+    notice(UPD_WORDS.reloadHeld(did), "", { label: UPD_WORDS.reload, run: () => location.reload() });
   }, 2500);
 }
 
@@ -367,7 +367,7 @@ async function pressRestartBuild() {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
     try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
-    if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); return; }
+    if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
   try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
@@ -393,7 +393,7 @@ async function pressRoll() {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
     try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
-    if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); return; }
+    if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
   try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
