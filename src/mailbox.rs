@@ -130,10 +130,8 @@ pub struct Message {
 
 /// The request an inbox answer names, and what became of it (SKEIN-1517).
 ///
-/// `queue` is `package`, `write`, `disk`, `question`, `restart`, `measure` or
-/// `more-time`, and `state` is one of
-/// `Queue::states` for that
-/// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
+/// `queue` is the name of a kind's [`Queue`] and `state` one of its [`Queue::states`]. `why` is the
+/// reason a package was denied or did not install. For a question, `said` is
 /// the owner's answer. `question` is what the request asked, as the answer quotes it
 /// ([`one_line_cut`]): a question's words, and for the owner's decision on a package, write or disk
 /// request what it asked for (`substrate::asked_for`, `gitgate::asked_for`, `diskask::asked_for`),

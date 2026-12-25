@@ -299,6 +299,8 @@ fn received_answers(
 /// The kind of the envelope a question is filed as (`crate::outbox`).
 pub const KIND: &str = "question";
 
+/// A question for the owner: `answered` or `dismissed` by them, or `withdrawn` or `superseded` when the
+/// box ended it while it waited.
 pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
     name: KIND,
     states: &[

@@ -364,7 +364,7 @@ fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_f
 /// **What would make it fail**: the envelope's `session` not read (`outbox::read_envelope`) or not
 /// carried onto the request; `transcript::session_ended` not asked, or not comparing the session
 /// that asked with the one beating; `late` set for the live session; a package or write decision
-/// sent without `question` (`substrate::told`, `gitgate::told`); `answer_body` dropping the quote
+/// sent without `question` (`substrate::told`, `gitgate::told`); `Queue::sentence` dropping the quote
 /// or the late mark.
 #[test]
 fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_ended() {
