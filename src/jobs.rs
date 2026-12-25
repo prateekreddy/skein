@@ -906,7 +906,7 @@ pub struct Requests {
     all_unread: bool,
     /// The boxes whose drop-box could not be read, or not all of it.
     boxes_unread: BTreeSet<String>,
-    /// The requests, by box and id, whose file could not be read as one.
+    /// The requests, by box and id, whose file could not be read as one, or is another id's.
     unread: BTreeSet<(String, String)>,
 }
 
@@ -922,8 +922,8 @@ impl Requests {
     }
 }
 
-/// Every box's requests. A file whose name is not its id is skipped. What is there and cannot be
-/// read is kept apart from what is not there ([`Requests::unread`]): the second ends a job.
+/// Every box's requests. What is there and cannot be read, or says another id than its name, is
+/// kept apart from what is not there ([`Requests::unread`]): the second ends a job.
 pub fn read_requests(dir: &Path) -> Requests {
     let there = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
     let mut out = Requests::default();
@@ -988,12 +988,13 @@ pub fn read_requests(dir: &Path) -> Requests {
                 Err(e) if !there(&e) => continue,
                 Err(_) => None,
             };
-            let Some(req) = req else {
-                out.unread.insert((name.clone(), id));
-                continue;
-            };
-            if req.id == id {
-                mine.insert(id, req);
+            match req.filter(|req| req.id == id) {
+                Some(req) => {
+                    mine.insert(id, req);
+                }
+                None => {
+                    out.unread.insert((name.clone(), id));
+                }
             }
         }
         out.boxes.insert(name, mine);
@@ -3229,10 +3230,18 @@ mod tests {
                 .set_modified(then)
                 .unwrap();
         }
-        // The same two, of files that are no request (SKEIN-2097).
-        for (id, ago) in [("j-newtorn", 0), ("j-torn", 3600)] {
+        // The same two, of files that are no request (SKEIN-2097), and one from an hour ago that is
+        // a request under another id than its name (SKEIN-2103).
+        let torn = r#"{"id": "j-to"#;
+        let other = r#"{"id": "j-else", "class": "test", "argv": ["true"], "pid": 300}"#;
+        assert!(serde_json::from_str::<Request>(other).is_ok());
+        for (id, ago, text) in [
+            ("j-newtorn", 0, torn),
+            ("j-torn", 3600, torn),
+            ("j-other", 3600, other),
+        ] {
             let path = f.places.requests.join("alpha").join(format!("{id}.json"));
-            std::fs::write(&path, r#"{"id": "j-to"#).unwrap();
+            std::fs::write(&path, text).unwrap();
             let then = std::time::SystemTime::now() - Duration::from_secs(ago);
             let file = std::fs::File::open(&path).unwrap();
             file.set_modified(then).unwrap();
