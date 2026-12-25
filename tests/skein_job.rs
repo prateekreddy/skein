@@ -2062,6 +2062,57 @@ fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box(
     );
 }
 
+/// **A job whose output is kept reads as running while its wrapper runs and as lost once it is
+/// killed, and a second wrapper of its id does not run its command** (SKEIN-2076): the shipped
+/// wrapper against what the machine that sent the job is answered.
+///
+/// What would make it fail: the output's lock not taken by the wrapper (lost while it runs), let
+/// go of before it exits, or held by its command (never lost); or `<id>.out` opened again by the
+/// second one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_job_whose_wrapper_is_killed_reads_as_lost_and_never_runs_twice() {
+    let fleet = Fleet::new(
+        "skein-job-lost",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let run = |command: &str| {
+        fleet
+            .wrapper()
+            .args(["run", "--id", "j-kept0002", "--keep-output", "--"])
+            .args(["sh", "-c", command])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    let drop = fleet.places.requests.join(&fleet.name);
+    let read = || skein::remotejob::read_output(&drop, "j-kept0002", 0).unwrap();
+    let mut first = run("echo begun; exec sleep 60");
+    eventually(Duration::from_secs(20), "it did not start", || {
+        let (head, bytes) = read();
+        assert!(!head.lost, "lost while its wrapper runs");
+        String::from_utf8_lossy(&bytes)
+            .contains("begun")
+            .then_some(())
+    });
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let (head, _) = read();
+    assert!(head.lost && head.ended.is_none(), "{head:?}");
+    // SAFETY: the group this test made for the wrapper and its command.
+    unsafe { libc::kill(-(first.id() as i32), libc::SIGKILL) };
+
+    let (_, err) = finish_within(run("echo again"), Duration::from_secs(20)).unwrap();
+    assert!(
+        err.contains("was started here already; not run again"),
+        "{err}"
+    );
+    let (head, bytes) = read();
+    let kept = String::from_utf8_lossy(&bytes);
+    assert!(head.lost && !kept.contains("again"), "{head:?}: {kept}");
+}
+
 /// **The wait line offers the paired machine with the most free cores, when one has the cores the
 /// waiting job needs, as the command to run there; never a machine without them, and nothing when
 /// what skein wrote is stale** (SKEIN-1744, the design's "The agent's wait line"). The wrapper's

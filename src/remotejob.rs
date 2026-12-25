@@ -40,6 +40,8 @@
 //!   far machine's own Heavy jobs is that same Stop.
 //! - **Lost touch.** A machine that does not answer for [`LOST_AFTER`] ends the job here with
 //!   [`NOT_FOLLOWED`] and "lost touch with mini-01; the job may still be running there".
+//! - **Lost there.** A job whose wrapper is gone with no status written ([`OutputHead::lost`]) ends
+//!   here with [`NOT_FOLLOWED`], saying that machine lost it.
 //! - **Nobody reading.** On the far machine a job whose output nobody asked for in
 //!   [`UNREAD_STOP`] is stopped, and output whose job ended [`KEEP_OUTPUT`] ago is removed
 //!   ([`sweep`]).
@@ -629,6 +631,10 @@ pub struct OutputHead {
     /// not run (SKEIN-1830).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_started: bool,
+    /// It started and has no status, and its wrapper is gone, so it will never have one: its box
+    /// or session stopped, or it was killed. `size` is then all the output there will be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
 }
 
 /// How a job sent elsewhere ended, kept as `<id>.end` beside its output here: the status its
@@ -758,6 +764,11 @@ pub fn output(
 /// Job `id`'s output in the drop-box `drop`, past `from`. The status is read **before** the
 /// output, and the wrapper writes it only after its last byte, so a job read as ended has all of
 /// its output at `size`. Both are files the box wrote, so both are read as `boxfile` reads one.
+///
+/// The wrapper holds the lock on `<id>.out` from before the file has that name until it exits, and
+/// the kernel lets go of it however the wrapper ended. So one whose lock is free, looked at before
+/// the status is, and that has no status, is [`OutputHead::lost`]; as is one whose output is
+/// shorter than was already read from it, or gone.
 pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
     use std::io::{Read, Seek, SeekFrom};
     let nothing = |ended| {
@@ -765,6 +776,7 @@ pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<
             OutputHead {
                 from,
                 ended,
+                lost: from > 0 && ended.is_none(),
                 ..OutputHead::default()
             },
             Vec::new(),
@@ -773,15 +785,20 @@ pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<
     let Ok(dir) = crate::boxfile::Dir::open(drop) else {
         return nothing(None);
     };
+    let opened = crate::boxfile::open(&dir.path(format!("{id}.out")));
+    let gone = matches!(&opened, Ok((file, _)) if wrapper_gone(file));
     let ended = crate::boxfile::read_text(&dir.path(format!("{id}.exit")), 64)
         .ok()
         .and_then(|t| t.trim().parse::<i32>().ok());
-    let (mut file, meta) = match crate::boxfile::open(&dir.path(format!("{id}.out"))) {
-        Ok(f) => f,
+    let mut file = match opened {
+        Ok((file, _)) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return nothing(ended),
         Err(e) => return Err(format!("its output could not be read: {e}")),
     };
-    let size = meta.len();
+    let size = file
+        .metadata()
+        .map_err(|e| format!("its output could not be read: {e}"))?
+        .len();
     let mut bytes = Vec::new();
     if from < size {
         file.seek(SeekFrom::Start(from))
@@ -797,9 +814,16 @@ pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<
             size,
             ended,
             not_started: false,
+            lost: ended.is_none() && (gone || from > size),
         },
         bytes,
     ))
+}
+
+/// Whether the wrapper that made the output `file` has exited: it holds the file's lock until then.
+/// A filesystem that keeps no locks cannot say so.
+fn wrapper_gone(file: &std::fs::File) -> bool {
+    crate::state::locks::try_take(file).unwrap_or(false)
 }
 
 /// The body of an answer to [`OUTPUT_PATH`]: the head's length in eight bytes, the head, the bytes.
@@ -940,6 +964,23 @@ pub fn follow(
                         None => (
                             NOT_FOLLOWED,
                             format!("the job did not start on {machine}; it was not run there"),
+                        ),
+                    };
+                    return finish(exit, Some(said), offset);
+                }
+                if head.lost && offset >= head.size {
+                    let gone = "its box or session there stopped, or it was killed";
+                    let (exit, said) = match stop_asked {
+                        Some(_) => (
+                            STOPPED,
+                            format!("stopped here, and it is not running on {machine} now: {gone}"),
+                        ),
+                        None => (
+                            NOT_FOLLOWED,
+                            format!(
+                                "{machine} lost this job before it ended: {gone}. How far its \
+                                 command got is not known"
+                            ),
                         ),
                     };
                     return finish(exit, Some(said), offset);
@@ -1175,6 +1216,14 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
                 }
                 continue;
             }
+            // Lost: nothing is left to stop, and its output is kept as an ended job's is.
+            if crate::boxfile::open(&out).is_ok_and(|(file, _)| wrapper_gone(&file)) {
+                if older_than(modified(&out), now, KEEP_OUTPUT) {
+                    let _ = std::fs::remove_file(&out);
+                    let _ = std::fs::remove_file(&mark);
+                }
+                continue;
+            }
             let read = modified(&mark).or_else(|| modified(&out));
             if older_than(read, now, UNREAD_STOP)
                 && crate::jobs::ask_owner_stop(places, &v.box_name, &id).is_ok()
@@ -1380,6 +1429,7 @@ mod tests {
                     size: self.output.len() as u64,
                     ended: self.exit,
                     not_started: false,
+                    lost: false,
                 },
                 bytes,
             ))
@@ -1814,10 +1864,13 @@ mod tests {
         crate::jobs::write_json(&places.queue, &queue).unwrap();
         let now = std::time::SystemTime::now();
         let long_ago = now - Duration::from_secs(2 * 3600);
-        for id in ["j-run", "j-read"] {
+        // Each with its wrapper still there, holding its output's lock; `j-lost`'s is gone.
+        let running = ["j-run", "j-read", "j-lost"].map(|id| {
             let f = std::fs::File::create(drop.join(format!("{id}.out"))).unwrap();
             f.set_modified(long_ago).unwrap();
-        }
+            assert!(id == "j-lost" || crate::state::locks::try_take(&f).unwrap());
+            f
+        });
         // j-read's output was asked for just now; j-run's not since it was written, long ago.
         let mark = read_mark(&home, &v.box_name, "j-read");
         std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
@@ -1837,7 +1890,12 @@ mod tests {
             !stops.contains(&(v.box_name.clone(), "j-read".to_string())),
             "a job read a moment ago was stopped"
         );
+        assert!(
+            !stops.contains(&(v.box_name.clone(), "j-lost".to_string())),
+            "a job whose wrapper is gone was asked to stop"
+        );
         assert!(drop.join("j-old.out").exists() && back.join("j-9.out").exists());
+        assert!(drop.join("j-lost.out").exists());
         // Past a day: old output goes on both sides, and a running job's stays.
         sweep(&home, &places, now + KEEP_OUTPUT + Duration::from_secs(1));
         assert!(!drop.join("j-old.out").exists() && !drop.join("j-old.exit").exists());
@@ -1845,7 +1903,75 @@ mod tests {
             drop.join("j-run.out").exists(),
             "a running job's output went"
         );
-        assert!(!back.join("j-9.out").exists());
+        assert!(!drop.join("j-lost.out").exists() && !back.join("j-9.out").exists());
+        std::mem::drop(running);
+    }
+
+    /// **A job whose wrapper is gone there with no status ends here saying that machine lost it,
+    /// with the output it had; stopped from here, it ends as stopped.** The far side is the real
+    /// one, [`read_sent_output`] over a drop-box. What would make it fail: `lost` not said while
+    /// the lock is free (the stand-in stops answering, and it ends "lost touch … may still be
+    /// running there"), or said while the wrapper still holds it.
+    #[test]
+    fn a_job_lost_by_the_machine_that_ran_it_ends_here_saying_so() {
+        struct There {
+            drop: PathBuf,
+            asks: u32,
+        }
+        impl Far for There {
+            fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+                self.asks += 1;
+                match self.asks > 50 {
+                    true => Err("the stand-in stopped answering".into()),
+                    false => {
+                        let now = std::time::SystemTime::now();
+                        read_sent_output(&self.drop, "j-1", from, Some(now), now)
+                    }
+                }
+            }
+            fn stop(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let drop = crate::testutil::tempdir();
+        let wrapper = std::fs::File::create(drop.join("j-1.out")).unwrap();
+        std::fs::write(drop.join("j-1.out"), b"half way\n").unwrap();
+        assert!(crate::state::locks::try_take(&wrapper).unwrap());
+        let (head, _) = read_output(&drop, "j-1", 0).unwrap();
+        assert!(!head.lost, "lost while its wrapper runs");
+        std::mem::drop(wrapper);
+
+        let ended = |stopped: &dyn Fn() -> bool| {
+            let back = crate::testutil::tempdir();
+            let mut there = There {
+                drop: drop.to_path_buf(),
+                asks: 0,
+            };
+            let end = follow(
+                &back,
+                "j-1",
+                "mini-01",
+                &mut there,
+                &watch(&|| true, stopped),
+            );
+            assert_eq!(
+                std::fs::read(back.join("j-1.out")).unwrap(),
+                b"half way\n",
+                "its output did not come back"
+            );
+            let end = end.unwrap();
+            (end.exit, end.said.unwrap())
+        };
+        let (exit, said) = ended(&|| false);
+        assert_eq!(exit, NOT_FOLLOWED);
+        assert!(
+            said.starts_with("mini-01 lost this job before it ended: "),
+            "{said}"
+        );
+        let (exit, said) = ended(&|| true);
+        assert_eq!(exit, STOPPED);
+        assert!(said.contains("it is not running on mini-01 now"), "{said}");
+        assert!(read_output(&drop, "j-1", 100).unwrap().0.lost, "it shrank");
     }
 
     /// **A machine heard from that this one has no address for is not offered**, and one it has an

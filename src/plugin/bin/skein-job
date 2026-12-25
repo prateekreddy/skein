@@ -942,14 +942,16 @@ def run(args):
         # Everything from here on, this wrapper's own lines and the command's output, goes where
         # the machine that sent the job reads it; the status follows it, once it is all there.
         try:
-            fd = os.open(os.path.join(drop, job_id + ".out"),
-                         os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+            fd = make_output(drop, job_id)
             sys.stdout.flush()
             sys.stderr.flush()
             os.dup2(fd, 1)
             os.dup2(fd, 2)
             os.close(fd)
             exit_path = os.path.join(drop, job_id + ".exit")
+        except FileExistsError:
+            say("job %s was started here already; not run again" % job_id)
+            return NOT_FOLLOWED
         except OSError as e:
             say("this job's output cannot be kept (%s); not run" % e.strerror)
             return NOT_FOLLOWED
@@ -972,6 +974,24 @@ def run(args):
             except OSError:
                 pass
     return status
+
+
+def make_output(drop, job_id):
+    """Make `<id>.out` and answer it open, holding its lock for as long as this process runs: that
+    is how skein tells a job still running from one whose wrapper is gone (`remotejob::
+    wrapper_gone`). Locked before it has its name, so nobody sees it unlocked while this runs.
+    FileExistsError when a wrapper of this id made it already: a job runs once."""
+    made = os.path.join(drop, ".%s.out.%d" % (job_id, os.getpid()))
+    fd = os.open(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.link(made, os.path.join(drop, job_id + ".out"))
+    except OSError:
+        os.close(fd)
+        raise
+    finally:
+        os.unlink(made)
+    return fd
 
 
 def refile(request, body):
