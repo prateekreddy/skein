@@ -9,10 +9,11 @@ use super::*;
 /// apt's output is kept, not discarded: when this step fails it is the only thing that says whether
 /// the mirror was unreachable, sudo refused, or the package simply isn't there — and "missing
 /// required tools: tmux" with the reason thrown away is a dead end.
-/// It begins with `src/package-install.sh`, the one package install every caller runs, and only
-/// decides here WHAT to install and what a failure means for a launch.
+/// It begins with `src/package-install.sh` and `src/npm-install.sh`, the installs every caller runs,
+/// and only decides here WHAT to install and what a failure means for a launch.
 const SUBSTRATE_SCRIPT: &str = concat!(
     include_str!("../package-install.sh"),
+    include_str!("../npm-install.sh"),
     r#"need='';
          command -v tmux >/dev/null 2>&1 || need="$need tmux";
          command -v jq   >/dev/null 2>&1 || need="$need jq";

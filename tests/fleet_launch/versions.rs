@@ -580,7 +580,7 @@ fn a_claude_entry_waits_for_its_typescript_and_is_retested_when_it_arrives() {
 }
 
 /// Install `version` of a package skein does not manage into the fixture prefix the way the fleet
-/// installs anything, with `src/package-install.sh`'s `skein_npm_install`. A stub `npm` stands for the registry: it lays
+/// installs anything, with `src/npm-install.sh`'s `skein_npm_install`. A stub `npm` stands for the registry: it lays
 /// the package into the prefix it is given, as `npm install -g --prefix` does, and its binary says
 /// `version`.
 fn install_sandbox_tool(root: &Path, prefix: &Path, version: &str) {
@@ -606,7 +606,10 @@ ln -sfn ../{pkg}/bin/tool.exe "$prefix/bin/tool"
         .arg("-c")
         .arg(format!(
             "{}\nskein_npm_install \"$TMPDIR/npm.log\" @fixture/tool",
-            include_str!("../../src/package-install.sh")
+            concat!(
+                include_str!("../../src/package-install.sh"),
+                include_str!("../../src/npm-install.sh")
+            )
         ))
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))

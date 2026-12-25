@@ -12,7 +12,7 @@ name: image
 # which holds its body, `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`); a box
 # started in the image (`src/box-session.sh`, `src/fleet/start.rs`, and `src/fleet/walls.rs`, which
 # binds it the rootless Docker) and its test (`tests/fleet_launch/oneceiling.rs`); and skein's
-# package install (`src/package-install.sh`), which image/npm-check.sh runs.
+# package installs (`src/package-install.sh`, `src/npm-install.sh`), which image/npm-check.sh runs.
 #
 # Never on `try/**`, for `ci.yml`'s reason: a try branch asks `try.yml` to run one test, and nothing
 # else should spend minutes beside it. Never for a pull request from a fork either (the `if:` on the
@@ -20,9 +20,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
   workflow_dispatch:
 
 permissions:
@@ -71,7 +71,7 @@ jobs:
       - name: sudo admits what skein runs, and nothing else
         run: image/sudoers-check.sh "$RUNNER_TEMP/out1"
       # The image's own node and npm install an approved npm package through skein's one install
-      # path (src/package-install.sh) into agent's prefix, with a `sudo` on the PATH that fails the
+      # path (src/npm-install.sh) into agent's prefix, with a `sudo` on the PATH that fails the
       # check if it is called (SKEIN-2018).
       - name: an approved npm package installs with no sudo
         run: image/npm-check.sh "$RUNNER_TEMP/out1"

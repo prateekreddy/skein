@@ -4,7 +4,8 @@
 #   image/npm-check.sh OUTPUT_DIR      # a directory image/build.sh wrote
 #
 # Unpacks OUTPUT_DIR's root tar and, under systemd-nspawn as `agent`, runs the script skein runs
-# for an approved npm request (`substrate::install_script`): src/package-install.sh, then
+# for an approved npm request (`substrate::install_script`): src/package-install.sh and
+# src/npm-install.sh, then
 # `skein_npm_install "$log" <package>`. A `sudo` that records being called and refuses leads the
 # PATH. It passes only if node and npm are the image's own, the package's command runs from the
 # agent-owned prefix (/usr/local/share/npm-global, /etc/npmrc), `npm ls -g` lists it, and sudo was
@@ -27,7 +28,7 @@ mkdir -p "$work/root" "$work/check/bin"
 zstd -dc "$out/skein-fleet.tar.zst" | sudo tar -x -C "$work/root" --numeric-owner --same-permissions \
   --xattrs --xattrs-include='*'
 
-cp "$here/../src/package-install.sh" "$work/check/package-install.sh"
+cat "$here/../src/package-install.sh" "$here/../src/npm-install.sh" > "$work/check/package-install.sh"
 cat > "$work/check/bin/sudo" <<'SH'
 #!/bin/sh
 echo "sudo $*" >> /tmp/npm-check-sudo

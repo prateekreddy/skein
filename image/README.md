@@ -75,7 +75,7 @@ incus launch skein-fleet <name> -c security.nesting=true
   run as root is listed command by command, below ("sudo"). Its subordinate ids are
   100000–165535 (`/etc/subuid`, `/etc/subgid`), which rootless Docker maps a container's users to.
 - **npm's global prefix** is `/usr/local/share/npm-global`, owned by `agent` (`/etc/npmrc`), so
-  `src/package-install.sh` installs a global package without the `sudo npm` it falls back to on a
+  `src/npm-install.sh` installs a global package without the `sudo npm` it falls back to on a
   root-owned prefix (SKEIN-2018).
 - **Layout bootstrap.sh expects:** `/boxes` exists and belongs to `agent` (it is the fleet root,
   and bootstrap.sh builds under `/boxes/.skein`); `/usr/local/bin/skein` is already the link to
@@ -132,7 +132,7 @@ bootstrap.sh`). Left out, and what happens in the VM instead:
   (SKEIN-2017).
 - `sudo ln -sfn …/skein /usr/local/bin/skein` (bootstrap.sh): the image ships the link.
 - `sudo mkdir -p /boxes` and `chown` (bootstrap.sh, `src/fleet/create.rs`): `/boxes` is `agent`'s.
-- `sudo npm install -g` and the `$_skein_as` lines around it (`src/package-install.sh`): npm runs
+- `sudo npm install -g` and the `$_skein_as` lines around it (`src/npm-install.sh`): npm runs
   package scripts as root, so this cannot be held to anything. It is reached only when npm's prefix
   is not writable, and the image's is `agent`'s (above).
 - `sudo tar`, `rm` and `chown` (`src/fleet/resize.rs`): sbx's resize, which the VM has no use for.
@@ -315,7 +315,7 @@ updates) and npm 9.2.0; claude-code, the npm package every box runs, needs Node 
 and a fleet's `apt-get` reaches those updates on the live mirror.
 
 npm's global prefix is `agent`'s (above, "What is in it"), so an approved npm request installs
-through `src/package-install.sh` as `agent`, with no sudo. `npm-check.sh` proves it in CI: as
+through `src/npm-install.sh` as `agent`, with no sudo. `npm-check.sh` proves it in CI: as
 `agent`, with a `sudo` on the PATH that fails the check if it is called, it runs the script an
 approved request runs and checks the package's command runs from the prefix and `npm ls -g` lists
 it.
