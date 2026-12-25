@@ -3978,10 +3978,12 @@ function inboxSteps(view, max = 160) {
   }).filter(s => s.text);
 }
 
-// The Inbox's keys, as an action, or null. `ctx` is `{ inField, onControl, dialogOpen, open }`:
+// The Inbox's keys, as an action, or null. `ctx` is `{ inField, onControl, dialogOpen, open, moved }`:
 // inside a field only Escape is the Inbox's; on a focused control, a button or a link that is not a
 // request's row, Enter is the control's own press; `open` is whether an item is open as a panel over
-// the list. A digit held down answers once: its repeats are not a choice about the next item.
+// the list; `moved` is whether the page itself selected the item shown, after an answer took the one
+// before it, and until the person has chosen it (`inboxKeyChooses`) no digit answers it. A key held
+// down presses once: its repeats answer nothing and open nothing.
 //
 //   j / ↓  next item        k / ↑  previous       1…9  that answer
 //   r      reply field      ↵      open the box   esc  close the panel
@@ -3992,9 +3994,14 @@ function inboxKeyFor(e, ctx = {}) {
   if (e.key === "j" || e.key === "ArrowDown") return "next";
   if (e.key === "k" || e.key === "ArrowUp") return "previous";
   if (e.key === "r") return "reply";
-  if (e.key === "Enter") return ctx.onControl ? null : "open-box";
-  if (/^[1-9]$/.test(e.key)) return e.repeat ? null : `answer-${e.key}`;
+  if (e.key === "Enter") return ctx.onControl || e.repeat ? null : "open-box";
+  if (/^[1-9]$/.test(e.key)) return e.repeat || ctx.moved ? null : `answer-${e.key}`;
   return null;
+}
+// Whether a key says the person is at the item now shown: any but an answer's digit, a repeat of one
+// held down since the item before, or a modifier alone.
+function inboxKeyChooses(e) {
+  return !!e && !e.repeat && !/^[0-9]$/.test(e.key) && !["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key);
 }
 
 // The key of the item `d` steps from `key` (1 down, -1 up), clamped at the ends; the first item

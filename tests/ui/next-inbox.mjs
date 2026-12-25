@@ -408,7 +408,7 @@ await check("the answered question leaves the list and the package is selected",
 // What would make this fail: the number keys not wired, or `3` not the package's Deny.
 await check("the 3 key denies the package, as its third answer", async () => {
   await until(async () => (await detail.locator(".opt").count()) === 3);
-  await page.locator("body").click({ position: { x: 600, y: 860 } }).catch(() => {});
+  await page.locator("#inboxlist .qrow").first().click();
   await page.keyboard.press("3");
   const state = async () => page.evaluate(async () => {
     const r = await fetch("/api/fleet/substrate");
@@ -743,6 +743,41 @@ await check("a request that goes away while open leaves nothing for a key to ans
   await page.keyboard.press("1");
   if (!(await until(() => answers.length === before + 1))) throw new Error("a key does not answer the request chosen since");
   if (answers[before].path !== `/api/queue/${PUSH.ref}`) throw new Error(`sent ${JSON.stringify(answers[before])}`);
+});
+// The page moves to the next item once one is answered. What would make this fail: a second press of
+// the key, or the key held down, answering the item the page moved to; or that item left deaf to its
+// keys once the person has pressed another, stepped to it or clicked it.
+await check("after an answer, no number key answers the next item until the person has chosen it", async () => {
+  const last = () => answers.at(-1).path;
+  const at = async want => { if (!(await until(async () => (await asks()) === want))) throw new Error(`open: ${await asks()}, want ${want}`); };
+  await showQueue([PUSH, OF_B, OF_C, READ], 0);
+  await at("git push origin main");
+  const before = answers.length;
+  const answered = async n => { if (!(await until(() => answers.length === before + n))) throw new Error(`${answers.length - before} answers sent, want ${n}`); };
+  await page.keyboard.down("1");
+  await answered(1);
+  await at("/etc/hosts");
+  await page.keyboard.down("1");
+  await page.keyboard.up("1");
+  await page.keyboard.press("1");
+  await page.waitForTimeout(400);
+  if (answers.length !== before + 1) throw new Error(`the key pressed again answered ${last()}`);
+  if (!(await page.locator("#inboxheld").isVisible())) throw new Error("it does not say why the number keys do nothing");
+  await page.keyboard.press("x");
+  if (await page.locator("#inboxheld").isVisible()) throw new Error("it still says the keys wait");
+  await page.keyboard.press("1");
+  await answered(2);
+  if (last() !== `/api/queue/${OF_B.ref}`) throw new Error(`it answered ${last()}`);
+  await at("/etc/passwd");
+  await page.keyboard.press("j");
+  await at("/etc/shadow");
+  await page.keyboard.press("1");
+  await answered(3);
+  if (last() !== `/api/queue/${READ.ref}`) throw new Error(`it answered ${last()}`);
+  await at("/etc/passwd");
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.keyboard.press("1");
+  await answered(4);
 });
 // The answered item can leave the list before its own answer lands. What would make this fail: that
 // read as an item that went away, so answering down the list stops after each one.

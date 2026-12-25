@@ -2194,6 +2194,7 @@ const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
   open: false,          // whether the item is open as a panel over the list (narrow window)
+  moved: false,         // the page selected the item shown after an answer; no digit answers it until the person chooses it
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
@@ -2466,6 +2467,8 @@ function renderInboxDetail(item) {
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
+    // Under the answers, so its going moves none of them.
+    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The number keys wait until you click here or press another key, so a second press for the last answer does not answer this.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
       body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
@@ -2591,6 +2594,8 @@ async function ibSend(item, send) {
         const i = order.indexOf(item.key);
         IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
         IB.gone = "";
+        // A second press of the key that answered, or one held down, is not an answer to it.
+        IB.moved = true;
         if (!IB.sel) IB.open = false;
       }
     }
@@ -2705,9 +2710,17 @@ function ibRestartHtml(item) {
     + `<button type="button" class="btn primary" id="ibrestartyes">${esc(r.plan.button)}</button></span></div>`;
 }
 
+// The person is at the item shown: its number keys answer it. Only the line that says they wait is
+// hidden, so nothing is redrawn under the key or the press that did it.
+function ibChosen() {
+  IB.moved = false;
+  const held = document.getElementById("inboxheld");
+  if (held) held.hidden = true;
+}
 function ibSelect(key, open) {
   IB.sel = key;
   IB.gone = "";
+  IB.moved = false;
   IB.open = !!open;
   IB.said = "";
   // A focus on a row goes with the selection, so Enter opens the box of the item shown.
@@ -2725,6 +2738,7 @@ ibList.addEventListener("click", e => {
   if (box) openBox(box.dataset.open);
 });
 ibDetail.addEventListener("click", e => {
+  ibChosen();
   const item = ibSelected(ibItems());
   const t = e.target;
   if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
@@ -2761,7 +2775,10 @@ document.addEventListener("keydown", e => {
   const onControl = !row && !!t.closest?.("button, a[href], summary, [role=button]");
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, onControl, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
+  // A button held down presses once: its repeats would answer again.
+  if (e.repeat && e.key === "Enter" && onControl) { e.preventDefault(); return; }
+  if (IB.moved && inboxKeyChooses(e)) ibChosen();
+  const action = inboxKeyFor(e, { moved: IB.moved, inField, onControl, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);
