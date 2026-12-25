@@ -34,6 +34,16 @@ export function ageNow(secs, sinceMs) {
   return ago(secs + Math.max(0, Math.floor((sinceMs || 0) / 1000)));
 }
 
+// The same age as a length of time, for "no word for 47 min": counted on from when it was observed.
+export function ageFor(secs, sinceMs) {
+  if (secs === null || secs === undefined || Number.isNaN(secs)) return "?";
+  const s = Math.max(0, Math.floor(secs + Math.max(0, (sinceMs || 0) / 1000)));
+  if (s < 60) return "under a minute";
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86400)} d`;
+}
+
 // A moment the server wrote as UTC (`2026-09-24T10:12:00Z`), in the reader's own time zone.
 //
 // Every request and mailbox time is drawn through this. The server's string with its `T` and `Z`

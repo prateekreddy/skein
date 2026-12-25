@@ -587,6 +587,93 @@ pub(super) async fn api_file(
     response
 }
 
+/// The most of one message from the Inbox to a box, in characters.
+const SAY_MAX: usize = 8000;
+
+#[derive(Deserialize)]
+pub(super) struct SayReq {
+    text: String,
+    /// The finish the page drew the box at (`queue::Row::finish`), when it was listed as finished:
+    /// the box has its answer, so it is listed no more for that one.
+    #[serde(default)]
+    finish: Option<String>,
+}
+
+/// The owner's own words to a box, from its item in the Inbox (SKEIN-2085): a message in its
+/// read-only inbox (`mailbox::send_message`), which its agent reads at its next turn boundary or,
+/// idle, is woken with (`src/plugin/hooks/wake.ts`). Never typed into its terminal, where the same
+/// keys could answer a dialog that is open there. It answers no request: one that is open stays so.
+pub(super) async fn api_say(Path(name): Path<String>, Json(req): Json<SayReq>) -> Response {
+    let text = req.text.trim().to_string();
+    if text.is_empty() {
+        return (StatusCode::BAD_REQUEST, "There is nothing to send.").into_response();
+    }
+    let long = text.chars().count();
+    if long > SAY_MAX {
+        let said =
+            format!("That is {long} characters, and a message holds {SAY_MAX}. Nothing was sent.");
+        return (StatusCode::BAD_REQUEST, said).into_response();
+    }
+    on_a_box(name, move |name| {
+        skein::mailbox::send_message(name, skein::mailbox::OWNER_WORDS_KIND, &text)?;
+        // Sent by now, so a mark that does not keep is not a message that did not go.
+        if let Some(finish) = req.finish {
+            let _ = skein::seen::put_aside(name, &finish);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct SetAsideReq {
+    finish: String,
+}
+
+/// Dismiss a finished box from the Inbox, for the finish the page drew it at (`skein::seen`).
+pub(super) async fn api_set_aside(
+    Path(name): Path<String>,
+    Json(req): Json<SetAsideReq>,
+) -> Response {
+    on_a_box(name, move |name| skein::seen::put_aside(name, &req.finish)).await
+}
+
+/// `act` on the box `name`, when skein has one, and the Inbox drawn again after it.
+async fn on_a_box(
+    name: String,
+    act: impl FnOnce(&skein::util::Name) -> Result<(), String> + Send + 'static,
+) -> Response {
+    let Some(name) = skein::util::Name::new(&name) else {
+        let said = skein::util::box_name_refusal(&name);
+        return (StatusCode::BAD_REQUEST, said).into_response();
+    };
+    let done = tokio::task::spawn_blocking(move || {
+        if skein::place::shared_record(&name).is_none() {
+            let said = format!("There is no box {name}.");
+            return (StatusCode::NOT_FOUND, said).into_response();
+        }
+        match act(&name) {
+            Ok(()) => {
+                skein::queue::forget_decisions();
+                Json(serde_json::json!({ "ok": true })).into_response()
+            }
+            Err(why) => (StatusCode::INTERNAL_SERVER_ERROR, why).into_response(),
+        }
+    })
+    .await;
+    done.unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())
+}
+
+/// The Inbox came on a screen or left it (`skein::seen`): how many seconds ago the visit before
+/// this one ended, or null in the first there ever was.
+pub(super) async fn api_inbox_visit() -> Response {
+    match tokio::task::spawn_blocking(skein::seen::visited).await {
+        Ok(Ok(ago)) => Json(serde_json::json!({ "last_visit_secs": ago })).into_response(),
+        Ok(Err(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// All cross-box messages, newest first.
 pub(super) async fn api_mailbox() -> Json<Vec<skein::mailbox::ShownMessage>> {
     Json(skein::mailbox::load_shown_mailbox())

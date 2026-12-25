@@ -34,7 +34,8 @@
 //   kind `rewritten`), since the agent may be waiting on words the owner will never see; and the
 //   note skein leaves a box it restarted onto a new version while it was idle, naming what the box
 //   ran in the background (`fleet::versions::restarted_note`, kind `restarted`, SKEIN-1654): only
-//   the agent can start those again, and nobody is about to type. A package's `granted`, which its
+//   the agent can start those again, and nobody is about to type; and the owner's own words, typed
+//   on the box's item in the Inbox (`mailbox::OWNER_WORDS_KIND`, SKEIN-2085). A package's `granted`, which its
 //   install's own answer follows, a write's `revoked`, any other note, a refused permission prompt
 //   or rule ask, which nothing waits on (design §2.7 of docs/designs/one-outbox.md), or an answer
 //   that tells the agent only what it knows (`received`, `withdrawn`, `superseded`) asks nothing of
@@ -115,6 +116,10 @@ export const RESTARTED_KIND = 'restarted'
 /** The kind of the note that a request's file was written again to no effect, as
  * `asks::REWRITTEN_KIND` has it (SKEIN-1907). */
 export const REWRITTEN_KIND = 'rewritten'
+
+/** The kind of a message the owner typed to this box in the Inbox, as `mailbox::OWNER_WORDS_KIND`
+ * has it (SKEIN-2085). */
+export const OWNER_WORDS_KIND = 'message'
 
 /** The most of one message's body `mailbox.sh wake` gives; it says when it cut one. */
 export const MAIL_CAP = 2048
@@ -315,7 +320,8 @@ export function fromABox(from: string, body: string, cut: boolean): string {
 }
 
 /** What the agent is told of one inbox file, or null when it is not an answer to a question for
- * it, a refusal of what it filed, or the note of its restart or of a rewrite. */
+ * it, a refusal of what it filed, the owner's own words, or the note of its restart or of a
+ * rewrite. */
 async function answer($: Engine, path: string, box: string): Promise<string | null> {
   let m: unknown
   try {
@@ -329,6 +335,8 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   // The restart note, whole: skein wrote every word of it but the quoted lines, which it says are
   // this box's own.
   if (msg.kind === RESTARTED_KIND || msg.kind === REWRITTEN_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
+  // The owner's own words, which no box can have written: this inbox is read-only in here.
+  if (msg.kind === OWNER_WORDS_KIND) return msg.body === '' ? null : `skein: the owner wrote to you from the Inbox: ${msg.body}`
   if (msg.kind !== 'answer') return null
   return toldAnswer(msg.answers, msg.ts)
 }

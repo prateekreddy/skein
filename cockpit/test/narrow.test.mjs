@@ -24,7 +24,7 @@ test("the strip has the Inbox's count and one dot per open box, in the tabs' ord
 });
 
 // What would make it fail: the gauges read from the wrong fields, a fraction not rounded to a whole
-// percentage, a missing reading drawn as 0%, or the hot mark not at 85%.
+// percentage, a missing reading drawn as 0%, or the hot mark not at 80%.
 test("the three gauges are CPU, memory and disk as whole percentages, and a missing one says so", () => {
   const s = railStrip({ count: 0, tabs: [], boxes: BOXES, res: RES, cpu: fleetCpuGauge(RES), mem: fleetMemGauge(RES), dotOf });
   assert.deepEqual(s.gauges.map(g => [g.key, g.text, g.hot]), [["CPU", "56%", false], ["Mem", "66%", false], ["Disk", "95%", true]]);

@@ -61,11 +61,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "if (state === \"stale\") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:549"]
+["cockpit/src/boxview.mjs:561"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/inbox.mjs:367"]
+["cockpit/src/inbox.mjs:492"]
 line = "return { ...none, choices: [{ label: \"Open the box\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -286,31 +286,31 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:717"]
+["src/bin/skein-server/main.rs:721"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:826"]
+["src/bin/skein-server/main.rs:830"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:832"]
+["src/bin/skein-server/main.rs:836"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1053"]
+["src/bin/skein-server/main.rs:1057"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1061"]
+["src/bin/skein-server/main.rs:1065"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1071"]
+["src/bin/skein-server/main.rs:1075"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1081"]
+["src/bin/skein-server/main.rs:1085"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -675,56 +675,56 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:416"]
+["src/board.rs:429"]
 line = "views.sort_by(|a, b| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:469"]
+["src/board.rs:482"]
 line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:541"]
+["src/board.rs:554"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:571"]
+["src/board.rs:588"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:579"]
+["src/board.rs:596"]
 line = "/// when nothing blocks, or when the engine is not the source — each wants a different move from"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:582"]
+["src/board.rs:599"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:594"]
+["src/board.rs:616"]
 line = "///"
 window = "/// person; the cockpit badges them.\u000b///\u000b/// `misfiled` is a separate value rather than folded into `never` because the two are the same"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:601"]
+["src/board.rs:623"]
 line = "/// [`crate::signals::StatusFrom`]."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:602"]
+["src/board.rs:624"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:644"]
+["src/board.rs:666"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:670"]
+["src/board.rs:692"]
 line = "/// *no-cgroup-delegation* are the sandbox's answer, and need a different fleet rather than a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:675"]
+["src/board.rs:697"]
 line = "/// launcher said — `None` for a box that is not running or whose launcher did not say."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:682"]
+["src/board.rs:704"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1531,7 +1531,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:83"]
+["src/lib.rs:84"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
@@ -1592,11 +1592,11 @@ line = "if !out.status.success() {"
 window = "let out = bounded_output(&mut command, \"the crossing\", timeout)?;\u000bif !out.status.success() {\u000blet detail = String::from_utf8_lossy(&out.stderr).trim().to_string();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/queue.rs:380"]
+["src/queue.rs:404"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:1045"]
+["src/queue.rs:1085"]
 line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2122,7 +2122,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/ward
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:205"]
+["src/web/next/boot.js:206"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
 cited_by = ["docs/recovery-survey.md"]
 

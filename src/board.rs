@@ -190,6 +190,13 @@ pub fn load_views() -> Vec<BoxView> {
             }
             .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
             .unwrap_or_default();
+            // From the engine alone, which writes the time it entered the state and leaves it.
+            let working_since = match (state.as_str(), &status_from) {
+                ("working" | "compacting", StatusFrom::Engine) => since,
+                _ => None,
+            }
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_default();
             let (failure, start) = match shown.start {
                 box_status::Start::None => (None, None),
                 box_status::Start::Running => (None, crate::fleet::start_step_now(&name)),
@@ -200,12 +207,16 @@ pub fn load_views() -> Vec<BoxView> {
             // message; pause classifies *why* it stopped so the inbox can rank and label it.
             let sig = session_signal(&name);
             let blocked = state == "needs-input";
-            let last_said = match blocked {
+            let last_said = match blocked || tier == 1 {
                 true => sig
                     .as_ref()
                     .map(|s| s.last_message.trim().chars().take(LAST_SAID_MAX).collect())
                     .unwrap_or_default(),
                 false => String::new(),
+            };
+            let finish = match (tier, sig.as_ref()) {
+                (1, Some(s)) => s.ts.clone(),
+                _ => String::new(),
             };
             let signal_text = sig.as_ref().map(|s| {
                 if s.kind == "notification" && !s.prompt.trim().is_empty() {
@@ -349,6 +360,7 @@ pub fn load_views() -> Vec<BoxView> {
                 age: sb.age(),
                 age_secs: sb.age_secs(),
                 waiting_since,
+                working_since,
                 dir: shorten(&dir),
                 repo: repo.as_ref().map(|rp| rp.id.clone()).unwrap_or_default(),
                 agent,
@@ -358,6 +370,7 @@ pub fn load_views() -> Vec<BoxView> {
                 pause,
                 blocked_kind: blocked_kind.to_string(),
                 last_said,
+                finish,
                 hook_health,
                 status_from: status_from.key().to_string(),
                 engine_health: engine_health.to_string(),
@@ -554,6 +567,10 @@ pub struct BoxView {
     /// which is `age` (SKEIN-2070). Empty for any other box, and where nothing says when.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub waiting_since: String,
+    /// Since when a box at work has been, RFC 3339, by its engine: a fixed time, so the row is not
+    /// sent again for it. Empty for any other box, and where the engine has no word.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub working_since: String,
     pub dir: String,
     /// the registered repo this box belongs to (`<repo>-<branch>`), empty if it matches none.
     /// Lets the cockpit group rows by repo once more than one is managed.
@@ -581,10 +598,15 @@ pub struct BoxView {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked_kind: String,
     /// The agent's last message, whole up to [`LAST_SAID_MAX`] characters, while the box waits on
-    /// you (`needs-input`) and only then (SKEIN-2028): what the Inbox shows of a box it cannot
-    /// answer for, so the owner reads where it stopped before opening it. The box's own words.
+    /// you (`needs-input`, SKEIN-2028) or its turn is over (`tier` 1, SKEIN-2085), and only then:
+    /// what the Inbox shows of it, so the owner reads where it stopped. The box's own words.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_said: String,
+    /// Which finish this is, for a box whose turn is over: when that last message was written, as
+    /// the box wrote it. A restart leaves it as it was. Empty for any other box, and for one that
+    /// has said nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub finish: String,
     /// probe wiring health:
     /// "" = fine; "never" = the sandbox is Running but no probe has EVER reported (no heartbeat, no
     /// status file) — hooks dark for this box; "misfiled" = a signal IS there under this box's name

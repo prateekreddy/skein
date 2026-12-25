@@ -221,7 +221,7 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # say which they are, for the stopped box's launch record.
 # `secret` for one call at start (SKEIN-2002): the credential files an older skein left at the top
 # of the home are moved under `private/` by the module that is the one writer of credential files.
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "reports", "repos", "resource_signal", "runtime", "sandbox", "sbx", "secret", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "reports", "repos", "resource_signal", "runtime", "sandbox", "sbx", "secret", "seen", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -707,7 +707,8 @@ depends_on = ["boxfile", "config", "kit", "registry", "reports", "repos", "runti
 # `outbox::fleet_unreadable` which, and draws each as a row naming its box and file; and why the
 # fleet's outbox or skein's copies could not be listed, as a row naming the directory (SKEIN-1949,
 # SKEIN-1952).
-depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "substrate", "tracking"]
+# `seen` for which finished boxes were answered or dismissed (SKEIN-2085).
+depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "seen", "substrate", "tracking"]
 
 [current.reconcile]
 # The registry of the loops `skein-server` runs, and their last run and result (SKEIN-1516). A
@@ -894,7 +895,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:83` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:84` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -912,7 +913,7 @@ depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcr
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:83`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:84`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
@@ -1109,6 +1110,12 @@ depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime
 # the lowest surface allowed to answer it, and the surface is the credential's (SKEIN-1565).
 # `state` for `queue-refs.json`'s path, `state::home::queue_refs` (SKEIN-1975).
 depends_on = ["apiauth", "config", "diskask", "state", "util"]
+
+[current.seen]
+# What the owner has seen of the Inbox (SKEIN-2085): the last visit's end, and the finished boxes put
+# aside. It knows no row and no board: the queue hands it each box's name and finish. `config` for
+# skein's home, `state` for `inbox-seen.json`'s path and the locked write, `util` for the read.
+depends_on = ["config", "state", "util"]
 
 [current.secret]
 # `state` for one name: `state::access::tokens_dir`, the directory a box's tokens are under, which

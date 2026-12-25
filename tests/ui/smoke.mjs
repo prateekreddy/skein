@@ -435,8 +435,9 @@ console.log("\nfleet gauges");
     width: row.querySelector(".gfill")?.style.width || "",
   })));
 
-  await check("the gauges are on screen once the sandbox has answered", async () => {
+  await check("the gauges are on screen once the sandbox has answered, and asked for", async () => {
     await draw(FULL);
+    await page.locator("#gaugesmore").click();
     await mustSee("#gauges .gauge", "the rail's gauges");
   });
   await check("every gauge states its own figures, not just a bar", async () => {

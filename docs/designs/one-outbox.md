@@ -45,7 +45,7 @@ package shim depends on this to merge the same package asked for by two boxes.
 | **claim**, `claims/requests/<box>/<hash>` | The file's presence and mtime, from `skein-claim` | **nothing in skein** (`src/claims.rs`). Other boxes read it | Synchronous, through the exit code | Not applicable, for the same reason |
 
 The owner's Inbox reads six of these lists at once: questions, packages, writes, disk, permission
-prompts and rule asks (`src/queue.rs:380`). Four modules each carry their own copy of one rule,
+prompts and rule asks (`src/queue.rs:404`). Four modules each carry their own copy of one rule,
 "the host's decision wins over whatever the box's file says": `decided_over` in `asks`, `diskask`,
 `substrate` and `gitgate::decide`.
 
@@ -263,7 +263,8 @@ holding skein's current word on that request:
   and for a decision on a package, write or disk request what it asked for, so a restarted session
   is never handed a bare answer.
 
-Notes that answer no request, `restarted` and `fleet-disk`, stay in the inbox as
+Notes that answer no request, `restarted`, `fleet-disk` and `message` (the owner's words from the
+Inbox, SKEIN-2085), stay in the inbox as
 `{kind: "note", …}` files named by time, as today. They are events, not answers.
 
 **The box reads fields and never a sentence.** `answer_for`, the `OUTCOMES` table and the regexes in

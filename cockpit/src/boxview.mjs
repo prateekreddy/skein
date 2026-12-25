@@ -429,6 +429,18 @@ export function boxEndWait(name, busy) {
 // What Stop costs, which is nothing, said before it is pressed.
 export const BOX_STOP_SAYS = "Stop ends everything running in it and frees its compute. Its checkout, and everything in it, stays; starting it again carries on.";
 
+// What pressing Stop on `box` asks first, in Restart's own form (`boxRestartPlan`), or null for a box
+// with no turn to cut off, which stops at once (SKEIN-2085).
+export function boxStopAsk(box, groupOf) {
+  if (!box || !box.name || groupOf(box.state || "") !== "working") return null;
+  return {
+    question: `Stop ${box.name}?`,
+    says: "Stop cuts off what the agent is doing right now, and ends everything running in the box. Its conversation "
+      + "and the files it wrote stay, and starting the box again picks up where it left off.",
+    button: "Stop box",
+  };
+}
+
 const boxCount = (k, one, many) => `${k} ${k === 1 ? one : many}`;
 const boxAnd = parts => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
 

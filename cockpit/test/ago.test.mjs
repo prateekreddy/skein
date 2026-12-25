@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { ago, ageNow, localStamp } from "../src/ago.mjs";
+import { ago, ageNow, localStamp, ageFor } from "../src/ago.mjs";
 
 test("the same words the server used to send", () => {
   // Matched against `util::ago` deliberately: the point of moving it is one formatter, not a
@@ -53,4 +53,11 @@ test("a server's UTC moment is shown in the reader's own zone", () => {
   assert.equal(localStamp(""), "");
   assert.equal(localStamp(undefined), "");
   assert.equal(localStamp("not a time"), "not a time", "never Invalid Date");
+});
+
+// SKEIN-2085. What would make it fail: "ago" in how long something has gone on, a second counted as
+// a minute, or an unknown age said as none.
+test("how long something has gone on is said without ago", () => {
+  assert.deepEqual([20, 60, 47 * 60, 3 * 3600, 50 * 3600].map(s => ageFor(s, 0)), ["under a minute", "1 min", "47 min", "3 h", "2 d"]);
+  assert.equal(ageFor(30, 40_000), "1 min");
 });

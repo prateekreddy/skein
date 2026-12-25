@@ -65,6 +65,11 @@ pub fn queue_refs(home: &Path) -> PathBuf {
     home.join("queue-refs.json")
 }
 
+/// `inbox-seen.json`, whose contents the `seen` module owns.
+pub fn inbox_seen(home: &Path) -> PathBuf {
+    home.join("inbox-seen.json")
+}
+
 /// `github-app-reads.json`, whose contents `gitgate::mint` owns.
 pub fn github_app_reads(home: &Path) -> PathBuf {
     home.join("github-app-reads.json")
@@ -350,6 +355,7 @@ mod tests {
             (at(browsers(home)), "browsers.json"),
             (at(substrate(home)), "substrate.json"),
             (at(queue_refs(home)), "queue-refs.json"),
+            (at(inbox_seen(home)), "inbox-seen.json"),
             (at(github_app_reads(home)), "github-app-reads.json"),
             (at(disk_announced(home)), "disk-announced.json"),
             (at(usage(home)), "usage.json"),

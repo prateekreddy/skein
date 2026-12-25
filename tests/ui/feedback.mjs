@@ -411,7 +411,11 @@ await check("Stop pressed twice sends one request, says Stopping… meanwhile, a
     { json: { ok: false, error: "sbx stop failed\nthe sandbox is busy resizing; try again in a minute" } }, 800);
   try {
     await boxSettings();
-    await page.locator("#bsstop").dblclick();
+    // A box whose agent is at work is asked about first, so the question's own button is the one pressed.
+    if (await page.evaluate(() => !!boxStopAsk(boxNamed(NX.box), groupOf))) {
+      await page.locator("#bsstop").click();
+      await page.locator("#bsstopyes").dblclick();
+    } else await page.locator("#bsstop").dblclick();
     await page.waitForTimeout(200);
     const during = await page.evaluate(() => ({ label: document.getElementById("bsstop").textContent, disabled: document.getElementById("bsstop").disabled }));
     await until(() => (document.getElementById("bsendsaid")?.textContent || "").startsWith("Not stopped"));

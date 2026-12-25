@@ -42,7 +42,7 @@ const INBOX_KINDS = {
 // The rows that are the owner's to answer, in the server's order, each made an item.
 //
 // Left out: pull requests (the review queue is dropped from the Inbox), and every box row that is
-// not waiting on the owner — a box that finished or is working is the rail's, not the Inbox's.
+// not stopped on the owner — a box that finished, went silent or is working is `inboxBoxes`'.
 //
 // A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
 // terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
@@ -55,7 +55,15 @@ const INBOX_KINDS = {
 // server counts what this list shows (`queue::standing`), once. `sub` is the line under the Inbox's
 // title, `count` the tab title's number, and `calm` whether the standing says nothing is waiting.
 // No standing yet (or one this page does not know) says nothing, rather than a guess.
-export function inboxHeadline(standing) {
+//
+// `finished` is how many boxes finished and wait for the owner (`inboxBoxes`), said after it: a
+// quieter count of its own, never in the tab title.
+export function inboxHeadline(standing, finished = 0) {
+  const h = inboxStanding(standing);
+  if (!finished || !h.sub) return h;
+  return { ...h, sub: h.calm ? `${finished} finished` : `${h.sub} · ${finished} finished` };
+}
+function inboxStanding(standing) {
   const s = standing && typeof standing === "object" ? standing : {};
   const n = Number.isInteger(s.rows) && s.rows > 0 ? s.rows : 0;
   const need = `${n} need${n === 1 ? "s" : ""} you`;
@@ -136,27 +144,127 @@ export function inboxItems(rows) {
   return out;
 }
 
-// The boxes that ended their turn, one quiet row per box, in the server's order (SKEIN-1569).
+// The boxes under what needs the owner, in the Inbox's three other groups (SKEIN-2085), each box in
+// one of them at most, and in none while an item above names it:
 //
-// A turn-end asks nothing: a spike counted 3,723 in 14 days, a fleet median of 83 a day, and only
-// about 6% were followed by a prompt. So it is not an Inbox item, not in the count or the tab
-// title, and it is never sent outside the cockpit: a box row carries no `ref` and no `says`, which
-// are what a surface with no card to draw would send. It is a lane of its own, and a box that ends
-// its turn again is the same row, not another one.
-export function inboxYourTurn(rows) {
-  const out = [];
-  const seen = new Set();
-  for (const r of Array.isArray(rows) ? rows : []) {
-    if (!r || r.source !== "box" || r.state !== "waiting" || !r.name || seen.has(r.name)) continue;
-    seen.add(r.name);
-    out.push({
-      box: r.name,
-      repo: r.repo || "",
-      text: r.headline || "",
-      secs: r.waiting_secs === undefined ? null : r.waiting_secs,
-    });
+// * `finished`: its turn is over and it waits for its owner's next word (`queue::Row`, state
+//   `waiting`), oldest first. Out of the group once answered from the Inbox or dismissed (the
+//   server's `aside`, for that finish alone), or once it works again. A turn-end asks nothing (a
+//   spike counted 3,723 in 14 days and about 6% followed by a prompt, SKEIN-1569), so it is counted
+//   beside what needs you, never in it or in the tab title.
+// * `silent`: its agent has stopped reporting (`not-reporting`: no heartbeat for a minute and a half
+//   of the sandbox's own running time, `ENGINE_FRESH_SECS` in src/signals.rs). A long turn is not
+//   silence: its agent goes on reporting. Nor is a box with a heavy job queued or running.
+// * `working`: the boxes the rail draws working, and the ones a job alone keeps from being silent.
+//
+// `from` is `{ rows, rowsAt, boxes, boxesAt, jobs, needs, dotOf, labelOf, now }`: the queue's rows
+// and the board's with when each arrived, `/api/fleet/jobs`, the items of "Needs you", and the
+// rail's `railDot` with groups.mjs's `labelOf`. A box item's `secs` is how old it was at `at`, in
+// milliseconds on the page's clock.
+export function inboxBoxes(from) {
+  const f = from || {};
+  const list = v => (Array.isArray(v) ? v : []);
+  const boxes = list(f.boxes).filter(b => b && b.name);
+  const now = f.now || 0;
+  const taken = new Set(list(f.needs).map(i => i.box).filter(Boolean));
+  const jobs = new Map();
+  for (const j of list(f.jobs && f.jobs.jobs)) if (j && j.box && !jobs.has(j.box)) jobs.set(j.box, j);
+  const since = iso => {
+    const t = Date.parse(iso || "");
+    return Number.isFinite(t) ? Math.max(0, (now - t) / 1000) : null;
+  };
+  const num = v => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const item = (group, tag, box, repo, more) => ({
+    key: `turn/${box}`, source: "turn", group, tag, bad: false, box, repo: repo || "", check: "",
+    text: "", note: "", last: "", finish: "", stamp: "", secs: null, at: now, id: "", ref: "", asked: "", why: "", fix: "", stops: "", ...more,
+  });
+
+  // The board is sent before the queue, so a box can have finished with its row still to come: the
+  // board's own word of it stands in, so an item open on the box does not close in between.
+  const turns = list(f.rows).filter(r => r && r.source === "box" && r.name && r.state === "waiting");
+  const known = new Set(turns.map(r => r.name));
+  if (Array.isArray(f.rows)) for (const b of boxes) if (b.state === "waiting" && !known.has(b.name)) turns.push({ ...b, source: "box", waiting_secs: since(b.waiting_since) });
+  const finished = [];
+  for (const r of turns) {
+    if (taken.has(r.name)) continue;
+    // The board can say it is at work a moment before the queue is sent again.
+    const b = boxes.find(x => x.name === r.name);
+    if (r.aside || (b && b.state !== "waiting")) continue;
+    taken.add(r.name);
+    const last = typeof r.last_said === "string" ? r.last_said.trim() : "";
+    const headline = String(r.headline || "").trim();
+    // skein's own line about the turn (refused, stopped at a limit) stands over the box's words.
+    const note = headline && !inboxPlain(last).startsWith(inboxPlain(headline).replace(/…$/, "")) ? headline : "";
+    finished.push(item("finished", "Finished", r.name, r.repo, {
+      last, note, text: note || inboxPlain(last) || "It has said nothing yet.",
+      finish: typeof r.finish === "string" ? r.finish : "", stamp: `${r.finish || ""}${headline}`,
+      secs: num(r.waiting_secs), at: f.rowsAt || now,
+    }));
   }
-  return out;
+
+  const silent = [], working = [];
+  for (const b of boxes) {
+    if (taken.has(b.name)) continue;
+    const quiet = b.state === "not-reporting";
+    const job = jobs.get(b.name);
+    const doing = String(b.task || "").trim() || String(b.headline || "").trim();
+    if (quiet && !job) {
+      silent.push(item("silent", "Silent", b.name, b.repo, {
+        text: doing, note: "Its agent has stopped reporting. The box is up, but skein cannot tell what it is doing.",
+        stamp: b.engine_seen || "", secs: since(b.engine_seen),
+      }));
+    } else if (quiet || f.dotOf(b.state) === "work") {
+      // A quiet box is here for its job alone, and how long the job has been is not told.
+      const started = quiet ? {} : b.working_since ? { secs: since(b.working_since), at: now } : { secs: num(b.age_secs), at: f.boxesAt || now };
+      const held = job ? inboxJobLine(job) : "";
+      working.push(item("working", "Working", b.name, b.repo, {
+        text: held || doing || f.labelOf(b.state), note: held, stamp: doing, ...started,
+      }));
+    }
+  }
+  silent.sort((a, b) => (b.secs || 0) - (a.secs || 0));
+  return { finished, silent, working };
+}
+
+// A heavy job a box is waiting for or running, with the queue's own reason while it waits.
+function inboxJobLine(j) {
+  const what = String(j.short || j.command || "a heavy job");
+  if (j.state === "waiting") return `Waiting to run ${what}${j.reason ? `: ${j.reason}` : ""}`;
+  return `Running ${what}${j.state === "sent" ? ` on ${j.on || "another machine"}` : ""}`;
+}
+
+// A message as one line of plain words, for a row: its line breaks and the markers of its bold,
+// code, headings and lists taken out. The page escapes it.
+export function inboxPlain(text) {
+  return String(text || "").replace(/^\s*(#{1,6}|[-*])\s+/gm, "").replace(/\*\*|`+/g, "").replace(/\s+/g, " ").trim();
+}
+
+// Whether an item came since the last visit ended: `at` is when the page read its age, and `since`
+// when that visit ended, both on the page's clock (`since` null in the first visit there ever was).
+// An item whose age skein does not know is not called new.
+export function inboxIsNew(item, at, since) {
+  return !!item && since !== null && since !== undefined && typeof item.secs === "number" && at - item.secs * 1000 > since;
+}
+
+// What the line at the foot of the Inbox says once something was sent: where it went, the words or
+// the answer, and for words when the box reads them. `box` is the box's row and `limited` whether a
+// Claude limit is used up, which holds a message until it resets (`fullest`, src/plugin/hooks/limit.ts).
+export function inboxSentSays(name, said, { words = false, box = null, posted = "", limited = false } = {}) {
+  const line = inboxPlain(said);
+  const what = line.length > 140 ? `${line.slice(0, 139)}…` : line;
+  return { to: `Sent to ${name}:`, what, when: words ? inboxReadWhen(box, limited) : posted ? `Posted on ${posted}.` : "" };
+}
+function inboxReadWhen(box, limited) {
+  const state = (box && box.state) || "";
+  if (["needs-input", "error", "not-started"].includes(state)) return "It reads this once it goes on.";
+  if (state === "waiting") {
+    // A session started before the last update reads its messages, but is not woken by one.
+    if ((box.stale || []).some(k => k === "kit" || k === "launcher")) return "It reads this with your next message in its terminal: it started before the last update.";
+    return limited ? "It reads this once your Claude limit resets." : "It reads this within a few seconds.";
+  }
+  if (["working", "compacting", "live", "running"].includes(state)) return "It reads this when its turn ends.";
+  if (state === "not-reporting") return "It has stopped reporting, so it may not read this until it is restarted.";
+  return "It is not running, and reads this once it starts.";
 }
 
 // The tool whose dialog is the agent's own question to its person (`permask::QUESTION_TOOL`).
@@ -355,14 +463,31 @@ const INBOX_WRITE_GRANTS = [
   { hours: 0, pair: true, label: "Always for this pair of repos", note: "Any box of this repo that asks to push there is let in" },
 ];
 
-// The answers an item offers, numbered as the keys that press them: each is
+// The answers an item offers, numbered as the keys that press them, the narrowest yes always first,
+// so the first key never grants more than it must (SKEIN-2085): each is
 // `{ label, note, send: { url, method, body } }`, `{ label, open: <box> }` for one only the box's
 // terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
+//
+// `words` is where the owner's own words go when they are not the item's answer: to its box, as a
+// message, whatever becomes of the item. Every item about a box has one of the two (SKEIN-2085).
 export function inboxAnswers(item, record) {
+  const answers = inboxOwnAnswers(item, record);
+  if (!item || !item.box || answers.reply) return answers;
+  // Not before its record is read: the field would turn into the answer's under what was typed.
+  if (["question", "package", "git-write"].includes(item.source) && !record) return answers;
+  return { ...answers, words: text => ({ url: `/api/boxes/${encodeURIComponent(item.box)}/say`, method: "POST",
+    body: { text, ...(item.group === "finished" ? { finish: item.finish } : {}) } }) };
+}
+function inboxOwnAnswers(item, record) {
   const none = { choices: [], reply: false, dismiss: null };
   if (!item) return none;
   const enc = encodeURIComponent;
+  if (item.source === "turn") {
+    if (item.group !== "finished") return none;
+    return { ...none, dismiss: { label: "Dismiss",
+      send: { url: `/api/boxes/${enc(item.box)}/set-aside`, method: "POST", body: { finish: item.finish } } } };
+  }
   if (item.source === "box") {
     return { ...none, choices: [{ label: "Open the box", note: "Only its terminal can take this answer", open: item.box }] };
   }
@@ -481,8 +606,8 @@ export function inboxAnswers(item, record) {
     const shown = { kind: record.kind || "", packages: record.packages || [] };
     const send = (approve, remember) => answer({ approve, remember, ...shown });
     return { ...none, choices: [
-      { label: "Approve", note: "Installed for every box, and again after a rebuild", send: send(true, true) },
       { label: "Approve once", note: "Installed now; a rebuilt sandbox comes back without it", send: send(true, false) },
+      { label: "Approve", note: "Installed for every box, and again after a rebuild", send: send(true, true) },
       // A denial never records anything (`decideSubq`'s rule on the current page).
       { label: "Deny", note: "Nothing is installed", send: send(false, false) },
     ] };
@@ -537,11 +662,26 @@ export function inboxWriteBlocked(item, record) {
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }
 
-// The body of a typed answer to a question, or null when there is nothing typed to send.
+// What sends the typed line: the answer to an ask that takes one in the owner's words, or a message
+// to its box; null when there is nothing typed to send, or nowhere for it to go.
 export function inboxReply(answers, typed) {
   const line = String(typed || "").trim();
-  if (!answers || !answers.reply || !line) return null;
-  return answers.send({ answer: line });
+  if (!answers || !line) return null;
+  if (answers.reply) return answers.send({ answer: line });
+  return answers.words ? answers.words(line) : null;
+}
+
+// Which keys do something on the item open, as `[keys, what they do]`, for the hint under the
+// Inbox's title: none with nothing open, and no key that would do nothing.
+export function inboxHints(item, answers, many) {
+  if (!item) return [];
+  const n = Math.min(9, answers ? answers.choices.length : 0);
+  const out = [];
+  if (many) out.push([["j", "k"], "move"]);
+  if (n) out.push([Array.from({ length: Math.min(3, n) }, (_, i) => String(i + 1)), "answer"]);
+  if (answers && (answers.reply || answers.words)) out.push([["r"], "reply"]);
+  if (item.box) out.push([["\u21b5"], "open box"]);
+  return out;
 }
 
 function inboxGb(mb) {
@@ -598,21 +738,6 @@ function inboxRuleLine(r) {
     case "merge": return `${before.length || (Array.isArray(r.ids) ? r.ids.length : 0)} standing rules merged into: ${text}`;
     default: return `a change to its standing rules (${String(r.change || "")})`;
   }
-}
-
-// "Working now" on the calm Inbox (screen 14): each box whose dot is a working one, with what it is
-// doing in its own words (`headline`), or its state's label when it has said nothing, and how long
-// it has been at it. `dotOf` is the rail's `railDot` with its `groupOf` bound, and `labelOf` is
-// groups.mjs's: the caller's to pass, so a working box here is one the rail draws working.
-export function inboxWorkingNow(boxes, dotOf, labelOf) {
-  return (Array.isArray(boxes) ? boxes : [])
-    .filter(b => b && b.name && dotOf(b.state) === "work")
-    .map(b => ({
-      box: b.name,
-      repo: b.repo || "",
-      what: String(b.headline || "").trim() || labelOf(b.state),
-      secs: typeof b.age_secs === "number" && Number.isFinite(b.age_secs) ? b.age_secs : null,
-    }));
 }
 
 // What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.

@@ -604,6 +604,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/boxes/:name/restart-agent", post(api_restart_agent))
         .route("/api/boxes/:name/restart", post(api_restart_box))
         .route("/api/boxes/:name/stop", post(api_stop))
+        // The owner's words to a box, and a finished box dismissed, from the Inbox (SKEIN-2085).
+        .route("/api/boxes/:name/say", post(api_say))
+        .route("/api/boxes/:name/set-aside", post(api_set_aside))
+        .route("/api/inbox/visit", post(api_inbox_visit))
         .route("/api/boxes/:name/destroy", post(api_destroy))
         .route(
             "/api/boxes/:name/upload",

@@ -379,6 +379,24 @@ test('the note of a restart that stopped background work wakes the session once,
   expect(b.submitted.length).toBe(1)
 })
 
+// What would make it fail: the owner's own words left to the next prompt (SKEIN-2085: the page says
+// an idle box reads them within seconds), told to another box, or told twice.
+test('what the owner writes from the Inbox wakes the session once, in their words', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const words = 'Good. Now open the pull request,\nand say what is left.'
+  const wrote = (to: string) => JSON.stringify({ from: 'skein', to, kind: 'message', branch: '', body: words })
+  b.files.set(`${INBOX}/104-skein.json`, wrote(BOX))
+  b.files.set(`${INBOX}/105-skein.json`, wrote('other-box'))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([`skein: the owner wrote to you from the Inbox: ${words}`])
+  expect(b.files.get(SEEN)).toBe('104-skein.json\n')
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+})
+
 // What would make it fail: a refusal of what the box filed left to the next prompt (the agent waits
 // on a request nothing will answer), told without skein's reason or without the question it quotes,
 // told twice, or told to another box; the note that a rewrite changes nothing left to the next

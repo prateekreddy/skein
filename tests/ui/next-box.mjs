@@ -903,6 +903,11 @@ await page.route(`**/api/boxes/${BOX}/stop`, async route => {
   if (stopHeld) await stopHeld.promise;
   route.fulfill(json({ ok: true }));
 });
+// Stop, through its question when the box's agent is at work (tests/ui/next-inboxgroups.mjs).
+const pressStop = async () => {
+  await page.locator("#bsstop").click();
+  if (await page.locator("#bsstopyes").count()) await page.locator("#bsstopyes").click();
+};
 const openDelete = async () => {
   if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
   await until(async () => (await page.locator("#bsdel").count()) === 1);
@@ -1000,7 +1005,7 @@ await check("Stop says it keeps the checkout, says Delete waits while it runs, a
   if (!(await text('#boxset .bsrow[data-row="stop"]')).includes("Its checkout, and everything in it, stays")) throw new Error(await text("#bsend"));
   let release;
   stopHeld = { promise: new Promise(r => { release = r; }) };
-  await page.locator("#bsstop").click();
+  await pressStop();
   try {
     if (!(await until(async () => (await page.locator("#bsdel").isDisabled()) && (await text("#bsendsaid")) === "Stopping alpha-main. Delete waits until the stop is done.")))
       throw new Error(`while it stops, Delete is ${(await page.locator("#bsdel").isDisabled()) ? "disabled" : "enabled"} and the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
@@ -1038,7 +1043,7 @@ await check("what came of a Stop or a Delete is said of its own box, and the pan
   try {
     await page.evaluate(() => loadBoxes());
     await panelOf(BOX);
-    await page.locator("#bsstop").click();
+    await pressStop();
     if (!(await until(() => held))) throw new Error("no stop was sent");
     await panelOf(TWO);
     await openDelete();

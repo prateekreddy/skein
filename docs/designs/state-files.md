@@ -54,6 +54,7 @@ which takes the lock beside the file.
 | `browsers.json` | a map of browser to version | `fleet::browsers` |
 | `substrate.json` | `Manifest` | `substrate` |
 | `queue-refs.json` | `Refs` | `reply` |
+| `inbox-seen.json` | `Seen` | `seen` |
 | `github-app-reads.json` | a map of repo to the paths the App read | `gitgate::mint` |
 | `disk-announced.json` | `Said` | `announce` |
 | `usage.json`, `usage-digests.json` | `Stored`, `Cache` | `usage` |

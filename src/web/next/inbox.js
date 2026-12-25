@@ -1,10 +1,13 @@
 // ---------- the Inbox (SKEIN-1589) ----------
 //
-// The list of what waits on the owner beside the selected item, its answers and what led up to it.
-// Which rows are items, what each answer sends and what was decided today are cockpit/src/inbox.mjs;
-// this draws them and sends. In a narrow window the item opens as a panel over the list instead
-// (screen 16), and with nothing waiting the list says so and shows what is working and what was
-// answered today (screen 14).
+// The list beside the item open in it, and at the foot what was sent last. The list has four groups
+// (SKEIN-2085), each box in one of them at most: Needs you; Finished, waiting for you; Silent; and
+// Working now. Which rows are items, which boxes are in which group, what each answer sends and what
+// was decided today are cockpit/src/inbox.mjs; this draws them and sends.
+//
+// The list (`.ilist`), the item (`#inboxdetail`) and the sent line (`#inboxsent`) are drawn apart,
+// each into its own element. In a narrow window the item opens as a panel over the list (screen 16).
+// With nothing waiting and nothing open the list is the page, and says so (screen 14).
 const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
@@ -13,12 +16,16 @@ const IB = {
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
-  steps: new Map(),     // item key -> { steps, note } once read, "reading" while it is
+  steps: new Map(),     // item key -> { stamp, reading, steps, note }: what led up to it, as last read
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
   typed: new Map(),     // item key -> the reply being written, kept across redraws
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
+  sent: null,           // what was sent last, `inboxSentSays`'s answer, until it is closed
+  onScreen: false,      // whether this page has told the server the Inbox is on screen (`ibVisit`)
+  since: null,          // when the visit before this one ended, in ms on this page's clock; null in the first
+  looked: new Set(),    // the new items the person has been at since, by `ibMark`
   stillTimer: 0,        // a redraw for when a changed card has stood still (INBOX_STILL_MS)
 };
 // A time on a card, in the reader's own clock: 10:05.
@@ -71,17 +78,29 @@ async function loadInboxLists() {
 // The queue's dead logins first, then its other items (`loginsAndItems`, cockpit/src/login.mjs): one
 // read, the one the headline's standing was derived from.
 const ibItems = () => loginsAndItems(NX.queue, inboxItems(NX.queue), NX.health, localStamp);
+// The four groups, as they are now (`inboxBoxes`), and every item in the order they are listed.
+function ibGroups() {
+  const needs = ibItems();
+  return { needs, ...inboxBoxes({ rows: NX.queue, rowsAt: NX.queueAt, boxes: NX.boxes, boxesAt: NX.boxesAt, jobs: NX.jobs,
+    needs, dotOf: s => railDot(s, groupOf), labelOf, now: Date.now() }) };
+}
+const ibListed = g => [...g.needs, ...g.finished, ...g.silent, ...g.working];
+// What the page opens by itself: never a box that is only working.
+const ibWaiting = g => [...g.needs, ...g.finished, ...g.silent];
+const ibAt = i => i.source === "turn" ? i.at : NX.queueAt;
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
 // An age on the page carries the two numbers it is made of — `age_secs` as observed, and when the
 // page received it — so `tickAges` can re-draw the words alone, every second, with nothing else
 // re-rendered: a quiet fleet sends no event, and an age that moved only on an event said the age of
 // the last one for ever (SKEIN-1764). Only the text changes, so focus and an open menu stay put.
 const agedSpan = (secs, at, cls) => `<span class="${cls}" data-age-secs="${esc(String(secs))}" data-age-at="${esc(String(at))}">`
-  + `${esc(ageNow(secs, Date.now() - at))}</span>`;
+  + `${esc(ibAgeWords(cls)(secs, Date.now() - at))}</span>`;
+// An age says how long ago, and one of class `agefor` how long: "no word for 47 min".
+const ibAgeWords = cls => (/\bagefor\b/.test(cls) ? ageFor : ageNow);
 function tickAges() {
   if (document.hidden) return;
   for (const el of document.querySelectorAll("[data-age-at]")) {
-    const text = ageNow(Number(el.dataset.ageSecs), Date.now() - Number(el.dataset.ageAt));
+    const text = ibAgeWords(el.className)(Number(el.dataset.ageSecs), Date.now() - Number(el.dataset.ageAt));
     if (el.textContent !== text) el.textContent = text;
   }
 }
@@ -89,16 +108,17 @@ setInterval(tickAges, 1000);
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
 // The headline and the tab title are the server's standing, never a count of the rows (SKEIN-1961).
-function ibHeadline() {
-  const h = inboxHeadline(NX.standing);
+function ibHeadline(finished) {
+  const h = inboxHeadline(NX.standing, finished);
   document.title = h.count ? `(${h.count}) skein` : "skein";
   document.getElementById("inboxsub").textContent = h.sub;
 }
 
 function renderInbox() {
-  const items = ibItems();
-  const n = items.length;
-  ibHeadline();
+  const groups = ibGroups();
+  const items = groups.needs;
+  const all = ibListed(groups);
+  ibHeadline(groups.finished.length);
   // A request whose record is not in hand has nothing to press, so the lists are read again when
   // the set of requests changes, and at most every 20 seconds besides.
   const ids = items.filter(i => i.id).map(i => i.key).join(" ");
@@ -112,7 +132,7 @@ function renderInbox() {
   // opened from it has its "Leading up to this" already, and the steps do not arrive after it is
   // drawn and push its answers down under a press (SKEIN-2030).
   for (const i of items.slice(0, 10)) if (i.box && i.asked && !IB.steps.has(i.key)) loadInboxSteps(i);
-  if (!ibSelected(items)) {
+  if (!ibSelected(all)) {
     // A question the box replaced is followed to the card that took its place, with what was
     // being typed into it (SKEIN-1517).
     const next = inboxSuccessor(items, IB.sel, IB.lists);
@@ -125,63 +145,63 @@ function renderInbox() {
     // be answered by a key, or a click, meant for the one that was there (SKEIN-2072).
     else {
       if (IB.sel) IB.gone = IB.sel;
-      IB.sel = items.length && !IB.gone ? items[0].key : null;
+      const first = NX.queueAt ? ibWaiting(groups)[0] : null;
+      if (!first) IB.gone = "";
+      IB.sel = first && !IB.gone ? first.key : null;
       IB.open = false;
     }
   }
-  ibEl.classList.toggle("calm", !n);
+  const item = ibSelected(all);
+  const calm = !ibWaiting(groups).length && !item;
+  ibEl.classList.toggle("calm", calm);
   ibEl.classList.toggle("open", IB.open && !!IB.sel);
-  if (!n) {
-    ibPut(ibList, NX.queueAt ? ibCalmHtml() : `<div class="note">Reading what needs you…</div>`);
-    ibPut(ibDetail, "");
-    ibDetail.dataset.item = "";
-    return;
-  }
-  ibPut(ibList, items.map(i => `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
+  ibPut(ibList, NX.queueAt ? ibListHtml(groups, calm) : `<div class="note">Reading what needs you…</div>`);
+  ibHintsPut(item, all.length > 1);
+  ibSentPut();
+  if (!calm) renderInboxDetail(item);
+  else { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; }
+}
+
+// The list: the four groups, then what was answered today.
+function ibListHtml(g, calm) {
+  const done = g.finished.length;
+  return (g.needs.length ? ibGroupHtml("inboxneeds", "Needs you", g.needs, ibNeedRow) : `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
+      + `<div class="dim">${done ? `${done === 1 ? "One box has" : `${done} boxes have`} finished and wait${done === 1 ? "s" : ""} for your next word.`
+        : "New questions, requests and failed checks appear here as they arrive, and the tab title shows the count."}</div></div>`)
+    + (done ? ibGroupHtml("inboxfinished", "Finished, waiting for you", g.finished, ibBoxRow) : "")
+    + (g.silent.length ? ibGroupHtml("inboxsilent", "Silent", g.silent, ibBoxRow) : "")
+    + ibGroupHtml("inboxworking", "Working now", g.working, ibBoxRow, "No box is working.")
+    + ibTodayHtml(calm);
+}
+function ibGroupHtml(id, name, items, row, none = "") {
+  return `<section class="igroup" id="${id}" aria-label="${esc(name)}"><div class="ibhead"><h2 class="lab">${esc(name)}</h2><span class="dim">${items.length}</span></div>`
+    + (items.length ? items.map(row).join("") : `<div class="note">${esc(none)}</div>`) + `</section>`;
+}
+// What marks an item new, and what it was marked by, so a box's next finish is new again.
+const ibMark = i => `${i.key}|${i.source === "turn" ? i.stamp : ""}`;
+const ibNewHtml = i => i.group !== "working" && !IB.looked.has(ibMark(i)) && inboxIsNew(i, ibAt(i), IB.since) ? `<span class="inew">new</span>` : "";
+function ibNeedRow(i) {
+  return `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
     + `<span class="qtop"><span class="tag${i.bad ? " bad" : ""}">${esc(i.tag)}</span>`
-    + `<span class="from">${esc([i.box || i.check, i.repo, ibItemOf(i), ibChangedOf(i)].filter(Boolean).join(" · "))}</span>`
+    + `<span class="from">${esc([i.box || i.check, i.repo, ibItemOf(i), ibChangedOf(i)].filter(Boolean).join(" · "))}</span>` + ibNewHtml(i)
     + (i.secs === null ? `<span class="age"></span>` : agedSpan(i.secs, NX.queueAt, "age")) + `</span>`
     + `<span class="qtext">${esc(i.text)}</span>`
     // A failed check says what clears it in the list itself, so the list reads as what to do.
     + ((i.source === "setup" || i.source === "login") && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
-    + `</button>`).join("")
-    + ibYourTurnHtml(false)
-    + ibTodayHtml(false));
-  renderInboxDetail(ibSelected(items));
+    + `</button>`;
+}
+// A box of the other three groups: which, how long, and two lines of its last words or what it does.
+function ibBoxRow(i) {
+  return `<button type="button" class="brow ${i.group}${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
+    + `<span class="qtop"><span class="mono bbox">${esc(i.box)}</span><span class="from">${esc(i.repo)}</span>${ibNewHtml(i)}`
+    + (i.secs === null ? "" : `<span class="age">${i.group === "silent" ? "no word for " : ""}${agedSpan(i.secs, i.at, i.group === "finished" ? "" : "agefor")}</span>`) + `</span>`
+    + (i.text ? `<span class="btext">${esc(i.text)}</span>` : "") + `</button>`;
 }
 
 // The tracker item a question names, for its row, once its record is read.
 const ibItemOf = i => i.source === "question" ? inboxQuestion(inboxRecord(i, IB.lists)).item : "";
 // A question that took over another's card is marked changed in the list, where it kept its place.
 const ibChangedOf = i => i.source === "question" && (inboxRecord(i, IB.lists) || {}).supersedes ? "changed" : "";
-
-// Screen 14: nothing waiting is said, then what is working and what was decided today.
-function ibCalmHtml() {
-  const working = inboxWorkingNow(NX.boxes, s => railDot(s, groupOf), labelOf);
-  return `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
-    + `<div class="dim">New questions, requests and failed checks appear here as they arrive, and the tab title shows the count.</div></div>`
-    + (working.length ? `<div class="iblock" id="inboxworking"><div class="ibhead"><span class="lab">Working now</span><span class="dim">${working.length} box${working.length === 1 ? "" : "es"}</span></div>`
-      + working.map(w => `<button type="button" class="irow" data-open="${esc(w.box)}"><span class="dot work"></span>`
-        + `<span class="mono ib-box">${esc(w.box)}</span><span class="dim ib-repo">${esc(w.repo)}</span>`
-        + `<span class="ib-what">${esc(w.what)}</span>`
-        + (w.secs === null ? `<span class="dim"></span>` : agedSpan(w.secs, NX.boxesAt, "dim")) + `</button>`).join("")
-      + `</div>` : "")
-    + ibYourTurnHtml(true)
-    + ibTodayHtml(true);
-}
-
-// The boxes that ended their turn, one quiet row each (`inboxYourTurn`, SKEIN-1569): no count in
-// the title, nothing to answer here, and a press opens the box, whose terminal takes its next turn.
-function ibYourTurnHtml(boxed) {
-  const turns = inboxYourTurn(NX.queue);
-  if (!turns.length) return "";
-  const rows = turns.map(t => `<button type="button" class="irow" data-open="${esc(t.box)}"><span class="dot quiet"></span>`
-    + `<span class="mono ib-box">${esc(t.box)}</span><span class="dim ib-repo">${esc(t.repo)}</span>`
-    + `<span class="ib-what dim">${esc(t.text)}</span>`
-    + (t.secs === null ? `<span class="dim"></span>` : agedSpan(t.secs, NX.queueAt, "dim")) + `</button>`).join("");
-  return `<div class="iblock${boxed ? "" : " flat"}" id="inboxyourturn"><div class="ibhead"><span class="lab">Your turn in the terminal</span>`
-    + `<span class="dim">${turns.length}</span></div>${rows}</div>`;
-}
 
 function ibTodayHtml(boxed) {
   const today = inboxAnsweredToday(IB.lists, new Date());
@@ -192,11 +212,56 @@ function ibTodayHtml(boxed) {
   return `<div class="iblock${boxed ? "" : " flat"}" id="inboxtoday"><div class="ibhead"><span class="lab">Answered today</span><span class="dim">${today.length}</span></div>${rows}</div>`;
 }
 
+// The keys that do something on the item open; next.css shows them where there is a keyboard.
+const ibKeysEl = document.getElementById("inboxkeys");
+function ibHintsPut(item, many) {
+  const hints = inboxHints(item, item ? inboxAnswers(item, inboxRecord(item, IB.lists)) : null, many);
+  ibKeysEl.hidden = !hints.length;
+  ibPut(ibKeysEl, hints.map(([keys, does]) => `<span>${keys.map(k => `<kbd>${esc(k)}</kbd>`).join(" ")} ${esc(does)}</span>`).join(""));
+}
+// What was sent last, and where, at the foot of the Inbox until it is closed or something else is sent.
+const ibSentEl = document.getElementById("inboxsent");
+function ibSentPut() {
+  const s = IB.sent;
+  ibSentEl.hidden = !s;
+  ibPut(ibSentEl, s ? `<span class="istext"><b>${esc(s.to)}</b> ${esc(s.what)}</span>${s.when ? `<span class="dim">${esc(s.when)}</span>` : ""}`
+    + `<button type="button" class="btn quiet" data-sent-close aria-label="Close this line">×</button>` : "");
+}
+ibSentEl.addEventListener("click", e => {
+  if (!e.target.closest("[data-sent-close]")) return;
+  IB.sent = null;
+  ibSentPut();
+});
+
+// A visit to the Inbox, for what is new since the last one (`skein::seen`, SKEIN-2085): the server is
+// told when it comes on this screen and when it leaves, and keeps the one mark every page reads.
+async function ibVisit() {
+  const on = NX.place === "inbox" && !document.hidden;
+  if (on === IB.onScreen) return;
+  IB.onScreen = on;
+  try {
+    // `keepalive`, for the leaving that is this page closing.
+    const r = await fetch("/api/inbox/visit", { method: "POST", keepalive: true });
+    if (!r.ok || !on) return;
+    const secs = (await r.json()).last_visit_secs;
+    IB.since = typeof secs === "number" ? Date.now() - secs * 1000 : null;
+    renderInbox();
+  } catch { /* nothing is marked new, and the next visit asks again */ }
+}
+document.addEventListener("visibilitychange", ibVisit);
+// The items the person has been at, kept over a reload of this tab.
+const IB_LOOKED = "skein.inbox.looked";
+try { for (const k of JSON.parse(sessionStorage.getItem(IB_LOOKED) || "[]")) IB.looked.add(k); } catch { /* a convenience */ }
+function ibLooked(...items) {
+  for (const i of items) if (i) IB.looked.add(ibMark(i));
+  try { sessionStorage.setItem(IB_LOOKED, JSON.stringify([...IB.looked].slice(-500))); } catch { /* a convenience */ }
+}
+
 function renderInboxDetail(item) {
   if (!item) {
     // Not while its own answer is on its way: the next item is selected once that lands (`ibSend`).
     ibPut(ibDetail, IB.gone && IB.gone !== IB.sending
-      ? `<div class="note" id="inboxgone">The request that was open here is no longer waiting. Choose another from the list.</div>` : "");
+      ? `<div class="note" id="inboxgone">${esc(ibGoneSays(IB.gone))}</div>` : "");
     ibDetail.dataset.item = "";
     return;
   }
@@ -208,18 +273,20 @@ function renderInboxDetail(item) {
   if (changed && !changed.still && !IB.stillTimer) {
     IB.stillTimer = setTimeout(() => { IB.stillTimer = 0; renderInbox(); }, changed.waitMs + 50);
   }
+  const turn = item.source === "turn";
   const busy = IB.sending === item.key || (IB.restart && IB.restart.key === item.key) || (changed && !changed.still) ? " disabled" : "";
   const b = item.box ? boxNamed(item.box) : null;
-  const head = `<div class="phead idhead"><span class="tag${item.bad ? " bad" : ""}">${esc(item.tag)}</span>`
+  const head = `<div class="phead idhead"><span class="tag${item.bad ? " bad" : item.group === "finished" || item.group === "working" ? " calm" : ""}">${esc(item.tag)}</span>`
     + (item.box ? `<button type="button" class="idbox" data-open="${esc(item.box)}">${esc(item.box)}</button>` : `<span class="mono">${esc(item.check)}</span>`)
     + `<span class="dim">${esc([item.repo, b && b.branch].filter(Boolean).join(" · "))}`
-    + `${item.secs === null ? "" : `${item.repo || (b && b.branch) ? " · " : ""}asked ${agedSpan(item.secs, NX.queueAt, "")}`}</span>`
+    + `${item.secs === null ? "" : `${item.repo || (b && b.branch) ? " · " : ""}${{ finished: "finished", silent: "no word for", working: "working for" }[item.group] || "asked"} `
+      + agedSpan(item.secs, ibAt(item), !turn || item.group === "finished" ? "" : "agefor")}</span>`
     + `<span class="grow"></span>`
     + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
   // A box's own words read as it wrote them, markdown and all; skein's own lines stay plain.
   const theirs = item.source === "question" || (item.source === "permission" && inboxDialog(item));
-  let body = theirs ? `<h2 class="idask">${ibMdLine(item.text)}</h2>` : `<h2 class="idask">${esc(item.text)}</h2>`;
+  let body = turn ? ibTurnHtml(item) : theirs ? `<h2 class="idask">${ibMdLine(item.text)}</h2>` : `<h2 class="idask">${esc(item.text)}</h2>`;
   if (changed) {
     const b4 = changed.before;
     body += `<div class="idwhy idchanged"><span class="lab">${esc(changed.text)}</span>`
@@ -273,24 +340,27 @@ function renderInboxDetail(item) {
     body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
   }
   body += ruleAskHtml(inboxRule(item));
-  if (item.box && item.asked) body += ibStepsHtml(item);
+  if (item.asked && item.box) body += ibStepsHtml(item);
   if (answers.form) {
-    body += ibFormHtml(item, answers.form, busy);
+    body += ibFormHtml(item, answers.form, busy) + ibWordsHtml(item, answers, busy);
   } else if (answers.choices.length || answers.reply) {
-    body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
+    body += `<div class="idans"><span class="lab">Your answer</span>` + (!answers.choices.length ? "" : `<div class="idopts">`
       + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy}>`
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
-      + `</div>`;
+      + `</div>`);
     // Under the answers, so its going moves none of them.
     if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
       body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
-        + `<button type="button" class="btn primary" data-reply${busy}>${esc(answers.replyLabel || "Send")}</button></div>`;
+        + `<button type="button" class="btn primary" data-reply${busy}>${esc(answers.replyLabel || "Send")}</button></div>`
+        + `<div class="dim">${answers.replyLabel ? "Your words go back with it, and that is its answer." : "Your words are its answer."}</div>`;
     }
     if (answers.dismiss) body += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
-    body += `</div>`;
+    body += `</div>` + ibWordsHtml(item, answers, busy);
+  } else if (answers.words) {
+    body += ibWordsHtml(item, answers, busy);
   } else if (item.id && !record && item.source !== "disk" && item.source !== "rule") {
     body += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
   }
@@ -300,9 +370,11 @@ function renderInboxDetail(item) {
     body += `<div class="idsaid">${esc(IB.said.text)}`
       + (IB.said.open ? ` <button type="button" class="btn" data-open="${esc(IB.said.open)}">Open ${esc(IB.said.open)}</button>` : "") + `</div>`;
   }
+  // Under the field, since it is read only once the box is opened and its coming must move nothing.
+  if (turn) body += ibStepsHtml(item);
   const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
     + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
-    + (b.headline ? ibFact("Doing", b.headline) : "") + `</div>` : "";
+    + (b.headline && !turn ? ibFact("Doing", b.headline) : "") + `</div>` : "";
   const earlier = item.box ? inboxDecided(IB.lists).filter(d => d.box === item.box).slice(0, 3) : [];
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
@@ -310,6 +382,40 @@ function renderInboxDetail(item) {
   ibPut(ibDetail, head + `<div class="idbody"><div class="idmain">${body}</div>`
     + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`, item.key);
   ibDetail.dataset.item = item.key;
+}
+// Why the item that was open is not: a box now under Needs you says so, since its old key names the
+// group it was in and the ask is not opened under a key meant for the box.
+function ibGoneSays(key) {
+  const box = key.startsWith("turn/") ? key.slice(5) : "";
+  if (box && ibItems().some(i => i.box === box)) return `${box} needs you now. It is in the list, under Needs you.`;
+  return `${box || "The request that was open here"} is no longer waiting. Choose another from the list.`;
+}
+// A box that finished, went silent or is working: what it is at, and its last words in full.
+function ibTurnHtml(item) {
+  const head = { finished: `${item.box} has finished, and waits for your next word`, silent: `${item.box} has gone silent`, working: item.text }[item.group];
+  let html = `<h2 class="idask">${esc(head)}</h2>`;
+  if (item.group === "finished") {
+    if (item.note) html += `<div class="idwhy"><span class="lab">What skein says of it</span><span>${esc(item.note)}</span></div>`;
+    html += item.last ? `<div class="idwhy idlast"><span class="lab">Its last words</span>${ibMd(item.last)}</div>` : item.note ? "" : `<div class="dim">${esc(item.text)}</div>`;
+  } else if (item.group === "silent") {
+    html += `<div class="idwhy"><span class="lab">What skein knows</span><span>${esc(item.note)} Open it to look; Restart is there too.</span></div>`;
+    if (item.text) html += `<div class="idwhy"><span class="lab">What it was doing</span><span>${esc(item.text)}</span></div>`;
+  }
+  return html;
+}
+// The field whose words go to the item's box as a message, on an item they do not answer, and which
+// of the two it is.
+function ibWordsHtml(item, answers, busy) {
+  if (!answers.words) return "";
+  const open = item.source === "turn" ? "" : item.source === "box"
+    ? "It goes to the box as a message. What the box is stopped on stays open in its terminal."
+    : "It goes to the box as a message. The request above stays open until you answer it.";
+  return `<div class="idans idwords"><span class="lab">Write to ${esc(item.box)}</span>`
+    + `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(`Write to ${item.box}`)}" placeholder="${esc(item.group === "finished" ? "What should it do next?" : "Your words to the box…")}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
+    + `<button type="button" class="btn primary" data-reply${busy}>Send</button></div>`
+    + (open ? `<div class="dim">${esc(open)}</div>` : "")
+    + (item.source === "turn" && answers.dismiss ? `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button> <span class="dim">Takes it off this list until it finishes again.</span></div>` : "")
+    + `</div>`;
 }
 // Through the page's one redraw (redraw.js): only what changed is rebuilt, an age is not a change,
 // and a field being written keeps its text and its caret. The detail's subject is the item, so text
@@ -350,7 +456,7 @@ function ibFormSend(item) {
   const said = inboxDialogAnswers(answers.form, kept.picks, kept.typed);
   if (!said) { IB.said = { key: item.key, text: "Pick or write an answer to at least one question first." }; renderInbox(); return; }
   IB.picks.delete(item.key);
-  ibSend(item, answers.formSend(said));
+  ibSend(item, answers.formSend(said), Object.values(said).join("; "));
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 
@@ -358,33 +464,44 @@ const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</spa
 // per item from the transcript route's `before=` (SKEIN-1590).
 function ibStepsHtml(item) {
   const got = IB.steps.get(item.key);
-  if (!got) { loadInboxSteps(item); }
+  // A box that has gone on since is read again, with what was read before up until it is.
+  if (!got || got.stamp !== item.stamp) loadInboxSteps(item);
   let inner;
-  if (!got || got === "reading") inner = `<div class="dim idstep">Reading the box's conversation…</div>`;
-  else if (!got.steps.length) inner = `<div class="dim idstep">${esc(got.note || "Nothing in the box's conversation before it asked.")}</div>`;
+  if (!got || got.reading) inner = `<div class="dim idstep">Reading the box's conversation…</div>`;
+  else if (!got.steps.length) inner = `<div class="dim idstep">${esc(got.note || (item.asked ? "Nothing in the box's conversation before it asked." : "Nothing in the box's conversation yet."))}</div>`;
   else inner = got.steps.map(s => `<div class="idstep"><span class="t">${esc(s.time)}</span><span class="w">${esc(s.who)}</span><span class="x">${esc(s.text)}</span></div>`).join("");
   return `<div class="idlead"><span class="lab">Leading up to this</span><div class="idsteps">${inner}</div></div>`;
 }
 async function loadInboxSteps(item) {
-  IB.steps.set(item.key, "reading");
+  const was = IB.steps.get(item.key);
+  IB.steps.set(item.key, was && !was.reading ? { ...was, stamp: item.stamp } : { stamp: item.stamp, reading: true });
   let got = { steps: [], note: "Could not read the box's conversation." };
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(item.asked)}&steps=5`,
+    const before = item.asked || new Date().toISOString();
+    const r = await fetch(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`,
       { headers: { accept: "application/json" } });
     if (r.ok) {
       const view = await r.json();
       got = { steps: inboxSteps(view), note: view.note || "" };
     }
   } catch { /* the note above says so */ }
-  IB.steps.set(item.key, got);
+  if (IB.steps.get(item.key)?.stamp !== item.stamp) return;   // read again since, for what it said next
+  IB.steps.set(item.key, { ...got, stamp: item.stamp });
   if (IB.sel === item.key) renderInbox();
 }
 
 // Send one answer. The item stays until the queue no longer has it; a refusal is said on the item,
 // in the server's words, because it is the only way the person learns the card was stale.
-async function ibSend(item, send) {
+//
+// `said` is what the line at the foot says was sent, and `words` whether it went as a message rather
+// than an answer: then the item stays open as it was, unless it was a finished box, which has its
+// next word and leaves its group.
+async function ibSend(item, send, said = "", words = false) {
   if (!send || IB.sending) return;
-  const order = ibItems().map(i => i.key);
+  const order = ibWaiting(ibGroups()).map(i => i.key);
+  const stays = words && item.group !== "finished";
+  const box = boxNamed(item.box);
+  ibLooked(item);
   IB.sending = item.key;
   IB.said = "";
   renderInbox();
@@ -398,14 +515,16 @@ async function ibSend(item, send) {
       IB.said = { key: item.key, text: refused.text };
     } else {
       // Where a question's answer went, said once it is there (SKEIN-1375).
-      const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);
-      if (said) notice(said.text, said.ok ? undefined : "warn");
+      const posted = (await r.json().catch(() => null) || {}).posted;
+      const went = inboxAnswerSaid(item.box, posted);
+      if (went && !went.ok) notice(went.text, "warn");
+      if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", limited: ibLimited() });
       ibForgetTyped(item.key);
       // The next item takes the selection, so answering down the list is one key after another. An
       // item the person has opened since the press keeps it. The stream can take the answered item
       // off the list before this answer lands, so the next is read from the list as it was pressed.
-      if (IB.sel === item.key || (!IB.sel && IB.gone === item.key)) {
-        const now = new Set(ibItems().map(x => x.key));
+      if (!stays && (IB.sel === item.key || (!IB.sel && IB.gone === item.key))) {
+        const now = new Set(ibWaiting(ibGroups()).map(x => x.key));
         const i = order.indexOf(item.key);
         IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
         IB.gone = "";
@@ -421,9 +540,12 @@ async function ibSend(item, send) {
   await Promise.all([loadQueue(), loadInboxLists()]);
   // A refusal for an item the re-read took away (answered elsewhere, SKEIN-1769) has no item left
   // to be said on, so it goes in a notice: it is how the person learns the item was stale.
-  if (IB.said && !ibItems().some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
+  if (IB.said && !ibListed(ibGroups()).some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
 }
+
+// Whether a Claude limit is used up now, which holds a message to an idle box until it resets.
+const ibLimited = () => ["five_hour", "seven_day"].some(w => limGauge(NX.limits, w, Date.now() / 1000).pct >= 100);
 
 // What was typed for an item, forgotten once it has gone or has nowhere to go: from the page's
 // record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).
@@ -435,19 +557,19 @@ function ibForgetTyped(key) {
 function ibAct(item, what) {
   if (!item) return;
   const answers = inboxAnswers(item, inboxRecord(item, IB.lists));
-  if (what === "dismiss") return ibSend(item, answers.dismiss && answers.dismiss.send);
+  if (what === "dismiss") return ibSend(item, answers.dismiss && answers.dismiss.send, item.source === "turn" ? "" : answers.dismiss?.label);
   if (what === "reply") {
     const field = document.getElementById("inboxreply");
     const send = inboxReply(answers, field ? field.value : "");
     if (!send) { if (field) field.focus(); return; }
-    return ibSend(item, send);
+    return ibSend(item, send, field.value, !answers.reply);
   }
   const c = answers.choices[what];
   if (!c) return;
   if (c.open) openBox(c.open);
   else if (c.login) ibLogin(item, c.login);
   else if (c.restart) ibRestart(item, c.restart);
-  else ibSend(item, c.send);
+  else ibSend(item, c.send, c.label);
 }
 
 // The agent's own sign-in (login.js). When its terminal closes, health and the queue are read
@@ -533,30 +655,37 @@ function ibChosen() {
   if (held) held.hidden = true;
 }
 function ibSelect(key, open) {
+  const all = ibListed(ibGroups());
+  ibLooked(ibSelected(all), all.find(i => i.key === key));
   IB.sel = key;
   IB.gone = "";
   IB.moved = false;
   IB.open = !!open;
   IB.said = "";
   // A focus on a row goes with the selection, so Enter opens the box of the item shown.
-  const onRow = !!document.activeElement?.closest?.("#inboxlist .qrow");
+  const onRow = !!document.activeElement?.closest?.("#inboxlist [data-item]");
   renderInbox();
-  const on = ibList.querySelector(".qrow.on");
+  const on = ibList.querySelector("[data-item].on");
   if (on && onRow) on.focus({ preventScroll: true });
   if (on) on.scrollIntoView({ block: "nearest" });
 }
 
+// The item put away: the list alone again, in a narrow window, or where nothing waits.
+function ibClose(item) {
+  IB.open = false;
+  if (item && item.group === "working") IB.sel = null;
+  renderInbox();
+}
+
 ibList.addEventListener("click", e => {
   const row = e.target.closest("[data-item]");
-  if (row) { ibSelect(row.dataset.item, ibNarrow()); return; }
-  const box = e.target.closest("[data-open]");
-  if (box) openBox(box.dataset.open);
+  if (row) ibSelect(row.dataset.item, ibNarrow());
 });
 ibDetail.addEventListener("click", e => {
   ibChosen();
-  const item = ibSelected(ibItems());
+  const item = ibSelected(ibListed(ibGroups()));
   const t = e.target;
-  if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
+  if (t.closest("[data-close]")) { ibClose(item); return; }
   if (t.closest("#ibrestartno")) { ibRestartCancel(); return; }
   if (t.closest("#ibrestartyes")) { const r = IB.restart; if (r && r.asking && item && item.key === r.key) ibRestartNow(item, r.name, r.plan); return; }
   const setting = t.closest("[data-setting-open]");
@@ -579,14 +708,14 @@ ibDetail.addEventListener("keydown", e => {
   // ⌘↵ / Ctrl+↵ sends the typed answer; a plain ↵ is a new line.
   if (e.target.id === "inboxreply" && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
     e.preventDefault();
-    ibAct(ibSelected(ibItems()), "reply");
+    ibAct(ibSelected(ibListed(ibGroups())), "reply");
   }
 });
 document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
   const inField = keyIsFields(e);
-  const row = t.closest?.("#inboxlist .qrow");
+  const row = t.closest?.("#inboxlist [data-item]");
   const onControl = !row && !!t.closest?.("button, a[href], summary, [role=button]");
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
@@ -595,12 +724,12 @@ document.addEventListener("keydown", e => {
   if (IB.moved && inboxKeyChooses(e)) ibChosen();
   const action = inboxKeyFor(e, { moved: IB.moved, inField, onControl, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
-  const items = ibItems();
+  const items = ibListed(ibGroups());
   const item = ibSelected(items);
   e.preventDefault();
   if (action === "close") {
     if (inField) t.blur();
-    else { IB.open = false; renderInbox(); }
+    else ibClose(item);
   } else if (action === "next" || action === "previous") {
     const key = inboxStep(items, IB.sel, action === "next" ? 1 : -1);
     if (key) ibSelect(key, IB.open);
