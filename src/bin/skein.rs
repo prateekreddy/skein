@@ -2732,7 +2732,7 @@ mod tests {
         let seen = crossed.clone();
         let _stood_in = skein::place::seam::install(Box::new(move |argv: &[String]| {
             seen.lock().unwrap().push(argv.join(" "));
-            Some(vec!["true".into()])
+            None
         }));
 
         let held = skein::state::locks::take(&skein::state::locks::box_start(&home, "thing-x"))
