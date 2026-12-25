@@ -819,6 +819,37 @@ pub fn receive_repo_once(file: &str) -> Result<String, String> {
     receive(file, Rerun::Never)
 }
 
+/// **Take back what an import of the bundle at `file` placed before it was cut off with the program
+/// that ran it** (SKEIN-2081), as one that failed takes it back ([`discard`]), so the repo's next
+/// move is taken. Only for a bundle nothing imports now. `None` when there is nothing to take back:
+/// the import never began, or its repo is registered here, which it is only once it is whole.
+pub fn take_back_import(file: &Path) -> Option<String> {
+    let bundle = fs::File::open(file).ok()?;
+    let mut reader = BundleReader::open(BufReader::new(bundle)).ok()?;
+    let (payload, digest) = reader.frame(KIND_MANIFEST, "the manifest").ok()?;
+    let manifest: Manifest = parse(&payload, "the manifest").ok()?;
+    let note = manifest.repo.as_ref()?;
+    let id = &note.row.id;
+    let named = std::iter::once(id).chain(&note.boxes);
+    if !named.into_iter().all(|name| valid_name(name)) || load_repos().iter().any(|r| r.id == *id) {
+        return None;
+    }
+    let import = Import {
+        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
+        fleet: PathBuf::from(fleet_root()),
+        id: id.clone(),
+        boxes: note.boxes.clone(),
+    };
+    let receipt: Receipt = serde_json::from_slice(&fs::read(import.receipt()).ok()?).ok()?;
+    if receipt.bundle != hex(&digest) || receipt.complete {
+        return None;
+    }
+    Some(format!(
+        "an import of {id} was cut off when skein stopped here.{}",
+        discard(&import, &manifest, &receipt)
+    ))
+}
+
 /// Whether the file an import reads can be imported again to finish it.
 #[derive(Clone, Copy, PartialEq)]
 enum Rerun {

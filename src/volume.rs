@@ -41,7 +41,8 @@ pub use carry::{
 pub use plan::migrate_plan;
 pub use receive::{migrate_receive, migrate_receive_here};
 pub use repo::{
-    import_refusal, receive_repo, receive_repo_once, repo_boxes, send_repo, RepoSendOptions,
+    import_refusal, receive_repo, receive_repo_once, repo_boxes, send_repo, take_back_import,
+    RepoSendOptions,
 };
 pub use rollback::{migrate_rollback, Boxes as RollbackBoxes};
 pub use seal::{

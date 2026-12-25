@@ -579,13 +579,37 @@ fn import_file(ticket: &str) -> Result<std::path::PathBuf, String> {
     )
 }
 
+/// **Take back each import over the link that ended with the server running it**, and say what went
+/// (SKEIN-2081). Its bundle is still here and nobody holds its lock ([`keep_body`]). The machine
+/// that sent it was told only that this one stopped answering, and sends the repo again from a new
+/// pack, which the half of it here would refuse. Asked before a repo is taken, and at each start.
+fn abandoned_imports() -> Vec<String> {
+    let dir = skein::state::home::import_files(&skein::config::skein_home());
+    let mut said = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "bundle") {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        if !matches!(skein::state::locks::try_take(&file), Ok(true)) {
+            continue;
+        }
+        said.extend(skein::volume::take_back_import(&path));
+        let _ = std::fs::remove_file(&path);
+    }
+    said
+}
+
 /// Remove what an import left behind, and say what went: a file nobody imported a day after it
 /// came, and a part of one an hour after its last byte, which is a file whose sending ended with
 /// the server that was taking it. Run by the `uploads` reconciler.
 pub(super) fn sweep_imports() -> Vec<String> {
     let dir = skein::state::home::import_files(&skein::config::skein_home());
     let hour = Duration::from_secs(3600);
-    let mut gone = Vec::new();
+    let mut gone = abandoned_imports();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         let part = path.extension().is_some_and(|e| e == "partial");
@@ -633,23 +657,27 @@ fn import_no_room(dir: &std::path::Path, bytes: u64) -> Option<String> {
 /// The writing is on a thread of its own: a file of many GB is written and synced beside every
 /// terminal the server carries (SKEIN-2080). A file that does not arrive whole leaves nothing,
 /// a request that was dropped included: only [`None`] sent after its last byte says it is whole.
+///
+/// The file is answered open, holding its lock since before its first byte: while that is held,
+/// whoever sent it is waiting here ([`abandoned_imports`]).
 async fn keep_body(
     body: axum::body::Body,
     partial: std::path::PathBuf,
     path: std::path::PathBuf,
     cut: &str,
     unwritten: impl Fn(&std::path::Path, std::io::Error) -> String + Send + 'static,
-) -> Result<u64, String> {
+) -> Result<(u64, std::fs::File), String> {
     let (send, mut chunks) = tokio::sync::mpsc::channel::<Option<axum::body::Bytes>>(16);
     let writing = tokio::task::spawn_blocking(move || {
-        let mut write = || -> std::io::Result<Option<u64>> {
+        let mut write = || -> std::io::Result<Option<(u64, std::fs::File)>> {
             let mut out = std::fs::File::create(&partial)?;
+            let _ = skein::state::locks::try_take(&out);
             let mut total = 0u64;
             while let Some(next) = chunks.blocking_recv() {
                 let Some(chunk) = next else {
                     out.sync_all()?;
                     std::fs::rename(&partial, &path)?;
-                    return Ok(Some(total));
+                    return Ok(Some((total, out)));
                 };
                 out.write_all(&chunk)?;
                 total += chunk.len() as u64;
@@ -686,7 +714,7 @@ async fn keep_body(
         .await
         .map_err(|e| format!("the file was not kept: {e}"))??;
     match (stopped, wrote) {
-        (None, Some(total)) => Ok(total),
+        (None, Some(kept)) => Ok(kept),
         (stopped, _) => Err(stopped.unwrap_or_else(|| cut.to_string())),
     }
 }
@@ -737,7 +765,9 @@ pub(super) async fn api_receive_import(
         Err(died) => return died.into_response(),
     };
     match wrote {
-        Ok(bytes) => Json(serde_json::json!({ "ticket": ticket, "bytes": bytes })).into_response(),
+        Ok((bytes, _)) => {
+            Json(serde_json::json!({ "ticket": ticket, "bytes": bytes })).into_response()
+        }
         Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
     }
 }
@@ -1065,6 +1095,9 @@ fn machine_refused(status: StatusCode, said: String) -> Response {
 /// boxes already here, and the room. Answers `{"machine"}`, or 409 with the reason.
 pub(super) async fn machine_repo_room(Json(ask): Json<skein::machine::repo::RoomAsk>) -> Response {
     let refused = tokio::task::spawn_blocking(move || {
+        for said in abandoned_imports() {
+            eprintln!("skein-server: {said}");
+        }
         skein::repos::reread_repos();
         skein::volume::import_refusal(&ask.id, &ask.boxes, ask.home_bytes, ask.fleet_bytes)
     })
@@ -1113,10 +1146,13 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
         )
     };
     let to = path.clone();
-    if let Err(why) = keep_body(body, partial, to, "the repo stopped arriving", unwritten).await {
-        return machine_refused(StatusCode::BAD_REQUEST, why);
-    }
+    let kept = keep_body(body, partial, to, "the repo stopped arriving", unwritten).await;
+    let held = match kept {
+        Ok((_, held)) => held,
+        Err(why) => return machine_refused(StatusCode::BAD_REQUEST, why),
+    };
     let imported = tokio::task::spawn_blocking(move || {
+        let _held = held;
         let before: Vec<String> = skein::repos::reread_repos()
             .into_iter()
             .map(|r| r.id)
