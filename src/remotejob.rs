@@ -3163,7 +3163,7 @@ mod tests {
             loop {
                 let (queue, view) = tick();
                 if met(&view) {
-                    return;
+                    break;
                 }
                 assert!(std::time::Instant::now() < deadline, "{what}: {view:#?}");
                 let jobs = crate::jobs::remote::to_send(&queue);
