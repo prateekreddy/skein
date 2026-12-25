@@ -804,18 +804,6 @@ fn fnv1a(parts: [&str; 2]) -> u64 {
     h
 }
 
-/// A stable, non-reversing name for a box, for use in anything that gets committed.
-///
-/// A box name is fleet residue: `tools/residue-check.py` fails the build when one appears in the
-/// tree, because the owner's decision was that no real box name of any kind stays here (SKEIN-629).
-/// The oracle fixture in `tests/usage.rs` still has to say *which* box each row of known-good
-/// numbers belongs to, so it says this instead — and the test, which is reading a real fleet
-/// directory when it runs, prints the box's actual name in any discrepancy. The repository learns
-/// nothing; the failure message loses nothing.
-pub fn box_key(name: &str) -> String {
-    format!("{:016x}", fnv1a_bytes(FNV_OFFSET, name.as_bytes()))
-}
-
 /// The identity of a request: `message.id` and `requestId` together.
 ///
 /// Neither alone is enough in principle, though on this fleet either would do — all 182,131 keys
@@ -834,7 +822,7 @@ fn dedup_key(message_id: &str, request_id: &str) -> u64 {
 /// `sessionId` so that it needs nothing the digests do not already key on: on this box on
 /// 2026-12-14, all 252,829 assistant records carried a `sessionId` equal to that component.
 ///
-/// Hashed rather than spelled, like [`box_key`]: the report needs to tell sessions apart, not to
+/// Hashed rather than spelled: the report needs to tell sessions apart, not to
 /// name them. Never 0, which is a [`Turn`] not yet given one.
 fn session_key(projects: &Path, transcript: &Path) -> u64 {
     let rel = transcript.strip_prefix(projects).unwrap_or(transcript);
@@ -1264,7 +1252,7 @@ fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
 /// Every `(month, model)` cell under one box's `claude-projects` directory.
 ///
 /// The same walk, parse and duplicate rule [`refresh`] uses, stopping one step before aggregation
-/// and before the cache — which is what makes it the seam the oracle comparison drives. A test that
+/// and before the cache — which is what makes it the seam `tests/usage.rs` compares with a tally. A test that
 /// compared [`UsageReport`] instead would be comparing this module's arithmetic as well as its
 /// reading, and could not say which of the two was wrong.
 pub fn cells_for(projects: &Path) -> (BTreeMap<(String, String), Tokens>, Notes) {
@@ -1285,29 +1273,6 @@ pub fn cells_for(projects: &Path) -> (BTreeMap<(String, String), Tokens>, Notes)
             .add(&turn.tokens);
     }
     (cells, notes)
-}
-
-/// `(file count, total bytes, newest mtime in whole seconds)` for one box's transcripts.
-///
-/// Three numbers, and deliberately no paths: this is recorded in a committed fixture so a test can
-/// tell "the reader is wrong" from "the bytes moved since the known-good tally was taken", and a
-/// path list would put the owner's directory names in the repository to do it.
-///
-/// **Seconds, not the nanoseconds the cache key uses**, and the difference is deliberate. The cache
-/// compares a value this process read against a value this process wrote, so it can afford to be
-/// exact. This is compared against a number recorded by a different tool at a different time, and
-/// the newest mtime across a whole box was observed shifting by a few microseconds between two
-/// readings of a directory whose file count and total size had not moved at all. Whatever produces
-/// that, it is not an edit — and at nanosecond granularity it silently pushed three boxes out of
-/// the comparison, which is the failure a test like this cannot afford: it does not go red, it
-/// quietly checks less. A real change to a transcript moves the length.
-pub fn fingerprint(projects: &Path) -> (u64, u64, u64) {
-    let mut files = Vec::new();
-    let mut notes = Notes::default();
-    walk_jsonl(projects, &mut files, &mut notes);
-    let bytes = files.iter().map(|(_, len, _)| *len).sum();
-    let newest = files.iter().map(|(_, _, m)| *m).max().unwrap_or(0);
-    (files.len() as u64, bytes, (newest / 1_000_000_000) as u64)
 }
 
 /// Where each box's transcripts live: `state::boxes::projects`.
@@ -2334,7 +2299,7 @@ mod tests {
     // holding the scan lock. Planted beside a real transcript: a FIFO, which a plain open waits on
     // for ever, and a link to `/dev/zero`, which a plain read fills memory from. Fails if
     // `scan_file` opens plainly (the FIFO hangs and `within` fails), and if the walk lists
-    // anything but regular files (the fingerprint counts three files, not one).
+    // anything but regular files (three files are listed, not one).
     #[test]
     fn a_fifo_or_a_device_link_among_the_transcripts_is_skipped_not_read() {
         let dir = crate::testutil::tempdir();
@@ -2360,11 +2325,9 @@ mod tests {
             crate::boxfile::within(&fifo, "the usage scan", move || cells_for(&projects));
         let input: u64 = cells.values().map(|t| t.input).sum();
         assert_eq!(input, 5, "the real transcript is still counted");
-        assert_eq!(
-            fingerprint(&dir).0,
-            1,
-            "only the regular file is a transcript"
-        );
+        let mut files = Vec::new();
+        walk_jsonl(&dir, &mut files, &mut Notes::default());
+        assert_eq!(files.len(), 1, "only the regular file is a transcript");
     }
 
     /// A transcript many times longer than the longest line the scan holds, at a line limit
