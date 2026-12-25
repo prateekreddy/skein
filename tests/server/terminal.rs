@@ -278,6 +278,71 @@ fn a_terminal_waits_for_a_restart_another_process_is_doing() {
     );
 }
 
+/// **A stopped box's terminal, opened on a fleet that stopped its boxes for a move, says so in the
+/// fence's words and starts nothing** (SKEIN-2073).
+///
+/// **What would make this fail:** `ensure_box_session_telling` not asking the fence: the start then
+/// goes on, and the box, whose name matches no repository, is refused as uncovered instead.
+#[test]
+fn a_terminal_on_a_fleet_stopped_for_a_move_starts_nothing_and_says_why() {
+    const STOPPED: &str = "nomatch-moving";
+    let home = token_home("terminal-moving");
+    let fleet = fleet_root_in(&home);
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet.join(".skein")).unwrap();
+    std::fs::create_dir_all(fleet.join(STOPPED).join("tree/.git")).unwrap();
+    std::fs::write(home.join("VERSION"), "1\n").unwrap();
+    std::fs::write(
+        home.join("places").join(format!("{STOPPED}.json")),
+        serde_json::json!({
+            "sandbox": "skein-fleet",
+            "ns_pid": 2984806,
+            "home": "/home/agent",
+            "tree": fleet.join(STOPPED).join("tree").display().to_string(),
+            "sock": fleet.join(STOPPED).join("session.sock").display().to_string(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let adopted = std::process::Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["fleet-owner", "check"])
+        .env("SKEIN_HOME", home.path())
+        .env("SKEIN_FLEET_ROOT", &fleet)
+        .env_remove("SKEIN_BOX")
+        .output()
+        .unwrap();
+    assert!(adopted.status.success(), "{adopted:?}");
+    let owner = skein::fence::read_owner(home.path())
+        .unwrap()
+        .expect("the fleet owns its volume");
+    // What `skein migrate send --stop` leaves.
+    let moving = skein::fence::moving_out_path(home.path());
+    std::fs::write(
+        &moving,
+        serde_json::json!({"fleet_id": owner.fleet_id, "epoch": owner.epoch, "backup": null})
+            .to_string(),
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &fleet)
+            .env_remove("SKEIN_ATTACH_CMD")
+            .env_remove("SKEIN_SHELL_CMD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let (said, _) = terminal_says(&addr, &format!("/api/boxes/{STOPPED}/terminal"));
+    assert!(
+        said.contains("this fleet stopped its boxes for a move")
+            && said.contains(&moving.display().to_string())
+            && !said.contains("would come up UNCOVERED"),
+        "{said}"
+    );
+}
+
 /// **A terminal opened while its box is being deleted says the box was deleted, and stops**
 /// (SKEIN-2065). The delete is this test, holding the box's start lock and removing its placement as
 /// `destroy_box` does. The close is the one a pane of a box that is not there gets, which reopens

@@ -268,6 +268,111 @@ fn a_fleet_stopped_for_a_move_starts_no_box_until_the_volume_comes_back() {
     );
 }
 
+/// Opening a box's terminal, or `skein attach`, on a fleet that stopped its boxes for a move starts
+/// nothing and says why in the fence's words, with a checkout and without one; a box that is up
+/// still opens (SKEIN-2073).
+///
+/// Fails if `ensure_box_session_telling` does not ask the fence, if it asks after ending a session
+/// or saying it starts the box, or if it asks before it has seen that the box is up.
+#[test]
+fn opening_a_box_on_a_fleet_stopped_for_a_move_starts_nothing() {
+    const ORPHAN: &str = "thing-orphan";
+    let _guard = env_lock();
+    let v = volume("open-moving-out");
+    let a = v.fleet("fleet-a");
+    assert!(passes(&v, &a), "the fleet adopts");
+    let mut env = env_pins();
+    env.set("SKEIN_HOME", &v.home)
+        .set("SKEIN_FLEET_ROOT", &a)
+        .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+        .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup")
+        .unset("SKEIN_BOX");
+    // Stamped by another boot, so what is asked of each is its session and not a pid of this machine.
+    let place = |name: &str| {
+        let root = a.join(name);
+        skein::place::record_place(
+            name,
+            &skein::place::PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 4250,
+                home: "/home/agent".into(),
+                tree: root.join("tree").display().to_string(),
+                sock: root.join("session.sock").display().to_string(),
+                generation: "boot-b".into(),
+                ns_start: 900,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Of no repository, so without this it is that which refuses them.
+        skein::fleet::allow_uncovered(&skein::util::Name::new(name).unwrap(), true).unwrap();
+    };
+    for name in ["thing-stopped", "thing-bare", "thing-up", ORPHAN] {
+        place(name);
+    }
+
+    let crossed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = crossed.clone();
+    let _seam = skein::place::seam::install(Box::new(move |argv: &[String]| {
+        let all = argv.join(" ");
+        let answer = match all.contains("tree=0; sess=0") {
+            true if all.contains("thing-stopped") => "echo 10",
+            true if all.contains("thing-bare") => "echo 00",
+            true => "echo 11",
+            false if all.contains("/proc/4250/stat") => {
+                // The orphan's anchor is gone, and the box that is up has the one on record.
+                match seen.lock().unwrap().last() {
+                    Some(probe) if probe.contains(ORPHAN) => ":",
+                    _ => "echo boot-b 900",
+                }
+            }
+            false => ":",
+        };
+        seen.lock().unwrap().push(all);
+        Some(vec![
+            "sh".into(),
+            "-c".into(),
+            format!("cat >/dev/null; {answer}"),
+        ])
+    }));
+    let open = |name: &str| {
+        let mut told = Vec::new();
+        let opened = skein::fleet::ensure_box_session_telling(
+            &skein::util::Name::new(name).unwrap(),
+            &mut |s| told.push(s.to_string()),
+        );
+        (opened, told, std::mem::take(&mut *crossed.lock().unwrap()))
+    };
+
+    fence::hold_for_move(&v.home).unwrap();
+    for name in ["thing-stopped", "thing-bare", ORPHAN] {
+        let (opened, told, crossed) = open(name);
+        let why = opened.expect_err("a fleet stopped for a move starts nothing");
+        assert!(
+            why.contains("this fleet stopped its boxes for a move")
+                && why.contains(&fence::moving_out_path(&v.home).display().to_string()),
+            "{name}: {why}"
+        );
+        assert_eq!(told, Vec::<String>::new(), "{name}");
+        assert!(
+            !crossed.is_empty()
+                && crossed
+                    .iter()
+                    .all(|c| c.contains("tree=0; sess=0") || c.contains("/proc/4250/stat")),
+            "{name}: more than a look at the box crossed: {crossed:?}"
+        );
+    }
+    let (opened, _, _) = open("thing-up");
+    assert_eq!(opened, Ok(()), "a box that is up opens");
+
+    fs::remove_file(fence::moving_out_path(&v.home)).unwrap();
+    let (opened, _, crossed) = open("thing-stopped");
+    assert!(
+        crossed.iter().any(|c| c.contains("SKEIN_FLEET_LIMITS")),
+        "the move called off, opening the box launches it: {opened:?} {crossed:?}"
+    );
+}
+
 /// Fails if a fleet in receive mode takes the volume from a fleet that did not stop its boxes for
 /// the move (SKEIN-1946), or if `--source-gone` cannot take it from one that will never run again.
 #[test]

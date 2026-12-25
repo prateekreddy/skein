@@ -1879,6 +1879,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     // first wrote. So does one that finds the whole box being restarted (SKEIN-2059): it had read
     // the restart's stop as a box to start.
     let _one = hold_start_unless_deleted(name, tell)?;
+    let may_start = || crate::fence::ensure_may_start(&skein_home());
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
@@ -1915,6 +1916,8 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
             // names the fix ([`crate::place::stop_and_reopen`]) without killing anything.
             Reach::Unprovable => return Ok(()),
             Reach::Orphan(why) => {
+                // Before it is ended: on a fenced fleet nothing would be started in its place.
+                may_start()?;
                 // tmux answers for it, but no crossing can enter it, so it is not the box — it is
                 // what a half-failed restart left running. End it and start over; the tree, the
                 // private HOME and the ceiling survive either way.
@@ -1939,6 +1942,10 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     if has_session {
         return Ok(()); // raced with someone else's restart between the checks above
     }
+    // From here on this starts the box, so what refuses `start_box` on a fenced fleet refuses this
+    // (SKEIN-2073): work done after a move's backup was written is not in it. A box that is up was
+    // answered above, and opens whatever the fence says.
+    may_start()?;
     if !has_tree {
         return start_without_checkout(name, &record, tell);
     }
