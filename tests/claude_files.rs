@@ -202,7 +202,10 @@ impl Home {
 
     /// The CLI opened on a terminal in `tree`, as a box's agent is.
     fn open(&self, tree: &Path) -> Screen {
-        let sock = self.root.join("screen.sock");
+        // One socket for each: a server that is ending still answers on its own.
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        let n = OPENED.fetch_add(1, Ordering::SeqCst);
+        let sock = self.root.join(format!("screen-{n}.sock"));
         let line: Vec<String> = self
             .claude()
             .iter()
