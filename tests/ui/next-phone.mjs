@@ -173,6 +173,8 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
       same(await page.locator("#phbar .on").evaluateAll(els => els.map(e => e.dataset.bar)), [name], "the bar marks");
       const shown = await page.locator(".ilist:visible, #rail:visible, .place:visible").evaluateAll(els => els.map(e => e.id || e.className));
       same(shown, { boxes: ["rail"], fleet: ["place-fleet"], inbox: ["place-inbox", "ilist"] }[name], "drawn");
+      const tall = await page.locator(name === "boxes" ? "#rail" : "#main").evaluate(e => e.getBoundingClientRect().height);
+      same(tall + (await page.locator("#phbar").evaluate(e => e.getBoundingClientRect().height)), height, "the screen and the bar are as tall as the phone");
       await p.reach("#phbar button");
       await p.shot(name);
     }
