@@ -284,10 +284,10 @@ depends_on = ["util"]
 depends_on = ["fence", "state", "util"]
 
 [current.diff]
-# `boxfile` for the shortstat the box wrote (SKEIN-1257), and `reports` for where: its own reports,
-# not the store (SKEIN-1948), which is also why `registry` went. `source`, `answer` and `repos`
+# The shortstat the box wrote is read by `signals::Reports` with the rest of its reports, which is
+# why `boxfile` and `reports` went (SKEIN-2109). `source`, `answer` and `repos`
 # went with the Diff tab (SKEIN-1735): what is left is the unpushed count and the diffstat.
-depends_on = ["boxfile", "place", "reports", "sbx", "util"]
+depends_on = ["place", "sbx", "util"]
 
 [current.digest]
 # `boxfile` for the journal and commit list, both written by the box (SKEIN-1257). `reports` for
@@ -854,9 +854,11 @@ depends_on = ["config", "kit", "place", "probes", "repos", "state", "util"]
 # (SKEIN-1954).
 # `jobs` for `jobs::pulse`, which knows when the sandbox did not run: a mod could not beat then, so
 # its silence is counted without it (SKEIN-2070). One way: nothing in the knot reads `signals`.
+# `diff` for the shape of the diff badge, which `Reports` holds with the rest of what a box reported
+# (SKEIN-2109); nothing `diff` depends on reads `signals`.
 # `state` and `config` for where skein-server keeps the pauses it saw, `state::home::pauses` under the
 # home, which is what a command knows of them (SKEIN-2095).
-depends_on = ["boxfile", "config", "digest", "jobs", "probes", "registry", "reports", "state", "util"]
+depends_on = ["boxfile", "config", "diff", "digest", "jobs", "probes", "registry", "reports", "state", "util"]
 
 [current.stream]
 # `board` for the shape it carries, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md lists `stream` beside `api` for the same

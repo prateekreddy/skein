@@ -49,7 +49,7 @@ pub const TASK: &str = "task.json";
 /// whose hooks never fired from a quiet one (SKEIN-1948).
 pub const HOOK_LOG: &str = "hook-log.jsonl";
 /// The branch's shortstat against its base, the board's diff badge (`probe/box-diff.sh`,
-/// `diff::read_diffstat_file`; SKEIN-1948).
+/// `diff::reported`; SKEIN-1948).
 pub const DIFF: &str = "diff.json";
 /// The tail of the box's own `.skein/journal.md`, which the board reads for what it says comes next
 /// (`probe/box-journal.sh`, `digest::read_journal`; SKEIN-1948).

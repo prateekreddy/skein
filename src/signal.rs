@@ -475,7 +475,7 @@ impl Signal {
                 Cost::free("the launcher's file, src/signals.rs `session_signal`")
             }
             Signal::BoxTask => Cost::free("the task file, src/signals.rs `current_task`"),
-            Signal::BoxDiff => Cost::free("the diffstat file, src/diff.rs `read_diffstat_file`"),
+            Signal::BoxDiff => Cost::free("the diffstat file, src/diff.rs `reported`"),
             Signal::BoxBranchFromHead => Cost::free(
                 "`.git/HEAD` as a file, src/sbx.rs `git_branch_for` — it forked a `git rev-parse` \
                  per box per tick until the count in `tests/board_cost.rs` made that visible",

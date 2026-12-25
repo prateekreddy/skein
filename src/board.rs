@@ -17,7 +17,7 @@
 //! The order is "who needs me first" rather than alphabetical or newest-first, because a board that
 //! is read at a glance answers exactly one question and the answer has to be the top row.
 
-use crate::diff::{read_diffstat_file, DiffStat};
+use crate::diff::DiffStat;
 use crate::fleet::box_disk_limit;
 use crate::place::{fleet_sandbox, placed_boxes, shared_record};
 use crate::registry::{all_sandboxes, Sandbox};
@@ -25,9 +25,9 @@ use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
 use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
-    classify_message, current_status_detail, current_task, engine_agents_line, engine_health,
-    engine_limit_line, engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line,
-    session_signal, turn_state, EngineRead, Pause, StatusFrom, TurnState,
+    classify_message, current_status_detail, current_task, engine_agents_line, engine_limit_line,
+    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, mod_load,
+    session_signal, turn_state, Pause, Reports, StatusFrom, TurnState,
 };
 use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
@@ -132,15 +132,15 @@ pub fn load_views() -> Vec<BoxView> {
                 .unwrap_or_default();
             // Turn-state: what skein's plugin wrote about the box, its engine where it has a word
             // and its hook edge where it has none, or the launch shell's word that the agent is
-            // gone. The box's screen is not read (SKEIN-1523). `turn_state` is the one reader.
+            // gone. The box's screen is not read (SKEIN-1523).
+            let said = Reports::read(&name);
             let TurnState {
                 status,
                 blocked_kind,
                 from: status_from,
                 since,
-                engine,
-                launch,
-            } = turn_state(&name, &agent);
+            } = turn_state(&said, &agent);
+            let (engine, launch) = (&said.engine, said.launch.as_ref());
             let sb = Sandbox {
                 branch: branch.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
@@ -225,7 +225,7 @@ pub fn load_views() -> Vec<BoxView> {
             // line of the prompt that started the turn now running, from the box's engine
             // (`engine_task`). The terminal title it replaced (SKEIN-1583) is not read: a session
             // whose mod predates the prompt line has no task line from the engine (SKEIN-1523).
-            let task = current_task(&name).or_else(|| engine_task(&engine));
+            let task = current_task(&name).or_else(|| engine_task(engine));
             let mut headline = signal_text.as_deref().and_then(first_line);
             // When the signal is absent or just the generic "waiting for your input", surface the
             // current task instead — so even a tier-0 needs-input row says what it was working on.
@@ -249,27 +249,27 @@ pub fn load_views() -> Vec<BoxView> {
             // A turn its engine says ended on the usage limit: when it resets, which the hooks'
             // "API error: rate limit" does not say (SKEIN-1703).
             if status_from == StatusFrom::Engine {
-                if let Some(line) = engine_limit_line(&engine, chrono::Utc::now()) {
+                if let Some(line) = engine_limit_line(engine, said.at) {
                     headline = Some(line);
                 }
             }
             // A turn over with agents still at work reads as working (`turn_state`), and says how
             // many: the last message is the main loop's, which is not what the box is doing now.
             if status_from == StatusFrom::Engine && state == "working" {
-                if let Some(line) = engine_agents_line(&engine) {
+                if let Some(line) = engine_agents_line(engine) {
                     headline = Some(line);
                 }
             }
             // An agent process its own shell says is gone: the exit status is the reason, or the CLI
             // that was never found (SKEIN-1685), and the hooks' last detail is the session before
             // it (SKEIN-1678).
-            if let Some(line) = launch_line(status_from, launch.as_ref()) {
+            if let Some(line) = launch_line(status_from, launch) {
                 headline = Some(line);
             }
             // An agent that started and has said nothing since: what it waits on, when the box's
             // files predict a screen, else that it has not started and the step (SKEIN-2005).
             if state == crate::signals::NOT_STARTED {
-                headline = Some(not_started_line(&name, launch.as_ref()));
+                headline = Some(not_started_line(&name, launch));
             }
             if state == crate::signals::AGENT_STARTING {
                 headline = Some("Its agent is starting.".to_string());
@@ -279,14 +279,13 @@ pub fn load_views() -> Vec<BoxView> {
                 .contains(&state.as_str())
             {
                 true => launch
-                    .as_ref()
                     .and_then(|l| chrono::DateTime::from_timestamp(l.at, 0))
                     .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
                     .unwrap_or_default(),
                 false => String::new(),
             };
             // A refused turn reads as waiting on you, and says why: the engine's stop reason.
-            if let Some(line) = engine_stop_line(&engine) {
+            if let Some(line) = engine_stop_line(engine) {
                 headline = Some(line.to_string());
             }
             // A failed start's headline is why it failed: the box's own last words are older.
@@ -312,13 +311,13 @@ pub fn load_views() -> Vec<BoxView> {
             let hook_health = hook_health(&name, live == Liveness::Running).to_string();
             // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let running = live == Liveness::Running;
-            let engine_health = engine_health(&name, &agent, &engine, launch.as_ref(), running);
+            let engine_health = mod_load(&said, &agent, running).key();
             // When the engine last beat: a fixed time rather than an age, so a row that reads
             // `not-reporting` does not change on every tick and is not re-sent on every one.
-            let engine_seen = match &engine {
-                EngineRead::Fresh(sig) | EngineRead::Stale(sig) => sig.seen.clone(),
-                EngineRead::Absent => String::new(),
-            };
+            let engine_seen = engine
+                .last()
+                .map(|sig| sig.seen.clone())
+                .unwrap_or_default();
             // Read once and asked twice below: whether skein placed this box at all, and which
             // cover it was placed under.
             let record = shared_record(&name);
@@ -343,7 +342,6 @@ pub fn load_views() -> Vec<BoxView> {
             };
             // A new conversation where `--continue` failed (SKEIN-1892): this runtime's record only.
             let resume_failed = launch
-                .as_ref()
                 .filter(|l| l.agent == agent)
                 .and_then(|l| l.resume_failed);
             let unattended = unattended_job(&state, running_jobs.get(&name));
@@ -360,7 +358,7 @@ pub fn load_views() -> Vec<BoxView> {
                 dir: shorten(&dir),
                 repo: repo.as_ref().map(|rp| rp.id.clone()).unwrap_or_default(),
                 agent,
-                diff: read_diffstat_file(&name),
+                diff: said.diff.clone(),
                 headline,
                 task,
                 pause,
