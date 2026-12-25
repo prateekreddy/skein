@@ -367,11 +367,12 @@ fn remembered(token: Option<crate::secret::Secret>) -> Asked {
         Some((at, _)) => at.elapsed() >= REMOTE_FRESH,
         None => true,
     };
-    if due && !ASKING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        std::thread::spawn(move || {
+    if let Some(held) = due.then(|| crate::util::Held::take(&ASKING)).flatten() {
+        // A thread the OS will not give leaves nothing asked, and the next read tries again.
+        let _ = std::thread::Builder::new().spawn(move || {
             let answer = ask(token, ask_github);
             *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), answer));
-            ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
             // The pane showing "checking…" learns the answer is in from the page's event stream,
             // rather than by asking again every second until it is (SKEIN-1523).
             crate::stream::stale("/api/update");
