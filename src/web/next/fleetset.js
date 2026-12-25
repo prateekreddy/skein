@@ -285,7 +285,7 @@ function fsForgetTunnelHtml() {
 let fsForgetTimer = 0;
 function fsForgetWatch() {
   if (fsForgetTimer || !(FS.forget.tunnel && FS.forget.tunnel.watch)) return;
-  // poll-check: a handshake at the tunnel's near end, answered only when asked, about an ssh the
+  // On a clock: a handshake at the tunnel's near end, answered only when asked, about an ssh the
   // person ends in their own terminal, which nothing of skein's sees.
   fsForgetTimer = setInterval(async () => {
     const T = FS.forget.tunnel;
@@ -356,7 +356,7 @@ function fsJoinNeedsTunnel(status, text, body) {
 // stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or Fleet is left.
 function fsTunnelWatch() {
   if (FT.timer) return;
-  // poll-check: a handshake at the tunnel's near end, as the comment above says.
+  // On a clock: a handshake at the tunnel's near end, as the comment above says.
   FT.timer = setInterval(fsTunnelTick, 2000);
 }
 async function fsTunnelTick() {

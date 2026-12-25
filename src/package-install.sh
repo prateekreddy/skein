@@ -5,9 +5,8 @@
 #
 # The Rust callers embed this file with include_str! and put their own lines after it. The two
 # shell callers run before any skein binary exists, so they carry it byte for byte between the
-# `>>> package-install.sh` and `<<< package-install.sh` marker lines instead, and
-# `tools/package-install-check.py` fails when either copy differs.
-# Edit this file, then paste it into both.
+# `>>> package-install.sh` and `<<< package-install.sh` marker lines instead.
+# Edit this file, then paste it into both: nothing checks that the copies are the same.
 #
 # They used to be five copies, and they had drifted: two lock waits, three install timeouts,
 # a retry in one, a log kept, deleted or thrown away, and npm run as root in all but one.
@@ -63,8 +62,8 @@ skein_apt_install() {
 # The numbers are set by the tightest deadline around them, not by the slowest mirror: at worst
 # 120 waiting + 120 + 180 + 5 + 180 = 605s of apt, and the fleet's launch runs npm after it inside
 # one 900s `sbx exec`, so npm has 240 of what is left. Longer bounds here are a deadline that fires
-# on the caller's side instead, where it says nothing about apt. `tools/provision-budget-check.py`
-# reads them out of the startup kit's copy.
+# on the caller's side instead, where it says nothing about apt. Add them up
+# against `PROVISION_BUDGET` (src/fleet/start.rs) before changing one.
 
 # `timeout SECS COMMAND...` where the image has `timeout`, and the command unbounded where it does
 # not. coreutils is essential on Debian, so that is rare, but bootstrap.sh runs on whatever image

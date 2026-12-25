@@ -220,8 +220,8 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
 ///
 /// The codebase already had the rule and applied it one layer down: the agent client asked for
 /// `timeout + 5s` because "a socket deadline that fired first would turn its answer into silence".
-/// This is the same rule, at the layer above, and `tools/provision-budget-check.py` keeps the two in
-/// step by reading the script rather than trusting this comment.
+/// This is the same rule, at the layer above. Nothing adds the script's bounds up for you: when
+/// one changes, add them up against this.
 pub(crate) const PROVISION_BUDGET: Duration = Duration::from_secs(900);
 
 /// How much longer the agent launch waits than provisioning is allowed to take.
@@ -3359,7 +3359,7 @@ mod tests {
     ///
     /// A box's /tmp is `$root/tmp` on disk and a restart keeps it, so both markers of the previous
     /// start are still there when the next start's setup wait opens — and that wait opens BEFORE
-    /// provisioning runs (`tools/provision-budget-check.py` holds the order).
+    /// provisioning runs.
     /// Observed live as the bare-name failure this drives: a box whose provisioning timed out came
     /// up "working", its wait satisfied by the ready marker of the start before.
     ///

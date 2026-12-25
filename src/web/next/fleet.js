@@ -250,7 +250,7 @@ async function loadFleet() {
   renderFleet();
   renderRail();
 }
-// poll-check: each box's load is a half-second sample nothing takes unless asked, and a stalled
+// On a clock: each box's load is a half-second sample nothing takes unless asked, and a stalled
 // queue is its tick not turning, which no event from it can say (loadFleet, above).
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 

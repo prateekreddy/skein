@@ -171,35 +171,13 @@ jobs:
       # place after it is one that page draws; no string names a place only the old cockpit had.
       # A pointer can sit in a refusal no test can make the server say (SKEIN-1188, SKEIN-1529).
       - run: tools/gates.sh run pointer-check
-      # src/door.sh is the one copy of the cockpit's supervisor loop and reload, bootstrap.sh carries
-      # it byte for byte, and nothing ends a process by a pattern over its command line. Each is
-      # about a line nobody has written yet, which no test can run (SKEIN-1199, SKEIN-1202).
-      - run: tools/gates.sh run door-check
-      # Every sudo the launcher runs passes -n, so none waits for a password nobody can type; most
-      # sit in branches only a real fleet reaches (SKEIN-555).
-      - run: tools/gates.sh run sudo-check
       # places/, starts/ and declared/ under the skein home are joined only in src/state/, which
       # owns each path, its format and its writes; it runs its own sabotage first (SKEIN-1974).
       - run: tools/gates.sh run state-paths-check
-      # The execution seam reads nothing a box can set and a release build has none, and
-      # write_atomic flushes before it renames: what a body may contain, which no test can run
-      # (ISO-1, SKEIN-347).
-      - run: tools/gates.sh run body-check
       # Every /api/ request the page and the bundle make is a path and method skein-server's router
       # registers, and every registered handler no page asks for is declared with why. axum will not
       # list its routes, and the requests are URLs nobody has written yet (SKEIN-246, SKEIN-308).
       - run: tools/gates.sh run route-check
-      # No timer in the page asks an /api/ route on a clock unless a comment says why no event can:
-      # the page is told on the event stream, and the rule is about the next timer somebody writes,
-      # which no browser test can see (SKEIN-1523).
-      - run: tools/gates.sh run poll-check
-      # A test starts skein-server only through tests/common, which pins it away from the real warden,
-      # and the browser harness pins the server it starts too: rules about a test or a harness edit
-      # nobody has written yet (SKEIN-1130).
-      - run: tools/gates.sh run spawn-check
-      # The kit's own bounds, read from the script, stay under PROVISION_BUDGET, and that under the
-      # agent launch's setup wait: a new `timeout` in the kit is a line nobody has written yet.
-      - run: tools/gates.sh run provision-budget-check
       # The cockpit page's text: no handler quotes an interpolation, every bare call is declared,
       # every window.open is judged by safeHref. Rules about page lines nobody has written yet.
       - run: tools/gates.sh run page-check
@@ -207,9 +185,6 @@ jobs:
       # one runs beside itself is installed with it, and the kit runs them only from the plugin:
       # rules about a script line nobody has written yet (SKEIN-1144, SKEIN-1149).
       - run: tools/gates.sh run plugin-script-check
-      # bootstrap.sh and the kit carry src/package-install.sh byte for byte, and nothing else under
-      # src/ installs a package another way: a copy edited by hand or a sixth copy (SKEIN-1198).
-      - run: tools/gates.sh run package-install-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.

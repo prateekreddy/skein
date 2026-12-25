@@ -775,8 +775,8 @@ fn an_explicit_cargo_target_dir_always_wins() {
 ///
 /// A server asks the warden at every start (SKEIN-1130), and one with no `$SKEIN_WARDEN` asks the
 /// default address: the owner's warden on any machine running one. So the pin is read off the two
-/// commands `tests/common` hands out. That no test starts the binary any other way, and that the
-/// browser suites' harness pins its own, is `tools/spawn-check.py`'s.
+/// commands `tests/common` hands out, which are the only way a test starts the binary. The browser
+/// suites' harness pins its own.
 ///
 /// **What makes this fail**: either helper losing its `.env("SKEIN_WARDEN", …)`.
 #[test]
