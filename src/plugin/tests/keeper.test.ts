@@ -68,7 +68,7 @@ test('a compaction ends with the held items, waiting requests, running lanes and
   expect(kept).not.toContain('w-1')
   expect(kept).toContain('- needs-you (general-purpose, a1)')
   expect(kept).not.toContain('finished lane')
-  expect(kept).toContain('- ask before deleting a branch (a-1, set in this box)\n- never push to main (o-1, set by the owner)')
+  expect(kept).toContain('- never push to main (o-1, set by the owner)\n- ask before deleting a branch (a-1, set in this box)')
   // Other features run their own commands at start; the keeper's is the one requests door.
   expect(w.ran).toEqual(expect.arrayContaining([['python3', expect.stringMatching(/\/bin\/skein-mcp$/), 'requests']]))
 })
@@ -139,6 +139,73 @@ test('with nothing to keep, the compaction is left as the engine made it', async
   expect(done.messages).toEqual([SUMMARY])
 })
 
+// What would make it fail: a rule said without its day, or with another's (an edited rule reads as
+// set the day it was edited, an imported one's day is not known); an owner's rule not told from the
+// box's own; or, past the length kept, the newest dropped, or one cut mid-line.
+test('rules are said newest first with the day each was set, and a long list drops the oldest whole', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  on('classic.SessionStart', () => ({}))
+  const said = async () => ((await $.classic.SessionStart({ source: 'startup' })).additionalContext ?? []).join('\n').split('\n').filter(l => /^[-(]/.test(l))
+  await start($)
+  w.files.set(
+    OWN_RULES,
+    line({ op: 'add', id: 'a-import-1', text: 'from the old file', at: '2026-12-09T08:00:00.000Z' }) +
+      line({ op: 'add', id: 'a-1', text: 'first words', at: '2026-12-01T08:00:00.000Z' }) +
+      line({ op: 'add', id: 'a-2', text: 'build in one folder', at: '2026-12-03T08:00:00.000Z' }) +
+      line({ op: 'edit', id: 'a-1', text: 'second words', at: '2026-12-05T08:00:00.000Z' }),
+  )
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', scope: 'repo', text: 'never push to main', at: '2026-12-04T08:00:00.000Z' }))
+  expect(await said()).toEqual([
+    '- second words (a-1, set in this box on 2026-12-05)',
+    '- never push to main (o-1, set by the owner on 2026-12-04, every box of the repo)',
+    '- build in one folder (a-2, set in this box on 2026-12-03)',
+    '- from the old file (a-import-1, set in this box)',
+  ])
+
+  // Twenty box rules of 480 characters, one a day, and the owner's newer than all of them.
+  const long = (i: number) => `rule ${i} `.padEnd(480, 'x')
+  w.files.set(OWN_RULES, Array.from({ length: 20 }, (_, i) => line({ op: 'add', id: `a-${i}`, text: long(i), at: `2026-11-${String(i + 1).padStart(2, '0')}T08:00:00.000Z` })).join(''))
+  const cut = await said()
+  expect(cut[0]).toBe('- never push to main (o-1, set by the owner on 2026-12-04, every box of the repo)')
+  expect(cut[1]).toBe(`- ${long(19)} (a-19, set in this box on 2026-11-20)`)
+  const shown = cut.slice(1, -1)
+  expect(shown).toEqual(Array.from({ length: shown.length }, (_, k) => `- ${long(19 - k)} (a-${19 - k}, set in this box on 2026-11-${20 - k})`))
+  expect(shown.length).toBeGreaterThan(9)
+  expect(cut.at(-1)).toBe(`(${20 - shown.length} older rules are left out here: /skein-rule lists them all)`)
+})
+
+// What would make it fail: a subagent's compaction told the rules, the requests or what the session
+// claimed, none of them its own; or the refusal said once said to it, and so never to the main agent.
+test('a subagent is told at its compaction only of the items it holds', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  mock.store(on, {})
+  compactor(on)
+  tracker(on, w)
+  w.stats.set(WATCH, NOW)
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push to main', at: 't1' }))
+  w.files.set(OWN_RULES, line({ op: 'propose', id: 'p-1', change: 'add', scope: 'repo', text: 'keep notes', at: 't1' }))
+  w.files.set(
+    `${STATE}/inbox/answer.rule.p-1.refused.json`,
+    JSON.stringify({ from: 'skein', to: 'web-main', kind: 'answer', body: '', answers: { queue: 'rule', request: 'p-1', state: 'refused', why: 'too long' } }),
+  )
+  w.requests = JSON.stringify({ result: { requests: [{ queue: 'question', id: 'q-1', question: 'Ship it today?', state: 'waiting' }] }, said: '' })
+  await start($)
+
+  expect((await $.session.compact({ ...HISTORY, agentId: 'a1' })).messages).toEqual([SUMMARY])
+
+  await $.tool.call({ tool: CLAIM, projectId: 'p', workItemId: 'item-7', agentId: 'a1' })
+  const own = (await $.session.compact({ ...HISTORY, agentId: 'a1' })).messages?.at(-1)?.text ?? ''
+  expect(own).toContain('- SKEIN-7: Keep the lights on (item-7)')
+  expect(own).not.toContain('never push to main')
+  expect(own).not.toContain('Ship it today?')
+
+  const main = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(main).toContain('- never push to main (o-1, set by the owner)')
+  expect(main).toContain('Ship it today?')
+  expect(main).toContain("skein's reason: too long")
+})
+
 /** One record of a rules log, as a line of the file. */
 function line(r: Record<string, unknown>): string {
   return `${JSON.stringify(r)}\n`
@@ -176,10 +243,10 @@ test('/skein-rule records a rule in the box log, lists it with its id, and the n
   expect(again.text).toBe('already recorded: never push to main')
 
   const listed = await $.command.run({ command: 'skein-rule', ...TYPED })
-  expect(listed.text).toBe(`standing rules for this box:\n- never push to main (${String(added.id)}, set in this box)`)
+  expect(listed.text).toBe(`standing rules for this box:\n- never push to main (${String(added.id)}, set in this box on 2026-10-30)`)
 
   const done = await $.session.compact(HISTORY)
-  expect(done.messages?.at(-1)?.text).toContain(`- never push to main (${String(added.id)}, set in this box)`)
+  expect(done.messages?.at(-1)?.text).toContain(`- never push to main (${String(added.id)}, set in this box on 2026-10-30)`)
   expect(w.files.has(OWNER_RULES)).toBe(false)
 })
 
@@ -201,8 +268,8 @@ test("a session's start is told the active standing rules, and a compaction's st
   expect(fresh.additionalContext).toEqual([
     'from a settings hook',
     "skein: this box's standing rules, read as the session started.\n\n" +
-      "Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n" +
-      '- ask before deleting a branch (a-1, set in this box)\n- never push to main (o-1, set by the owner)',
+      "Standing rules for this box, newest first (change_rule changes the ones set in the box; the owner's are asked of the owner):\n" +
+      '- never push to main (o-1, set by the owner)\n- ask before deleting a branch (a-1, set in this box)',
   ])
   expect((await $.classic.SessionStart({ source: 'clear' })).additionalContext).toHaveLength(2)
 
@@ -232,7 +299,7 @@ test("nothing in the box's own log changes a rule the owner set", async ($, on) 
   await start($)
   const listed = await $.command.run({ command: 'skein-rule', ...TYPED })
 
-  expect(listed.text).toBe('standing rules for this box:\n- never force-push (o-1, set by the owner)')
+  expect(listed.text).toBe('standing rules for this box:\n- never force-push (o-1, set by the owner on 2026-12-01)')
 })
 
 // Watched: with `changeRule` writing an owner rule's retraction straight to the box's log, the

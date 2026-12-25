@@ -4,6 +4,7 @@
 // A compaction replaces the conversation with a summary, and a summary keeps what the summarizer
 // thought mattered. These four are facts the box can read again, so rather than hope they survive,
 // the keeper reads them as the compaction lands and puts them after the summary, in one message.
+// A subagent's compaction is told only the items that subagent holds (SKEIN-2074).
 //
 // Where each comes from:
 //   - held items: the tracker tools' own answers, kept by tracker.ts. Where the session claimed
@@ -32,7 +33,7 @@
 //     log.
 //
 // The standing rules are also said as a session starts (SKEIN-1506), in the words the compaction
-// uses for them, through `classic.SessionStart`'s context: a fresh session otherwise worked without
+// uses for them, newest first with the day each was set, through `classic.SessionStart`'s context: a fresh session otherwise worked without
 // them until its first compaction. Not on a start that IS a compaction (`source` `compact`): the
 // compaction's own message has just said them.
 //
@@ -212,7 +213,7 @@ export function register(on: On): void {
   })
 }
 
-/** The message a compaction ends with, or null when there is nothing to keep. */
+/** The message a compaction of the main conversation, or of the subagent `agentId`, ends with; null when there is nothing to keep. */
 export async function keep($: Engine, agentId: string | undefined): Promise<string | null> {
   const parts: string[] = []
 
@@ -224,17 +225,20 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
       `Tracker items you hold, neither completed nor released:\n${listed.join('\n')}\n` +
         'Call held first to confirm them before you claim anything new.',
     )
-  } else if (held.hasClaimed) {
+  } else if (agentId === undefined && held.hasClaimed) {
     parts.push('This session has claimed tracker items. Call held first to see what you still hold before you claim anything new.')
   }
+
+  // A subagent was given its work by its prompt, and the summary keeps that: it is told only what it
+  // holds itself. The rules and the requests are the main agent's, which its start and its own
+  // compactions tell; and what is said once, a refused ask, must not be said to a subagent instead.
+  if (agentId !== undefined) return parts.length === 0 ? null : [KEPT_HEADING, ...parts].join('\n\n')
 
   const asked = await openRequests($)
   if (asked.length > 0) parts.push(`Your requests to the owner, still waiting for an answer:\n${asked.join('\n')}`)
 
-  if (agentId === undefined) {
-    const lanes = await runningLanes($)
-    if (lanes.length > 0) parts.push(`Lanes you started that are still running:\n${lanes.join('\n')}`)
-  }
+  const lanes = await runningLanes($)
+  if (lanes.length > 0) parts.push(`Lanes you started that are still running:\n${lanes.join('\n')}`)
 
   const now = await current($)
   const rules = rulesPart(now, await tidyLine($, now))
@@ -331,10 +335,14 @@ async function withRefusals($: Engine, now: Rules): Promise<Rules> {
  * none; `tidy`, when not empty, is said after them.
  */
 function rulesPart(now: Rules, tidy: string): string | null {
-  const rules = listRules(now)
-  if (rules === '') return null
-  const cut = rules.length > RULES_MAX ? `${rules.slice(0, RULES_MAX)}\n(more: /skein-rule lists them all)` : rules
-  const head = `Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${cut}`
+  const all = ruleLines(now)
+  if (all.length === 0) return null
+  // The newest rules that fit, each whole.
+  let size = 0
+  const kept = all.filter(l => (size += l.length + 1) <= RULES_MAX)
+  const older = all.length - kept.length
+  if (older > 0) kept.push(`(${older} older ${older === 1 ? 'rule is' : 'rules are'} left out here: /skein-rule lists them all)`)
+  const head = `Standing rules for this box, newest first (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${kept.join('\n')}`
 
   return tidy === '' ? head : `${head}\n\n${tidy}`
 }
@@ -419,7 +427,15 @@ export type RuleRecord = {
   at?: string
 }
 
-export type Rule = { id: string; text: string; scope: 'box' | 'repo' | 'person'; setBy: 'owner' | 'box'; state: 'active' | 'retracted' | 'replaced' }
+export type Rule = {
+  id: string
+  text: string
+  scope: 'box' | 'repo' | 'person'
+  setBy: 'owner' | 'box'
+  state: 'active' | 'retracted' | 'replaced'
+  /** When it was given the text it has, as the record that gave it says; '' when that is not known. */
+  at: string
+}
 export type Ask = {
   id: string
   change: string
@@ -456,32 +472,34 @@ export function fold(own: RuleRecord[], owner: RuleRecord[]): Rules {
     const at = r.at ?? ''
     const text = r.text ?? ''
     if (r.op === 'add' && id.startsWith('a-') && !rules.has(id) && text !== '') {
-      rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active' })
+      // A rule imported from the file before the logs carries the day of the import, not its own.
+      rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active', at: id.startsWith('a-import-') ? '' : at })
     } else if ((r.op === 'edit' || r.op === 'retract') && beforeOwner(id, at)) {
       const rule = rules.get(id)
       if (rule?.state !== 'active') continue
-      if (r.op === 'edit' && text !== '') rule.text = text
+      if (r.op === 'edit' && text !== '') Object.assign(rule, { text, at })
       if (r.op === 'retract') rule.state = 'retracted'
     } else if (r.op === 'merge' && id.startsWith('a-') && !rules.has(id) && text !== '') {
       const merged = (r.ids ?? []).filter(m => beforeOwner(m, at) && rules.get(m)?.state === 'active')
       if (merged.length === 0) continue
       for (const m of merged) (rules.get(m) as Rule).state = 'replaced'
-      rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active' })
+      rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active', at })
     } else if (r.op === 'propose' && id.startsWith('p-') && asks.every(p => p.id !== id)) {
       asks.push({ id, change: r.change ?? '', ids: r.ids ?? [], text, scope: r.scope === 'repo' || r.scope === 'person' ? r.scope : 'box', reason: r.reason ?? '', state: 'waiting' })
     }
   }
   for (const r of owner) {
     const id = r.id ?? ''
+    const at = r.at ?? ''
     const text = r.text ?? ''
     const scope = r.scope === 'repo' || r.scope === 'person' ? r.scope : 'box'
     if (r.op === 'add' && id.startsWith('o-') && !rules.has(id)) {
-      rules.set(id, { id, text, scope, setBy: 'owner', state: 'active' })
+      rules.set(id, { id, text, scope, setBy: 'owner', state: 'active', at })
     } else if ((r.op === 'edit' || r.op === 'retract') && id !== '') {
-      const rule = rules.get(id) ?? { id, text, scope, setBy: 'owner', state: 'active' }
+      const rule = rules.get(id) ?? { id, text, scope, setBy: 'owner', state: 'active', at }
       rules.set(id, rule)
       rule.setBy = 'owner'
-      if (text !== '') rule.text = text
+      if (text !== '') Object.assign(rule, { text, at })
       rule.state = r.op === 'edit' ? 'active' : 'retracted'
     } else if (r.op === 'merge' && id.startsWith('o-') && !rules.has(id)) {
       for (const m of r.ids ?? []) {
@@ -491,7 +509,7 @@ export function fold(own: RuleRecord[], owner: RuleRecord[]): Rules {
           x.state = 'replaced'
         }
       }
-      rules.set(id, { id, text, scope, setBy: 'owner', state: 'active' })
+      rules.set(id, { id, text, scope, setBy: 'owner', state: 'active', at })
     }
     const ask = asks.find(p => p.id === r.proposal)
     if (ask !== undefined) ask.state = r.op === 'decline' ? 'declined' : 'accepted'
@@ -554,12 +572,22 @@ const ASKED_REACH: Record<'repo' | 'person', string> = { repo: 'every box of the
 /** What a rule's line says of how far it reaches, by its scope. */
 const REACH: Record<Rule['scope'], string> = { box: '', repo: ', every box of the repo', person: ', every box in every repo' }
 
-/** The active rules, one line each with its id and who set it; empty when there are none. */
+/** The active rules, newest first, one line each with its id, who set it and the day; empty when there are none. */
 export function listRules(now: Rules): string {
+  return ruleLines(now).join('\n')
+}
+
+function ruleLines(now: Rules): string[] {
   return now.rules
     .filter(r => r.state === 'active')
-    .map(r => `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${REACH[r.scope]})`)
-    .join('\n')
+    .reverse()
+    .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1))
+    .map(r => `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${onDay(r.at)}${REACH[r.scope]})`)
+}
+
+/** ` on <day>`, from a record's time; '' when it holds none. */
+function onDay(at: string): string {
+  return /^\d{4}-\d{2}-\d{2}T/.test(at) ? ` on ${at.slice(0, 10)}` : ''
 }
 
 function askLine(p: Ask): string {
