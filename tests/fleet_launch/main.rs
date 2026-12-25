@@ -107,10 +107,16 @@ fn sh(script: &str) -> String {
 /// empty directory reads as no rollout, and the start would go and fetch one. The box runs the
 /// fixture's agent, which is all a test about something else needs.
 fn plant_claude_rollout() {
+    plant_claude_that("");
+}
+
+/// [`plant_claude_rollout`], with an agent that goes on to run `then`.
+fn plant_claude_that(then: &str) {
     use skein::fleet::versions;
     let home = skein::config::skein_home();
     fs::create_dir_all(&home).unwrap();
-    let entry = self::versions::stage_cli(&home, "claude", versions::CLAUDE_CODE_PIN.trim());
+    let entry =
+        self::versions::stage_cli_that(&home, "claude", versions::CLAUDE_CODE_PIN.trim(), then);
     let mut r = versions::rollouts();
     r.current.insert(
         "claude".into(),

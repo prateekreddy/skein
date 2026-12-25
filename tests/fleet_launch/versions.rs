@@ -72,6 +72,11 @@ fn publish_cli(root: &Path, runtime: &str, version: &str) -> String {
 
 /// Publish a fixture CLI version, as [`publish_cli`] does, without testing it.
 pub(super) fn stage_cli(root: &Path, runtime: &str, version: &str) -> String {
+    stage_cli_that(root, runtime, version, "")
+}
+
+/// [`stage_cli`], for a CLI that goes on to run `then` once it has said its version.
+pub(super) fn stage_cli_that(root: &Path, runtime: &str, version: &str, then: &str) -> String {
     let entry = format!("{runtime}@{version}");
     let out = root.join(format!("staged-{entry}"));
     assert_eq!(runtime, "claude", "skein manages one CLI");
@@ -85,7 +90,7 @@ pub(super) fn stage_cli(root: &Path, runtime: &str, version: &str) -> String {
         package,
         file,
         runtime,
-        &format!("echo '{says}'"),
+        &format!("echo '{says}'\n{then}"),
     );
     let staged = depot::verify(&out, &AGENT_CLI).expect("a fixture prefix passes the check");
     depot::publish(&out, &depot::kind_dir(&AGENT_CLI), &staged).expect("published");

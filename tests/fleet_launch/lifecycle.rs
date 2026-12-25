@@ -1179,19 +1179,9 @@ fn a_restart_with_nobody_waiting_leaves_the_box_up_with_its_agent_open() {
         ..Default::default()
     };
     save_repos(std::slice::from_ref(&repo)).expect("register the repo");
-    plant_claude_rollout();
-    // An agent that stays, as one does: the fixture's prints its version and exits, and its session
+    // An agent that stays, as one does: the fixture's own says its version and exits, and its session
     // would end with it.
-    let pin = skein::fleet::versions::CLAUDE_CODE_PIN.trim();
-    let claude = skein::fleet::depot::kind_dir(&skein::fleet::versions::AGENT_CLI)
-        .join(format!("claude@{pin}/bin/claude"));
-    crate::common::write_executable(
-        fs::canonicalize(claude).unwrap(),
-        format!(
-            "#!/bin/sh\n[ \"$1\" != --version ] || {{ echo '{pin} (Claude Code)'; exit; }}\n\
-             exec sleep 300\n"
-        ),
-    );
+    plant_claude_that("[ \"$1\" = --version ] || exec sleep 300");
     let name = skein::util::Name::new("demo-main").unwrap();
     start_box(
         &name,
