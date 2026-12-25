@@ -56,6 +56,7 @@ mod repomove;
 mod repos;
 mod restarts;
 mod settings;
+mod starting;
 mod terminal;
 mod update;
 mod upload;
@@ -223,6 +224,36 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
+    // **The port answers from here on, and nothing it is asked is done until the last repair below
+    // has ended** (SKEIN-2120, `starting.rs`). Not sooner: a volume refused above is not served at
+    // all. Each step says what a request let in before it could have done:
+    //
+    // * a box started before the probe and the kit are written runs with the last build's;
+    // * a box created or destroyed while the stores are cleared has its records moved from under it;
+    // * a box is "departed" while its placement record is not there, which is so of one being
+    //   created too: its git and tracker tokens, its grants and its answers would be taken for a
+    //   dead box's and removed;
+    // * a request that looks for the fleet's token before the stray one is under `private/` makes a
+    //   new one, and a login or a token saved then is in two places;
+    // * a pairing made while the old secrets go is written over;
+    // * a box started before the fleet is healed has a launcher that may not know this build's
+    //   words, and does not start.
+    //
+    // Under a doorway from before it could tell this from a server that works, the port waits for
+    // the end instead: that doorway would take a build that never gets there for a good one. And so
+    // it does on a fleet's first start, which has no token: no browser is signed in to be told, and
+    // a `skein-fleet` that takes any answer for the end of an install would give no link.
+    starting::step("setting up what boxes report with");
+    let front = starting::Front::default();
+    // Resolved before the port is taken: a test's server that names no fleet root is refused here
+    // (`util::fleet_root`), and not after it has served.
+    let _ = skein::util::fleet_root();
+    let (listener, addr) = take_socket(handed, listen_addr()).await;
+    let early = skein::doorway::may_answer_while_starting() && skein::apiauth::made();
+    let (listener, serving) = match early {
+        true => (None, Some(tokio::spawn(accept(listener, front.router())))),
+        false => (Some(listener), None),
+    };
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {
@@ -233,6 +264,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
         eprintln!("{}", fleet_kit_not_written(&e));
     }
+    starting::step("putting old records where they belong");
     // **What boxes once wrote into their repo's store as they ran, out of it** (SKEIN-1896,
     // SKEIN-1083): what each box says about itself into its own reports, and its journal and token
     // counts into the repo's directory. After the probe install, whose copies in the store no
@@ -263,6 +295,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         }
         Err(e) => eprintln!("skein: the move of records out of the repos' stores stopped: {e}"),
     }
+    starting::step("clearing what boxes that are gone left behind");
     // **Departed boxes' git tokens, swept** (SKEIN-1879): a destroy removes a box's tokens, but
     // boxes destroyed before it did left theirs behind. Which boxes are departed is the same answer
     // `skein doctor` lists, and only `git-tokens/` goes; the conversation beside it stays. A no-op
@@ -325,6 +358,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the removal of old write grants stopped: {e}"),
     }
+    starting::step("putting old credentials where they belong");
     // Credential files an older skein left at the top of the home, moved under `private/` before
     // any box starts (SKEIN-2002). A no-op once none is left.
     match tokio::task::spawn_blocking(|| {
@@ -359,6 +393,12 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         Ok(said) => said.iter().for_each(|line| eprintln!("skein: {line}")),
         Err(e) => eprintln!("skein: the removal of old pairing secrets stopped: {e}"),
     }
+    // The machine port, when its switch is on (SKEIN-2087): other machines, on a listener of its own
+    // that serves none of the cockpit's routes. Not waited for: the cockpit does not depend on it.
+    // Before the fleet is healed, so that a paired machine too is told that skein is starting
+    // (`starting::hold`), and after the two steps above, whose files it reads.
+    tokio::spawn(async { letin::settle(&skein::config::skein_home()).await });
+    starting::step("getting the fleet ready to run boxes");
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only
@@ -419,35 +459,23 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             }
         },
     ));
-    // The machine port, when its switch is on (SKEIN-2087): other machines, on a listener of its own
-    // that serves none of the cockpit's routes. Not waited for: the cockpit does not depend on it.
-    tokio::spawn(async { letin::settle(&skein::config::skein_home()).await });
     // The GitHub broker (SKEIN-2002): a box whose switch is on holds placeholders and this process
     // swaps its tokens in at GitHub's door.
     start_gh_broker(skein::config::skein_home());
-    // Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
-    // to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
-    // like `SKEIN_ADDR=<tailnet-ip>:7878`. The door already expects `*.ts.net` names and
-    // tailnet IPs, so either the `tailscale serve` hostname or a raw off-loopback bind works with no
-    // per-host config; the tailnet is the auth boundary in both cases (see README "Remote access").
-    let addr = listen_addr();
-    listen(guarded(routes()), handed, addr).await
+    front.ready(announced(guarded(routes()), &addr));
+    match (serving, listener) {
+        (Some(serving), _) => {
+            let _ = serving.await;
+        }
+        (None, Some(listener)) => accept(listener, front.router()).await,
+        (None, None) => unreachable!("the socket is served, or held here until now"),
+    }
 }
 
 /// Every route the cockpit's port serves.
 fn routes() -> Router {
-    Router::new()
+    vendored()
         .route("/", get(index))
-        .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
-        .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
-        .route("/vendor/addon-fit.js", get(|| asset("addon-fit.min.js")))
-        .route("/vendor/marked.js", get(|| asset("marked.min.js")))
-        // The cockpit's own pure functions, built from `cockpit/src`. Served the same way as the
-        // vendored ones because it is the same kind of thing: bytes the page needs, in the binary.
-        .route("/vendor/cockpit.js", get(|| asset("cockpit.js")))
-        .route("/vendor/fence.js", get(|| asset("fence.js")))
-        // One route, no code per file. This is what a built bundle is served by.
-        .route("/assets/*path", get(any_asset))
         .route("/api/boxes/:name/files", get(api_files))
         .route("/api/boxes/:name/file", get(api_file))
         .route(
@@ -710,8 +738,14 @@ fn typed_name(body: &[u8]) -> Option<String> {
         .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
 }
 
-/// `$SKEIN_ADDR`, or the default. An inherited socket overrides it in [`listen`], because the
+/// `$SKEIN_ADDR`, or the default. An inherited socket overrides it in [`take_socket`], because the
 /// address printed has to be the one a browser can reach.
+///
+/// Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
+/// to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
+/// like `SKEIN_ADDR=<tailnet-ip>:7878`. The door already expects `*.ts.net` names and
+/// tailnet IPs, so either the `tailscale serve` hostname or a raw off-loopback bind works with no
+/// per-host config; the tailnet is the auth boundary in both cases (see README "Remote access").
 fn listen_addr() -> String {
     std::env::var("SKEIN_ADDR")
         .ok()
@@ -720,7 +754,16 @@ fn listen_addr() -> String {
 }
 
 /// Take the socket and serve `app` on it for ever.
-async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>, mut addr: String) {
+async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>, addr: String) {
+    let (listener, addr) = take_socket(handed, addr).await;
+    accept(listener, announced(app, &addr)).await
+}
+
+/// The cockpit's socket, and the address it is bound to.
+async fn take_socket(
+    handed: Result<Option<std::os::fd::RawFd>, String>,
+    mut addr: String,
+) -> (tokio::net::TcpListener, String) {
     // The socket, and who opened it. `skein::doorway` says why this is not simply a bind: one
     // network namespace plus a port mapping that outlives skein means a box that binds the
     // cockpit's port *first* becomes the cockpit, and the browser hands it the fleet's token on the
@@ -753,6 +796,12 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
             std::process::exit(1);
         }
     };
+    (listener, addr)
+}
+
+/// Say on stdout where the cockpit is, record what this start came to, and hand back what to serve:
+/// `app`, or only the refusal where auth is switched off and may not be.
+fn announced(app: Router, addr: &str) -> Router {
     // **architecture §7's "the switch is refused" happens here** (SKEIN-962): served, the switch
     // would hand the whole API — git grants included — to every box in the namespace.
     // `apiauth::off_switch_refused` says where the refusal applies and why a box cannot put the
@@ -794,22 +843,26 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
         app
     };
     // Flag an off-loopback bind so it's never a surprise that the port is reachable from the network.
-    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&addr);
+    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
     if !matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") {
         println!(
             "  bound off-loopback — reachable from the network; rely on the tailnet/ACLs as the auth boundary"
         );
     }
-    // Before the accept loop, so anything that has seen an answer can read what this start's
-    // fleet repair came to (`health::record_start`).
-    if let Err(e) = skein::health::record_start(&addr) {
+    // Before `app` is served, so anything it has answered can read what this start's fleet repair
+    // came to (`health::record_start`).
+    if let Err(e) = skein::health::record_start(addr) {
         eprintln!(
             "skein-server: could not write {} in skein's home ({e}); the server runs, and whether \
              this start repaired the fleet is in the health report",
             skein::health::START_RECORD
         );
     }
+    app
+}
 
+/// Serve `app` on `listener` for ever.
+async fn accept(listener: tokio::net::TcpListener, app: Router) {
     // Our own accept loop instead of `axum::serve`, solely so we can set TCP_NODELAY per
     // connection. The terminal sends one keystroke per packet; with Nagle's algorithm on, those
     // tiny writes get held back and coalesced with the next, which shows up as the echo arriving

@@ -22,7 +22,8 @@ fn script(path: &Path, body: &str) {
 
 /// A home with skein-fleet installed in it, and the stand-ins on a PATH of their own. The console
 /// is the file `console` returns, where macOS's launch agent writes it and where the stand-in
-/// `journalctl` reads it on Linux; `<home>/answers` makes the cockpit answer HTTP 200. The VM's
+/// `journalctl` reads it on Linux; `<home>/answers` makes the cockpit answer HTTP 200, and `<home>/starting`
+/// makes it say it is still starting (SKEIN-2120). The VM's
 /// service has started: `systemctl` says when, and on macOS the console has [`STARTED`] first.
 fn host(root: &Path) -> std::path::PathBuf {
     let home = root.join("home");
@@ -38,7 +39,11 @@ fn host(root: &Path) -> std::path::PathBuf {
     let h = home.display();
     script(
         &bin.join("curl"),
-        &format!("if [ -e {h}/answers ]; then printf 200; else printf 000; exit 7; fi"),
+        &format!(
+            "if [ -e {h}/starting ]; then printf 'HTTP/1.1 200 OK\\r\\nx-skein-starting: 1\\r\\n\\r\\n200'\n\
+             elif [ -e {h}/answers ]; then printf 'HTTP/1.1 200 OK\\r\\n\\r\\n200'\n\
+             else printf 000; exit 7; fi"
+        ),
     );
     script(
         &bin.join("systemctl"),
@@ -88,7 +93,8 @@ fn fleet(root: &Path, home: &Path, command: &str, args: &[&str]) -> (Output, Dur
 /// and what to do**, rather than waited on until `--timeout`.
 ///
 /// What would make it fail: the quiet check dropped from skein-fleet's watch (the wait runs to its 120 s
-/// timeout and says the VM is still writing); the console read by unit (`journalctl -u`, which
+/// timeout and says the VM is still writing); the cockpit's silence taken for the VM's, or the time it
+/// last wrote lost (it is given up on at once, SKEIN-2120); the console read by unit (`journalctl -u`, which
 /// files none of the VM's console under skein-fleet.service), so the last line is not shown.
 #[test]
 fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
@@ -102,11 +108,15 @@ fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
         ),
     )
     .unwrap();
-    let (out, took) = wait(&root, &home, &["--quiet", "6", "--timeout", "120"]);
+    let (out, took) = wait(&root, &home, &["--quiet", "12", "--timeout", "120"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(took < Duration::from_secs(60), "waited {took:?}: {said}");
-    assert!(said.contains("has written nothing for 6 s"), "{said}");
+    assert!(
+        took >= Duration::from_secs(10),
+        "waited only {took:?}: {said}"
+    );
+    assert!(said.contains("has written nothing for 12 s"), "{said}");
     assert!(
         said.contains("A start job is running for docker.service"),
         "{said}"
@@ -118,13 +128,16 @@ fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
 /// what the VM last said while it waited.
 ///
 /// What would make it fail: progress read from anything but the console's length (a writing VM is
-/// given up on at `--quiet`); the cockpit's answer not checked first in each round.
+/// given up on at `--quiet`); the cockpit's answer not checked first in each round; or an answer that
+/// it is still starting, which it gives here until the last line, taken for one.
 #[test]
 fn a_vm_that_keeps_writing_is_waited_on_until_its_cockpit_answers() {
     let root = Scratch::temp("skein-fleet-wait-writes");
     let home = host(&root);
     let console = console(&home);
     let answers = home.join("answers");
+    let starting = home.join("starting");
+    fs::write(&starting, "").unwrap();
     let writer = std::thread::spawn(move || {
         for i in 0..8 {
             let mut text = fs::read_to_string(&console).unwrap();
@@ -133,10 +146,15 @@ fn a_vm_that_keeps_writing_is_waited_on_until_its_cockpit_answers() {
             std::thread::sleep(Duration::from_secs(2));
         }
         fs::write(answers, "").unwrap();
+        fs::remove_file(starting).unwrap();
     });
-    let (out, _) = wait(&root, &home, &["--quiet", "6", "--timeout", "120"]);
+    let (out, took) = wait(&root, &home, &["--quiet", "6", "--timeout", "120"]);
     writer.join().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        took > Duration::from_secs(15),
+        "a cockpit that was starting ended it: {said}"
+    );
     assert_eq!(out.status.code(), Some(0), "{said}");
     assert!(said.contains("the cockpit answered HTTP 200"), "{said}");
     assert!(said.contains("it last said:    Compiling crate-"), "{said}");

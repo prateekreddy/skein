@@ -27,7 +27,7 @@ use std::net::TcpStream;
 
 /// How long a server started here has to answer before the verb gives up and says so.
 ///
-/// A server heals the fleet before it serves (`heal_fleet`), and on a fleet that has just woken
+/// A server heals the fleet before it is ready (`heal_fleet`), and on a fleet that has just woken
 /// that is tens of seconds of `exec`s. A minute is long enough for that and short enough that a
 /// person who is told it failed is still at the terminal.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
@@ -53,6 +53,8 @@ enum Probe {
     Ours,
     /// This fleet's server, fenced: it serves no route that writes.
     Fenced,
+    /// A skein server that is still starting, in its words. It does nothing it is asked yet.
+    Starting(String),
     /// Something answered, and it is not this fleet's server.
     NotOurs(String),
     /// Nothing answered in time.
@@ -74,16 +76,21 @@ pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
         addr: format!("127.0.0.1:{}", server_sandbox_port()),
         verb: verb.to_string(),
     };
-    match server.probe() {
+    let found = server.probe();
+    match found {
         Probe::Ours => return Ok(Some(server)),
         Probe::Fenced => return Ok(None),
         Probe::NotOurs(why) => return Err(why),
-        Probe::Silent => {}
+        Probe::Starting(_) | Probe::Silent => {}
     }
     let sandbox = fleet_sandbox();
-    eprintln!("skein: skein's server is not answering, so skein is starting it…");
-    if let Err(why) = ensure_fleet_door(&sandbox) {
-        return Err(server_never_answered(&server.addr, &sandbox, &why));
+    if let Probe::Starting(why) = found {
+        eprintln!("{why} `skein {verb}` goes on when it is ready…");
+    } else {
+        eprintln!("skein: skein's server is not answering, so skein is starting it…");
+        if let Err(why) = ensure_fleet_door(&sandbox) {
+            return Err(server_never_answered(&server.addr, &sandbox, &why));
+        }
     }
     let deadline = std::time::Instant::now() + ANSWER_WITHIN;
     loop {
@@ -91,6 +98,11 @@ pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
             Probe::Ours => return Ok(Some(server)),
             Probe::Fenced => return Ok(None),
             Probe::NotOurs(why) => return Err(why),
+            Probe::Starting(why) if std::time::Instant::now() >= deadline => {
+                return Err(format!(
+                    "{why} Nothing was done: run `skein {verb}` again later."
+                ))
+            }
             Probe::Silent if std::time::Instant::now() >= deadline => {
                 return Err(server_never_answered(
                     &server.addr,
@@ -101,7 +113,7 @@ pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
                     ),
                 ))
             }
-            Probe::Silent => std::thread::sleep(Duration::from_millis(300)),
+            Probe::Starting(_) | Probe::Silent => std::thread::sleep(Duration::from_millis(300)),
         }
     }
 }
@@ -116,6 +128,12 @@ fn server_never_answered(addr: &str, sandbox: &str, why: &str) -> String {
         log = server_log_path(),
         pane = doorway_pane_command(),
     )
+}
+
+/// What a server that is still starting says of it, or `None` for any other answer.
+fn starting(body: &str) -> Option<String> {
+    let said: serde_json::Value = serde_json::from_str(body).ok()?;
+    (said["starting"] == true).then(|| said["error"].as_str().unwrap_or_default().to_string())
 }
 
 /// The fleet's API token as it is on disk now, or `None` before the server has minted one. Read,
@@ -144,9 +162,12 @@ impl Server {
                 _ => Probe::NotOurs(self.not_ours("does not answer as skein's server")),
             },
             Ok((401, _)) => Probe::NotOurs(self.not_ours("refuses this volume's API token")),
-            Ok((status, _)) => Probe::NotOurs(self.not_ours(&format!(
-                "answers {status} where skein's server answers 200"
-            ))),
+            Ok((status, body)) => match starting(&body) {
+                Some(why) => Probe::Starting(why),
+                None => Probe::NotOurs(self.not_ours(&format!(
+                    "answers {status} where skein's server answers 200"
+                ))),
+            },
             Err(_) => Probe::Silent,
         }
     }
@@ -324,5 +345,39 @@ mod tests {
             (200, "{\"a\":1}".to_string())
         );
         assert_eq!(path_segment("web app/x"), "web%20app%2Fx");
+    }
+
+    /// **A verb asked while the server is still starting waits for it, and is then sent**
+    /// (SKEIN-2120). What would make it fail: that answer read as a program that is not skein's,
+    /// which refuses the verb.
+    #[test]
+    fn a_verb_waits_for_a_server_that_is_starting() {
+        use crate::testutil::{env_lock, env_pins, tempdir};
+        let _env = env_lock();
+        let dir = tempdir();
+        std::fs::create_dir_all(dir.join(".skein")).unwrap();
+        std::fs::write(dir.join(".skein/skein-server"), "").unwrap();
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = door.local_addr().unwrap().port().to_string();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &dir)
+            .set("SKEIN_SERVER_PORT", &port);
+        let starting = r#"503 X|{"error":"skein is starting. It is …","starting":true}"#;
+        let answers = [starting, starting, r#"200 OK|{"fenced":false}"#];
+        let served = std::thread::spawn(move || {
+            for answer in answers {
+                let (mut asked, _) = door.accept().unwrap();
+                let _ = asked.read(&mut [0; 2048]);
+                let (status, body) = answer.split_once('|').unwrap();
+                write!(
+                    asked,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            }
+        });
+        assert!(matches!(server_for("new"), Ok(Some(_))));
+        served.join().unwrap();
     }
 }

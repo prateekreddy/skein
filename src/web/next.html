@@ -4459,7 +4459,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${nxLostAt ? "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
+      + `<span class="bstate">${nxLostAt ? nxStarting ? "skein is starting" : "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -4775,11 +4775,12 @@ function termText(s) {
   } catch { return ""; }
 }
 // The fleet said what a refused terminal waits for: a slot came free (`pty-freed` on the events
-// stream), or the box list was read again (`wait-box`, tried only for a box now on it).
+// stream), or the box list was read again (`wait-box`, tried only for a box now on it). Or skein
+// answers again (`skein`): a terminal with a timed try to come goes now.
 function termsWaiting(what) {
   const now = Date.now();
   for (const s of [...terms.values(), ...shells.values()]) {
-    if (!s.dead || s.next?.waitFor !== what) continue;
+    if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) continue;
     if (what === "wait-box") {
       // Not while the box is still starting, and once for each failure, to say its reason.
       const row = boxNamed(s.name);
@@ -9140,6 +9141,13 @@ async function pressCancelUpdate() {
 // Ask for the reload, then watch `/api/health`'s `build` until it is the installed one. A poll that
 // fails is the swap itself, so it is asked again rather than reported.
 const UPD_RESTART_WAIT_MS = 30000;
+// A server that answers and is still starting: its step is said in `UPD[box]`, and the wait begins
+// again, since it is the doorway that gives such a build up. Any other failure is the swap.
+function updStarting(box, e) {
+  const text = startingLine(e.answer, false);
+  if (text) { UPD[box] = { tone: "", text, busy: true }; drawUpdate(); }
+  return !!text;
+}
 async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
@@ -9148,11 +9156,11 @@ async function pressRestartBuild() {
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
-  const began = Date.now();
+  let began = Date.now();
   while (Date.now() - began < UPD_RESTART_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch (e) { if (updStarting("restart", e)) began = Date.now(); }
     if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
@@ -9173,11 +9181,11 @@ async function pressRoll() {
   const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
-  const began = Date.now();
+  let began = Date.now();
   while (Date.now() - began < UPD_ROLL_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch (e) { if (updStarting("roll", e)) began = Date.now(); }
     if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
@@ -10948,13 +10956,25 @@ let nxStreamLost = false;
 // Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
 // say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
 let nxLostAt = 0;
+// What the server last said while it is still starting, or null: then the line says that, and at once.
+let nxStarting = null;
 function sayLost() {
   const el = document.getElementById("lost");
   const now = Date.now();
-  const say = !!nxLostAt && now - nxLostAt >= LOST_SAY_MS;
+  const starting = startingLine(nxStarting, !!NX.boxesAt);
+  const say = !!nxLostAt && (!!starting || now - nxLostAt >= LOST_SAY_MS);
   el.hidden = !say;
   document.body.classList.toggle("lost", say);
-  if (say) el.textContent = lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+  if (say) el.textContent = starting || lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+}
+// Why the stream is down: a stream that was refused does not say, so a cheap route is asked. A server
+// that is starting is asked again every second, so its step stays true and the page is back as soon
+// as it is ready.
+async function whyLost() {
+  try { await ask("/api/fleet/owner", { signal: AbortSignal.timeout(5000) }); nxStarting = null; } catch (e) { nxStarting = e.answer?.starting ? e.answer : null; }
+  sayLost();
+  if (nxStarting) nxFollowTries = 0;
+  setTimeout(follow, nxStarting ? 1000 : streamRetryIn(nxFollowTries++));
 }
 function follow() {
   const live = document.getElementById("live");
@@ -10994,7 +11014,9 @@ function follow() {
     if (nxStreamLost) {
       nxStreamLost = false;
       nxLostAt = 0;
+      nxStarting = null;
       sayLost();
+      termsWaiting("skein");
       for (const ask of Object.values(NX_STALE)) ask();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
@@ -11018,7 +11040,7 @@ function follow() {
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();
-    setTimeout(follow, streamRetryIn(nxFollowTries++));
+    whyLost();
   };
 }
 

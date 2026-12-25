@@ -108,14 +108,14 @@ item = "SKEIN-1516"
 depends_on = ["config", "doorway", "machine", "secret"]
 
 [current.act]
-# `util` for the name guard, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md gives `act` `source`, `signal` and `state`, none
+# `util` for the name guard. docs/decisions/five-nouns-replace-the-primitives.md gives `act` `source`, `signal` and `state`, none
 # of which it needs yet: today an Act is a command line somebody else composed, run in the
 # background, with its transcript kept so a surface that was not watching can still read it. The
 # guard is deliberately `util::valid_name` — the same one box names use, because an act id is
-# derived from the box it is about. And `signal`, for the names of the remembered answers an Act
+# derived from the box it is about. `drain` reads what the command writes. And `signal`, for the names of the remembered answers an Act
 # says it disturbs: docs/decisions/five-nouns-replace-the-primitives.md gives `act` exactly that edge, and it is what lets an Act make the
 # declaration without knowing a gate exists.
-depends_on = ["signal", "util"]
+depends_on = ["drain", "signal", "util"]
 
 [current.assets]
 # Nothing. It hands out bytes, and the one decision it makes — which directory, resolved once at
@@ -1130,3 +1130,8 @@ depends_on = ["state"]
 # atomic write of its listen file. Nothing of gitgate: which files a box gets is decided there, and
 # the broker only reads what was placed.
 depends_on = ["secret", "state", "util"]
+
+[current.util]
+# `drain`, which reads what a command writes for a bounded time: `util::run_bounded` runs one, and so
+# does `act`. It is a module of its own because `act` depends on `util`, and it depends on nothing.
+depends_on = ["drain"]

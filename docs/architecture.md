@@ -181,7 +181,8 @@ the pass ends.
 | `docker` (`dockerd::look_once`), its own thread | the sandbox's Docker daemon alive |
 
 Server start also runs one-shot repairs before the loops: `fleet::heal_fleet` and the sweeps beside
-it.
+it. The port answers meanwhile, with the page and a 503 that says which step it is on, and does
+nothing it is asked until they are done (`src/bin/skein-server/starting.rs`, SKEIN-2120).
 
 `src/operation.rs` holds a box's lifecycle operations and which remembered answers each one makes
 wrong. No reconciler is handed an operation as a value.

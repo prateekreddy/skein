@@ -6493,6 +6493,15 @@ function lostLine(since, held, now, localStamp) {
   return `Not connected to skein since ${stamp}. ${held ? "What is shown is from before that. " : ""}It is trying again by itself.`;
 }
 
+// The same across the top when the server answers that it is still starting: `said` is that refusal's
+// answer (`starting`, src/bin/skein-server/starting.rs), whose words say which step it is on, and
+// what to run when that step has taken too long. Null when it is no such answer.
+function startingLine(said, held) {
+  if (!said || said.starting !== true) return null;
+  return `${said.error} ${held ? "What is shown is from before that. " : ""}`
+    + (said.slow && said.command ? `To start skein again, run this on your host: ${said.command}` : "This page goes on by itself when it is ready.");
+}
+
 // What a `stale` event naming `route` asks again: the page's own ask for it from `table` (route →
 // ask, the routes every page shows) and every wait on it from `waits` (a Map, route → a set of
 // asks, the routes an open dialog is waiting on, such as one act's). Nothing for a route neither

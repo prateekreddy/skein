@@ -40,9 +40,9 @@
 //! warden's outcome store does: something has to say when a finished thing may be forgotten, and the
 //! answer must not be "never".
 
+use crate::drain::{Drain, Lines, DRAIN};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -50,14 +50,6 @@ use std::time::{Duration, Instant};
 /// How much of an act's output is kept. Enough for a create's whole transcript, bounded so a runaway
 /// one cannot take the process down with it.
 pub const KEPT: usize = 256 * 1024;
-
-/// How long the transcript may still be arriving after the command itself has exited.
-///
-/// The child's exit closes its ends of the pipes, so in the ordinary case the pumps see EOF within
-/// microseconds and this is never waited on at all. It exists for the case that is not ordinary — a
-/// command that leaves a grandchild holding stdout — where the choice is between an act that never
-/// ends and a transcript that is short. Two seconds buys the first without risking the second.
-const DRAIN: Duration = Duration::from_secs(2);
 
 /// How long a finished act stays readable. A person who reloads a browser gets their answer; a
 /// server that has been up for a month does not accumulate every box it ever made.
@@ -250,32 +242,26 @@ pub fn begin(id: &str, command: &str) -> Result<Look, String> {
     // stdout and stderr both, on their own threads, into one transcript — because a create's errors
     // and its progress are one story and interleaving them is how it reads on a terminal.
     //
-    // Counted, because the state must not say `Ended` before they are done. A caller that reads the
-    // transcript once, when the state flips, is the case this whole shape exists for — the browser
-    // that reloads mid-create — and a create that failed on its last line of stderr would report
-    // ended with the reason missing. It surfaced as a test that failed about one full run in ten.
-    let draining = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let out = child.stdout.take();
-    let err = child.stderr.take();
-    for stream in [
-        out.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        err.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    // The state must not say `Ended` before they are done ([`Drain::finish`] below). A caller that
+    // reads the transcript once, when the state flips, is the case this whole shape exists for — the
+    // browser that reloads mid-create — and a create that failed on its last line of stderr would
+    // report ended with the reason missing.
+    let drain = Drain::default();
+    let out = child
+        .stdout
+        .take()
+        .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>);
+    let err = child
+        .stderr
+        .take()
+        .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>);
+    for stream in [out, err].into_iter().flatten() {
         let act = std::sync::Arc::clone(&act);
-        draining.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let left = std::sync::Arc::clone(&draining);
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                act.append(&line);
-                line.clear();
-            }
-            left.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        });
+        let mut lines = Lines::default();
+        let each = move |piece: &[u8]| {
+            lines.take(piece, |line| act.append(&String::from_utf8_lossy(line)))
+        };
+        let _ = drain.read(stream, each, |read| Ok(std::thread::spawn(read)));
     }
 
     let waiting = std::sync::Arc::clone(&act);
@@ -293,15 +279,11 @@ pub fn begin(id: &str, command: &str) -> Result<Look, String> {
         // showing a create that never finishes. So the pumps get a deadline, and if they miss it the
         // transcript says so rather than being quietly short.
         let deadline = Instant::now() + DRAIN;
-        while draining.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-            if Instant::now() >= deadline {
-                waiting.append(
-                    "… the command ended with something still holding its output open; what \
-                     follows was not captured …\n",
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        if !drain.finish(|| deadline.checked_duration_since(Instant::now())) {
+            waiting.append(
+                "… the command ended with something still holding its output open; what \
+                 follows was not captured …\n",
+            );
         }
         *waiting.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         *waiting.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Ended { code };

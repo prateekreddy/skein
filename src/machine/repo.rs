@@ -180,9 +180,13 @@ struct Patience {
 }
 
 /// Whether `peer` is taking a repo in now. A skein that does not know the question is taken to be:
-/// it answered, and cannot say otherwise.
+/// it answered, and cannot say otherwise. One that is only starting takes nothing in, and has not
+/// said yes.
 pub fn still_importing(home: &Path, peer: &Peer) -> Result<bool, String> {
     let reply = Link::to(home, peer).ask(&IMPORTING, &serde_json::json!({}))?;
+    if reply.status == 503 {
+        return Err(reply.said());
+    }
     let said = reply
         .done()
         .ok()
@@ -360,5 +364,23 @@ mod tests {
             let asked = asked.load(Ordering::SeqCst) as usize;
             assert!(asked >= at_least, "it gave up on a yes, after {asked}");
         }
+    }
+
+    /// **A machine that is only starting has not said it is taking a repo in** (SKEIN-2120): it
+    /// restarted, and what it was taking in ended with it. What would make it fail: its 503 read as
+    /// the answer of a skein that does not know the question, which is waited on.
+    #[test]
+    fn a_machine_that_is_starting_is_not_importing() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let said = |status: u16, body: &'static str| {
+            let answers = Box::new(move |_: &str, _: &[u8]| Some((status, body.into())));
+            let protocol = Some(crate::machine::pair::PROTOCOL);
+            let peer = crate::machine::call::tests::stand_in(&home, protocol, answers);
+            still_importing(&home, &peer)
+        };
+        let starting = said(503, r#"{"error":"skein is starting.","starting":true}"#);
+        assert!(starting.unwrap_err().contains("skein is starting"));
+        assert_eq!(said(404, "{}"), Ok(true));
     }
 }

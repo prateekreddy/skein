@@ -108,6 +108,20 @@ pub fn inherited_only() -> bool {
     std::env::var(INHERITED_ONLY).is_ok_and(|value| value == "1")
 }
 
+/// Set by a doorway that knows a server which is still starting from one that works, by the header
+/// `x-skein-starting` on what it answers. A doorway from before that takes any answer for a build
+/// that works, and would keep one that never gets past its repairs.
+pub const KNOWS_STARTING: &str = "SKEIN_DOORWAY_KNOWS_STARTING";
+
+/// What [`from_environment`] read of [`KNOWS_STARTING`].
+static TOLD_KNOWS_STARTING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the port may answer before the server is ready: whoever watches it can tell.
+pub fn may_answer_while_starting() -> bool {
+    !inherited_only() || TOLD_KNOWS_STARTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Which descriptor was passed, from the two environment variables that carry the convention.
 ///
 /// `Ok(None)` is "nobody passed one", which is a normal start and not an error. Everything else is
@@ -178,9 +192,8 @@ pub fn close_on_exec(fd: RawFd) -> std::io::Result<()> {
 /// Withhold the handed-in socket from children, **before any child exists**.
 ///
 /// Not left to [`inherited`], and the reason is the order of `main`, not taste. `inherited` runs
-/// where the port is served, near the end of start-up — after `fleet::heal_fleet` has already
-/// started the fleet's tmux server and the watchers have been spawned. Every process started in
-/// between would inherit the socket whatever `adopt` then did. So this is the first thing `main`
+/// where the port is taken, after the fence and the volume have been looked at, and a process
+/// started before that would inherit the socket whatever `adopt` then did. So this is the first thing `main`
 /// does, and it only reads the descriptor's number: it is validated and taken later, by
 /// `inherited`, exactly as before. A descriptor that is not ours to take (`LISTEN_PID` naming
 /// somebody else, or a malformed count) is left alone here, because `inherited` refuses it with the
@@ -263,7 +276,7 @@ pub unsafe fn adopt(fd: RawFd) -> Result<std::net::TcpListener, String> {
 /// which `main` acts on where it serves the port, and the variables have nothing more to tell anyone.
 ///
 /// The broker's [`GH_BROKER_FD`] is read and cleared here too, and kept for
-/// [`gh_broker_listener`].
+/// [`gh_broker_listener`], and [`KNOWS_STARTING`] for [`may_answer_while_starting`].
 pub fn from_environment() -> Result<Option<RawFd>, String> {
     let fds = std::env::var("LISTEN_FDS").ok();
     let pid = std::env::var("LISTEN_PID").ok();
@@ -271,6 +284,9 @@ pub fn from_environment() -> Result<Option<RawFd>, String> {
     std::env::remove_var("LISTEN_FDS");
     std::env::remove_var("LISTEN_PID");
     std::env::remove_var(GH_BROKER_FD);
+    let knows = std::env::var(KNOWS_STARTING).is_ok_and(|v| v == "1");
+    std::env::remove_var(KNOWS_STARTING);
+    TOLD_KNOWS_STARTING.store(knows, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut handed) = GH_BROKER_HANDED.lock() {
         *handed = gh_broker_descriptor(broker.as_deref(), pid.as_deref(), std::process::id());
     }

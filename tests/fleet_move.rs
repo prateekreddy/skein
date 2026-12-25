@@ -1094,6 +1094,20 @@ class Health(http.server.BaseHTTPRequestHandler):
 if BUILD.startswith("broken"):
     print("stand-in " + BUILD + " refusing to start", flush=True)
     raise SystemExit(1)
+# A build that answers that it is starting and never gets further (SKEIN-2120): `stuck…` hangs in its
+# repairs, and `dies…` exits in them.
+if BUILD.startswith(("stuck", "dies")):
+    def starting(self):
+        body = json.dumps({"error": "skein is starting. It is mending.", "starting": True}).encode()
+        self.send_response(503)
+        self.send_header("X-Skein-Starting", "1")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    Health.do_GET = starting
+    if BUILD.startswith("dies"):
+        import threading
+        threading.Timer(2, os._exit, (1,)).start()
 # Which doorway started this one (SKEIN-1877): the `# fixture-doorway:` line of the script its
 # parent runs, or "as built" when it has none, appended to `$SKEIN_HOME/starts` with the build.
 try:
@@ -1255,6 +1269,8 @@ impl Install {
             .env("SKEIN_FLEET_CPUS", "2")
             .env("SKEIN_SOURCE_URL", "file:///nowhere")
             .env("SKEIN_BOOTSTRAP_ANSWER_WAIT", answer_wait.to_string())
+            // Shorter than a real one's 45 s, and long for a stand-in, which answers at once.
+            .env("SKEIN_DOORWAY_ANSWER_SECONDS", "15")
             .env("SKEIN_CLI_LINK_DIR", self.cli_bin())
             .output()
             .expect("bootstrap.sh ran");
@@ -1624,6 +1640,43 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
         "the doorway that went back to the old build was replaced, so the closing check treated \
          the fallback as a stale process and stopped it:\n{said}"
     );
+}
+
+/// **An update to a build that says it is starting and never gets further is rolled back**
+/// (SKEIN-2120): one that hangs in its repairs and one that dies in them, each having answered HTTP
+/// for as long as it ran.
+///
+/// What would make it fail: the doorway taking any answer for a build that works. It would then
+/// keep each of them, starting the one that dies again for ever.
+#[test]
+fn an_update_whose_build_never_gets_past_starting_leaves_the_cockpit_on_the_build_before_it() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    for (build, why) in [
+        (
+            "stuck2",
+            "it was not ready within 15 seconds, and last said: skein is starting. It is mending.",
+        ),
+        ("dies3", "it exited with status 1 before answering."),
+    ] {
+        let (ok, said) = fleet.bootstrap(build, 60);
+        assert!(!ok, "{build} was reported as a success:\n{said}");
+        assert!(
+            said.contains(&format!("the new build, {build}, did not start: {why}")),
+            "the install did not say why {build} was given up:\n{said}"
+        );
+        assert!(
+            fleet.wait_answering("aaaa111"),
+            "the cockpit is not back on the build before {build}; it answers as {:?}:\n{said}",
+            fleet.answering()
+        );
+    }
 }
 
 /// **When neither build answers, the doorway serves one page with both errors and the command

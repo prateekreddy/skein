@@ -253,6 +253,11 @@ fn minted() -> Result<crate::secret::Secret, String> {
     crate::secret::mint(&path, 32)
 }
 
+/// Whether the fleet has its API token yet: until its first start is ready it has none.
+pub fn made() -> bool {
+    token_path().is_file()
+}
+
 /// The fleet's API token, minting one on first use.
 ///
 /// **A [`crate::secret::Secret`], even though its two callers immediately print it.** They print it

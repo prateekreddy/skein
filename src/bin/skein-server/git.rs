@@ -427,7 +427,8 @@ pub(super) async fn api_git_probe() -> Answer<Vec<skein::gitgate::ProbeResult>> 
 
 /// Withdraw a grant. Effective immediately for the decision, and within a tick for the token.
 pub(super) async fn api_git_grant_revoke(
-    Path((name, repo)): Path<(String, String)>,
+    BoxName(name): BoxName,
+    Path((_, repo)): Path<(String, String)>,
 ) -> Result<StatusCode, Refused> {
     // The repo arrives percent-encoded (`owner%2Fname`) because it is one path segment holding a
     // slash. axum decodes it before it reaches here.
