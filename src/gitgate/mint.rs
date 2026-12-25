@@ -1451,6 +1451,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // **Only the read credentials of the box's own identity** (SKEIN-1601): the App's read tokens
     // when its identity holds the App, the read-only token when it holds that. Whatever it does not
     // hold is pruned below like any other read file no longer wanted.
+    //
+    // **An App's read token stays while GitHub cannot be reached**, as its write token does
+    // ([`keeps_through`], SKEIN-2069): the one for an owner whose mint got no answer, and every
+    // owner's when the installations could not be listed. `out_of_reach` is whose, `None` for all.
+    // Only one still inside its hour, and never one GitHub answered about.
+    let mut out_of_reach: Vec<Option<String>> = Vec::new();
+    let keeps = "; a read token the App gave this box stays until GitHub expires it";
     let read_dir = dir.join("read");
     let mut want_read: Vec<String> = Vec::new();
     let reads = box_reads(box_name);
@@ -1468,9 +1475,17 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
                             Ok(_) => want_read.push(owner),
                             Err(e) => problems.push(format!("read {owner}: {e}")),
                         },
+                        Err(e) if crate::github::unreachable_for_now(&e) => {
+                            problems.push(format!("read {owner}: {e}{keeps}"));
+                            out_of_reach.push(Some(owner));
+                        }
                         Err(e) => problems.push(format!("read {owner}: {e}")),
                     }
                 }
+            }
+            Err(e) if crate::github::unreachable_for_now(&e) => {
+                problems.push(format!("listing installations: {e}{keeps}"));
+                out_of_reach.push(None);
             }
             Err(e) => problems.push(format!("listing installations: {e}")),
         }
@@ -1484,7 +1499,12 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     if let Ok(entries) = std::fs::read_dir(&read_dir) {
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
-            let kept = unread && still_given(&home, name, &entry.path(), file != "_any");
+            let from_app = file != "_any";
+            let unasked = from_app
+                && out_of_reach
+                    .iter()
+                    .any(|whose| whose.as_ref().is_none_or(|owner| *owner == file));
+            let kept = (unread || unasked) && still_given(&home, name, &entry.path(), from_app);
             if !want_read.contains(&file) && !kept {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -1513,7 +1533,7 @@ fn keeps_through(why: &str, from_app: &std::path::Path) -> bool {
 }
 
 /// Whether the token at `path` in box `name`'s directory is still one skein gives out, asked while
-/// the identities that chose it cannot be read. One the App minted (`from_app`) is, until GitHub
+/// the identities that chose it cannot be read, or GitHub cannot be reached for an App's read token. One the App minted (`from_app`) is, until GitHub
 /// expires it. A stored one is while its own file is still there, so forgetting a token takes it
 /// from every box in this state too. A stored token that cannot be read either is not one that was
 /// forgotten.
@@ -3080,6 +3100,104 @@ mod tests {
             "a stored token placed where an App token was is kept through an outage after Forget, \
              because the App's record stayed beside it: {problems:?}"
         );
+    }
+
+    /// **GitHub out of reach leaves a box the App's read tokens, and takes nothing's place**
+    /// (SKEIN-2069): whether the installations cannot be listed or one owner's token cannot be
+    /// minted. An owner GitHub says the App is no longer installed on loses its token, and so does
+    /// a box whose identity no longer has the App, or whose token is past its hour, GitHub out of
+    /// reach or not.
+    ///
+    /// What fails it: the prune in [`refresh_tokens`] not asking `out_of_reach` (the first two);
+    /// keeping on any failure (the 403), or without asking who still holds the App or how old the
+    /// token is (the last two).
+    #[test]
+    fn an_unreachable_github_keeps_a_boxs_read_tokens_until_they_are_not_its_own() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        let owned = |app: bool| {
+            identities_and_repos(&[("me", "Personal", &[], app)], &[("a/one", "me")]);
+        };
+        owned(true);
+        let dir = box_tokens_dir(&crate::util::Name::new("a-one-main").unwrap());
+        let read = dir.join("read/a");
+        let route = |path: &str, status: u16, body: &str| {
+            (path.to_string(), status, body.to_string(), String::new())
+        };
+        let github = crate::testutil::FakeGithub::start(vec![
+            route("/repos/a/one/installation", 200, r#"{"id":7}"#),
+            route(
+                "/app/installations",
+                200,
+                r#"[{"id":7,"account":{"login":"a"}}]"#,
+            ),
+        ]);
+        env.set("SKEIN_GITHUB_API", &github.url);
+        let mints = "/app/installations/7/access_tokens";
+        let place = || {
+            github.answer_with(mints, 200, r#"{"token":"skein-test-read"}"#);
+            let said = refresh_tokens("a-one-main");
+            assert!(read.is_file(), "no read token to keep: {said:?}");
+        };
+
+        place();
+        github.answer_with(mints, 503, r#"{"message":"Service Unavailable"}"#);
+        let said = refresh_tokens("a-one-main");
+        assert!(
+            read.is_file(),
+            "a 503 for one owner took its token: {said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|p| p.starts_with("read a: ") && p.contains("stays until GitHub expires it")),
+            "{said:?}"
+        );
+
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let said = refresh_tokens("a-one-main");
+        assert!(read.is_file(), "GitHub out of reach took it: {said:?}");
+        // Past its hour it is of no use, and is not kept.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3700);
+        std::fs::File::options()
+            .write(true)
+            .open(&read)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        refresh_tokens("a-one-main");
+        assert!(!read.exists(), "an expired read token was kept");
+
+        // GitHub answers, and the answer is no.
+        env.set("SKEIN_GITHUB_API", &github.url);
+        place();
+        github.answer_with(
+            mints,
+            403,
+            r#"{"message":"This installation has been suspended"}"#,
+        );
+        refresh_tokens("a-one-main");
+        assert!(!read.exists(), "kept after GitHub refused it");
+        place();
+        github.answer_with("/app/installations", 200, "[]");
+        refresh_tokens("a-one-main");
+        assert!(
+            !read.exists(),
+            "kept for an owner the App is not installed on"
+        );
+
+        // The identity no longer has the App, and GitHub cannot be asked anything.
+        github.answer_with(
+            "/app/installations",
+            200,
+            r#"[{"id":7,"account":{"login":"a"}}]"#,
+        );
+        place();
+        owned(false);
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        refresh_tokens("a-one-main");
+        assert!(!read.exists(), "kept for an identity without the App");
     }
 
     /// A GitHub whose App is installed nowhere, so every mint falls back to a stored token, and
