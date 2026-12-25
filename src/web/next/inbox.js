@@ -138,6 +138,9 @@ function renderInbox() {
     const next = inboxSuccessor(items, IB.sel, IB.lists);
     if (next && IB.typed.has(IB.sel)) { IB.typed.set(next, IB.typed.get(IB.sel)); IB.typed.delete(IB.sel); }
     if (next) IB.sel = next;
+    // A box that finished or was at work, and now needs its owner: its ask opens in the place of its
+    // own item, which had no numbered answer a key was meant for, unless words were being typed.
+    else if (ibAskOf(items, IB.sel) && !IB.typed.get(IB.sel)) IB.sel = ibAskOf(items, IB.sel).key;
     // The set just changed and its records are being read: the card that took over may be among
     // them, so the selection waits for them rather than jumping to the top.
     else if (newSet && IB.sel && IB.sel.startsWith("question/")) { /* drawn again once read */ }
@@ -383,11 +386,12 @@ function renderInboxDetail(item) {
     + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`, item.key);
   ibDetail.dataset.item = item.key;
 }
-// Why the item that was open is not: a box now under Needs you says so, since its old key names the
-// group it was in and the ask is not opened under a key meant for the box.
+// The ask a box's own item gave way to, under Needs you, or undefined.
+const ibAskOf = (needs, key) => (key && key.startsWith("turn/") ? needs.find(i => i.box === key.slice(5)) : undefined);
+// Why the item that was open is not.
 function ibGoneSays(key) {
   const box = key.startsWith("turn/") ? key.slice(5) : "";
-  if (box && ibItems().some(i => i.box === box)) return `${box} needs you now. It is in the list, under Needs you.`;
+  if (ibAskOf(ibItems(), key)) return `${box} needs you now. It is in the list, under Needs you.`;
   return `${box || "The request that was open here"} is no longer waiting. Choose another from the list.`;
 }
 // A box that finished, went silent or is working: what it is at, and its last words in full.

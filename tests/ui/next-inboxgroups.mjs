@@ -225,6 +225,23 @@ await check("a box keeps its open item and what was typed as it moves from worki
   same(await page.locator("#inboxreply").inputValue(), "half a thou", "the typed words");
   same(await page.locator("#inboxlist [data-item='turn/mobile-push']").count(), 1, "rows of the box");
 });
+// What would make this fail: the page left on "no longer waiting" as the box open in it asks, or the
+// ask taking the place of words being typed to the box.
+await check("a box open in the page that comes to need you opens its ask, unless words are being typed to it", async () => {
+  const asks = (name, id) => ({ ...PACKAGE, name, id, ref: id, headline: `apt: ${id}` });
+  const draw = () => page.evaluate(() => loadQueue());
+  const before = queue;
+  queue = [...before, asks("mobile-push", "typed")];
+  await draw();
+  if (!(await until(async () => (await detail.innerText()).includes("mobile-push needs you now. It is in the list, under Needs you.")))) throw new Error(await detail.innerText());
+  await row("web-search").click();
+  queue = [...before, asks("web-search", "libfoo")];
+  await draw();
+  if (!(await until(async () => (await detail.locator(".idask").count()) === 1 && (await ask()) === "apt: libfoo"))) throw new Error(await detail.innerText());
+  queue = before;
+  await draw();
+  await row("mobile-push").click();
+});
 
 console.log("\nonly when they matter");
 // What would make this fail: the hint fixed whatever is open, or shown where nothing is.
