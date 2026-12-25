@@ -114,14 +114,7 @@ static STEPS: &[StartStep] = &[
         what_to_do: "The box's checkout is there. Start it again: the checkout is kept.",
         left: Left::Checkout,
         before_stop: false,
-        not_for: &[
-            (
-                Kind::Reopened,
-                "it has the tokens and rules it was last given, and the server refreshes the \
-                 tokens every 20 minutes",
-            ),
-            (Kind::Visiting, "it is given nothing of the owner's"),
-        ],
+        not_for: &[(Kind::Visiting, "it is given nothing of the owner's")],
         run: credentials,
     },
     StartStep {
@@ -445,6 +438,24 @@ impl<'a> Start<'a> {
         }
     }
 
+    /// Say `line`, which begins `skein: `, where the person watching this start reads it.
+    fn say(&mut self, line: &str) {
+        (self.tell)(line.strip_prefix("skein: ").unwrap_or(line));
+    }
+
+    /// Give the box the tokens it may hold, in the kind its route takes. One opened again keeps
+    /// those it has, since somebody is waiting for it and GitHub can take seconds to give new ones:
+    /// who opened it has them refreshed once it is up ([`Opened::Again`]).
+    fn place_tokens(&mut self) {
+        let problems = match self.kind {
+            Kind::Reopened => crate::gitgate::fit_tokens_to_route(self.name),
+            _ => tokens_placed(self.name),
+        };
+        for problem in problems {
+            self.say(&no_write_token_yet(self.name, &problem));
+        }
+    }
+
     fn fleet(&self) -> Place {
         sandbox_itself(&self.sandbox)
     }
@@ -632,15 +643,13 @@ fn credentials(s: &mut Start) -> Result<(), String> {
     // git and `gh` in the box read the placed file on every call (SKEIN-1332), so a token placed
     // after the launch would leave the box's first turn — the one most likely to push — with only
     // the read credential until it lands.
-    for problem in tokens_placed(name) {
-        eprintln!("{}", no_write_token_yet(name, &problem));
-    }
+    s.place_tokens();
     // The keeper reads `$SKEIN_STATE/rules.jsonl` when its first session starts, and a box made
     // after a repo-wide rule, or one for every box, was set has none of them there until something
     // copies them in (SKEIN-1645). A read of its rules catches it up again — but only a read
     // somebody makes, the box's Rules tab, so the sentence names it.
     if let Err(why) = crate::box_rules::catch_up(name) {
-        eprintln!("{}", rules_not_caught_up(name, &why));
+        s.say(&rules_not_caught_up(name, &why));
     }
     Ok(())
 }
@@ -726,9 +735,7 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
     // now rather than at the next refresh.
     if let Some(expected) = s.broker {
         if !crate::ghbroker::settle_route(&skein_home(), name.as_str(), expected) {
-            for problem in tokens_placed(name) {
-                eprintln!("{}", no_write_token_yet(name, &problem));
-            }
+            s.place_tokens();
         }
     }
     let ns_pid = anchor_from_launch(&said)?;
