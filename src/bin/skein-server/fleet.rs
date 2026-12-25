@@ -8,13 +8,12 @@ use super::*;
 /// Separate from resize, and cheap where that is expensive: a cgroup limit is live, so this changes
 /// the cap on a running box with no restart, no snapshot and nothing to restore. 200 with the boxes
 /// that could not be adjusted — one box missing its cgroup must not stop the rest being corrected.
-pub(super) async fn api_fleet_limits() -> Response {
+pub(super) async fn api_fleet_limits() -> Answer<serde_json::Value> {
     // Blocking: a command in the sandbox for each box, up to 30 s each.
-    match blocking(skein::fleet::apply_box_limits).await {
-        Ok(Ok(failed)) => Json(serde_json::json!({ "failed": failed })).into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-        Err(died) => died.into_response(),
-    }
+    answered(failed, || {
+        skein::fleet::apply_box_limits().map(|failed| serde_json::json!({ "failed": failed }))
+    })
+    .await
 }
 
 /// What boxes have asked the fleet to install.
@@ -99,23 +98,27 @@ where
 /// Stop one job, waiting or running, as the owner (SKEIN-1422). The token gate is what makes this
 /// the owner's: a box reaching this port has no token. Answers once the queue has stopped it, or
 /// with `stopped: false` when the queue has not looked within a few ticks.
-pub(super) async fn api_fleet_job_stop(Path((name, id)): Path<(String, String)>) -> Response {
-    match tokio::task::spawn_blocking(move || skein::jobs::stop_from_cockpit(&name, &id)).await {
-        Ok(Ok(stopped)) => Json(serde_json::json!({ "stopped": stopped })).into_response(),
-        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+pub(super) async fn api_fleet_job_stop(
+    Path((name, id)): Path<(String, String)>,
+) -> Answer<serde_json::Value> {
+    answered(missing, move || {
+        skein::jobs::stop_from_cockpit(&name, &id)
+            .map(|stopped| serde_json::json!({ "stopped": stopped }))
+    })
+    .await
 }
 
 /// Move one waiting job ahead of every other waiting job in the fleet, as the owner (SKEIN-1890),
 /// gated as the stop is. Answers once the queue has moved it, or with `moved: false` when the
 /// queue has not looked within a few ticks.
-pub(super) async fn api_fleet_job_front(Path((name, id)): Path<(String, String)>) -> Response {
-    match tokio::task::spawn_blocking(move || skein::jobs::front_from_cockpit(&name, &id)).await {
-        Ok(Ok(moved)) => Json(serde_json::json!({ "moved": moved })).into_response(),
-        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+pub(super) async fn api_fleet_job_front(
+    Path((name, id)): Path<(String, String)>,
+) -> Answer<serde_json::Value> {
+    answered(missing, move || {
+        skein::jobs::front_from_cockpit(&name, &id)
+            .map(|moved| serde_json::json!({ "moved": moved }))
+    })
+    .await
 }
 
 /// This machine's name, fleet, architecture and two switches (`skein::machine::status`).

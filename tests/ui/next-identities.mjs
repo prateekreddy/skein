@@ -67,7 +67,7 @@
 // - `idsEndGrant` ending the grant by box alone: "ending a box's access names the box and the repo".
 // - `idnExpiryOf` warning only once the date has passed (`left <= 0` for the week's test): "a
 //   token's own line counts the days to its expiry and warns inside the week".
-// - `idsSend` not reading the `x-skein-sso-url` header: "the address GitHub gives for authorising a
+// - `idsSend` not reading the refusal's `sso_url`: "the address GitHub gives for authorising a
 //   token is a link the owner opens, and the page never asks for it".
 // - `idnSsoUrl` passing any address: "an address that is not on github.com is never a link".
 // - `idsMore` asking the identity's whole listing again instead of the page named (`credential` left
@@ -197,14 +197,14 @@ await page.route("**/api/fleet/git-grants/**", route => {
 });
 const posts = [];
 let refuse = "";
-let refuseSso = "";     // the address the refusal carries, as the route's `x-skein-sso-url` header
+let refuseSso = "";     // the address the refusal carries, as the route's `sso_url`
 await page.route("**/api/fleet/git-credentials", route => {
   const body = JSON.parse(route.request().postData() || "null");
   posts.push(body);
   if (refuse) {
     const why = refuse, sso = refuseSso;
     refuse = ""; refuseSso = "";
-    return route.fulfill({ status: 400, contentType: "text/plain", headers: sso ? { "x-skein-sso-url": sso } : {}, body: why });
+    return route.fulfill({ status: 400, json: { error: why, ...(sso ? { sso_url: sso } : {}) } });
   }
   const c = held.identities.flatMap(i => i.credentials).find(x => x.id === body.id);
   if (c && body.repos && body.repos.length) c.repos = body.repos;

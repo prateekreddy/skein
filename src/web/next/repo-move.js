@@ -59,7 +59,7 @@ async function openRepoMove(id, showProgress) {
   renderRepoMove();
   if (MV.phase === "running") { repoMovePoll(); return; }
   const [plan, peers] = await Promise.all([
-    fetch(`/api/repos/${encodeURIComponent(id)}/move-plan`).then(async r => r.ok ? r.json() : { error: ((await r.text()) || r.statusText).trim() }).catch(e => ({ error: e.message })),
+    ask(`/api/repos/${encodeURIComponent(id)}/move-plan`).catch(e => ({ error: e.message })),
     readJson("/api/machine/peers").catch(() => null),
   ]);
   if (MV.id !== id) return;
@@ -205,16 +205,13 @@ async function repoMoveStart() {
   MV.busy = true; MV.said = "";
   renderRepoMove();
   try {
-    const r = toFile
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passphrase: MV.pass, with_caches: MV.caches }),
+    toFile
+      ? await ask(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
+        method: "POST", json: { passphrase: MV.pass, with_caches: MV.caches },
       })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-machine`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ machine: MV.to, with_caches: MV.caches }),
+      : await ask(`/api/repos/${encodeURIComponent(id)}/move-to-machine`, {
+        method: "POST", json: { machine: MV.to, with_caches: MV.caches },
       });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
   } catch (e) {
     if (MV.id !== id) return;
     clearInterval(MV.poll); MV.poll = 0;
@@ -266,8 +263,7 @@ async function repoMoveCancel() {
   MV.busy = true; MV.said = "Stopping the move…";
   renderRepoMove();
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/move-cancel`, { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    await ask(`/api/repos/${encodeURIComponent(id)}/move-cancel`, { method: "POST" });
     // A failed move called off has stopped polling; ask again until it reads cancelled.
     if (!MV.poll) repoMovePoll();
   } catch (e) {
@@ -349,9 +345,7 @@ async function repoImportSend(file) {
   RI = { ...repoImportFresh(), name: file.name, busy: "send" };
   drawRepoImport();
   try {
-    const r = await fetch("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    RI.ticket = (await r.json()).ticket;
+    RI.ticket = (await ask("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file })).ticket;
     RI.busy = "";
   } catch (e) {
     RI.busy = ""; RI.said = `Not sent: ${e.message}`; RI.tone = "bad";
@@ -364,19 +358,12 @@ async function repoImportGo() {
   RI.busy = "import"; RI.said = ""; RI.tone = "";
   drawRepoImport();
   try {
-    const r = await fetch(`/api/repo-imports/${encodeURIComponent(RI.ticket)}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: RI.pass }),
-    });
-    const text = await r.text();
-    if (!r.ok) {
-      // Kept for another try only when the passphrase was what failed; the server removed it otherwise.
-      if (!text.includes("That passphrase does not open this file")) RI.ticket = "";
-      throw new Error(text.trim() || r.statusText);
-    }
-    const d = JSON.parse(text);
+    const d = await ask(`/api/repo-imports/${encodeURIComponent(RI.ticket)}`, { method: "POST", json: { passphrase: RI.pass } });
     RI = { ...repoImportFresh(), said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
     loadRepos();
   } catch (e) {
+    // Kept for another try only when the passphrase was what failed; the server removed it otherwise.
+    if (e.status && !e.message.includes("That passphrase does not open this file")) RI.ticket = "";
     // With the file gone there is nothing left for the passphrase to open.
     if (!RI.ticket) RI.pass = "";
     RI.busy = ""; RI.said = e.message; RI.tone = "bad";

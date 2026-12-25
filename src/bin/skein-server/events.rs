@@ -19,11 +19,8 @@ pub(super) async fn api_events() -> Response {
     // of the control plane, and therefore of the approval surface, with no credential at all is a
     // different hazard at a different layer.
     let Ok(permit) = EVENT_LIMIT.clone().try_acquire_owned() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many live boards open — close one and retry",
-        )
-            .into_response();
+        let why = "too many live boards open — close one and retry";
+        return Refused::new(StatusCode::SERVICE_UNAVAILABLE, why).into_response();
     };
     // **Subscribe first, then start.** The producer stops when nobody is listening, and a tokio
     // interval fires immediately — so starting before subscribing means the first tick counts zero

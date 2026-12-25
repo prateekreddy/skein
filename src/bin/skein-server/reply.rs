@@ -18,70 +18,47 @@ pub(super) async fn api_queue_answer(
     Path(r): Path<String>,
     surface: Option<axum::Extension<skein::apiauth::Surface>>,
     Json(body): Json<serde_json::Value>,
-) -> Response {
+) -> Answer<serde_json::Value> {
     let surface = surface
         .map(|axum::Extension(s)| s)
         .unwrap_or(skein::apiauth::Surface::Chat);
-    let looked = {
-        let r = r.clone();
-        tokio::task::spawn_blocking(move || skein::reply::find(&r)).await
-    };
-    let entry = match looked {
-        Ok(Ok(Some(entry))) => entry,
-        Ok(Ok(None)) => {
-            return (
-                StatusCode::NOT_FOUND,
-                format!(
-                    "Nothing in the queue has the ref {}. Read the queue again for the refs it has now.",
-                    r.trim()
-                ),
-            )
-                .into_response()
-        }
-        Ok(Err(why)) => return (StatusCode::INTERNAL_SERVER_ERROR, why).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
-    let body = match body {
-        serde_json::Value::Object(fields) => fields,
-        _ => {
-            return (StatusCode::BAD_REQUEST, "An answer is a JSON object.").into_response();
-        }
+    let find = r.clone();
+    let entry = blocking(move || skein::reply::find(&find))
+        .await?
+        .map_err(failed)?
+        .ok_or_else(|| {
+            missing(format!(
+                "Nothing in the queue has the ref {}. Read the queue again for the refs it has now.",
+                r.trim()
+            ))
+        })?;
+    let serde_json::Value::Object(body) = body else {
+        return Err(bad("An answer is a JSON object."));
     };
     let kind = skein::request::owner(&entry.kind);
     if surface < skein::request::floor(kind, &body) {
-        return (
-            StatusCode::FORBIDDEN,
-            skein::request::above_chat(kind, r.trim()),
-        )
-            .into_response();
+        let why = skein::request::above_chat(kind, r.trim());
+        return Err(Refused::new(StatusCode::FORBIDDEN, why));
     }
     if let Some(named) = body.get("box").and_then(|b| b.as_str()) {
         if named != entry.box_name {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "Ref {} is {}'s, and this answer names {named}. Nothing was recorded.",
-                    r.trim(),
-                    entry.box_name
-                ),
-            )
-                .into_response();
+            return Err(bad(format!(
+                "Ref {} is {}'s, and this answer names {named}. Nothing was recorded.",
+                r.trim(),
+                entry.box_name
+            )));
         }
     }
     let Some(kind) = kind else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "Ref {} names a kind skein does not answer: {}.",
-                r.trim(),
-                entry.kind
-            ),
-        )
-            .into_response();
+        return Err(failed(format!(
+            "Ref {} names a kind skein does not answer: {}.",
+            r.trim(),
+            entry.kind
+        )));
     };
     let row = entry.clone();
     // Blocking: a judge reads and writes the request's records, and can ask GitHub or a tracker.
-    let answered = tokio::task::spawn_blocking(move || {
+    let answered = blocking(move || {
         let answered = (kind.answer)(&row.box_name, &row.id, body);
         // Refused is usually answered already, so the cached queue is stale then too (SKEIN-1769).
         skein::queue::forget_decisions();
@@ -95,25 +72,26 @@ pub(super) async fn api_queue_answer(
             if let Some(then) = done.then {
                 tokio::task::spawn_blocking(then);
             }
-            let _ = tokio::task::spawn_blocking(move || skein::reply::mark_answered(&r)).await;
-            return Json(done.said).into_response();
+            let _ = blocking(move || skein::reply::mark_answered(&r)).await;
+            return Ok(Json(done.said));
         }
-        Ok(Err(Unanswered::NotAnAnswer(why))) => {
-            return (StatusCode::BAD_REQUEST, why).into_response()
-        }
-        Ok(Err(Unanswered::Refused(why))) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Ok(Err(Unanswered::Conflict(why))) => (StatusCode::CONFLICT, why).into_response(),
-        Ok(Err(Unanswered::Stale(end))) => (StatusCode::CONFLICT, Json(end)).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Ok(Err(Unanswered::NotAnAnswer(why))) => return Err(bad(why)),
+        Ok(Err(Unanswered::Refused(why))) => bad(why),
+        Ok(Err(Unanswered::Conflict(why))) => conflict(why),
+        Ok(Err(Unanswered::Stale(end))) => (end.as_object().into_iter().flatten())
+            .fold(conflict(""), |refused, (key, fact)| {
+                refused.with(key, fact.clone())
+            }),
+        Err(died) => died,
     };
     // **Two answers cannot both count** (SKEIN-1564): each kind commits its answer once, so a
     // refused answer to a row that has one now came second, whatever the judge's own refusal
     // said. It is told so as a conflict, with what the first said, so whoever sent it learns what
     // the box was told rather than that something failed.
-    let first =
-        tokio::task::spawn_blocking(move || (kind.first_answer)(&entry.box_name, &entry.id)).await;
-    match first {
-        Ok(Some(said)) => (StatusCode::CONFLICT, said).into_response(),
-        _ => refused,
-    }
+    Err(
+        match blocking(move || (kind.first_answer)(&entry.box_name, &entry.id)).await {
+            Ok(Some(said)) => conflict(said),
+            _ => refused,
+        },
+    )
 }

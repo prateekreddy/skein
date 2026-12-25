@@ -330,7 +330,7 @@ fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_f
     assert_eq!(codes, [200, 409], "{said:?}");
     let first = said.iter().find(|(_, c, _)| *c == 200).unwrap().0;
     let (_, _, lost) = said.iter().find(|(_, c, _)| *c == 409).unwrap();
-    let sentence = lost.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let sentence = super::movestream::why_of(lost);
     assert!(
         sentence.starts_with("web-main's question was already answered, at ")
             && sentence.ends_with(&format!(

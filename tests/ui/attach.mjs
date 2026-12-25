@@ -399,10 +399,10 @@ try {
   keep(timed.path);
   t.check(
     "an upload answers with the server's own clock, phase by phase",
-    { ok: timed.ok, phases: timed.ms ? Object.keys(timed.ms).sort().join(",") : "none",
+    { path: !!timed.path, phases: timed.ms ? Object.keys(timed.ms).sort().join(",") : "none",
       totalIsANumber: typeof (timed.ms || {}).total === "number",
       totalCoversItsPhases: !!timed.ms && timed.ms.total >= timed.ms.chose + timed.ms.body + timed.ms.verdict },
-    { ok: true, phases: "body,chose,total,verdict", totalIsANumber: true, totalCoversItsPhases: true },
+    { path: true, phases: "body,chose,total,verdict", totalIsANumber: true, totalCoversItsPhases: true },
   );
 
   // 10-13. A box that takes the bytes and never confirms, attached to from the page, and asserted

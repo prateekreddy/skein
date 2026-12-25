@@ -200,7 +200,9 @@ impl skein::reconcile::Reconciler for Usage {
 /// Optional `YYYY-MM-DD` UTC days, both inclusive, restricting every figure in the answer through
 /// [`skein::usage::UsageReport::within`]. They never cause a scan: the period is summed from the
 /// reading's cells, whichever reading this route would have served without them.
-pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Response {
+pub(super) async fn api_usage(
+    Query(q): Query<HashMap<String, String>>,
+) -> Answer<impl serde::Serialize> {
     // Presence means the caller meant it, and only an explicit negative is read as "no". The page
     // sends `?refresh=1` and nothing else, so this generosity is for a person typing the URL: on a
     // stricter rule `?refresh` or `?refresh=true` would quietly serve the cache while the caller
@@ -213,13 +215,11 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
     // `from` and `to`, UTC days, restrict every figure in the answer (SKEIN-1622). Refused before
     // any scan rather than read as "all time": a period the caller misspelt would otherwise come
     // back as the whole bill, labelled as if it were the period.
-    let period = match skein::usage::Period::parse(
+    let period = skein::usage::Period::parse(
         q.get("from").map(String::as_str),
         q.get("to").map(String::as_str),
-    ) {
-        Ok(p) => p,
-        Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
-    };
+    )
+    .map_err(bad)?;
     let _one_at_a_time = USAGE_SCAN.lock().await;
     // `spawn_blocking` because the scan is filesystem-bound and can run for seconds. On the async
     // worker it would hold up every other request on that thread — the idle-terminal freeze
@@ -233,31 +233,17 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
     // press of Refresh would do nothing; `no_window_admits_a_reading_as_old_as_itself` holds the
     // boundary, and `tests/ui/next-cost.mjs` watches the press after the press from outside the
     // process.
-    let taken = if asked {
-        tokio::task::spawn_blocking(|| told(skein::usage::refresh())).await
-    } else {
-        tokio::task::spawn_blocking(|| told(skein::usage::report(USAGE_MAX_AGE))).await
-    };
-    match taken {
-        Ok(Ok(report)) => Json(report.within(&period)).into_response(),
-        Ok(Err(why)) => match tokio::task::spawn_blocking(skein::usage::cached).await {
-            Ok(Some(stale)) => Json(stale.within(&period)).into_response(),
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("skein could not read the fleet's usage: {why}"),
-            )
-                .into_response(),
-        },
-        // The scan task itself died — a panic in the reader, or a runtime shutting down. Distinct
-        // from `Err(why)` above, which is the reader reporting that it could not finish: this one
-        // has no verdict to report, and saying which of the two happened is the difference between
-        // a bug report somebody can act on and "usage is broken".
-        Err(joined) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the fleet usage reader did not finish: {joined}"),
-        )
-            .into_response(),
-    }
+    answered(failed, move || {
+        let taken = match asked {
+            true => told(skein::usage::refresh()),
+            false => told(skein::usage::report(USAGE_MAX_AGE)),
+        };
+        taken
+            .or_else(|why| skein::usage::cached().ok_or(why))
+            .map(|report| report.within(&period))
+            .map_err(|why| format!("skein could not read the fleet's usage: {why}"))
+    })
+    .await
 }
 
 #[cfg(test)]

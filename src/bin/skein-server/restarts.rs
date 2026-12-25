@@ -33,18 +33,18 @@ fn on_old_build(stale: &[String]) -> bool {
 }
 
 /// The run, or null when none stands and none ended lately.
-pub(super) async fn api_restarts() -> Response {
-    answer(|| {
+pub(super) async fn api_restarts() -> Answer<serde_json::Value> {
+    answered(conflict, || {
         let run = skein::state::notice::read(&skein::config::skein_home())?;
         let shown = notice::shown(run, chrono::Utc::now());
-        Ok(serde_json::json!({ "run": shown }))
+        Ok::<_, String>(serde_json::json!({ "run": shown }))
     })
     .await
 }
 
 /// The boxes on the old build with what each has running, read now.
-pub(super) async fn api_restarts_old() -> Response {
-    answer(|| {
+pub(super) async fn api_restarts_old() -> Answer<serde_json::Value> {
+    let old = || {
         let boxes: Vec<Old> = old_boxes()
             .into_iter()
             .map(|name| Old {
@@ -53,9 +53,9 @@ pub(super) async fn api_restarts_old() -> Response {
                 name,
             })
             .collect();
-        Ok(serde_json::json!({ "boxes": boxes }))
-    })
-    .await
+        serde_json::json!({ "boxes": boxes })
+    };
+    blocking(old).await.map(Json)
 }
 
 #[derive(serde::Deserialize)]
@@ -65,8 +65,10 @@ pub(super) struct RestartAllReq {
 }
 
 /// Begin the run over the boxes the person confirmed that are still running on the old build.
-pub(super) async fn api_restarts_begin(Json(req): Json<RestartAllReq>) -> Response {
-    answer(move || {
+pub(super) async fn api_restarts_begin(
+    Json(req): Json<RestartAllReq>,
+) -> Answer<serde_json::Value> {
+    answered(conflict, move || {
         let boxes = old_boxes()
             .into_iter()
             .filter(|name| req.names.contains(name))
@@ -81,8 +83,8 @@ pub(super) async fn api_restarts_begin(Json(req): Json<RestartAllReq>) -> Respon
 }
 
 /// "Restart now".
-pub(super) async fn api_restarts_now() -> Response {
-    answer(|| {
+pub(super) async fn api_restarts_now() -> Answer<serde_json::Value> {
+    answered(conflict, || {
         let now = chrono::Utc::now();
         match skein::state::notice::hurry(&skein::config::skein_home(), now)? {
             true => carry_out(now),
@@ -93,8 +95,8 @@ pub(super) async fn api_restarts_now() -> Response {
 }
 
 /// "Cancel".
-pub(super) async fn api_restarts_cancel() -> Response {
-    answer(|| {
+pub(super) async fn api_restarts_cancel() -> Answer<serde_json::Value> {
+    answered(conflict, || {
         let now = chrono::Utc::now();
         match skein::state::notice::cancel(&skein::config::skein_home(), now)? {
             true => carry_out(now),
@@ -110,17 +112,6 @@ fn carry_out(now: chrono::DateTime<chrono::Utc>) -> Result<serde_json::Value, St
     skein::stream::stale(ROUTE);
     let run = skein::state::notice::read(&skein::config::skein_home())?;
     Ok(serde_json::json!({ "run": notice::shown(run, now) }))
-}
-
-/// `f`'s answer, off the async threads; what it refuses is a 409 in its own words.
-async fn answer(
-    f: impl FnOnce() -> Result<serde_json::Value, String> + Send + 'static,
-) -> Response {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(Ok(body)) => Json(body).into_response(),
-        Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
 }
 
 /// One pass at a time: a press runs one beside the loop's.

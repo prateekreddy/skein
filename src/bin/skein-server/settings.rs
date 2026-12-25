@@ -15,43 +15,25 @@ pub(super) async fn api_sync_status() -> Json<skein::tracking::SyncStatus> {
 /// minting a token against the repo's default and having it corrected afterwards. Absent
 /// `connection` clears the override and returns the box to its repo's setting.
 pub(super) async fn api_set_box_tracking(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Json(r): Json<TrackingReq>,
-) -> Response {
-    // Nineteen `:name` routes once opened with a `valid_name` guard and this one did not, which is
-    // how `..%2F..%2Fx` reached `~/.skein/boxes/<name>/tracking`. The guard is a mint now
-    // (SKEIN-1844): `tracking::set_box_tracking` takes the `Name` this makes, so a route that left
-    // it out would not compile, and a name a client sent is refused here, as a 400.
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
-    // The same split for the choice: the library refuses it too, and a value a client sent is a 400.
+) -> Result<Response, Refused> {
+    // The library refuses the choice too, and a value a client sent is a 400.
     if let Some(Err(why)) = r
         .connection
         .as_deref()
         .map(skein::tracking::check_box_tracking_choice)
     {
-        return (StatusCode::BAD_REQUEST, why).into_response();
+        return Err(bad(why));
     }
     // Blocking: the box's old token is revoked at its gateway.
     let set = move || skein::tracking::set_box_tracking(&name, r.connection.as_deref());
-    let set = match blocking(set).await {
-        Ok(set) => set,
-        Err(died) => return died.into_response(),
-    };
-    match set {
-        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+    Ok(match blocking(set).await?.map_err(failed)? {
+        None => StatusCode::NO_CONTENT.into_response(),
         // Changed, with something the person has to know: the old token could not be revoked yet
         // (SKEIN-1333, save and warn). Said the way destroy says its own.
-        Ok(Some(warning)) => {
-            Json(serde_json::json!({ "ok": true, "warning": warning })).into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
+        Some(warning) => Json(serde_json::json!({ "warning": warning })).into_response(),
+    })
 }
 
 /// Who a box commits as, when it should not be the configured default.
@@ -59,24 +41,15 @@ pub(super) async fn api_set_box_tracking(
 /// Recorded before the box starts, like its tracking choice: the identity is written into the box's
 /// HOME during provisioning, and a correction afterwards would arrive after the first commit.
 pub(super) async fn api_set_box_identity(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Json(r): Json<IdentityReq>,
-) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
+) -> Result<StatusCode, Refused> {
     let who = match (r.name.as_deref(), r.email.as_deref()) {
         (None, None) => None,
         (n, e) => Some((n.unwrap_or_default(), e.unwrap_or_default())),
     };
-    match skein::fleet::set_box_identity(&name, who) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
+    skein::fleet::set_box_identity(&name, who).map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Everything settable about ONE box, and what it would be if nothing were set.
@@ -84,19 +57,9 @@ pub(super) async fn api_set_box_identity(
 /// Both halves, because a per-box panel that shows only overrides shows mostly blanks: the useful
 /// question is "what does this box do today, and is that its own choice or the default?" — so each
 /// field carries the override (possibly empty) and the value in force.
-pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
+pub(super) async fn api_box_settings(BoxName(name): BoxName) -> Answer<serde_json::Value> {
     // Blocking: it runs a command in the box, and a box that does not answer holds it for 15 s.
-    match blocking(move || box_settings(&name)).await {
-        Ok(settings) => Json(settings).into_response(),
-        Err(died) => died.into_response(),
-    }
+    blocking(move || box_settings(&name)).await.map(Json)
 }
 
 /// [`api_box_settings`]'s answer for `name`.
@@ -169,18 +132,12 @@ fn box_settings(name: &skein::util::Name) -> serde_json::Value {
 /// It can be live precisely because the limit is accounting rather than a kernel quota: the fleet's
 /// disk is one filesystem shared by every box, so this is the number skein measures against, not a
 /// wall the box hits. Absent `limit` restores the fleet default; an empty one means unlimited.
-pub(super) async fn api_set_box_disk(Path(name): Path<String>, Json(r): Json<DiskReq>) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
-    match skein::fleet::set_box_disk_limit(&name, r.limit.as_deref()) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+pub(super) async fn api_set_box_disk(
+    BoxName(name): BoxName,
+    Json(r): Json<DiskReq>,
+) -> Result<StatusCode, Refused> {
+    skein::fleet::set_box_disk_limit(&name, r.limit.as_deref()).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Deserialize)]
@@ -226,9 +183,11 @@ pub(super) struct ConnectionReq {
 /// Create or update a connection, optionally storing its token in the same act. The token is
 /// write-only by design: no route reads one back, so a credential that reaches the host cannot
 /// leave it again.
-pub(super) async fn api_save_connection(Json(req): Json<ConnectionReq>) -> Response {
+pub(super) async fn api_save_connection(
+    Json(req): Json<ConnectionReq>,
+) -> Answer<skein::tracking::SyncStatus> {
     // Blocking, as the two below: the gateway is asked over the network.
-    let saved = blocking(move || {
+    answered(bad, move || {
         skein::tracking::upsert_connection(
             req.id.as_deref(),
             &req.label,
@@ -236,12 +195,8 @@ pub(super) async fn api_save_connection(Json(req): Json<ConnectionReq>) -> Respo
             req.token.as_deref().filter(|t| !t.trim().is_empty()),
         )
         .map(|_| skein::tracking::sync_status())
-    });
-    match saved.await {
-        Ok(Ok(status)) => Json(status).into_response(),
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(died) => died.into_response(),
-    }
+    })
+    .await
 }
 
 /// Forget a connection entirely. Refused while a repo still selects it — see `remove_connection`.
@@ -251,31 +206,24 @@ pub(super) async fn api_save_connection(Json(req): Json<ConnectionReq>) -> Respo
 pub(super) async fn api_remove_connection(
     Path(id): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
+) -> Answer<serde_json::Value> {
+    let what = "remove it and its Plane token";
     let typed = super::typed_name(&body);
-    if let Err(why) = skein::tracking::connection_confirm_refused(
-        &id,
-        typed.as_deref(),
-        "remove it and its Plane token",
-    ) {
-        return (StatusCode::BAD_REQUEST, why).into_response();
-    }
-    let gone = blocking(move || skein::tracking::remove_connection(&id).map(status_with_warning));
-    match gone.await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(died) => died.into_response(),
-    }
+    skein::tracking::connection_confirm_refused(&id, typed.as_deref(), what).map_err(bad)?;
+    answered(bad, move || {
+        skein::tracking::remove_connection(&id).map(status_with_warning)
+    })
+    .await
 }
 
 /// The work-tracking status, carrying a `warning` when a token waiting to be revoked at a
 /// connection being forgotten still could not be (SKEIN-1333).
-fn status_with_warning(warning: Option<String>) -> Response {
+fn status_with_warning(warning: Option<String>) -> serde_json::Value {
     let mut status = serde_json::to_value(skein::tracking::sync_status()).unwrap_or_default();
     if let (Some(warning), Some(map)) = (warning, status.as_object_mut()) {
         map.insert("warning".into(), warning.into());
     }
-    Json(status).into_response()
+    status
 }
 
 /// Forget one connection's stored token, keeping the connection itself. Refused while a box holds a
@@ -283,20 +231,14 @@ fn status_with_warning(warning: Option<String>) -> Response {
 pub(super) async fn api_forget_connection_token(
     Path(id): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
+) -> Answer<serde_json::Value> {
+    let what = "forget its Plane token";
     let typed = super::typed_name(&body);
-    if let Err(why) =
-        skein::tracking::connection_confirm_refused(&id, typed.as_deref(), "forget its Plane token")
-    {
-        return (StatusCode::BAD_REQUEST, why).into_response();
-    }
-    let gone =
-        blocking(move || skein::tracking::forget_connection_token(&id).map(status_with_warning));
-    match gone.await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(died) => died.into_response(),
-    }
+    skein::tracking::connection_confirm_refused(&id, typed.as_deref(), what).map_err(bad)?;
+    answered(bad, move || {
+        skein::tracking::forget_connection_token(&id).map(status_with_warning)
+    })
+    .await
 }
 
 /// Mint this box a tracker token and register the `sync` MCP server inside it. Spends a network
@@ -305,24 +247,16 @@ pub(super) async fn api_forget_connection_token(
 /// The box is running (provisioning refuses one that is not), and its agent read its MCP servers
 /// as it started, so a success always carries `restart_agent: true`: the tracker's tools reach the
 /// agent at its next start, and the page offers `POST /api/boxes/:name/restart-agent` (SKEIN-1616).
-pub(super) async fn api_sync_provision(Path(name): Path<String>) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
-    match tokio::task::spawn_blocking(move || skein::tracking::sync_provision_box(&name)).await {
-        Ok(Ok(note)) => provisioned(note).into_response(),
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
-    }
+pub(super) async fn api_sync_provision(BoxName(name): BoxName) -> Answer<serde_json::Value> {
+    answered(bad, move || {
+        skein::tracking::sync_provision_box(&name).map(provisioned)
+    })
+    .await
 }
 
 /// A provisioned box's answer: what happened, and that its agent must restart to see it.
-fn provisioned(note: String) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "ok": true, "note": note, "restart_agent": true }))
+fn provisioned(note: String) -> serde_json::Value {
+    serde_json::json!({ "note": note, "restart_agent": true })
 }
 
 /// Read skein's app settings (the cockpit's toggles).
@@ -358,9 +292,11 @@ fn shown(c: &skein::config::Config) -> serde_json::Value {
 /// Merging at the JSON layer rather than fixing the one client, because the failure is structural: a
 /// body that omits a key means "leave it alone" in every REST API anyone has ever used, and the next
 /// field added to this screen would otherwise reintroduce exactly this bug.
-pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Response {
+pub(super) async fn api_set_settings(
+    Json(patch): Json<serde_json::Value>,
+) -> Answer<serde_json::Value> {
     let Some(patch) = patch.as_object() else {
-        return (StatusCode::BAD_REQUEST, "settings must be an object").into_response();
+        return Err(bad("settings must be an object"));
     };
     // The merge happens INSIDE the lock, against settings read inside it. Reading the base outside
     // is what made two tabs lose each other: each merged its patch onto a snapshot taken before the
@@ -418,28 +354,18 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
     };
     let saved = match turning_off {
         false => save(),
-        true => match skein::repos::unless_holding(save) {
-            Ok(saved) => saved,
-            Err(still) => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({ "error": still.said, "repos": still.repos })),
-                )
-                    .into_response()
-            }
-        },
+        true => skein::repos::unless_holding(save)
+            .map_err(|still| conflict(still.said).with("repos", still.repos))?,
     };
     if let Some(why) = refused {
-        return (StatusCode::BAD_REQUEST, why).into_response();
+        return Err(bad(why));
     }
     // Answered with what `GET /api/settings` answers, read back from the stored settings, never
     // with what the closure set: `update_config` repairs a blank fleet name only after the closure
     // has run, so the closure's copy answered `"fleet_sandbox":""` while the file and every later
     // GET said `skein-fleet` (SKEIN-779).
-    match saved {
-        Ok(()) => api_settings().await.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
+    saved.map_err(failed)?;
+    Ok(api_settings().await)
 }
 
 #[cfg(test)]
@@ -480,7 +406,7 @@ mod tests {
             .build()
             .expect("a tokio runtime for this test's body")
             .block_on(async {
-                let asked = api_box_settings(Path("thing-x".into()));
+                let asked = api_box_settings(boxed("thing-x"));
                 tokio::pin!(asked);
                 let answer = loop {
                     tokio::select! {
@@ -489,8 +415,7 @@ mod tests {
                         _ = tokio::time::sleep(Duration::from_millis(20)) => turns += 1,
                     }
                 };
-                let body = axum::body::to_bytes(answer.into_body(), 1 << 16).await;
-                serde_json::from_slice::<serde_json::Value>(&body.unwrap()).unwrap()
+                answer.map(|Json(settings)| settings).ok().unwrap()
             });
         assert_eq!(settings["wired"], true, "the box was not asked: {settings}");
         assert!(
@@ -511,19 +436,7 @@ mod tests {
         let home = super::scratch_dir("1942");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let post = |body: serde_json::Value| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let response = api_set_settings(Json(body)).await;
-                    let status = response.status();
-                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&body).to_string())
-                })
-        };
+        let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
         for (key, value) in [("box_memory_max", "lots"), ("box_memory_high", "0g")] {
             let (status, why) = post(serde_json::json!({ key: value }));
             assert_eq!(status, StatusCode::BAD_REQUEST, "{key}={value}: {why}");
@@ -555,19 +468,7 @@ mod tests {
         let home = super::scratch_dir("2077");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let post = |body: serde_json::Value| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let response = api_set_settings(Json(body)).await;
-                    let status = response.status();
-                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&body).to_string())
-                })
-        };
+        let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
         let stored = || {
             let c = skein::config::load_config();
             [c.box_disk_max, c.fleet_memory, c.fleet_disk]
@@ -611,19 +512,7 @@ mod tests {
         let home = super::scratch_dir("1357");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let post = |body: serde_json::Value| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let response = api_set_settings(Json(body)).await;
-                    let status = response.status();
-                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&body).to_string())
-                })
-        };
+        let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
         for (budget, cap, says) in [
             ("1g", "2g", "more than the browser store budget"),
             ("6g", "100m", "too small"),
@@ -671,18 +560,8 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let (status, body) = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("a tokio runtime for this test's body")
-            .block_on(async {
-                let response =
-                    api_set_settings(Json(serde_json::json!({ "fleet_sandbox": "" }))).await;
-                let status = response.status();
-                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                (status, String::from_utf8_lossy(&body).to_string())
-            });
+        let blank = serde_json::json!({ "fleet_sandbox": "" });
+        let (status, body) = answer_of(api_set_settings(Json(blank)));
         assert_eq!(status, StatusCode::OK, "{body}");
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         let stored = skein::config::load_config().fleet_sandbox;
@@ -704,19 +583,7 @@ mod tests {
         let home = super::scratch_dir("1739");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let post = |body: serde_json::Value| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let response = api_set_settings(Json(body)).await;
-                    let status = response.status();
-                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&body).to_string())
-                })
-        };
+        let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
         skein::repos::save_repos(&[skein::repos::Repo {
             id: "web".into(),
             ..Default::default()
@@ -761,8 +628,7 @@ mod tests {
     /// tracker it was just given never reaches it, and the page has nothing else to offer it on.
     #[test]
     fn a_box_wired_to_the_tracker_is_answered_with_the_restart_its_agent_needs() {
-        let Json(answer) = provisioned("web-main is tracking work".into());
-        assert_eq!(answer["ok"], true);
+        let answer = provisioned("web-main is tracking work".into());
         assert_eq!(answer["note"], "web-main is tracking work");
         assert_eq!(answer["restart_agent"], true, "{answer}");
     }
@@ -789,17 +655,12 @@ mod tests {
             let r = TrackingReq {
                 connection: Some(connection.to_string()),
             };
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let response = api_set_box_tracking(Path("probe-a".into()), Json(r)).await;
-                    let status = response.status();
-                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&body).to_string())
-                })
+            let (status, body) = answer_of(api_set_box_tracking(boxed("probe-a"), Json(r)));
+            let said = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+            (
+                status,
+                said["error"].as_str().unwrap_or_default().to_string(),
+            )
         };
 
         let (status, why) = post("Not A Connection");
@@ -878,16 +739,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a tokio runtime for this test's body");
-        let post = |body: serde_json::Value| {
-            rt.block_on(async {
-                let response = api_set_settings(Json(body)).await;
-                let status = response.status();
-                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                (status, String::from_utf8_lossy(&body).to_string())
-            })
-        };
+        let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
         let shown = rt.block_on(api_settings()).0;
         assert_eq!(
             shown["anthropic_telemetry"],
@@ -966,16 +818,8 @@ mod tests {
         std::fs::write(own.join("identity"), "Mallory\nmallory@example.invalid\n").unwrap();
         skein::fleet::set_box_disk_limit(&name, Some("5g")).unwrap();
 
-        let shown: serde_json::Value = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let r = api_box_settings(Path("web-main".to_string())).await;
-                let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
-                serde_json::from_slice(&bytes).unwrap()
-            });
+        let (_, shown) = answer_of(api_box_settings(boxed("web-main")));
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
         assert_eq!(shown["own_disk"], "5g", "{shown}");
         assert_eq!(shown["privileged"], false, "{shown}");
         assert_eq!(shown["own_git_name"], "", "{shown}");
@@ -986,177 +830,6 @@ mod tests {
             "{shown}"
         );
         drop(env);
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// **A box name is checked where a settings request enters, and a bad one touches nothing**
-    /// (SKEIN-1844), the sibling of `boxes::tests::a_climbing_box_name_is_refused_at_every_route_and_nothing_is_touched`
-    /// for the routes that write what skein decides about a box. Tracking, identity, disk and the
-    /// workshop and cover switches go to `fleet::declared_write` and `tracking::box_tracking_path`,
-    /// which take a [`skein::util::Name`], so each of these routes mints one first and `../x` is
-    /// answered here, in [`skein::util::box_name_refusal`]'s words and in the route's own shape,
-    /// and no file under the fleet's home may appear, vanish or change.
-    ///
-    /// What would make this fail: `valid_name` loosened to let `..` or `/` through, or a route
-    /// minting something other than the name it was sent. Either way the route goes on to its work:
-    /// `../x` reaches `<home>/declared/../x/identity`, which is `<home>/x/identity`, the answer is
-    /// not this refusal, and the snapshot moves. A route that skipped the mint does not compile.
-    #[test]
-    fn a_climbing_box_name_is_refused_at_every_settings_route_and_nothing_is_touched() {
-        let _env = super::env_lock();
-        let home = super::scratch_dir("1844");
-        let mut env = super::env_pins();
-        env.set("SKEIN_HOME", home.join("home"))
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            // Where nothing listens, so a route that got past its mint could not report anywhere.
-            .set("SKEIN_WARDEN", "127.0.0.1:1");
-        // A box beside the climb's target, with a setting of each kind, so a stray write has
-        // somewhere to land beside and the snapshot is of something rather than of nothing.
-        for dir in [
-            "home/boxes/web-main",
-            "home/declared/web-main",
-            "fleet/web-main/tree",
-        ] {
-            std::fs::create_dir_all(home.join(dir)).unwrap();
-        }
-        std::fs::write(home.join("home/boxes/web-main/tracking"), "").unwrap();
-        std::fs::write(home.join("home/declared/web-main/disk"), "10g").unwrap();
-        fn snapshot(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
-            let mut out = Vec::new();
-            let mut stack = vec![root.to_path_buf()];
-            while let Some(dir) = stack.pop() {
-                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                    let path = entry.path();
-                    let rel = path.strip_prefix(root).unwrap().display().to_string();
-                    match entry.file_type().unwrap().is_dir() {
-                        true => {
-                            out.push((format!("{rel}/"), Vec::new()));
-                            stack.push(path);
-                        }
-                        false => out.push((rel, std::fs::read(&path).unwrap_or_default())),
-                    }
-                }
-            }
-            out.sort();
-            out
-        }
-        let before = snapshot(&home);
-        assert!(
-            before.len() >= 8,
-            "the fixture is not there, so an unchanged snapshot would prove nothing: {before:?}"
-        );
-
-        let bad = "../x";
-        let refusal = skein::util::box_name_refusal(bad);
-        fn name() -> Path<String> {
-            Path("../x".to_string())
-        }
-        fn body<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Json<T> {
-            Json(serde_json::from_value(v).unwrap())
-        }
-        let read = |r: Response| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    let status = r.status();
-                    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&bytes).into_owned())
-                })
-        };
-        let block = |f: std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>| {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(f)
-        };
-        type Route =
-            Box<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>>;
-        // Reads first, so a mint that has stopped refusing fails on one of them before a route
-        // that would go on to write.
-        let routes: Vec<(&str, Route)> = vec![
-            (
-                "box settings",
-                Box::new(move || Box::pin(api_box_settings(name()))),
-            ),
-            (
-                "tracking",
-                Box::new(move || {
-                    let r = body(serde_json::json!({ "connection": "" }));
-                    Box::pin(api_set_box_tracking(name(), r))
-                }),
-            ),
-            (
-                "identity",
-                Box::new(move || {
-                    let r = body(serde_json::json!({ "name": "A", "email": "a@example.com" }));
-                    Box::pin(api_set_box_identity(name(), r))
-                }),
-            ),
-            (
-                "disk",
-                Box::new(move || {
-                    let r = body(serde_json::json!({ "limit": "20g" }));
-                    Box::pin(api_set_box_disk(name(), r))
-                }),
-            ),
-            (
-                "wire up tracking",
-                Box::new(move || Box::pin(api_sync_provision(name()))),
-            ),
-            (
-                "workshop",
-                Box::new(move || {
-                    let r = body(serde_json::json!({ "on": true }));
-                    Box::pin(super::super::git::api_set_box_privileged(name(), r))
-                }),
-            ),
-            (
-                "uncovered",
-                Box::new(move || {
-                    let r = body(serde_json::json!({ "on": true }));
-                    Box::pin(super::super::git::api_set_box_uncovered(name(), r))
-                }),
-            ),
-        ];
-        assert_eq!(routes.len(), 7, "every per-box settings route is driven");
-        for (route, call) in routes {
-            let (got, said) = read(block(call()));
-            assert_eq!(
-                (got, said.as_str()),
-                (StatusCode::BAD_REQUEST, refusal.as_str()),
-                "the {route} route did not refuse {bad:?} at the door"
-            );
-        }
-        // The upload answers in its own shape, `{ok:false, error}` beside its clock, and minted its
-        // name for the write's argv in the same change.
-        let upload = block(Box::pin(async {
-            super::super::upload::api_upload(
-                name(),
-                axum::http::HeaderMap::new(),
-                axum::body::Body::empty(),
-            )
-            .await
-            .into_response()
-        }));
-        let (got, said) = read(upload);
-        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
-        assert_eq!(
-            (got, &said["ok"], &said["error"]),
-            (
-                StatusCode::OK,
-                &serde_json::json!(false),
-                &serde_json::json!(refusal)
-            ),
-            "the upload route did not refuse {bad:?} at the door: {said}"
-        );
-        assert_eq!(
-            snapshot(&home),
-            before,
-            "a refused name still changed something under the fleet's home"
-        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

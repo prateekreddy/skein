@@ -197,7 +197,7 @@ fn a_question_dialog_is_answered_with_words_by_its_ref_and_never_allowed() {
     );
     assert_eq!(code, 409, "a second answer was not refused: {raw}");
     assert!(
-        raw.contains("answered \"Postgres\""),
+        super::movestream::why_of(&raw).contains("answered \"Postgres\""),
         "the second answer was not told what the first said: {raw}"
     );
     let still: serde_json::Value =

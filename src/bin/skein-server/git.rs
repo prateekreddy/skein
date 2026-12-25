@@ -173,18 +173,19 @@ pub(super) struct CredentialReq {
 /// GitHub out of reach saves it marked unchecked, for the next tick to ask
 /// ([`skein::gitgate::recheck_unchecked`]).
 ///
-/// **A refusal is 400 with the reason as its text, and, when GitHub turned the token down for an
-/// organisation's single sign-on, the address GitHub gave in [`SSO_HEADER`]** (SKEIN-1669). A
-/// header beside the text, so the callers that read the body as the sentence it has always been
-/// still do. skein does not open the address: the page shows it as a link.
-pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response {
+/// **When GitHub turned the token down for an organisation's single sign-on, the refusal carries the
+/// address GitHub gave, as `sso_url`** (SKEIN-1669). skein does not open the address: the page shows
+/// it as a link.
+pub(super) async fn api_git_credential(
+    Json(r): Json<CredentialReq>,
+) -> Result<StatusCode, Refused> {
     let token = r
         .token
         .as_deref()
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    let saved = tokio::task::spawn_blocking(move || {
+    let save = move || {
         if r.repos.is_empty() {
             skein::gitgate::load_identities()?;
             let known = skein::gitgate::write_credentials()
@@ -221,52 +222,41 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
             None => skein::gitgate::mark_ticks_checked(&r.id, &checked)?,
         }
         Ok(())
-    })
-    .await
-    .unwrap_or_else(|e| Err(e.to_string().into()));
-    if let Err(e) = saved {
-        return refused(e);
-    }
+    };
+    blocking(save).await?.map_err(turned_down)?;
     refresh_every_box_behind();
-    StatusCode::NO_CONTENT.into_response()
+    Ok(StatusCode::NO_CONTENT)
 }
 
-/// The response header a refused token names GitHub's single sign-on address in, on
-/// `POST /api/fleet/git-credentials` (SKEIN-1669, SKEIN-1700). Lowercase, as HTTP/2 spells every header name.
-pub(super) const SSO_HEADER: &str = "x-skein-sso-url";
-
-/// A token GitHub turned down, as every route that stores or shares one answers it: 400 with the
-/// reason as its text, and GitHub's single sign-on address in [`SSO_HEADER`] when it gave one.
-/// The address is checked again where it leaves: only a page on github.com
-/// ([`skein::gitgate::sso_url_to_show`]), and only if it is a header value at all.
-fn refused(e: skein::gitgate::Refusal) -> Response {
-    let mut answer = (StatusCode::BAD_REQUEST, e.why).into_response();
-    let sso = skein::gitgate::sso_url_to_show(&e.sso_url);
-    if let (false, Ok(url)) = (sso.is_empty(), axum::http::HeaderValue::from_str(sso)) {
-        answer.headers_mut().insert(SSO_HEADER, url);
+/// A token GitHub turned down: 400, with GitHub's single sign-on address as `sso_url` when it gave
+/// one. The address is checked again where it leaves: only a page on github.com
+/// ([`skein::gitgate::sso_url_to_show`]).
+fn turned_down(e: skein::gitgate::Refusal) -> Refused {
+    match skein::gitgate::sso_url_to_show(&e.sso_url) {
+        "" => bad(e.why),
+        url => bad(e.why.as_str()).with("sso_url", url),
     }
-    answer
 }
 
 /// What a write to an identity answers with: what the page lists it by, and nothing of its
 /// credentials, which `GET /api/fleet/git-grants` describes.
-fn identity_answer(i: &skein::gitgate::Identity) -> Response {
+fn identity_answer(i: skein::gitgate::Identity) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "id": i.id,
         "name": i.name,
         "commit_name": i.commit_name,
         "commit_email": i.commit_email,
     }))
-    .into_response()
 }
 
 /// Make a GitHub identity that holds nothing yet (SKEIN-1668): `{name, commit_name?,
 /// commit_email?}`. Answers the identity with the id skein gave it, or 400 with the reason.
-pub(super) async fn api_identity_create(Json(r): Json<skein::gitgate::IdentityEdit>) -> Response {
-    match skein::gitgate::create_identity(&r) {
-        Ok(made) => identity_answer(&made),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+pub(super) async fn api_identity_create(
+    Json(r): Json<skein::gitgate::IdentityEdit>,
+) -> Answer<serde_json::Value> {
+    skein::gitgate::create_identity(&r)
+        .map(identity_answer)
+        .map_err(bad)
 }
 
 /// Rename an identity or change who it commits as (SKEIN-1668): any of `{name, commit_name,
@@ -276,24 +266,19 @@ pub(super) async fn api_identity_create(Json(r): Json<skein::gitgate::IdentityEd
 pub(super) async fn api_identity_edit(
     Path(id): Path<String>,
     Json(r): Json<skein::gitgate::IdentityEdit>,
-) -> Response {
-    match skein::gitgate::edit_identity(&id, &r) {
-        Ok(now) => identity_answer(&now),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+) -> Answer<serde_json::Value> {
+    skein::gitgate::edit_identity(&id, &r)
+        .map(identity_answer)
+        .map_err(bad)
 }
 
 /// Put the GitHub App this machine is set up with under an identity (SKEIN-1668). It leaves the
 /// identity that held it, so every box is refreshed behind the answer: the boxes of the one gain
 /// what the App gives, and the boxes of the other lose it.
-pub(super) async fn api_identity_app(Path(id): Path<String>) -> Response {
-    match skein::gitgate::set_app_identity(&id) {
-        Ok(now) => {
-            refresh_every_box_behind();
-            identity_answer(&now)
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+pub(super) async fn api_identity_app(Path(id): Path<String>) -> Answer<serde_json::Value> {
+    let now = skein::gitgate::set_app_identity(&id).map_err(bad)?;
+    refresh_every_box_behind();
+    Ok(identity_answer(now))
 }
 
 #[derive(serde::Deserialize)]
@@ -310,19 +295,15 @@ pub(super) struct AppSetupReq {
 /// anything is kept, so a wrong pair is a 400 in words and the App before it stays. Answers what
 /// GitHub said the App is, with its install link, and never any part of the key. Every box is
 /// refreshed behind the answer, as putting the App under an identity does.
-pub(super) async fn api_github_app_setup(Json(r): Json<AppSetupReq>) -> Response {
-    match tokio::task::spawn_blocking(move || {
+pub(super) async fn api_github_app_setup(
+    Json(r): Json<AppSetupReq>,
+) -> Answer<impl serde::Serialize> {
+    let made = answered(bad, move || {
         skein::gitgate::set_up_app(&r.app_id, &r.key, r.identity.as_deref())
     })
-    .await
-    {
-        Ok(Ok(made)) => {
-            refresh_every_box_behind();
-            Json(made).into_response()
-        }
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    .await?;
+    refresh_every_box_behind();
+    Ok(made)
 }
 
 /// **Every box is given the tokens it may hold and loses the ones it may not, now** — and what went
@@ -377,11 +358,9 @@ pub(super) fn refresh_every_box_behind() {
 /// [`refresh_every_box`] after a token is forgotten: **waited for**, so the reply comes once every
 /// box's copy has been taken back, and what could not be is the reply (SKEIN-1278). `problems` is
 /// empty when there was nothing to say.
-async fn withdrawn_from_every_box() -> Response {
-    let problems = tokio::task::spawn_blocking(refresh_every_box)
-        .await
-        .unwrap_or_else(|e| vec![format!("taking the token back from the boxes stopped: {e}")]);
-    Json(serde_json::json!({ "problems": problems })).into_response()
+async fn withdrawn_from_every_box() -> Answer<serde_json::Value> {
+    let problems = blocking(refresh_every_box).await?;
+    Ok(Json(serde_json::json!({ "problems": problems })))
 }
 
 #[derive(serde::Deserialize)]
@@ -398,18 +377,16 @@ pub(super) struct ReadTokenReq {
 /// have one: `config.json` round-trips through the browser on every save, so a token in it would be
 /// handed to every tab that opens Settings. This one is write-only — no route serves it back, and
 /// the page only ever learns whether one is set.
-pub(super) async fn api_git_read_token(Json(r): Json<ReadTokenReq>) -> Response {
-    if let Err(e) = skein::gitgate::set_read_pat(&r.token) {
-        return (StatusCode::BAD_REQUEST, e).into_response();
-    }
+pub(super) async fn api_git_read_token(Json(r): Json<ReadTokenReq>) -> Result<Response, Refused> {
+    skein::gitgate::set_read_pat(&r.token).map_err(bad)?;
     // Reads are placed by the same sweep that places writes, so a token stored now reaches the
     // boxes without waiting for the next tick — and one forgotten is taken back before the reply,
     // as a forgotten write token is.
     if r.token.trim().is_empty() {
-        return withdrawn_from_every_box().await;
+        return Ok(withdrawn_from_every_box().await.into_response());
     }
     refresh_every_box_behind();
-    StatusCode::NO_CONTENT.into_response()
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// Forget a stored write token, and take it back from every box that held it **before answering**
@@ -422,16 +399,11 @@ pub(super) async fn api_git_read_token(Json(r): Json<ReadTokenReq>) -> Response 
 pub(super) async fn api_git_credential_remove(
     Path(id): Path<String>,
     body: axum::body::Bytes,
-) -> Response {
-    if let Err(why) =
-        skein::gitgate::credential_removal_refused(&id, super::typed_name(&body).as_deref())
-    {
-        return (StatusCode::BAD_REQUEST, why).into_response();
-    }
-    match skein::gitgate::remove_write_credential(&id) {
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Ok(()) => withdrawn_from_every_box().await,
-    }
+) -> Answer<serde_json::Value> {
+    let typed = super::typed_name(&body);
+    skein::gitgate::credential_removal_refused(&id, typed.as_deref()).map_err(bad)?;
+    skein::gitgate::remove_write_credential(&id).map_err(bad)?;
+    withdrawn_from_every_box().await
 }
 
 /// Ask GitHub whether a token could actually be issued for each managed repo.
@@ -443,16 +415,16 @@ pub(super) async fn api_git_probe() -> Result<Json<Vec<skein::gitgate::ProbeResu
 }
 
 /// Withdraw a grant. Effective immediately for the decision, and within a tick for the token.
-pub(super) async fn api_git_grant_revoke(Path((name, repo)): Path<(String, String)>) -> Response {
+pub(super) async fn api_git_grant_revoke(
+    Path((name, repo)): Path<(String, String)>,
+) -> Result<StatusCode, Refused> {
     // The repo arrives percent-encoded (`owner%2Fname`) because it is one path segment holding a
     // slash. axum decodes it before it reaches here.
     let done = skein::gitgate::revoke(&name, &repo);
     // Whatever it answered: a revoke can end the grant and still have something to say.
     tokio::task::spawn_blocking(move || skein::gitgate::refresh_tokens(&name));
-    match done {
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-    }
+    done.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The pair a standing grant is for, as the identities page drew it (SKEIN-1702).
@@ -466,13 +438,11 @@ pub(super) struct PairReq {
 
 /// Withdraw one standing grant for a pair of repositories (`gitgate::withdraw_pair`), leaving every
 /// box's own grant as it is. The page names both repositories, from the `pairs` it was served.
-pub(super) async fn api_git_pair_withdraw(Json(r): Json<PairReq>) -> Response {
-    match tokio::task::spawn_blocking(move || skein::gitgate::withdraw_pair(&r.from, &r.repo)).await
-    {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+pub(super) async fn api_git_pair_withdraw(Json(r): Json<PairReq>) -> Result<StatusCode, Refused> {
+    blocking(move || skein::gitgate::withdraw_pair(&r.from, &r.repo))
+        .await?
+        .map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Deserialize)]
@@ -482,20 +452,11 @@ pub(super) struct PrivilegedReq {
 
 /// Make one box the workshop box, or return it to being ordinary. Next start.
 pub(super) async fn api_set_box_privileged(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Json(r): Json<PrivilegedReq>,
-) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
-    match skein::fleet::set_box_privileged(&name, r.on) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+) -> Result<StatusCode, Refused> {
+    skein::fleet::set_box_privileged(&name, r.on).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Let one box start with no mount cover, or take that permission away (SKEIN-863). Next start.
@@ -506,20 +467,11 @@ pub(super) async fn api_set_box_privileged(
 /// router's `gate` layer, which a box fails because the fleet's token is out of its reach. A box
 /// granting itself this would hand itself every other repository's files.
 pub(super) async fn api_set_box_uncovered(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Json(r): Json<PrivilegedReq>,
-) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
-    match skein::fleet::allow_uncovered(&name, r.on) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+) -> Result<StatusCode, Refused> {
+    skein::fleet::allow_uncovered(&name, r.on).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -550,35 +502,14 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        fn answered(response: Response) -> (StatusCode, String) {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(async {
-                    let status = response.status();
-                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    (status, String::from_utf8_lossy(&body).to_string())
-                })
-        }
-        let run = |f: std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>| {
-            let response = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(f);
-            answered(response)
-        };
         let edit = |v: serde_json::Value| -> skein::gitgate::IdentityEdit {
             serde_json::from_value(v).unwrap()
         };
 
         // Made, with the id skein gave it and nothing of its credentials.
-        let (status, body) = run(Box::pin(api_identity_create(Json(edit(
-            serde_json::json!({
-                "name": "Work", "commit_name": "W K", "commit_email": "wk@example.com",
-            }),
-        )))));
+        let (status, body) = answer_of(api_identity_create(Json(edit(serde_json::json!({
+            "name": "Work", "commit_name": "W K", "commit_email": "wk@example.com",
+        })))));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).unwrap(),
@@ -586,23 +517,23 @@ mod tests {
                 "id": "work", "name": "Work", "commit_name": "W K", "commit_email": "wk@example.com",
             })
         );
-        let (status, why) = run(Box::pin(api_identity_create(Json(edit(
+        let (status, why) = answer_of(api_identity_create(Json(edit(
             serde_json::json!({ "name": "work" }),
-        )))));
+        ))));
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(
             why.contains("already have an identity called work"),
             "{why}"
         );
-        run(Box::pin(api_identity_create(Json(edit(
+        answer_of(api_identity_create(Json(edit(
             serde_json::json!({ "name": "Lab" }),
-        )))));
+        ))));
 
         // Renamed: the id in the path stays, and the committer it was not sent is as it was.
-        let (status, body) = run(Box::pin(api_identity_edit(
+        let (status, body) = answer_of(api_identity_edit(
             Path("work".into()),
             Json(edit(serde_json::json!({ "name": "Day job" }))),
-        )));
+        ));
         assert_eq!(status, StatusCode::OK, "{body}");
         let now: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
@@ -613,20 +544,20 @@ mod tests {
                 &serde_json::json!("W K")
             )
         );
-        let (status, why) = run(Box::pin(api_identity_edit(
+        let (status, why) = answer_of(api_identity_edit(
             Path("gone".into()),
             Json(edit(serde_json::json!({ "name": "X" }))),
-        )));
+        ));
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(why.contains("no identity"), "{why}");
 
         // A token's entry filed under the identity the page names, not the first one.
-        let (status, why) = run(Box::pin(api_git_credential(Json(
+        let (status, why) = answer_of(api_git_credential(Json(
             serde_json::from_value(serde_json::json!({
                 "id": "lab-pat", "label": "Lab", "repos": ["acme/other"], "identity": "lab",
             }))
             .unwrap(),
-        ))));
+        )));
         assert_eq!(status, StatusCode::NO_CONTENT, "{why}");
         assert_eq!(
             skein::gitgate::identity_of_credential("lab-pat").as_deref(),
@@ -635,10 +566,10 @@ mod tests {
 
         // A repo moved by its settings route, and an identity that is not one refused.
         let settings = |v: serde_json::Value| {
-            run(Box::pin(api_set_repo_settings(
+            answer_of(api_set_repo_settings(
                 Path("alpha".into()),
                 Json(serde_json::from_value(v).unwrap()),
-            )))
+            ))
         };
         let (status, why) = settings(serde_json::json!({ "identity": "nobody" }));
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -668,13 +599,13 @@ mod tests {
         assert!(!body.contains("no_identity"), "{body}");
 
         // The App, with none set up on this machine.
-        let (status, why) = run(Box::pin(api_identity_app(Path("work".into()))));
+        let (status, why) = answer_of(api_identity_app(Path("work".into())));
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(why.contains("no GitHub App set up yet"), "{why}");
         let mut config = skein::config::load_config();
         config.github_app_id = "123".into();
         skein::config::save_config(&config).unwrap();
-        let (status, body) = run(Box::pin(api_identity_app(Path("work".into()))));
+        let (status, body) = answer_of(api_identity_app(Path("work".into())));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             skein::gitgate::load_identities()
@@ -767,21 +698,10 @@ mod tests {
         .unwrap()
         .id;
         let settings = |id: &str, v: serde_json::Value| {
-            let response = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a tokio runtime for this test's body")
-                .block_on(api_set_repo_settings(
-                    Path(id.into()),
-                    Json(serde_json::from_value(v).unwrap()),
-                ));
-            let status = response.status();
-            let body = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(axum::body::to_bytes(response.into_body(), 1 << 16))
-                .unwrap();
-            (status, String::from_utf8_lossy(&body).to_string())
+            answer_of(api_set_repo_settings(
+                Path(id.into()),
+                Json(serde_json::from_value(v).unwrap()),
+            ))
         };
         let notes = || {
             let r = skein::repos::load_repos()

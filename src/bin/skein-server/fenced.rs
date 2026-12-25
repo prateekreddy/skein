@@ -31,16 +31,7 @@ pub(super) fn router() -> Router {
         )
         .route("/api/fleet/owner", get(api_fleet_owner))
         .route("/api/fleet/take-over", post(api_take_over))
-        .fallback(|| async {
-            (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "fenced": true,
-                    "error": "this fleet does not own its volume",
-                })),
-            )
-        })
+        .fallback(|| async { conflict("this fleet does not own its volume").with("fenced", true) })
         .layer(axum::middleware::from_fn(gate))
         .layer(axum::middleware::from_fn(security_headers))
 }
@@ -78,27 +69,13 @@ pub(super) struct NameMachine {
 
 /// Name this machine, and claim the volume again under that name when this fleet owns it, so a
 /// take-over page on another machine names this one as the person does.
-pub(super) async fn api_name_machine(Json(asked): Json<NameMachine>) -> Response {
+pub(super) async fn api_name_machine(Json(asked): Json<NameMachine>) -> Answer<serde_json::Value> {
     let home = skein::config::skein_home();
-    let out = tokio::task::spawn_blocking(move || fence::name_machine(&home, &asked.name)).await;
-    match out {
-        Ok(Ok(owner)) => Json(serde_json::json!({
-            "ok": true,
-            "machine": fence::machine_here(),
-            "owner": owner,
-        }))
-        .into_response(),
-        Ok(Err(why)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": why })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    answered(bad, move || {
+        let owner = fence::name_machine(&home, &asked.name)?;
+        Ok::<_, String>(serde_json::json!({ "machine": fence::machine_here(), "owner": owner }))
+    })
+    .await
 }
 
 /// The owner the page was shown. A take-over from anyone else is refused.
@@ -109,9 +86,9 @@ pub(super) struct TakeOver {
 }
 
 /// Take the volume, then let the doorway start the server again as its owner.
-pub(super) async fn api_take_over(Json(asked): Json<TakeOver>) -> Response {
+pub(super) async fn api_take_over(Json(asked): Json<TakeOver>) -> Answer<serde_json::Value> {
     let home = skein::config::skein_home();
-    let out = tokio::task::spawn_blocking(move || {
+    let took = blocking(move || {
         let took = fence::take_over(&home, &asked.fleet_id, asked.epoch);
         // Once this fleet owns the volume, what it records about its own path is pointed where
         // this fleet sees it (SKEIN-2003). Before the restart, whose start would otherwise refuse
@@ -127,13 +104,10 @@ pub(super) async fn api_take_over(Json(asked): Json<TakeOver>) -> Response {
         }
         took
     })
-    .await;
-    match out {
-        Ok(Ok(Took::Already(owner))) => {
-            Json(serde_json::json!({ "ok": true, "owner": owner, "restarting": false }))
-                .into_response()
-        }
-        Ok(Ok(Took::Now(owner))) => {
+    .await?;
+    let (owner, restarting) = match took {
+        Ok(Took::Already(owner)) => (owner, false),
+        Ok(Took::Now(owner)) => {
             fence::release_log();
             // The doorway restarts whatever exits. Without one, nothing would come back.
             let restarting = skein::doorway::inherited_only();
@@ -143,28 +117,17 @@ pub(super) async fn api_take_over(Json(asked): Json<TakeOver>) -> Response {
                     std::process::exit(0);
                 });
             }
-            Json(serde_json::json!({ "ok": true, "owner": owner, "restarting": restarting }))
-                .into_response()
+            (owner, restarting)
         }
-        Ok(Err(TakeOverError::Stale(owner))) => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "ok": false,
-                "why": "stale",
-                "error": "The owner changed after this page loaded, so nothing was taken over.",
-                "owner": owner,
-            })),
-        )
-            .into_response(),
-        Ok(Err(TakeOverError::Failed(why))) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "why": "failed", "error": why })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "why": "failed", "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+        Err(TakeOverError::Stale(owner)) => {
+            let why = "The owner changed after this page loaded, so nothing was taken over.";
+            return Err(conflict(why)
+                .code("stale")
+                .with("owner", serde_json::json!(owner)));
+        }
+        Err(TakeOverError::Failed(why)) => return Err(failed(why)),
+    };
+    Ok(Json(
+        serde_json::json!({ "owner": owner, "restarting": restarting }),
+    ))
 }

@@ -142,17 +142,11 @@ async function restartBoxNow(name, plan) {
   boxRestarts.set(name, { plan, asking: false, busy: true, said: plan.doing, tone: "" });
   if (plan.whole) { dropTerm(terms, name); dropTerm(shells, name); }
   if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
-  let d;
-  try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
-      : { method: "POST" });
-    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
-  } catch (e) { d = { ok: false, error: e.message }; }
+  const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, { method: "POST", json: plan.body });
   if (askIfOlder(name, d)) return;
   if (d.ok && plan.whole) wiredBoxRestarted(name);
   boxRestarts.set(name, { plan: null, asking: false, busy: false,
-    said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" });
+    said: d.ok ? plan.done : `${plan.failed}: ${d.error}`, tone: d.ok ? "ok" : "bad" });
   // The agent's terminal was attached to the session that just ended: drop it, so showing the box
   // opens one onto the new session.
   if (d.ok && !plan.whole) dropTerm(terms, name);
@@ -327,15 +321,7 @@ async function createAgain(s) {
   const say = text => s.term.write(`\r\n\x1b[2m── ${text.replace(/\r?\n/g, "\r\n")} ──\x1b[0m\r\n`);
   say("Starting it again.");
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(s.name)}/create`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ again: true }),
-    });
-    if (r.status !== 202) {
-      const text = await r.text();
-      let why = text;
-      try { why = JSON.parse(text).error || text; } catch { /* the words are the answer */ }
-      throw new Error(why || r.statusText);
-    }
+    await ask(`/api/boxes/${encodeURIComponent(s.name)}/create`, { method: "POST", json: { again: true } });
   } catch (e) {
     say(`It was not started again: ${e.message}`);
   } finally {

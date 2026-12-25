@@ -100,6 +100,6 @@ document.addEventListener("click", e => {
   else if (act === "cancel") rstPress(() => updSend("/api/restarts/cancel", { method: "POST" }));
   else if (act === "go") {
     const names = (restartsAsk(RST.boxes) || {}).names || [];
-    rstPress(() => updSend("/api/restarts", { method: "POST", body: { names } }));
+    rstPress(() => updSend("/api/restarts", { method: "POST", json: { names } }));
   }
 });

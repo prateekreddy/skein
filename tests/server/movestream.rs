@@ -121,6 +121,14 @@ pub(super) fn json_of(raw: &str) -> serde_json::Value {
     serde_json::from_str(body_of(raw)).unwrap_or(serde_json::Value::Null)
 }
 
+/// The reason a refusal gives.
+pub(super) fn why_of(raw: &str) -> String {
+    json_of(raw)["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// The repo's row as `addr`'s server serves it, or null.
 pub(super) fn row_on(addr: &str, id: &str) -> serde_json::Value {
     let (status, raw) = http_get(addr, "/api/repos");

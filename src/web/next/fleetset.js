@@ -131,19 +131,11 @@ function fsSave(key, raw, field) {
   const run = async () => {
     const before = FS.settings ? FS.settings[key] : undefined;
     try {
-      const r = await fetch("/api/settings", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
-      });
-      if (!r.ok) {
-        const refused = fleetSaveRefused(r.status, (await r.text().catch(() => "")) || r.statusText);
-        fsSays(key, refused.said, "bad");
-        if (key === "holds_repos") fsShowHeld(refused.repos);
-        return;
-      }
-      FS.settings = await r.json();
+      FS.settings = await ask("/api/settings", { method: "POST", json: w.body });
       settle(true);
     } catch (e) {
       fsSays(key, `Not saved: ${e.message}`, "bad");
+      if (e.status && key === "holds_repos") fsShowHeld(fleetHeldRepos(e.answer));
       return;
     }
     if (key === "holds_repos") fsShowHeld([]);
@@ -170,9 +162,7 @@ async function fsApply() {
   drawFleetSet();
   try {
     await FS.pending;
-    const r = await fetch("/api/fleet/limits", { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
-    const a = fleetLimitsApplied(await r.json());
+    const a = fleetLimitsApplied(await ask("/api/fleet/limits", { method: "POST" }));
     FS.said.apply = { text: a.said, tone: a.tone === "warn" ? "bad" : "ok" };
   } catch (e) {
     FS.said.apply = { text: `Not applied: ${e.message}`, tone: "bad" };

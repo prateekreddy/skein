@@ -511,12 +511,8 @@ async function loadInboxSteps(item) {
   let got = { steps: [], note: "Could not read the box's conversation." };
   try {
     const before = item.asked || new Date().toISOString();
-    const r = await fetch(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`,
-      { headers: { accept: "application/json" } });
-    if (r.ok) {
-      const view = await r.json();
-      got = { steps: inboxSteps(view), note: view.note || "" };
-    }
+    const view = await ask(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`);
+    got = { steps: inboxSteps(view), note: view.note || "" };
   } catch { /* the note above says so */ }
   if (IB.steps.get(item.key)?.stamp !== item.stamp) return;   // read again since, for what it said next
   IB.steps.set(item.key, { ...got, stamp: item.stamp });
@@ -539,36 +535,31 @@ async function ibSend(item, send, said = "", words = false) {
   IB.said = "";
   renderInbox();
   try {
-    const r = await fetch(send.url, { method: send.method, headers: { "content-type": "application/json" }, body: JSON.stringify(send.body) });
-    if (!r.ok) {
-      // The box withdrew or replaced the question before the press (SKEIN-1517), or another
-      // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
-      const refused = inboxRefused(r.status, await r.text().catch(() => ""), ibWhen);
-      if (refused.withdrawn || refused.answered) ibForgetTyped(item.key);
-      IB.said = { key: item.key, text: refused.text };
-    } else {
-      // Where a question's answer went, said once it is there (SKEIN-1375).
-      const posted = (await r.json().catch(() => null) || {}).posted;
-      const went = inboxAnswerSaid(item.box, posted);
-      if (went && !went.ok) notice(went.text, "warn");
-      if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", limited: ibLimited() });
-      ibForgetTyped(item.key);
-      // The next item takes the selection, so answering down the list is one key after another. An
-      // item the person has opened since the press keeps it. The stream can take the answered item
-      // off the list before this answer lands, so the next is read from the list as it was pressed.
-      if (!stays && (IB.sel === item.key || (!IB.sel && IB.gone === item.key))) {
-        const now = new Set(ibWaiting(ibGroups()).map(x => x.key));
-        const i = order.indexOf(item.key);
-        IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
-        IB.gone = "";
-        // A second press of the key that answered, or one held down, is not an answer to it.
-        IB.moved = true;
-        IB.movedAt = Date.now();
-        if (!IB.sel) IB.open = false;
-      }
+    // Where a question's answer went, said once it is there (SKEIN-1375).
+    const posted = (await ask(send.url, { method: send.method, json: send.body }) || {}).posted;
+    const went = inboxAnswerSaid(item.box, posted);
+    if (went && !went.ok) notice(went.text, "warn");
+    if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", limited: ibLimited() });
+    ibForgetTyped(item.key);
+    // The next item takes the selection, so answering down the list is one key after another. An
+    // item the person has opened since the press keeps it. The stream can take the answered item
+    // off the list before this answer lands, so the next is read from the list as it was pressed.
+    if (!stays && (IB.sel === item.key || (!IB.sel && IB.gone === item.key))) {
+      const now = new Set(ibWaiting(ibGroups()).map(x => x.key));
+      const i = order.indexOf(item.key);
+      IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
+      IB.gone = "";
+      // A second press of the key that answered, or one held down, is not an answer to it.
+      IB.moved = true;
+      IB.movedAt = Date.now();
+      if (!IB.sel) IB.open = false;
     }
   } catch (e) {
-    IB.said = { key: item.key, text: `Not recorded: ${(e && e.message) || e}` };
+    // The box withdrew or replaced the question before the press (SKEIN-1517), or another
+    // answer got there first (SKEIN-1564): either way a line typed on the card has nowhere to go.
+    const refused = e.status ? inboxRefused(e, ibWhen) : { text: `Not recorded: ${(e && e.message) || e}` };
+    if (refused.withdrawn || refused.answered) ibForgetTyped(item.key);
+    IB.said = { key: item.key, text: refused.text };
   }
   IB.sending = "";
   await Promise.all([loadQueue(), loadInboxLists()]);
@@ -655,13 +646,7 @@ function ibRestartCancel() {
 async function ibRestartNow(item, name, plan) {
   IB.restart = { key: item.key, name, plan, asking: false, busy: true };
   renderInbox();
-  let d;
-  try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
-      : { method: "POST" });
-    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
-  } catch (e) { d = { ok: false, error: e.message }; }
+  const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, { method: "POST", json: plan.body });
   await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
   // The agent alone was asked for, and the box is out of date or its last start did not finish, so
   // nothing ended: ask about the box.

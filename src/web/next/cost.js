@@ -30,9 +30,7 @@ const coSel = () => costPeriod(CO.kind, CO.anchor || coToday());
 const coSame = (a, b) => !!a && !!b && a.kind === b.kind && a.from === b.from && a.to === b.to;
 
 async function coAsk(q) {
-  const r = await fetch(`/api/usage${q}`, { headers: { accept: "application/json" } });
-  if (r.status !== 200) throw new Error((await r.text().catch(() => "")) || `the server answered ${r.status}`);
-  return r.json();
+  return ask(`/api/usage${q}`);
 }
 async function loadCost(refresh) {
   const sel = coSel();
