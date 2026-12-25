@@ -1492,8 +1492,9 @@ fn a_dry_run_push_files_no_ask() {
 /// everyday command is still git run once and nothing before it.
 ///
 /// What makes it fail: the alias not read, or read without the options before it, only one deep, or
-/// without the words given after it; `ssh.github.com` not known for GitHub, or the port in an
-/// address read as the owner; git's configuration read for a command of its own.
+/// without the words given after it, or one with a quoted space split at that space;
+/// `ssh.github.com` not known for GitHub, or the port in an address read as the owner; git's
+/// configuration read for a command of its own.
 #[test]
 fn a_push_by_alias_or_over_port_443_asks_too() {
     let p = Pushes::new("alias");
@@ -1506,6 +1507,8 @@ fn a_push_by_alias_or_over_port_443_asks_too() {
         ("try", "push --dry-run"),
         ("st", "status"),
         ("shell", "!true push origin"),
+        ("quoted", "push -o \"a b\" fork"),
+        ("lg", "log --format='%h %s'"),
     ] {
         p.git(&here, &["config", &format!("alias.{name}"), is]);
     }
@@ -1518,6 +1521,8 @@ fn a_push_by_alias_or_over_port_443_asks_too() {
         (&here, &["p", "fork", "HEAD"], to_fork),
         (&here, &["pf"], to_fork),
         (&here, &["deep"], to_fork),
+        (&here, &["quoted"], to_fork),
+        (&here, &["quoted", "HEAD"], to_fork),
         (&here, &["-C", at, "away"], "acme/topic-fork pushing topic"),
         (&here, &["-c", "alias.now=push fork", "now"], to_fork),
         (
@@ -1545,6 +1550,9 @@ fn a_push_by_alias_or_over_port_443_asks_too() {
         (&["try"], 1),
         (&["st"], 1),
         (&["shell"], 1),
+        (&["lg"], 1),
+        (&["lfs", "version"], 0),
+        (&["subtree", "split", "-P", "none"], 0),
         (&["nothing-of-this-name"], 1),
     ] {
         let (asked, _, _, said) = p.run(&here, args);
@@ -1555,6 +1563,91 @@ fn a_push_by_alias_or_over_port_443_asks_too() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// **`git subtree push` asks like the push it makes** (SKEIN-2110), once.
+///
+/// What makes it fail: `subtree` left to git, which pushes past the shim; an option's own value read
+/// as the repository; an ask for one that lacks a word and so pushes nothing.
+#[test]
+fn a_subtree_push_asks_too() {
+    let p = Pushes::new("subtree");
+    let here = p.repo("here", "main", &["origin", "fork"]);
+    let there = p.repo("over there", "topic", &["origin", "fork"]);
+    for dir in [&here, &there] {
+        fs::create_dir(dir.join("part")).unwrap();
+        fs::write(dir.join("part/file"), "x").unwrap();
+        p.git(dir, &["add", "part"]);
+        p.git(dir, &["commit", "-q", "-m", "two"]);
+    }
+    let at = there.to_str().unwrap();
+    let to_fork = "acme/main-fork pushing main";
+    p.each_asks(&[
+        (
+            &here,
+            &["subtree", "push", "--prefix=part", "fork", "main"],
+            to_fork,
+        ),
+        (
+            &here,
+            &["subtree", "-P", "part", "push", "fork", "main"],
+            to_fork,
+        ),
+        (
+            &here,
+            &["-C", at, "subtree", "push", "-P", "part", "fork", "x"],
+            "acme/topic-fork pushing topic",
+        ),
+    ]);
+    for args in [
+        &["subtree", "push", "-P", "part", "fork"][..],
+        &["subtree", "push", "-h"],
+    ] {
+        let (asked, went, _, said) = p.run(&here, args);
+        assert!(asked.is_empty() && went.is_empty(), "git {args:?}: {said}");
+    }
+}
+
+/// **A command that may push where skein cannot tell is run, and when it fails says that and how to
+/// ask, in one line** (SKEIN-2110): an alias that is a shell command naming `push`, which is run only
+/// as git runs it, and `git lfs push`. Nothing is filed for it.
+///
+/// What makes it fail: the line not said, or said of a command that worked or that names no push; an
+/// ask filed on a guess.
+#[test]
+fn a_push_skein_cannot_read_says_how_to_ask() {
+    let p = Pushes::new("unsure");
+    let here = p.repo("here", "main", &["origin"]);
+    for (name, is) in [
+        ("fails", "!echo ran >> ran-it; git push nowhere HEAD"),
+        ("works", "!git push origin HEAD"),
+        ("other", "!false"),
+    ] {
+        p.git(&here, &["config", &format!("alias.{name}"), is]);
+    }
+    let mut wrong = String::new();
+    for (args, ok, says) in [
+        (&["fails"][..], false, 1),
+        (&["works"], true, 0),
+        (&["other"], false, 0),
+        // Whether git-lfs is installed or not, this fails.
+        (&["lfs", "push", "nowhere", "main"], false, 1),
+    ] {
+        let (asked, _, worked, said) = p.run(&here, args);
+        let line = format!(
+            "skein: `git {}` may push, and skein cannot tell where to",
+            args[0]
+        );
+        let told = said.lines().filter(|l| l.starts_with(&line));
+        let told = told
+            .filter(|l| l.ends_with("with skein_request_write."))
+            .count();
+        if !asked.is_empty() || worked != ok || told != says {
+            wrong += &format!("\ngit {args:?}: asked {asked:?}, succeeded {worked}: {said}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    assert_eq!(fs::read_to_string(here.join("ran-it")).unwrap(), "ran\n");
 }
 
 /// **A command that only names `push` is git's, run once as it was given, and files no ask**
