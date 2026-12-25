@@ -1,0 +1,455 @@
+//! A repo moved to a paired machine with a box of it running, over a link that is cut and by servers
+//! that stop half way (SKEIN-2081). `movestream.rs` holds the move that nothing disturbs, of a repo
+//! with no boxes, and `tests/move_repo.rs` what a box's move carries.
+//!
+//! A box's checkout lands at the path it had, so both machines run their boxes under one fleet root
+//! path. Here that is one machine, so the second server and its boxes are in a mount namespace of
+//! their own, where a directory of its own is at that path ([`with_fleet_at`]).
+
+use super::link::Link;
+use super::movestream::*;
+use super::pair::{let_in, pair_through_the_pages};
+use super::*;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+
+/// What of the bundle takes long enough to send, and to import, for a test to act half way.
+const BIG: usize = 96 << 20;
+const BOX: &str = "web-main";
+
+/// Run `cmd` where the directory `own` is at `at`, as this user, and nothing else differs. The
+/// process keeps its pid.
+fn with_fleet_at(cmd: &mut Command, own: &Path, at: &Path) {
+    let path = |p: &Path| CString::new(p.as_os_str().as_bytes()).unwrap();
+    let (own, at) = (path(own), path(at));
+    // SAFETY: neither call can fail or touches memory.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let writes = [
+        (c"/proc/self/setgroups", CString::new("deny").unwrap()),
+        (
+            c"/proc/self/uid_map",
+            CString::new(format!("{uid} {uid} 1")).unwrap(),
+        ),
+        (
+            c"/proc/self/gid_map",
+            CString::new(format!("{gid} {gid} 1")).unwrap(),
+        ),
+    ];
+    let ok = |r: i64| match r {
+        -1 => Err(std::io::Error::last_os_error()),
+        r => Ok(r as i32),
+    };
+    // SAFETY: only system calls between fork and exec, on strings made before the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            ok(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS).into())?;
+            for (file, text) in &writes {
+                let fd = ok(libc::open(file.as_ptr(), libc::O_WRONLY).into())?;
+                let text = text.as_bytes();
+                ok(libc::write(fd, text.as_ptr().cast(), text.len()) as i64)?;
+                libc::close(fd);
+            }
+            ok(libc::mount(
+                own.as_ptr(),
+                at.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
+            )
+            .into())?;
+            Ok(())
+        });
+    }
+}
+
+/// `laptop`, where the repo is, and `mac-studio`, where it goes.
+struct Machines {
+    laptop: Option<Kid>,
+    studio: Option<Kid>,
+    from: String,
+    to: String,
+    link: Link,
+    from_home: Scratch,
+    to_home: Scratch,
+}
+
+/// Every box ends with the test however it ends: one left running holds the test process's output
+/// open, and a failure would then be a run that never finishes.
+impl Drop for Machines {
+    fn drop(&mut self) {
+        (self.laptop, self.studio) = (None, None);
+        for home in [&self.from_home, &self.to_home] {
+            for (pid, _) in common::processes_under(home.path()) {
+                // SAFETY: a process of this test's own scratch directory.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+impl Machines {
+    /// The directory the boxes of `home` are in.
+    fn boxes(home: &Scratch) -> PathBuf {
+        fleet_root_in(home)
+    }
+
+    fn start(home: &Scratch, name: &str, fleet: &Path, port: bool) -> (Kid, String) {
+        let own = Machines::boxes(home);
+        std::fs::create_dir_all(own.join(".skein")).unwrap();
+        std::fs::write(own.join(".skein/machine-name"), name).unwrap();
+        // The home of the sandbox its boxes are made in, never this runner's.
+        let user = home.join("sandbox-home");
+        std::fs::create_dir_all(user.join(".claude")).unwrap();
+        let mut cmd = skein_server();
+        cmd.env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet)
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_MACHINE_LOOK", "1")
+            .env("HOME", &user)
+            .env(common::roomy_disk().0, common::roomy_disk().1)
+            .env_remove("SKEIN_MACHINE_ADDR")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if port {
+            let _ = std::fs::remove_file(home.join("private/machine/port"));
+            let_in(home);
+            cmd.env("SKEIN_MACHINE_ADDR", "127.0.0.1:0");
+        }
+        if own != fleet {
+            with_fleet_at(&mut cmd, &own, fleet);
+        }
+        let (child, addr) = serving(&mut cmd);
+        (Kid(child), addr)
+    }
+
+    fn start_studio(&mut self) {
+        self.studio = None;
+        let fleet = Machines::boxes(&self.from_home);
+        let (kid, to) = Machines::start(&self.to_home, "mac-studio", &fleet, true);
+        (self.studio, self.to) = (Some(kid), to);
+        self.link.leads_to(&port_of(&self.to_home));
+    }
+
+    fn start_laptop(&mut self) {
+        self.laptop = None;
+        let fleet = Machines::boxes(&self.from_home);
+        let (kid, from) = Machines::start(&self.from_home, "laptop", &fleet, false);
+        (self.laptop, self.from) = (Some(kid), from);
+    }
+
+    /// Two machines paired, with repo `web` on the laptop.
+    fn new(tag: &str) -> Machines {
+        let (from_home, to_home) = (
+            token_home_for_boxes(&format!("farmove-{tag}-from")),
+            token_home_for_boxes(&format!("farmove-{tag}-to")),
+        );
+        let fleet = Machines::boxes(&from_home);
+        std::fs::create_dir_all(&fleet).unwrap();
+        for home in [&from_home, &to_home] {
+            std::fs::write(
+                home.join("config.json"),
+                r#"{"fleet_sandbox":"test-fleet"}"#,
+            )
+            .unwrap();
+            let _env = common::env_lock();
+            let mut pins = common::env_pins();
+            pins.set("SKEIN_HOME", home.path())
+                .set("SKEIN_FLEET_ROOT", Machines::boxes(home));
+            common::plant_claude_rollout();
+        }
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .current_dir(from_home.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&["init", "-q", "-b", "main", "seed"]);
+        std::fs::write(from_home.join("seed/README.md"), "hello\n").unwrap();
+        git(&["-C", "seed", "add", "README.md"]);
+        git(&["-C", "seed", "commit", "-qm", "first"]);
+        git(&["-C", "seed", "push", "-q", "../remote.git", "main"]);
+        let store = from_home.join("repos/web/store/data");
+        {
+            let _env = common::env_lock();
+            let mut pins = common::env_pins();
+            pins.set("SKEIN_HOME", from_home.path())
+                .set("SKEIN_FLEET_ROOT", &fleet);
+            skein::kit::ensure_store(&store).unwrap();
+            skein::probes::ensure_probe_in(&store).unwrap();
+        }
+        std::fs::write(
+            from_home.join("repos.json"),
+            serde_json::json!([{ "id": "web", "source": from_home.join("remote.git"),
+                "store": store }])
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(to_home.join("repos.json"), "[]").unwrap();
+
+        let (studio, to) = Machines::start(&to_home, "mac-studio", &fleet, true);
+        let (laptop, from) = Machines::start(&from_home, "laptop", &fleet, false);
+        let link = Link::to(&port_of(&to_home));
+        pair_through_the_pages(&to, &from, &link.port);
+        std::fs::write(store.join("big.bin"), vec![b'b'; BIG]).unwrap();
+        Machines {
+            laptop: Some(laptop),
+            studio: Some(studio),
+            from,
+            to,
+            link,
+            from_home,
+            to_home,
+        }
+    }
+
+    fn move_it(&self) {
+        let (status, raw) = post(
+            &self.from,
+            "/api/repos/web/move-to-machine",
+            serde_json::json!({ "machine": "mac-studio" }),
+        );
+        assert_eq!(status, 200, "{raw}");
+    }
+
+    /// Wait until the stream to mac-studio has begun and is not whole.
+    fn half_sent(&self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let pr = progress_until(&self.from, "web", &["send", "check", "done", "failed"], 60);
+            assert_eq!(pr["stage"], "send", "the stream could not be caught: {pr}");
+            if pr["written"].as_u64() > Some(1 << 20) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "nothing was sent: {pr}");
+        }
+    }
+
+    fn ended(&self) -> serde_json::Value {
+        progress_until(&self.from, "web", &["done", "failed", "cancelled"], 90)
+    }
+
+    /// The names of what mac-studio has of the repo, whatever it says of it.
+    fn on_studio(&self) -> Vec<PathBuf> {
+        let home = self.to_home.path();
+        let mut all = vec![
+            home.join("repos/web"),
+            home.join(".skein-import/web"),
+            Machines::boxes(&self.to_home).join(BOX),
+            Machines::boxes(&self.to_home).join(".skein-import/web"),
+        ];
+        let arriving = home.join(".skein-import-files");
+        all.extend(names_in(&arriving).into_iter().map(|n| arriving.join(n)));
+        all.retain(|p| p.exists());
+        all
+    }
+
+    fn studio_keeps_nothing(&self, when: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.on_studio().is_empty() {
+            let left = self.on_studio();
+            assert!(Instant::now() < deadline, "{when}, mac-studio has {left:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(row_on(&self.to, "web").is_null(), "{when}");
+    }
+}
+
+/// The pid of `BOX`'s session as the skein at `home` records it, while it runs.
+fn running_in(home: &Scratch) -> Option<u32> {
+    let text = std::fs::read(home.join(format!("places/{BOX}.json"))).ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let pid = u32::try_from(record["ns_pid"].as_u64()?).ok()?;
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    comm.starts_with("tmux: server").then_some(pid)
+}
+
+/// What `script` says, run in `BOX` by the tmux server that is its session, which the skein at
+/// `home` started. `at` is its checkout as the box names it.
+fn in_the_box(home: &Scratch, at: &Path, script: &str) -> String {
+    let own = Machines::boxes(home).join(BOX);
+    let said = own.join("tree/.said");
+    let _ = std::fs::remove_file(&said);
+    let run = format!(
+        "cd {} && {{ {script}; }} > .said.tmp 2>&1; mv .said.tmp .said",
+        at.display()
+    );
+    let out = Command::new("tmux")
+        .arg("-S")
+        .arg(own.join("session.sock"))
+        .args(["run-shell", &run])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text =
+        std::fs::read_to_string(&said).unwrap_or_else(|e| panic!("no answer ({e}): {out:?}"));
+    std::fs::remove_file(&said).unwrap();
+    text
+}
+
+/// **A repo with a box running moves, through a cut link and a mac-studio that stops while it takes
+/// the repo in, and its box runs there on its own work.** Nothing half-moved is left on mac-studio
+/// at any point, the repo comes back to the laptop each time the move is called off, and it is
+/// never running on both.
+///
+/// What would make each part fail: mac-studio keeping what a cut stream brought; Cancel after it
+/// leaving the repo archived, or its box unable to start; mac-studio, started again, keeping its
+/// half of the import, so that it refuses the next move as part of an earlier one; the box not
+/// started there, or started on another checkout than the one that travelled.
+#[test]
+fn a_running_box_moves_through_a_cut_link_and_a_stopped_server() {
+    if !common::bwrap_works() || !have("tmux") || !have("python3") || !have("git") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux, python3 or git");
+    }
+    let mut m = Machines::new("box");
+    let tree = Machines::boxes(&m.from_home).join(BOX).join("tree");
+    let (status, raw) = post(
+        &m.from,
+        &format!("/api/boxes/{BOX}/create"),
+        serde_json::json!({ "repo": "web" }),
+    );
+    assert_eq!(status, 200, "{raw}");
+    until_box("the box never started", &m.from_home);
+    in_the_box(&m.from_home, &tree, "echo 'not committed' > work.txt");
+    let start_here = |m: &Machines| {
+        let (_, raw) = post(
+            &m.from,
+            &format!("/api/boxes/{BOX}/restart"),
+            serde_json::json!({}),
+        );
+        assert_eq!(json_of(&raw)["ok"], true, "{raw}");
+        until_box("the box did not start again on the laptop", &m.from_home);
+    };
+
+    // The link goes while the repo is on its way.
+    m.move_it();
+    m.half_sent();
+    m.link.cut();
+    let pr = m.ended();
+    assert_eq!(pr["stage"], "failed", "{pr}");
+    assert!(
+        pr["said"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Copying stopped:")
+                && s.contains("Nothing was started on mac-studio")),
+        "{pr}"
+    );
+    assert_eq!(running_in(&m.from_home), None, "it ran while it was moved");
+    m.studio_keeps_nothing("after a cut link");
+    let (status, raw) = post(&m.from, "/api/repos/web/move-cancel", serde_json::json!({}));
+    assert_eq!(status, 200, "{raw}");
+    start_here(&m);
+    m.link.mend();
+
+    // mac-studio stops while it takes the repo in.
+    m.move_it();
+    let receipt = m.to_home.join(".skein-import/web/receipt.json");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !receipt.exists() {
+        assert!(Instant::now() < deadline, "the import never began");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    m.studio = None;
+    assert!(
+        receipt.exists() && std::fs::read_to_string(m.to_home.join("repos.json")).unwrap() == "[]",
+        "the import had ended, so this proves nothing"
+    );
+    let pr = m.ended();
+    assert_eq!(pr["stage"], "failed", "{pr}");
+    assert!(
+        pr["said"]
+            .as_str()
+            .is_some_and(|s| s.contains("Unarchive on that page calls the move off")),
+        "{pr}"
+    );
+    m.start_studio();
+    m.studio_keeps_nothing("after it stopped half way");
+    let (status, raw) = post(
+        &m.from,
+        "/api/repos/web/archive",
+        serde_json::json!({ "archived": false }),
+    );
+    assert_eq!(status, 200, "{raw}");
+    start_here(&m);
+
+    // And then nothing is in its way.
+    m.move_it();
+    let pr = m.ended();
+    assert_eq!(pr["stage"], "done", "{pr}");
+    assert!(
+        pr["said"]
+            .as_str()
+            .is_some_and(|s| s.contains(&format!("Started there: {BOX}."))),
+        "{pr}"
+    );
+    assert_eq!(running_in(&m.from_home), None, "it runs on both");
+    until_box("it does not run on mac-studio", &m.to_home);
+    assert_eq!(
+        in_the_box(
+            &m.to_home,
+            &tree,
+            "git log --format=%s -1; cat work.txt; git status --porcelain work.txt"
+        ),
+        "first\nnot committed\n?? work.txt\n"
+    );
+    assert!(
+        !tree.join(".said.tmp").exists() && !tree.join(".said").exists(),
+        "the box there works in the laptop's checkout"
+    );
+    let (_, raw) = post(
+        &m.from,
+        &format!("/api/boxes/{BOX}/restart"),
+        serde_json::json!({}),
+    );
+    assert_eq!(
+        json_of(&raw)["ok"],
+        false,
+        "the laptop started it too: {raw}"
+    );
+}
+
+fn until_box(what: &str, home: &Scratch) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while running_in(home).is_none() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// **A laptop whose skein stops while it sends the repo says on its page that the move is under
+/// way, and Unarchive calls it off**: mac-studio keeps nothing, no copy of the repo is left in the
+/// laptop's moves folder, and the next move lands.
+///
+/// What would make it fail: a stream that ended taken for a whole one there; the record of the move
+/// lost with the server, so that the repo reads as running here; its bundle kept once it is called
+/// off.
+#[test]
+fn a_move_whose_sender_stopped_is_called_off_and_moves_again() {
+    let mut m = Machines::new("sender");
+    m.move_it();
+    m.half_sent();
+    m.laptop = None;
+    m.studio_keeps_nothing("after the laptop stopped");
+    m.start_laptop();
+    let row = row_on(&m.from, "web");
+    assert_eq!(row["archived"], true, "{row}");
+    assert_eq!(row["moving"]["to"]["machine"], "mac-studio", "{row}");
+    let (status, raw) = post(
+        &m.from,
+        "/api/repos/web/archive",
+        serde_json::json!({ "archived": false }),
+    );
+    assert_eq!(status, 200, "{raw}");
+    let left = names_in(&m.from_home.join("moves"));
+    assert!(left.is_empty(), "a bundle of a move called off: {left:?}");
+
+    m.move_it();
+    let pr = m.ended();
+    assert_eq!(pr["stage"], "done", "{pr}");
+    assert!(row_on(&m.to, "web")["archived"] != true);
+}

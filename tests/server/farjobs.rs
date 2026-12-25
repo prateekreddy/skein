@@ -1,75 +1,16 @@
 //! A heavy job on another machine, whole (SKEIN-2081): two real servers paired through their pages,
 //! each with a home and a fleet of its own, and `skein-job` run as an agent of a box runs it. The
-//! job runs in a real visiting box on mini-01. Everything m3-max sends goes through a [`Link`] this
-//! file can cut, so what a person's network does to a job is done here to a real one.
+//! job runs in a real visiting box on mini-01. Everything m3-max sends goes through a [`Link`] the
+//! test can cut, so what a person's network does to a job is done here to a real one.
 //!
 //! The parts of it (the queue, the follower, the wrapper) have tests of their own beside them; here
 //! nothing stands in for any of them.
 
+use super::link::Link;
 use super::pair::*;
 use super::*;
 use std::collections::HashMap;
-use std::net::Shutdown;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-
-/// The network between the two machines: a port that carries every connection made to it to `to`,
-/// until it is cut.
-struct Link {
-    port: String,
-    up: Arc<AtomicBool>,
-    to: Arc<Mutex<String>>,
-    open: Arc<Mutex<Vec<TcpStream>>>,
-}
-
-impl Link {
-    fn to(far: &str) -> Link {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let link = Link {
-            port: listener.local_addr().unwrap().to_string(),
-            up: Arc::new(AtomicBool::new(true)),
-            to: Arc::new(Mutex::new(far.to_string())),
-            open: Arc::default(),
-        };
-        let (up, to, open) = (link.up.clone(), link.to.clone(), link.open.clone());
-        std::thread::spawn(move || {
-            for near in listener.incoming().flatten() {
-                let Ok(far) = TcpStream::connect(to.lock().unwrap().as_str()) else {
-                    continue;
-                };
-                let mut open = open.lock().unwrap();
-                // Asked under the lock `cut` closes them under, so none slips past it.
-                if !up.load(Ordering::SeqCst) {
-                    continue;
-                }
-                for (from, into) in [(&near, &far), (&far, &near)] {
-                    let (mut from, mut into) =
-                        (from.try_clone().unwrap(), into.try_clone().unwrap());
-                    std::thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut into);
-                        let _ = into.shutdown(Shutdown::Write);
-                    });
-                }
-                open.push(near);
-                open.push(far);
-            }
-        });
-        link
-    }
-
-    /// Every connection through it ends, and none is made until [`Link::mend`].
-    fn cut(&self) {
-        let mut open = self.open.lock().unwrap();
-        self.up.store(false, Ordering::SeqCst);
-        for end in open.drain(..) {
-            let _ = end.shutdown(Shutdown::Both);
-        }
-    }
-
-    fn mend(&self) {
-        self.up.store(true, Ordering::SeqCst);
-    }
-}
 
 /// m3-max, whose box `web-main` asks, and mini-01, which takes jobs.
 struct Machines {
@@ -487,7 +428,7 @@ fn a_job_outlives_a_restart_of_either_machines_skein() {
     m.mini = None;
     let (kid, _) = mini_server(&m.mini_home);
     m.mini = Some(kid);
-    *m.link.to.lock().unwrap() = machine_port(&m.mini_home);
+    m.link.leads_to(&machine_port(&m.mini_home));
 
     m.max_kid = None;
     let (kid, max) = machine(&m.max_home, "m3-max", None);
