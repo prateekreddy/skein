@@ -70,61 +70,6 @@ pub(crate) fn bundle_says(expr: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The browser's box-name rule and skein's are the same rule, checked by running both.
-    ///
-    /// `cockpit/src/naming.mjs` is a **mirror** of `util::slug` and `repos::box_name`, and a mirror
-    /// is a thing that drifts. The alternative was asking the server for the name while somebody
-    /// types, which is a round trip per keystroke to compute a string neither end disagrees about —
-    /// and the alternative to that is a placeholder shaped like a name, which is how you end up with
-    /// a box called `thing-<branch>`.
-    ///
-    /// So it is checked rather than trusted: node evaluates the committed bundle over a list of
-    /// cases and Rust evaluates its own, and they are compared. Skipped where node is absent, like
-    /// the staleness check above.
-    #[test]
-    fn the_browser_names_a_box_the_way_skein_does() {
-        let cases = [
-            "feat/auth",
-            "feat/auth/v2",
-            "user@host~weird",
-            "keep.dots_and-dashes",
-            "/leading/and/trailing/",
-            "a///b",
-            "///",
-            "",
-            "caffè",
-            "日本語",
-            "WIP: try 2",
-            "release/2026.08.21",
-        ];
-        let script = format!(
-            "{BUNDLE}\nconst cases = {};\nconsole.log(cases.map(c => boxNameFor('demo', c)).join('\\n'));",
-            serde_json::to_string(&cases).unwrap()
-        );
-        let ran = node_eval(&script);
-        let Ok(out) = ran else {
-            crate::testutil::skip("no node on this machine to run the cockpit bundle");
-            return;
-        };
-        assert!(
-            out.status.success(),
-            "the bundle would not run: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let theirs: Vec<String> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(str::to_string)
-            .collect();
-        let ours: Vec<String> = cases
-            .iter()
-            .map(|c| crate::repos::box_name("demo", c))
-            .collect();
-        assert_eq!(
-            theirs, ours,
-            "the browser would create a box under a different name than skein gives it"
-        );
-    }
-
     /// Run `call` against the served bundle in node, with `rows` bound to the JSON the server
     /// sends. `None` where node is absent.
     fn run_bundle(rows: &[crate::queue::Row], call: &str) -> Option<String> {

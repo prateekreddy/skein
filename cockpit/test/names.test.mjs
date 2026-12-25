@@ -78,12 +78,12 @@ test("a function declared in two parts is refused, naming both files and lines",
 // reported as the silent kind (it is the blank-page kind, and no list may excuse it).
 test("a part declaring what a bundled module exports is refused, and a const clash is never allowed", () => {
   const parts = [
-    { file: "cockpit/src/naming.mjs", text: "export function slug(s) { return s; }\n" },
+    { file: "cockpit/src/words.mjs", text: "export function slug(s) { return s; }\n" },
     { file: "src/web/next/rail.js", text: "const slug = 1;\n" },
   ];
   const problems = clashes(parts, [["src/web/next/rail.js", "slug", "on purpose"]]);
   assert.equal(problems.length, 2, problems.join("\n"));
-  assert.match(problems[0], /cockpit\/src\/naming\.mjs:1.*src\/web\/next\/rail\.js:1/);
+  assert.match(problems[0], /cockpit\/src\/words\.mjs:1.*src\/web\/next\/rail\.js:1/);
   assert.match(problems[0], /already been declared/);
   assert.match(problems[1], /no longer replaces/, "and the entry that excused nothing is stale");
 });
