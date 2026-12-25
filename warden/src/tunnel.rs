@@ -623,6 +623,10 @@ pub(crate) mod tests {
         let line = argv(41921);
         let mut orphan = std::process::Command::new(dir.join("ssh"))
             .args(&line)
+            // Its `sleep` outlives it, and would hold this test's output open.
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let mut stranger = std::process::Command::new("sleep")

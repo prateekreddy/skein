@@ -5399,7 +5399,14 @@ mod tests {
             }
         };
 
-        let mut session = shell(&command).spawn().unwrap();
+        // What a session started outlives its kill, and would hold this test's output open.
+        let start = || {
+            let nothing = std::process::Stdio::null;
+            let mut session = shell(&command);
+            session.stdin(nothing()).stdout(nothing()).stderr(nothing());
+            session.spawn().unwrap()
+        };
+        let mut session = start();
         until("the agent never started", &|| up.exists());
         session.kill().unwrap();
         session.wait().unwrap();
@@ -5415,7 +5422,7 @@ mod tests {
             "the wait of a dead session counted the task as given"
         );
 
-        let mut session = shell(&command).spawn().unwrap();
+        let mut session = start();
         until(
             "an agent that had the task a while is not said to have it",
             &|| marker.exists(),

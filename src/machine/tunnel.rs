@@ -559,6 +559,10 @@ mod tests {
                 .arg0(name)
                 .args(["-c", "while :; do sleep 1; done", zero])
                 .args(argv)
+                // Its `sleep` outlives it, and would hold this test's output open.
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap()
         };
