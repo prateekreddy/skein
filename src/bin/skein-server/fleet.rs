@@ -447,6 +447,7 @@ mod tests {
         assert_eq!(body["answered"], true, "{body}");
         assert_eq!(body["running"], true, "{body}");
         assert_eq!(body["cores"], 8, "{body}");
+        assert_eq!(body["status"], skein::place::Way::here().status, "{body}");
         assert!(
             body["sandbox"]["stalled_secs"].is_u64(),
             "the look now out is past its bound, and the body does not say so: {body}"
