@@ -135,8 +135,18 @@ const renameTo = async name => {
   const r = await fetch("/api/fleet/machine", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
   return { status: r.status, said: await r.text() };
 };
-const onDisk = word => fs.readdirSync(fx.root, { recursive: true, withFileTypes: true })
-  .some(f => f.isFile() && fs.readFileSync(path.join(f.parentPath, f.name), "utf8").includes(word));
+// The server replaces its files while this reads them. One that went after it was listed is under
+// another name now, so the listing is taken again rather than that file passed over.
+const onDisk = word => {
+  for (let tries = 1; ; tries++) {
+    try {
+      return fs.readdirSync(fx.root, { recursive: true, withFileTypes: true })
+        .some(f => f.isFile() && fs.readFileSync(path.join(f.parentPath, f.name), "utf8").includes(word));
+    } catch (e) {
+      if (e.code !== "ENOENT" || tries === 50) throw e;
+    }
+  }
+};
 
 let other = null;
 let control = null;
