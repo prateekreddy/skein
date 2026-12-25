@@ -22,7 +22,8 @@ fn script(path: &Path, body: &str) {
 
 /// A home with skein-fleet installed in it, and the stand-ins on a PATH of their own. The console
 /// is the file `console` returns, where macOS's launch agent writes it and where the stand-in
-/// `journalctl` reads it on Linux; `<home>/answers` makes the cockpit answer HTTP 200.
+/// `journalctl` reads it on Linux; `<home>/answers` makes the cockpit answer HTTP 200. The VM's
+/// service has started: `systemctl` says when, and on macOS the console has [`STARTED`] first.
 fn host(root: &Path) -> std::path::PathBuf {
     let home = root.join("home");
     let current = home.join(".local/share/skein-fleet/current");
@@ -39,15 +40,21 @@ fn host(root: &Path) -> std::path::PathBuf {
         &bin.join("curl"),
         &format!("if [ -e {h}/answers ]; then printf 200; else printf 000; exit 7; fi"),
     );
-    script(&bin.join("systemctl"), "exit 0");
+    script(
+        &bin.join("systemctl"),
+        "case $* in *' show '*ActiveEnterTimestamp*) echo 'Thu 2026-01-01 00:00:00 UTC' ;; esac",
+    );
     script(
         &bin.join("journalctl"),
         &format!("cat {}", console(&home).display()),
     );
     fs::create_dir_all(console(&home).parent().unwrap()).unwrap();
-    fs::write(console(&home), "").unwrap();
+    fs::write(console(&home), STARTED).unwrap();
     home
 }
+
+/// What skein-fleet writes first in the console at each start on macOS.
+const STARTED: &str = "skein-fleet: the VM's service starts, Thu Jan  1 00:00:00 UTC 2026\n";
 
 fn console(home: &Path) -> std::path::PathBuf {
     home.join("Library/Logs/skein-fleet.log")
@@ -89,8 +96,10 @@ fn a_vm_that_says_nothing_is_given_up_on_with_its_last_line() {
     let home = host(&root);
     fs::write(
         console(&home),
-        "[  OK  ] Started systemd-networkd.service - Network Configuration.\n\
-         [ ***  ] A start job is running for docker.service (4min 10s / no limit)\n",
+        format!(
+            "{STARTED}[  OK  ] Started systemd-networkd.service - Network Configuration.\n\
+             [ ***  ] A start job is running for docker.service (4min 10s / no limit)\n"
+        ),
     )
     .unwrap();
     let (out, took) = wait(&root, &home, &["--quiet", "6", "--timeout", "120"]);
@@ -146,9 +155,11 @@ fn a_first_install_that_stopped_ends_the_wait_with_its_reason_and_what_to_run() 
     let home = host(&root);
     fs::write(
         console(&home),
-        "[  20.1] skein-cockpit[700]: skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has 984 MiB), so it builds one crate at a time\n\
-         [ 400.2] skein-cockpit[700]: skein-cockpit: the first install stopped: it was killed for want of memory again, building one crate at a time; the VM has 984 MiB\n\
-         [ 400.2] skein-cockpit[700]: skein-cockpit: to go on: skein-fleet resize --memory 4096\n",
+        format!(
+            "{STARTED}[  20.1] skein-cockpit[700]: skein-cockpit: the first install tries again in 0 s: it was killed for want of memory (the VM has 984 MiB), so it builds one crate at a time\n\
+             [ 400.2] skein-cockpit[700]: skein-cockpit: the first install stopped: it was killed for want of memory again, building one crate at a time; the VM has 984 MiB\n\
+             [ 400.2] skein-cockpit[700]: skein-cockpit: to go on: skein-fleet resize --memory 4096\n"
+        ),
     )
     .unwrap();
     let (out, took) = wait(&root, &home, &["--quiet", "20", "--timeout", "120"]);

@@ -453,14 +453,7 @@ cmd_status() {
         run launchctl print "gui/$(id -u)/$label" || true
     fi
     run "$current/skein-krun" status --sockets "$state/sockets"
-    # Since the VM's service last started, on Linux; the whole log on macOS, whose launch agent
-    # writes it afresh at each start.
-    since=0
-    if [ "$os" = Linux ]; then
-        t=$(systemctl --user show skein-fleet.service -p ActiveEnterTimestamp --value 2>/dev/null || true)
-        since=$(date -d "$t" +%s 2>/dev/null || echo 0)
-    fi
-    verdict=$(fleet_lines "$since" | install_verdict)
+    verdict=$(this_start | install_verdict)
     if [ -n "$verdict" ]; then
         say "the VM's first install said:"
         printf '%s\n' "$verdict" | sed 's/^/    /' >&2
@@ -480,6 +473,24 @@ fleet_lines() {
         cat "$maclog" 2>/dev/null || true
     fi | LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[A-Za-z]//g" | LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
+
+# The same lines, since the VM's service last started, so that what an earlier start said is not
+# taken for this one's; none when it has not started. launchd adds to the log it finds, so on
+# macOS `run` marks where each start begins.
+this_start() {
+    if [ "$os" = Linux ]; then
+        # In UTC, because `date` cannot read every zone's abbreviation back.
+        t=$(TZ=UTC LC_ALL=C systemctl --user show skein-fleet.service -p ActiveEnterTimestamp --value 2>/dev/null || true)
+        [ -n "$t" ] || return 0
+        fleet_lines "$(date -d "$t" +%s)"
+    else
+        fleet_lines 0 | awk -v mark="skein-fleet: $start_mark" '
+            index($0, mark) == 1 { n = 0; on = 1 }
+            on { line[++n] = $0 }
+            END { for (i = 1; i <= n; i++) print line[i] }'
+    fi
+}
+start_mark="the VM's service starts, "
 
 cmd_log() {
     n=200
@@ -536,7 +547,7 @@ watch_vm() {
             return 0
         fi
         now=$(date +%s)
-        log=$(fleet_lines "$start")
+        log=$(this_start)
         n=$(printf '%s\n' "$log" | wc -l)
         if [ "$n" != "$seen" ]; then seen=$n heard=$now; fi
         last=$(printf '%s\n' "$log" | sed '/^[[:space:]]*$/d' | tail -n 1 | cut -c1-160)
@@ -603,6 +614,7 @@ cmd_wait() {
 # What the service runs: the VM, in the foreground, with the settings.
 cmd_run() {
     load_settings
+    [ "$os" = Linux ] || say "$start_mark$(date)"
     passt_check
     if [ "$os" = Linux ]; then
         if [ "${1:-}" = --service ]; then set -- --delegated; else set --; fi

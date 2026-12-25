@@ -526,3 +526,40 @@ fn an_install_keeps_the_fleet_running_after_a_logout() {
         "{said}"
     );
 }
+
+/// **On macOS a failure an earlier start wrote is not read as this start's.** launchd adds to one
+/// log, so `run` marks each start in it; its paths come from `uname`, which is a stand-in here.
+///
+/// What would make it fail: the whole log read for the verdict; no mark from `run`.
+#[test]
+fn an_earlier_starts_failure_is_not_this_ones() {
+    let r = Rig::new("maclog");
+    r.script(
+        "bin/uname",
+        "case $1 in -m) echo arm64 ;; *) echo Darwin ;; esac",
+    );
+    r.script("bin/launchctl", "");
+    let current = r.data().join("current");
+    fs::remove_file(current.join("skein-krun")).unwrap();
+    r.script("krun", "echo ok state=booting");
+    symlink(r.top.join("krun"), current.join("skein-krun")).unwrap();
+    let log = r.top.join("home/Library/Logs/skein-fleet.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let start = |console: &str| {
+        let (_, said) = r.run(&["run"]);
+        let before = fs::read_to_string(&log).unwrap_or_default();
+        fs::write(&log, format!("{before}{said}{console}\n")).unwrap();
+    };
+    start("skein-cockpit: the first install stopped: a full disk");
+    let (_, said) = r.run(&["status"]);
+    assert!(
+        said.contains("the first install stopped: a full disk"),
+        "{said}"
+    );
+    start("booting");
+    let (_, said) = r.run(&["status"]);
+    assert!(!said.contains("a full disk"), "{said}");
+    // The whole of it is still there to read.
+    let (out, _) = r.run(&["log"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("a full disk"));
+}
