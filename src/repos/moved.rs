@@ -258,8 +258,8 @@ fn size_of(path: &Path) -> u64 {
 
 /// **What deleting the copy of repo `id` left here removes, with the size of each** (design, "On
 /// the source, afterwards"): the repo's directory (mirror, store, shared folder, a master copy), its
-/// rules and memory history, and each of `boxes` with its checkout, home and state. Only for a move
-/// that has arrived.
+/// rules and memory history, and each of `boxes` with its checkout, home, state and reports. Only
+/// for a move that has arrived.
 pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)>, String> {
     arrived_move(id)?;
     let fleet = PathBuf::from(fleet_root());
@@ -273,6 +273,8 @@ pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)
         paths.push(crate::state::boxes::of_box(&skein_home(), key));
         paths.push(crate::state::declared::of_box(&skein_home(), key));
         paths.push(crate::state::places::record(&skein_home(), key));
+        // What a delete of a box that never ran here leaves, and an import refuses to land over.
+        paths.push(fleet.join(".skein/reports").join(key));
     }
     Ok(paths
         .into_iter()

@@ -6,7 +6,9 @@
 //! worktree heads, and for each repo, a digest of its store. Both are read off the files, never by
 //! running git, which reads a config a box can write. A box or store whose digest differs now, or
 //! a box the record does not name, changed. Only what a backup carries is digested, so a
-//! credential a restore left behind does not read as a change.
+//! credential a restore left behind does not read as a change. A box with files changed since and
+//! not committed changed too ([`super::uncommitted`]), and how many each has is said before the
+//! work is set aside.
 //!
 //! **The work goes aside in the format `send` writes**, through the same [`write_bundle`], so
 //! `skein migrate receive` restores it and there is no second format. It is written on the volume,
@@ -33,6 +35,7 @@
 use super::bundle::{set_mtime, DockerNote, LeftOut};
 use super::plan::never_moves;
 use super::send::{box_caches, real_dir, sorted_names, tar_path, write_bundle, Root, Unit};
+use super::uncommitted::{since, Since, Uncommitted};
 use crate::config::skein_home;
 use crate::fence::{self, FlipError, Owner};
 use crate::fleet::idle::Idle;
@@ -54,6 +57,10 @@ const ROLLBACK_DIR: &str = "rollback";
 pub(super) struct Stock {
     boxes: BTreeMap<String, String>,
     stores: BTreeMap<String, String>,
+    /// The boxes with files changed since a move arrived and not committed. Only a rollback's
+    /// reading holds any ([`stock_since`]): an arrival is what it compares with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    uncommitted: BTreeMap<String, Uncommitted>,
 }
 
 /// Feed one file to `hash`: its name, then its bytes, each with its length, or a mark that it is
@@ -146,6 +153,51 @@ pub(super) fn take_stock(fleet: &Path, home: &Path) -> Stock {
     }
     stock
 }
+
+/// [`take_stock`], with each box's files changed after the move recorded at `record` arrived and
+/// not committed.
+fn stock_since(fleet: &Path, home: &Path, record: &Path) -> Result<Stock, String> {
+    let arrived = Since::of(record)?;
+    let mut stock = take_stock(fleet, home);
+    for name in stock.boxes.keys() {
+        if let Some(found) = since(&fleet.join(name), &arrived) {
+            stock.uncommitted.insert(name.clone(), found);
+        }
+    }
+    Ok(stock)
+}
+
+/// The boxes whose files changed here and are in no commit, as the lines a rollback says first.
+fn uncommitted_text(stock: &Stock) -> Vec<String> {
+    let mut said = Vec::new();
+    let counted: Vec<String> = stock
+        .uncommitted
+        .iter()
+        .filter(|(_, found)| found.files > 0)
+        .map(|(name, found)| format!("{} in box {name}", found.files))
+        .collect();
+    if !counted.is_empty() {
+        said.push(format!(
+            "Files changed here since the move and not committed: {}. They are set aside with \
+             the box.",
+            joined(&counted)
+        ));
+    }
+    for (name, found) in &stock.uncommitted {
+        if let Some(why) = &found.unread {
+            said.push(format!(
+                "Whether box {name} has files changed and not committed could not be read \
+                 ({why}), so the whole box is set aside."
+            ));
+        }
+    }
+    said
+}
+
+/// What a rollback says when it sets nothing aside.
+const NOTHING_CHANGED: &str = "No box's refs, stashes or uncommitted files and no repo's store \
+                               changed here since the move, so nothing was set aside. Files that \
+                               git ignores were not looked at.";
 
 /// Record what a restore holds, in its fleet's `.skein`, for a rollback to compare against.
 ///
@@ -262,7 +314,7 @@ pub trait Boxes {
     fn hold_starts(&self, to: &str) -> Result<(), String>;
     /// Between two readings while waiting.
     fn pause(&self);
-    /// A line for the person running it, while it waits.
+    /// A line for the person running it, before the rollback ends.
     fn say(&self, line: &str);
 }
 
@@ -367,10 +419,22 @@ pub(super) fn differences(was: &Stock, now: &Stock) -> (Vec<String>, Vec<String>
         names.dedup();
         names
     };
-    (
-        changed(&was.boxes, &now.boxes),
-        changed(&was.stores, &now.stores),
-    )
+    let mut boxes = changed(&was.boxes, &now.boxes);
+    boxes.extend(
+        now.uncommitted
+            .iter()
+            .filter(|(name, found)| was.uncommitted.get(*name) != Some(found))
+            .map(|(name, _)| name.clone()),
+    );
+    boxes.extend(
+        was.uncommitted
+            .keys()
+            .filter(|name| !now.uncommitted.contains_key(*name))
+            .cloned(),
+    );
+    boxes.sort();
+    boxes.dedup();
+    (boxes, changed(&was.stores, &now.stores))
 }
 
 /// `box a and the store of repo p`, as one phrase.
@@ -408,11 +472,7 @@ fn set_aside_changes(
         .collect();
     if boxes.is_empty() && stores.is_empty() {
         let _ = fs::remove_file(bundle);
-        return Ok(vec![
-            "No box's refs or stashes and no repo's store changed here since the move, so \
-             nothing was set aside."
-                .to_string(),
-        ]);
+        return Ok(vec![NOTHING_CHANGED.to_string()]);
     }
     let mut units = Vec::new();
     for name in &boxes {
@@ -533,7 +593,11 @@ pub fn migrate_rollback(
              migrate rollback {back_to}` again."
         )
     };
-    let read = take_stock(&fleet, &home);
+    let read = stock_since(&fleet, &home, &record).map_err(held)?;
+    // Said now, not with the rest at the end: nothing has been set aside or given back yet.
+    for line in uncommitted_text(&read) {
+        boxes.say(&line);
+    }
     let recorded: Option<Stock> = fs::read(&read_from)
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok());
@@ -545,11 +609,7 @@ pub fn migrate_rollback(
             ));
             said.push(how_to_apply(&bundle, back_to));
         } else {
-            said.push(
-                "No box's refs or stashes and no repo's store changed here since the move, so \
-                 nothing was set aside."
-                    .to_string(),
-            );
+            said.push(NOTHING_CHANGED.to_string());
         }
     } else {
         said.extend(
@@ -563,7 +623,8 @@ pub fn migrate_rollback(
     }
     // The last reading before the flip: a write since the one set aside is refused, and the rerun
     // the refusal asks for sets it aside.
-    let (boxes_since, stores_since) = differences(&read, &take_stock(&fleet, &home));
+    let now = stock_since(&fleet, &home, &record).map_err(held)?;
+    let (boxes_since, stores_since) = differences(&read, &now);
     if !boxes_since.is_empty() || !stores_since.is_empty() {
         return Err(held(format!(
             "{} changed here while the work was being set aside, so the volume was not given \

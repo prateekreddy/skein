@@ -408,6 +408,65 @@ fn the_owners_rules_and_the_memory_history_travel() {
     }
 }
 
+/// **What the owner chose and what the boxes still wait on go with a whole-fleet move, and what
+/// stays on purpose is named with why** (SKEIN-2075).
+///
+/// What fails it: any of these out of send's `SETTINGS`, `BOX_CHOICES` or `FLEET_STATE` (the new
+/// fleet starts boxes on another version or agent, or a waiting question is gone), or `restarts.json`
+/// dropped from `STAYS` (it is one of the five names the general list shows, or behind "more").
+#[test]
+fn the_owners_choices_and_waiting_requests_travel() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("choices");
+    let travels = [
+        "home/versions.json",
+        "home/git-pair-grants.json",
+        "home/launch/box-one.json",
+        "home/first-tasks/box-two",
+        "home/outbox/box-one/q1.json",
+        "home/substrate/box-one/p1.json",
+        "home/boxes/box-one/permission/t1.json",
+        "home/boxes/box-one/tracking",
+        "fleet/.skein/outbox/box-one/q1.json",
+    ];
+    let source = |rel: &str| match rel.strip_prefix("home/") {
+        Some(rel) => fx.home.join(rel),
+        None => fx.root.join(rel.strip_prefix("fleet/").unwrap()),
+    };
+    for rel in travels {
+        write(&source(rel), &format!("{{\"is\":\"{rel}\"}}\n"));
+    }
+    let stays = ["restarts.json", "jobs/queue.json", "tracking-revocations"];
+    for rel in stays {
+        write(&fx.home.join(rel), "{}\n");
+    }
+    write(&fx.home.join("boxes/box-one/tracking-minted"), "there\n");
+
+    let said = fx.send();
+    fx.receive();
+    for rel in travels {
+        assert_eq!(
+            fs::read(fx.target().join(rel)).ok(),
+            fs::read(source(rel)).ok(),
+            "{rel} did not arrive"
+        );
+    }
+    for rel in stays {
+        assert!(!fx.target().join("home").join(rel).exists(), "{rel}");
+    }
+    let minted = "home/boxes/box-one/tracking-minted";
+    assert!(!fx.target().join(minted).exists());
+    let purpose = said
+        .lines()
+        .find(|line| line.contains("Left on purpose"))
+        .unwrap_or_else(|| panic!("what stays on purpose is not said: {said}"));
+    for named in ["restarts.json", "jobs", "tracking-revocations"] {
+        assert!(purpose.contains(&format!("home/{named} (")), "{purpose}");
+    }
+}
+
 /// **What a box reports about itself goes with it, as history and never as how it is now**
 /// (SKEIN-2047): how far its tokens were counted, a run not yet filed and its last words arrive;
 /// what would say it is running does not, nor anything the box put there that is not a plain file

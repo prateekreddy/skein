@@ -559,8 +559,10 @@ fn start_as_copy(id: &str, at: &Path, from: &str, git_env: &[(&str, &Path)]) -> 
     let mut command = Command::new("git");
     let auth = fleet_git_at_add(&mut command, &asked, None);
     command.envs(git_env.iter().copied());
-    command.args(["clone", "--mirror", "--", from]).arg(at);
-    let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;
+    command
+        .args(["clone", "--mirror", "--progress", "--", from])
+        .arg(at);
+    let out = transfer(&mut command, "git clone --mirror")?;
     if !out.status.success() {
         return Err(git_refusal(
             &format!("copying {from}"),

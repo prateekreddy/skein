@@ -152,12 +152,13 @@ fn fetch_keeping(repo: &Repo, mirror: &Path) -> Result<(), String> {
     command.arg("-C").arg(mirror).args([
         "fetch",
         "--porcelain",
+        "--progress",
         "--no-prune",
         "origin",
         "refs/heads/*:refs/heads/*",
         "refs/tags/*:refs/tags/*",
     ]);
-    let out = bounded_output(&mut command, "git fetch", Duration::from_secs(300))?;
+    let out = transfer(&mut command, "git fetch")?;
     // git exits non-zero when any ref was refused, and that is this fetch working. Anything else
     // that failed it (the master copy unreadable) refused no ref, so it is still an error.
     let refused = String::from_utf8_lossy(&out.stdout)

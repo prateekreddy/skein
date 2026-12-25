@@ -34,18 +34,47 @@ const SETTINGS: &[&str] = &[
     "connections.json",
     "substrate.json",
     "git-grants.json",
+    "git-pair-grants.json",
     // Which credential serves which repository, and no secret: `plan::never_moves` says why it
     // travels while `github-pats/` and `github-read-token` stay behind (SKEIN-1635).
     "identities.json",
     "usage.json",
     "usage-digests.json",
+    // The version each new box starts on, which the owner chose.
+    "versions.json",
     "places",
     "declared",
+    // Each box's branch and agent, and the first task of one that has not begun it.
+    "launch",
+    "first-tasks",
+    // What each box asked, and what the owner answered.
+    "outbox",
     "gitgate",
+    "substrate",
     "asks",
 ];
+/// What stays behind on purpose, and why, which the report says in full. Anything else that stays
+/// is one skein makes again, or one this list does not know.
+const STAYS: &[(&str, &str)] = &[
+    ("private", "tokens, logins and pairings, which never travel"),
+    (
+        "tracking-revocations",
+        "work-tracking tokens still to be withdrawn, which are secrets",
+    ),
+    (
+        "jobs",
+        "the queue of heavy work: nothing runs across a move",
+    ),
+    (
+        "restarts.json",
+        "restarts under way: every box starts afresh on the new fleet",
+    ),
+];
+/// Of `boxes/<box>/`, what the owner decided for that box, beside its rules: the answers to its
+/// permission prompts and its work-tracking connection.
+const BOX_CHOICES: &[&str] = &["rules.jsonl", "permission", "tracking"];
 /// The parts of `<fleet root>/.skein` that travel. Of `reports`, only what [`box_reports`] takes.
-pub(super) const FLEET_STATE: &[&str] = &["substrate", "gitgate", "asks", REPORTS];
+pub(super) const FLEET_STATE: &[&str] = &["outbox", "substrate", "gitgate", "asks", REPORTS];
 /// What each box reports about itself (`crate::reports`), a directory per box.
 const REPORTS: &str = "reports";
 /// Git-ignored directories `--leave-out-build-output` may drop.
@@ -196,6 +225,8 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                 source: home.join(&name),
                 tar: tar_path("home", &name),
             });
+        } else if let Some((_, why)) = STAYS.iter().find(|(stays, _)| *stays == text) {
+            left.on_purpose.push(format!("home/{text} ({why})"));
         } else if !(matches!(text.as_ref(), "repos" | "boxes")
             || (matches!(text.as_ref(), "rules" | "memory-history") && real_dir(&home.join(&name))))
         {
@@ -235,7 +266,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     units.push(fleet_state);
 
     // The owner's rules: repo-wide ones under `rules/` and each box's own record beside its
-    // transcripts (`box_rules`). They hold no secret, and a restored skein without them comes up
+    // transcripts (`box_rules`), with what else the owner chose for the box. They hold no secret, and a restored skein without them comes up
     // with every rule the owner set gone (SKEIN-1716).
     let mut rules = Unit::new("rules".to_string());
     if real_dir(&crate::state::home::rules(&home)) {
@@ -270,9 +301,10 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                     source: held.join(&part),
                     tar,
                 });
-            } else if part == "rules.jsonl" {
+            } else if BOX_CHOICES.iter().any(|choice| part == *choice) {
                 let mut tar = tar_path("home/boxes", &name);
-                tar.extend_from_slice(b"/rules.jsonl");
+                tar.push(b'/');
+                tar.extend_from_slice(part.as_bytes());
                 rules.roots.push(Root {
                     source: held.join(&part),
                     tar,
@@ -783,6 +815,7 @@ pub(super) fn left_out_text(left: &LeftOut) -> String {
     line("Credentials, which never travel", &left.credentials);
     line("Tool caches, which are rebuilt", &left.tool_caches);
     line("Build output, as you asked", &left.build_output);
+    line("Left on purpose", &left.on_purpose);
     line(
         "Not on the list of skein state that travels",
         &left.not_on_allow_list,

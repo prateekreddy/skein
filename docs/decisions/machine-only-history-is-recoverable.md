@@ -36,9 +36,9 @@ Two options were put to the owner:
 
 **How it works.**
 
-- `fetch_mirror` hands a machine-only repo to `fetch_machine_only` (`src/repos/mirror.rs:276`). That
+- `fetch_mirror` hands a machine-only repo to `fetch_machine_only` (`src/repos/mirror.rs:282`). That
   fetches with `refs/heads/*:refs/heads/*` and `refs/tags/*:refs/tags/*`, no `+`, and `--no-prune`
-  (`src/repos/backwards.rs:155`). git refuses each ref that would not fast-forward, and the mirror
+  (`src/repos/backwards.rs:156`). git refuses each ref that would not fast-forward, and the mirror
   keeps its old tip.
 - After the fetch, every branch the mirror has is compared with the master copy's. A branch the
   master copy no longer has, or whose tip there does not contain the mirror's, is written to
@@ -51,7 +51,7 @@ Two options were put to the owner:
   path runs `receive-pack` in the master copy, which is the boxes' to write, so that half runs with
   no hook and with nothing but the master copy in reach (`src/repos/backwards.rs:65`,
   `boxgit::far_side`).
-- Accepting the new history (`src/repos/backwards.rs:233`) moves the mirror's branch to the master
+- Accepting the new history (`src/repos/backwards.rs:234`) moves the mirror's branch to the master
   copy's tip, or drops it for a deleted branch, and fetches again. It accepts only the tip the page
   showed. If the master copy has moved on since, nothing is changed and the page reads the record
   again.
@@ -64,7 +64,7 @@ Two options were put to the owner:
   fetch sees, or the new history accepted.
 - Running git in the master copy with its own hooks, including in a command skein shows the person.
 
-**Enforced at.** `src/repos/backwards.rs:362`: a rewritten branch and a deleted one are kept and
-recorded, and a fast-forward still moves. `src/repos/backwards.rs:502`: the command shown puts the
+**Enforced at.** `src/repos/backwards.rs:363`: a rewritten branch and a deleted one are kept and
+recorded, and a fast-forward still moves. `src/repos/backwards.rs:503`: the command shown puts the
 old tip back without running a hook the box planted, and accepting moves the mirror and clears the
 record. `tests/ui/next-repo.mjs` drives the notice, Check again and Accept against a real server.

@@ -119,6 +119,7 @@ mod linux {
             libc::SYS_ftruncate,
             libc::SYS_fsync,
             libc::SYS_fdatasync,
+            libc::SYS_syncfs,
             libc::SYS_copy_file_range,
             SYS_SENDFILE,
         ]
@@ -169,6 +170,20 @@ mod linux {
             libc::SYS_utimensat => by_path(args[1]).or_else(|| by_fd(args[0])),
             libc::SYS_copy_file_range => by_fd(args[2]),
             _ => by_fd(args[0]),
+        }
+    }
+
+    /// What a listed change is, before its file, for the ones whose order a test reads.
+    fn kind_of(nr: i64) -> &'static str {
+        #[cfg(target_arch = "x86_64")]
+        if nr == libc::SYS_rename {
+            return "rename ";
+        }
+        match nr {
+            libc::SYS_renameat | libc::SYS_renameat2 => "rename ",
+            libc::SYS_fsync => "fsync ",
+            libc::SYS_syncfs => "syncfs ",
+            _ => "",
         }
     }
 
@@ -298,7 +313,8 @@ mod linux {
                         let file = file_of(tid, info.nr as i64, &info.args);
                         let ours = !is_coverage_output(file.as_deref());
                         if ours {
-                            counted.push(file.unwrap_or_else(|| format!("syscall {}", info.nr)));
+                            let file = file.unwrap_or_else(|| format!("syscall {}", info.nr));
+                            counted.push(format!("{}{file}", kind_of(info.nr as i64)));
                         }
                         ours
                     }
@@ -357,7 +373,8 @@ mod linux {
 
     struct Traced {
         mutations: u64,
-        /// The file each counted change named, in order, so a count that is wrong says what.
+        /// The file each counted change named, in order, so a count that is wrong says what;
+        /// after its kind, for the ones [`kind_of`] names.
         changed: String,
         killed: bool,
         code: i32,
@@ -1273,6 +1290,63 @@ mod linux {
         );
     }
 
+    /// **A unit is recorded as done only once what it placed is on the disk** (SKEIN-2075), so a
+    /// power cut leaves no unit a rerun steps over that is not whole. A kill cannot show that: what
+    /// a killed process wrote is still there. So this reads the order of the calls: the receipt is
+    /// written once at the start, then twice a unit, before it is placed and when it is done.
+    ///
+    /// Fails if a unit is recorded as done with no `syncfs` of where it was placed since it was
+    /// placed, or if the receipt itself gets its name before it is flushed.
+    #[test]
+    fn a_unit_is_recorded_as_done_only_once_it_is_on_the_disk() {
+        let Some(rig) = rig("flush") else { return };
+        let bundle = rig.bundle("flush.bundle");
+        let into = rig.base.join("into");
+        let ran = rig.traced(NEW, &refs(&Rig::receive_args(&bundle, &into)), None);
+        assert_eq!(ran.code, 0, "{}", ran.said);
+
+        let changes: Vec<&str> = ran.changed.lines().collect();
+        let next = into.join(".skein-receive/receipt.json.next");
+        let renamed = format!("rename {}", next.display());
+        let receipts: Vec<usize> = (0..changes.len())
+            .filter(|&at| changes[at] == renamed)
+            .collect();
+        for &at in &receipts {
+            assert_eq!(
+                changes[at - 1],
+                format!("fsync {}", next.display()),
+                "the receipt was named before it was flushed:\n{}",
+                ran.changed
+            );
+        }
+        // The first is the start's and the last says the restore is complete.
+        let units = &receipts[1..receipts.len() - 1];
+        assert!(units.len() >= 8 && units.len() % 2 == 0, "{receipts:?}");
+        let roots = [into.join("fleet"), into.join("home")];
+        for unit in units.chunks(2) {
+            let during = &changes[unit[0]..unit[1]];
+            let flushed = during
+                .iter()
+                .rposition(|c| {
+                    roots
+                        .iter()
+                        .any(|r| *c == format!("syncfs {}", r.display()))
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a unit was recorded as done unflushed:\n{}",
+                        during.join("\n")
+                    )
+                });
+            let after: Vec<&&str> = during[flushed + 1..]
+                .iter()
+                .filter(|c| roots.iter().any(|r| c.contains(&*r.to_string_lossy())))
+                .collect();
+            assert!(after.is_empty(), "placed after the flush: {after:?}");
+        }
+        rig.assert_restored(&into);
+    }
+
     /// Fails if a restore killed at any change cannot be finished by running it again, finishes
     /// with different work, or changes the source. The early points are where the target holds
     /// the restore's directory and not yet its receipt.
@@ -1624,6 +1698,80 @@ mod linux {
             refs_of(&late),
             "{when}: the late commit is not in the bundle"
         );
+    }
+
+    /// **A rollback counts the files changed on the new fleet and not committed, says which boxes
+    /// have them, and sets those boxes aside** (SKEIN-2075). `box-one` arrives with uncommitted
+    /// files of its own, which are not counted: only what changed since. It then has one tracked
+    /// file edited, one removed and one new in a worktree; a file git ignores is not counted.
+    /// `box-two` has nothing.
+    ///
+    /// Fails if a rollback judges a box by its refs and stashes alone (it says nothing changed and
+    /// writes no bundle), if it counts what arrived uncommitted or what git ignores, or if it does
+    /// not look in the worktrees.
+    #[test]
+    fn a_rollback_counts_and_sets_aside_files_that_were_not_committed() {
+        let Some(rig) = rig("rollback-uncommitted") else {
+            return;
+        };
+        rig.arrive();
+        let old_id = rig.id_of(&rig.old);
+        let claimed = rig.claim_from(NEW, &old_id);
+        assert!(claimed.status.success(), "{}", said(&claimed));
+        let aside = || {
+            rig.volume.join(format!(
+                "rollback/{}-epoch-{}.bundle",
+                rig.id_of(&rig.new),
+                rig.owner().epoch
+            ))
+        };
+        let bundle = aside();
+        let roll_back = ["migrate".to_string(), "rollback".into(), old_id.clone()];
+
+        // Untouched since it arrived, so what came uncommitted is no change made here.
+        let calm = rig.must(NEW, &roll_back);
+        assert!(calm.contains("nothing was set aside"), "{calm}");
+        assert!(!calm.contains("not committed:"), "{calm}");
+        assert!(!bundle.exists());
+        rig.reset_ownership();
+        let claimed = rig.claim_from(NEW, &old_id);
+        assert!(claimed.status.success(), "{}", said(&claimed));
+        let bundle = aside();
+
+        let tree = rig.new.join("box-one/tree");
+        write(&tree.join("src.txt"), "edited on the new fleet\n");
+        fs::remove_file(tree.join(".gitignore")).unwrap();
+        write(
+            &tree.join(".git/info/exclude"),
+            ".env\n.worktrees/\nlarge.bin\nserver.pem\n",
+        );
+        write(&tree.join(".env"), "ignored\n");
+        write(&tree.join(".worktrees/lane/more.txt"), "in the worktree\n");
+
+        let out = rig.must(NEW, &roll_back);
+        assert!(
+            out.contains("Files changed here since the move and not committed: 3 in box box-one."),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "Set aside what changed on this fleet since the move arrived, in box box-one,"
+            ),
+            "{out}"
+        );
+        let back = rig.base.join("brought-back");
+        rig.must(OLD, &Rig::receive_args(&bundle, &back));
+        for (rel, was) in [
+            ("src.txt", "edited on the new fleet\n"),
+            (".worktrees/lane/more.txt", "in the worktree\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(back.join("fleet/box-one/tree").join(rel)).unwrap(),
+                was,
+                "{rel} is not in what was set aside"
+            );
+        }
+        assert!(!back.join("fleet/box-two").exists());
     }
 
     /// SKEIN-1946: a move's cutover takes the volume only once the source has stopped its boxes and

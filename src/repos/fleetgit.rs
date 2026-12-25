@@ -242,6 +242,44 @@ fn only_https(command: &mut Command, with_helper: bool) {
     }
 }
 
+/// How long a clone or a fetch may say nothing before it is taken for stalled.
+const STALLED: Duration = Duration::from_secs(300);
+
+/// **Run a clone or a fetch for as long as it goes on moving** (SKEIN-2075): `command` was given
+/// `--progress`, so git says how far it is about once a second while objects arrive, and one that
+/// has said nothing for [`STALLED`] is stopped. How long it takes is the repository's size and the
+/// line's speed, so it has no bound of its own. The progress is taken out of the `stderr` answered,
+/// which is what a refusal quotes.
+pub(super) fn transfer(command: &mut Command, label: &str) -> Result<std::process::Output, String> {
+    let mut out = output_while_heard(command, STALLED).map_err(|why| format!("{label}: {why}"))?;
+    out.stderr = without_progress(&String::from_utf8_lossy(&out.stderr)).into_bytes();
+    Ok(out)
+}
+
+/// `said`, git's stderr, without the lines that say how far it is, its own and the remote's.
+fn without_progress(said: &str) -> String {
+    const TITLES: [&str; 9] = [
+        "Enumerating objects: ",
+        "Counting objects: ",
+        "Compressing objects: ",
+        "Writing objects: ",
+        "Receiving objects: ",
+        "Unpacking objects: ",
+        "Resolving deltas: ",
+        "Checking connectivity: ",
+        "Total ",
+    ];
+    let kept: Vec<&str> = said
+        .split(['\n', '\r'])
+        .map(str::trim_end)
+        .filter(|line| {
+            let line = line.strip_prefix("remote: ").unwrap_or(line);
+            !line.is_empty() && !TITLES.iter().any(|title| line.starts_with(title))
+        })
+        .collect();
+    kept.join("\n")
+}
+
 /// Does this git failure look like one a credential would have prevented?
 ///
 /// Deliberately a list of what git and GitHub actually say, and deliberately not "anything that
@@ -469,6 +507,24 @@ mod tests {
             !offline.contains("identities.json"),
             "a host that could not be resolved was reported as a credential to go and store: \
              {offline}"
+        );
+    }
+
+    /// **A refusal quotes what git said was wrong, and not how far it had got.**
+    ///
+    /// What fails it: [`transfer`] answering stderr as it came, which since it asks for progress
+    /// (SKEIN-2075) holds a line for each second of the transfer.
+    #[test]
+    fn a_failed_transfer_is_quoted_without_its_progress() {
+        let said = "Cloning into bare repository '/x'...\n\
+                    remote: Enumerating objects: 9, done.        \n\
+                    remote: Counting objects:  11% (1/9)        \rremote: Counting objects: 100% \
+                    (9/9), done.        \n\
+                    Receiving objects:  11% (1/9)\rReceiving objects:  44% (4/9), 1.20 MiB | 1.00 \
+                    MiB/s\rfatal: early EOF\nremote: Repository not found.\n";
+        assert_eq!(
+            without_progress(said),
+            "Cloning into bare repository '/x'...\nfatal: early EOF\nremote: Repository not found."
         );
     }
 
