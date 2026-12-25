@@ -11,7 +11,7 @@
 //!
 //! PROGRAM is a path inside the jail's root, which is built from the image directory's entries.
 //! Each `--disk` is a disk image the VM writes, bound read-write at `/disks/<its file name>`.
-//! `skein-vmmjail --allowlist` prints the seccomp allowlist by name.
+//! `skein-vmmjail --allowlist` prints the seccomp allowlist by name, then the calls answered ENOSYS.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -135,12 +135,15 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Config, String> {
 }
 
 fn main() -> ExitCode {
-    // The seccomp allowlist by name, one per line, for `ci/derive-seccomp.py` to compare a fresh
+    // The seccomp allowlist by name, one per line, and `NAME ENOSYS` for each answered call, for `ci/derive-seccomp.py` to compare a fresh
     // trace with, and for a reader to audit.
     #[cfg(target_os = "linux")]
     if std::env::args().nth(1).as_deref() == Some("--allowlist") {
         for (name, _) in linux::seccomp::allowlist() {
             println!("{name}");
+        }
+        for (name, _) in linux::seccomp::answered() {
+            println!("{name} ENOSYS");
         }
         return ExitCode::SUCCESS;
     }

@@ -48,13 +48,15 @@ separate uid anyway, it is a `newuidmap` range at install time, which needs root
 **How the seccomp list was derived.** `vmmjail/ci/derive-seccomp.py` reads `strace -f` of one jail
 run under `--seccomp log` in which libkrun boots a guest and the guest runs the escape suite, and
 lists every call the jailed program and its threads made after its `execve`. The list in
-`vmmjail/src/linux/seccomp.rs` is the union of two such runs on x86_64, with nothing allowed that
-neither used: `vmmjail.yml`'s, with libkrun 1.19.8 and libkrunfw 5.6.2 (Fedora 45's packages) and
-no network, disk image or vsock; and `krunboot.yml`'s, with `skein-krun` (libkrun 2.0.0's crate)
-booting the fleet image with passt, four disk images, vsock and its control sockets, which added
-`socket`, `bind`, `listen`, `accept4`, `recvfrom`, `sendto`, `setsockopt` and `getsockopt` (the
-control and ready sockets, passt), `connect` (passt and the guest's vsock port), `fallocate` (virtio-blk discard), `shutdown` and `unlink` (stopping), `fchmodat`, `pwritev2`, `unlinkat` and `utimensat` (the
-share, under git), and `gettid`, `mremap` and `sigaltstack` (Rust's runtime and libkrun 2.0's threads).
+`vmmjail/src/linux/seccomp.rs` began as the union of two such runs on x86_64: `vmmjail.yml`'s, with
+libkrun 1.19.8 and libkrunfw 5.6.2 (Fedora 45's packages) and no network, disk image or vsock; and `krunboot.yml`'s, with `skein-krun` (libkrun
+2.0.0's crate) booting the fleet image with passt, four disk images, vsock and its control sockets,
+which added `socket`, `bind`, `listen`, `accept4`, `recvfrom`, `sendto`, `setsockopt` and
+`getsockopt` (the control and ready sockets, passt), `connect` (passt and the guest's vsock port),
+`fallocate` (virtio-blk discard), `shutdown` and `unlink` (stopping), `fchmodat`, `pwritev2`,
+`unlinkat` and `utimensat` (the share, under git), and `gettid`, `mremap` and `sigaltstack` (Rust's
+runtime and libkrun 2.0's threads). Two are allowed without a run that used them, `clock_gettime`
+and `restart_syscall`; the reason is in that file.
 Each workflow derives it again on every change and fails if the VMM called anything the list
 lacks, and boots under the enforced list. `clone` is allowed only without namespace flags,
 `clone3` answers ENOSYS so the C library falls back to `clone`, whose flags seccomp can read, and
@@ -63,6 +65,23 @@ calls under that architecture's names (faccessat, ppoll and epoll_pwait for acce
 epoll_wait), proved only by the stand-in tests there. A new device, or a new libkrun, means
 deriving again.
 
+**A trace shows only what that guest did.** The first list lacked what the traced guests had never
+caused, and an ordinary act by a person ended the whole VM: a `cp` within `~/.skein`
+(`copy_file_range`), a `truncate` (`ftruncate`), a database's commit (`fdatasync`) (SKEIN-2098). So
+`krunboot/ci/files.py` does in the traced guest what people's tools do to files, and the list was
+read against libkrun 2.0.0's source: every call its virtio-fs, disk, network, vsock, console,
+balloon and random-number devices can make for a guest is allowed, answered with an error, or left
+to kill, and `vmmjail/src/linux/seccomp.rs` says why at its top.
+
+`copy_file_range` is answered ENOSYS rather than allowed. libkrun passes the error to the guest, whose
+kernel (its FUSE client) then stops asking for that mount and copies with its own reads and writes,
+inside the same call: `cp` succeeds, and the bytes go through the VMM as any other write does. The
+cost is that a large copy within the share passes through the guest.
+
+macOS has no such trap. Seatbelt judges paths and operations, not system calls, and a refusal is an
+error to the caller, not the end of the process; and libkrun's macOS virtio-fs never copies for the
+guest at all, so the guest gets the same ENOSYS from libkrun itself.
+
 **Rules out.**
 
 - Starting the VMM outside `skein-vmmjail`, or with `--seccomp log` outside a derivation run.
@@ -70,6 +89,7 @@ deriving again.
   refuses unless it is the person's own and mode 0700.
 - Widening the image, share or socket mounts, or the Landlock rules, to fix a VMM that fails: a
   call the VMM needs is added to the allowlist from a fresh derivation, with the libkrun version.
+- Allowing a call whose ENOSYS the guest falls back from.
 - Relaxing `kernel.apparmor_restrict_unprivileged_userns` on Ubuntu. The jail ships an AppArmor
   profile, `vmmjail/apparmor/skein-vmmjail`, for one root-owned path.
 

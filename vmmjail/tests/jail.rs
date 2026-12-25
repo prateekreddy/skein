@@ -341,6 +341,86 @@ fn mount_fails_for_want_of_a_capability_and_is_killed_under_enforce() {
     assert_eq!(c, KILLED_BY_SECCOMP);
 }
 
+/// A copy within the share is answered with an error the guest falls back from, and the program that
+/// asked goes on. docs/decisions/the-vmm-is-jailed.md says what the guest does with it.
+///
+/// What would make it fail: `copy_file_range` left to kill, or allowed.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn a_copy_between_two_files_is_answered_enosys() {
+    let l = layout("copy");
+    fs::write(l.share.join("a"), "bytes").unwrap();
+    let (c, word, rest) = attempt(&l, &[], &["copy", "/share/a", "/share/b"]);
+    assert_eq!((c, word.as_str()), (0, "ENOSYS"), "{rest}");
+    assert_eq!(fs::read(l.share.join("b")).unwrap(), b"");
+}
+
+/// What would make it fail: `ftruncate` or `fdatasync` not on the list.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn a_file_in_the_share_can_be_truncated_and_its_data_synced() {
+    let l = layout("truncate");
+    fs::write(l.share.join("a"), "bytes").unwrap();
+    let (c, word, rest) = attempt(&l, &[], &["truncate", "/share/a"]);
+    assert_eq!((c, word.as_str()), (0, "ok"), "{rest}");
+    assert_eq!(fs::read(l.share.join("a")).unwrap(), b"byt");
+}
+
+/// What would make it fail: `clock_gettime` not on the list.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn the_time_can_be_read_with_a_system_call() {
+    let l = layout("clock");
+    let (c, word, rest) = attempt(&l, &[], &["clock"]);
+    assert_eq!((c, word.as_str()), (0, "ok"), "{rest}");
+}
+
+/// A program stopped during a timed wait and let go on (a debugger, SIGSTOP and SIGCONT) finishes
+/// the wait: the kernel has it call `restart_syscall`.
+///
+/// What would make it fail: `restart_syscall` not on the list.
+#[test]
+#[ignore = "needs user namespaces and a delegated cgroup: run by vmmjail.yml"]
+fn a_program_stopped_while_it_waits_goes_on() {
+    let l = layout("stopped");
+    let token = format!("stopped-{}", std::process::id());
+    let mut a = l.args();
+    a.extend(["--", "/bin/vmmjail-probe", "wait", &token].map(String::from));
+    let mut jail = jail_command(&a).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = std::io::BufReader::new(jail.stdout.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("waiting") {
+        assert!(out.read_line(&mut said).unwrap() > 0, "it ended: {said}");
+    }
+    let argv = format!("/bin/vmmjail-probe\0wait\0{token}\0");
+    let pid: i32 = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().to_str()?.parse().ok())
+        .find(|p| fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|c| c == argv.as_bytes()))
+        .expect("the probe is running");
+    let until = |state: &str| {
+        for _ in 0..200 {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if stat.rsplit(") ").next().unwrap_or("").starts_with(state) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the probe never reached state {state}");
+    };
+    until("S");
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    until("T");
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    out.read_to_string(&mut said).unwrap();
+    let ended = jail.wait().unwrap();
+    assert!(
+        said.contains("result=ETIMEDOUT"),
+        "{said} and then {ended:?}"
+    );
+    assert_eq!(ended.code(), Some(0));
+}
+
 /// A nested user namespace is how a process with no capabilities gets a full set back, over
 /// namespaces of its own.
 #[test]

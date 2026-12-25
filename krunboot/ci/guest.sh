@@ -64,6 +64,11 @@ check volumes.txt "the share is virtiofs, nosuid and nodev" \
   sh -c "findmnt -no FSTYPE,OPTIONS $S | grep -q '^virtiofs .*nosuid.*nodev'"
 check volumes.txt "agent can write the share" runuser -u agent -- sh -c "echo x > $C/out/agent-wrote && rm $C/out/agent-wrote"
 
+# ---- what a person's tools do to files, on the share --------------------------------------------
+runuser -u agent -- python3 "$C/files.py" "$C/files" "$C/out/files.txt"
+# And a volume told to give back what its filesystem does not use, as Debian's weekly timer does.
+check volumes.txt "/boxes can be trimmed" fstrim /boxes
+
 # ---- image/probe.sh ------------------------------------------------------------------------------
 sh "$C/probe.sh" >"$C/out/probe.txt" 2>&1
 

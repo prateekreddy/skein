@@ -14,7 +14,8 @@ name: krunboot
 #   boot    ubuntu-24.04, x86_64 with /dev/kvm: builds the image, the jail and skein-krun, then
 #           1. derives the jail's seccomp list again from a quick boot under `--seccomp log` and
 #              strace, and fails if libkrun called anything the list lacks;
-#           2. boots the image under the enforced list and runs krunboot/ci/boot.py: probe.sh, git
+#           2. boots the image under the enforced list and runs krunboot/ci/boot.py: probe.sh, what a
+#              person's tools do to files on the share (files.py), git
 #              under load on the share from host and guest, the escape suite with the network on,
 #              the forwarded port, and the measurements (boot to ready, memory, file speed).
 #

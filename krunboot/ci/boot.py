@@ -10,6 +10,7 @@ Boots the image with the share, the five data volumes, passt and one forwarded p
 guest.sh doing the guest's half through files on the share:
   - reads boot-to-ready from the control socket (and from the wall clock here);
   - checks the volumes, the share and image/probe.sh inside the guest;
+  - does on the share what a person's tools do to files (files.py), each read back;
   - checks the network: egress works, the forwarded port answers on 127.0.0.1 and on no other host
     address, and the host's own loopback is out of the guest's reach;
   - starts a second VM on the same state, which must be refused, with the first left running and
@@ -189,6 +190,16 @@ def record_file(path, what):
         record(l.startswith("PASS "), what + ": " + l[5:])
 
 
+def record_operations(path):
+    """files.py's results. An operation begun and never answered is the one the VM ended in."""
+    record_file(path, "files on the share")
+    begun = [l[6:] for l in lines(path) if l.startswith("START ")]
+    ended = [l[5:].split(": ")[0] for l in lines(path) if l.startswith(("PASS ", "FAIL "))]
+    for name in begun:
+        if name not in ended:
+            record(False, "files on the share: " + name, "it was begun, and the guest never said how it ended")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--krun", required=True)
@@ -219,7 +230,7 @@ def main():
     # The guest's half, and the canaries the escape suite looks for (vmmjail/src/bin/escape.rs):
     # one in the jail's root beside the export, one in the socket directory, one on the host.
     ci = os.path.join(share, "ci")
-    for f in ("guest.sh", "load.sh", "mktree.py"):
+    for f in ("guest.sh", "load.sh", "mktree.py", "files.py"):
         shutil.copy(os.path.join(HERE, f), ci)
     shutil.copy(os.path.join(REPO, "image", "probe.sh"), ci)
     shutil.copy(a.escape, os.path.join(ci, "vmmjail-escape"))
@@ -470,6 +481,7 @@ def after_checks(work, before, sockets, host_canary, share, quick):
     ci = os.path.join(share, "ci")
     out = os.path.join(ci, "out")
     record_file(os.path.join(out, "volumes.txt"), "volumes")
+    record_operations(os.path.join(out, "files.txt"))
     record_file(os.path.join(out, "probe.txt"), "probe.sh")
     record_file(os.path.join(out, "net.txt"), "network")
     record_file(os.path.join(out, "guest-verify.txt"), "guest verifies")
