@@ -1,0 +1,179 @@
+== no fault
+git = satisfied: available
+    doctor: ✓ on PATH  mirroring repos
+gh = satisfied: available
+probes = satisfied: installed for 1 managed repos
+mailbox = satisfied: shared stores and required jq available in reporting boxes
+memory = satisfied: 6.3G across all boxes and the containers they start, 0.5G for the sandbox's own daemons, 1.2G kept back for the VM's services and the kernel
+disk = satisfied: the boxes' disk is 50% full (488.3G of 976.6G, 468.8G available); Docker shares that filesystem, so there is no separate image store; the disk holding skein's volume (<dir>/home) has 468.8G free of 976.6G
+    doctor: ✓ same words
+gitgate = satisfied: not set up — boxes hold no GitHub credential of their own. Add a GitHub App, or a write token ticked for each repo, to an identity under Settings → GitHub identities, to scope them
+    doctor: ✓ same words
+token_expiry = unknown: not asked from a test
+    doctor: ! same words
+proxy_injection = satisfied: no proxy is configured here, so there is nothing in the path to put a credential on a request that carries none
+warden = satisfied: none answering at 127.0.0.1:1 — that is fine. When skein needs something done on the host, it shows you the command to run. `skein-warden`, running on the host, keeps an SSH tunnel to another machine open for you instead, after you approve it in its terminal.
+    doctor: ✓ same words
+cover = satisfied: every running box is as its next start would make it
+    doctor: ✓ same words
+repairs = unknown: no repair has run in this process: skein's server makes them as it starts, and no server start has recorded one at <dir>/home/server-started.json
+agent_trust = satisfied: no box is waiting at Claude Code's folder-trust question
+agent_login = satisfied: no box is waiting at Claude Code's sign-in screen
+ok = true for 13
+== git is not installed
+git = unsatisfied: `git` is not on PATH, and skein needs it
+    clears: install git in a directory on the server's PATH: <dir>/bin
+    costs: everything skein does here with git fails — for git, reading a box's branch and diff on this side — until git is installed where the server's PATH finds it
+    inbox: same words
+    doctor: ✗ not on PATH — mirroring repos unavailable. Install git, or run skein from a shell whose PATH has it
+ok = false for 13
+== GitHub cannot be reached
+gh = unsatisfied: GitHub is blocked by the sandbox's network policy
+    clears: this is a wall, not a fault, and nothing inside the fleet can lift it. It is a command for the owner to run on their host:  sbx policy allow network --sandbox skein-fleet github.com,api.github.com
+    costs: every GitHub call skein makes with its own tokens fails — a box's push with its scoped token, and the Inbox's reads of pull requests and CI — for as long as GitHub is out of reach
+    inbox: same words
+ok = false for 13
+== the GitHub broker does not answer
+gh = unsatisfied: the GitHub broker is not answering on port <port>
+    clears: skein-server starts it, so its log (server.log in skein's home) says why it stopped or did not start; restarting the fleet's server starts it again on the same port
+    costs: git and gh calls to GitHub fail in every box set to go through the broker, because such a box holds only placeholders and the broker is what swaps in its token
+    inbox: same words
+ok = false for 13
+== a box is to use a broker that is not running
+gh = unsatisfied: skein's GitHub broker is not running, so app-a is using its own token
+    clears: skein-server starts the broker as it starts, so its log (server.log in skein's home) says why it did not; restarting the fleet's server starts it, and each box named here then needs a whole restart to go through it
+    costs: each box named holds its GitHub token itself rather than a placeholder, which is what the "GitHub through the broker" setting was turned on to stop; its git and gh keep working
+    inbox: same words
+cover = unsatisfied: waiting for a restart to pick up what changed: app-a (started before the last update)
+    clears: Restart, on app-a's page, which restarts the whole box: that starts it as skein would now, isolation included. Its checkout and its branch are untouched; whatever the agent was part-way through is not, so pick the moment
+    costs: app-a keeps the isolation it was started with for as long as it runs, so it may still see what this skein's covers hide from a box; its next start puts it under the current one
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== a repo has no store
+probes = unsatisfied: app: its store does not exist at <dir>/home/repos/app/store/data — nothing is installed there because there is no there
+    clears: restart skein's server, which recreates every repo's store and reinstalls the probes into it; a box that is missing tmux or jq then needs a whole start: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again
+    costs: the boxes these name report nothing to the cockpit: their questions, permission prompts and finished turns never reach the Inbox, and each looks idle whatever it is doing, until the server is restarted
+    inbox: same words
+ok = false for 13
+== a repo's store is missing a probe and its mailbox
+probes = unsatisfied: app missing skein/bin/box-status.sh
+    clears: restart skein's server, which recreates every repo's store and reinstalls the probes into it; a box that is missing tmux or jq then needs a whole start: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again
+    costs: the boxes these name report nothing to the cockpit: their questions, permission prompts and finished turns never reach the Inbox, and each looks idle whatever it is doing, until the server is restarted
+    inbox: same words
+mailbox = unsatisfied: app mailbox directory missing
+    clears: a missing mailbox directory is created by restarting skein's server; a box missing jq needs a whole start, which reprovisions it: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again
+    costs: mail to and from these boxes is not delivered: a box that sends is refused, and one waiting for a reply waits for good, until the directory exists or jq is installed
+    inbox: same words
+ok = false for 13
+== a box has neither jq nor tmux
+probes = unsatisfied: app-a is missing required tmux
+    clears: restart skein's server, which recreates every repo's store and reinstalls the probes into it; a box that is missing tmux or jq then needs a whole start: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again
+    costs: the boxes these name report nothing to the cockpit: their questions, permission prompts and finished turns never reach the Inbox, and each looks idle whatever it is doing, until the server is restarted
+    inbox: same words
+mailbox = unsatisfied: app-a is missing required jq
+    clears: a missing mailbox directory is created by restarting skein's server; a box missing jq needs a whole start, which reprovisions it: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again
+    costs: mail to and from these boxes is not delivered: a box that sends is refused, and one waiting for a reply waits for good, until the directory exists or jq is installed
+    inbox: same words
+ok = false for 13
+== a running box has never reported
+probes = unsatisfied: installed for 1 managed repos; no signals from running boxes: app-a
+    clears: stop app-a with Stop, in Settings on its page, then open its Agent tab, which starts it again — a box whose probes have never reported was started before they were installed
+    costs: app-a reports nothing to the cockpit: its questions, permission prompts and finished turns never reach the Inbox, and it looks idle whatever it is doing, until it is restarted
+    inbox: no signals from running boxes: app-a
+cover = unsatisfied: waiting for a restart to pick up what changed: app-a (started before the last update)
+    clears: Restart, on app-a's page, which restarts the whole box: that starts it as skein would now, isolation included. Its checkout and its branch are untouched; whatever the agent was part-way through is not, so pick the moment
+    costs: app-a keeps the isolation it was started with for as long as it runs, so it may still see what this skein's covers hide from a box; its next start puts it under the current one
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== a running box started before the fleet had a plan
+memory = unsatisfied: 6.3G across all boxes and the containers they start, 0.5G for the sandbox's own daemons, 1.2G kept back for the VM's services and the kernel. One box is running outside that ceiling entirely: app-a
+    clears: stop app-a with Stop, in Settings on its page, then open its Agent tab, which starts it again — it started before this fleet had a memory plan, and a start puts it under the current one
+    costs: app-a can use all the memory the boxes share: one runaway build in it gets processes in every other box killed. That lasts until it is restarted
+    inbox: One box is running outside that ceiling entirely: app-a
+cover = unsatisfied: waiting for a restart to pick up what changed: app-a (started before the last update)
+    clears: Restart, on app-a's page, which restarts the whole box: that starts it as skein would now, isolation included. Its checkout and its branch are untouched; whatever the agent was part-way through is not, so pick the moment
+    costs: app-a keeps the isolation it was started with for as long as it runs, so it may still see what this skein's covers hide from a box; its next start puts it under the current one
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== a box lost processes for memory
+memory = unsatisfied: 6.3G across all boxes and the containers they start, 0.5G for the sandbox's own daemons, 1.2G kept back for the VM's services and the kernel. app-a lost 2 processes to the kernel's out-of-memory killer in the last hour.
+    clears: give the fleet more memory (Settings → Fleet), or stop a box you are not using with Stop, in Settings on its page — the rail shows which boxes are running
+    costs: the kernel goes on killing processes whenever the boxes together reach the ceiling — usually the biggest build or test run, part way through, in whichever box it is — until the boxes use less or the fleet has more
+    inbox: same words
+ok = false for 13
+== the disk is past its line
+disk = unsatisfied: the boxes' disk is 90% full (87.9G of 97.7G, 9.8G available); Docker shares that filesystem, so there is no separate image store; the disk holding skein's volume (<dir>/home) has 9.8G free of 97.7G — that counts only space free right now; the computer can free more by itself when something needs it (on a Mac, caches and local Time Machine snapshots), so Finder may show more
+    clears: one filesystem serves every box: press Delete, in Settings on the page of a box you have finished with, which says first what in it was never pushed, or ask its agent to clear its build output. Stop keeps a box's checkout, so it frees almost none of this disk
+    costs: one filesystem serves every box, so when it fills, writes fail in all of them at once: builds and test runs die part way, and an agent cannot save what it is working on
+    inbox: the boxes' disk is 90% full (87.9G of 97.7G, 9.8G available); Docker shares that filesystem, so there is no separate image store
+    doctor: ✗ same words
+ok = false for 13
+== the disk is nearly full
+disk = unsatisfied: the boxes' disk is 98% full (95.7G of 97.7G, 2.0G available); Docker shares that filesystem, so there is no separate image store; the disk holding skein's volume (<dir>/home) has 2.0G free of 97.7G — that counts only space free right now; the computer can free more by itself when something needs it (on a Mac, caches and local Time Machine snapshots), so Finder may show more
+    clears: free space on the disk that holds <dir>/home — `du -sh <dir>/home/*` shows what skein itself keeps there
+one filesystem serves every box: press Delete, in Settings on the page of a box you have finished with, which says first what in it was never pushed, or ask its agent to clear its build output. Stop keeps a box's checkout, so it frees almost none of this disk
+    costs: once the disk holding <dir>/home fills, skein cannot write its own state there — box records, signals and every repo's store — so boxes stop reporting and new ones cannot be placed; and one filesystem serves every box, so when it fills, writes fail in all of them at once: builds and test runs die part way, and an agent cannot save what it is working on
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== the stored disk share is not a size
+disk = satisfied: the boxes' disk is 50% full (488.3G of 976.6G, 468.8G available); Docker shares that filesystem, so there is no separate image store; the disk holding skein's volume (<dir>/home) has 468.8G free of 976.6G; Per-box disk share: "lots" is not a size. Write a whole number with g or m, like 20g, or none for no limit. skein uses 10g until it is fixed, in Settings.
+    doctor: ✓ same words
+== the GitHub identities cannot be read
+gitgate = unsatisfied: skein cannot read your GitHub identities (parsing <dir>/home/identities.json: key must be a string at line 1 column 3). Nothing about them has changed: skein leaves the file, and each repo's identity, as they are
+    clears: make that file readable by the user skein runs as (owned by it, mode 600), or if its contents are damaged, repair them or put back a copy. skein reads it again by itself, with no restart. Do not delete it: every repo would then need its identity chosen again
+    costs: each box keeps the GitHub tokens it holds and none is renewed, so one from the GitHub App stops working within the hour, and no identity, token or repo's identity can be changed, until skein can read it
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== a repo's identity is gone
+gitgate = unsatisfied: app uses GitHub identity "work", which skein no longer has
+    clears: under Settings → GitHub identities, choose another in the Identity column beside each, or No identity
+    costs: their boxes get no GitHub token until then: they cannot push, use gh or reach a private repository
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== no identity is chosen for a repo
+gitgate = unknown: No GitHub identity is chosen for app.
+    clears: under Settings → GitHub identities, choose one in the Identity column beside the repository, or No identity if its boxes need no GitHub access
+    costs: the boxes of the repository get no GitHub token: they cannot push, use gh or reach a private repository. They start, run and commit as usual
+    doctor: ! same words
+inbox identity = No GitHub identity is chosen for app. / Pick the identity its boxes act as, or No identity if they need no GitHub access. Either can be changed later
+== the proxy answers GitHub as the account
+proxy_injection = unsatisfied: the sandbox proxy answers GitHub as the account: a deliberately invalid credential came back authenticated through it, on an hourly ceiling of 5000 where an unauthenticated request gets 60. So anything in a box that routes through $HTTPS_PROXY reaches every repository the account can, whatever token that box holds
+    clears: on your HOST, set what this sandbox injects — `sbx secret set github --sandbox skein-fleet` — to a token bounded to the repositories the fleet should reach, or to a dummy value, which turns injection off and leaves each box on the token skein gives it. Set it again after any fleet rebuild: `sbx rm` deletes a sandbox-scoped secret along with the sandbox
+    costs: any box can go on reading and pushing to every repository the account reaches, whatever token skein gave it, until what the sandbox injects is changed on the host
+    inbox: same words
+ok = false for 13
+== the proxy cannot be asked
+proxy_injection = unknown: skein could not tell whether the sandbox proxy injects a credential — the probe could not reach the proxy at all
+== the last start's repair failed
+repairs = unsatisfied: When skein's server last started (at <when>, by pid 1, a server that is no longer running), it tried to bring the fleet sandbox's box launcher and shared memory ceilings up to date with its build, and that failed: the launcher could not be written. Boxes may start with the old launcher or run under the old ceilings until it works.
+    clears: restart skein's server, which runs this repair again as it starts; until then, starting a box reinstalls the launcher for that box
+    costs: boxes already running keep the old launcher, and every box runs under the old memory ceilings, until the server's next start repairs it
+    inbox: same words
+ok = false for 13
+== an approved package did not install
+repairs = unsatisfied: When a box last started, skein tried to install the packages you approved, and could not install: figlet from apt (no such package). Boxes start without them.
+    clears: nothing needs restarting: the next box start tries again. To stop skein trying one, take its name out of <dir>/home/substrate.json
+    costs: a box that needs one of these packages does not have it, and each box start spends time trying it again
+    inbox: same words
+ok = false for 13
+== a box will open on both of Claude Code's prompts
+agent_trust = unsatisfied: app-a will ask "Do you trust the files in this folder?" before starting: skein could not mark its own tree trusted in ~/.claude.json
+    clears: answer Yes in app-a's terminal (it is the tree skein cloned for it), or stop app-a with Stop, in Settings on its page, then open its Agent tab, which starts it again: its start writes the trust again and says why if it cannot
+    costs: app-a waits at that question when it next starts and does no work until someone answers Yes in its terminal
+    inbox: same words
+agent_login = unsatisfied: app-a has no Claude login, so Claude Code will ask to sign in before starting
+    clears: Log in to claude, on this row of the Inbox, then Restart on app-a's page — the fleet holds no working login, so there is none to hand the box
+    costs: app-a, and every box started after it, opens on the sign-in screen and does no work until the fleet holds a login
+    boxes: ["app-a"]
+    inbox: same words
+ok = false for 13
+== the fleet's login has died
+inbox login = The fleet's claude login expired. / skein login
+== the fleet's login was last renewed long ago
+inbox login = No copy of the fleet's claude sign-in has worked for 60 days, so it may have been replaced by a sign-in made somewhere else. / skein login
