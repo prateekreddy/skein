@@ -915,14 +915,24 @@ pub(crate) fn refuse_while_first_starting(name: &str) -> Result<(), String> {
 /// `Ok(true)` when there was a record to forget, `Ok(false)` when there was none. Refused while a
 /// start of the name is running: that row is a box on its way, not a failure.
 ///
-/// Touches only `$SKEIN_HOME/starts`, never the fleet: whether the name is placed is the caller's
-/// question ([`crate::sandbox::destroy_box`] asks it first), and a placed box is destroyed by its
-/// own teardown, which removes the checkout this cannot reach.
+/// Whether the name is placed is the caller's question ([`crate::sandbox::destroy_box`] asks it
+/// first), and a placed box is destroyed by its own teardown, which removes the checkout this
+/// leaves alone. Of the fleet this touches one thing: a session that start left running with no
+/// record of it ([`end_unrecorded_session`], SKEIN-2073), which nothing would reach once the row is
+/// gone. One that cannot be ended keeps the row.
 pub fn forget_failed_start(name: &str) -> Result<bool, String> {
     if !valid_name(name) {
         return Err(crate::util::box_name_refusal(name));
     }
     refuse_while_first_starting(name)?;
+    let left = boxes_with_start_records().iter().any(|n| n == name)
+        && crate::place::place_recorded_at(name).is_none();
+    if let Some(name) = Name::new(name).filter(|_| left) {
+        // Asked here, by a connect alone, so a name with nothing running crosses into nothing.
+        if std::os::unix::net::UnixStream::connect(box_sock(&name)).is_ok() {
+            end_unrecorded_session(&sandbox_itself(&fleet_sandbox()), &name)?;
+        }
+    }
     let mut had = false;
     // The start record only as it was read when judged dead: a start that began since has written
     // a new one, and removing that would hide a box on its way.
@@ -1208,7 +1218,15 @@ fn start_box_inner(
     // from there rather than demand the box be destroyed: cloning is the only step here that is not
     // idempotent, and it is also the only one whose work a repeat would throw away.
     starting.reached(name, StartStep::Mirror);
-    let (has_tree, has_session) = box_progress(&fleet, name)?;
+    let (has_tree, mut has_session) = box_progress(&fleet, name)?;
+    if has_session && crate::place::place_recorded_at(name).is_none() {
+        eprintln!(
+            "skein: {name} has a session an earlier start left before it was recorded, so nothing \
+             can enter it; it is being ended and {name} started again"
+        );
+        end_unrecorded_session(&fleet, name)?;
+        has_session = false;
+    }
     // The refresh begun before the fleet step, finished here, and only then the base read off the
     // mirror it refreshed — both inside [`base_after_refresh`], so nothing between them can read a
     // mirror still being written.
@@ -2714,7 +2732,8 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
-        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let started = Starting::begin("web-main");
         assert_eq!(

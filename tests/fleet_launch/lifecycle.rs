@@ -1054,3 +1054,100 @@ fn a_destroy_ends_the_session_first_and_deletes_nothing_while_it_runs() {
     destroyed.expect("the box is destroyed");
     assert!(!root.exists() && !b.strayed());
 }
+
+/// **A first start that fails after its session came up and before it was recorded leaves nothing
+/// that the next start, or a delete, cannot end** (SKEIN-2073). The record cannot be written because
+/// a directory is where it goes.
+///
+/// What would make it fail: the next start keeping the session it finds (it is refused, for want of
+/// a placement record); the delete forgetting the failed start alone (the session goes on running
+/// with no row on the board).
+#[test]
+fn a_session_a_failed_start_left_unrecorded_is_ended_by_the_next_start_or_a_delete() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");
+    }
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // A destroy is reported to the warden; nothing listens here.
+        .set("SKEIN_WARDEN", "127.0.0.1:1");
+    let fleet = super::realbox::RealFleet::realbox("unrecorded");
+    let store = fleet.store("demo");
+    ensure_probe_in(&store).expect("seed the store's scripts");
+    let repo = Repo {
+        id: "demo".into(),
+        source: write_remote(&fleet.root),
+        store: store.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    save_repos(std::slice::from_ref(&repo)).expect("register the repo");
+    plant_claude_rollout();
+    let start = |name: &skein::util::Name| {
+        start_box(
+            name,
+            &repo,
+            "",
+            "exec sleep 300",
+            skein::place::Purpose::Manual,
+        )
+    };
+    let servers = || -> Vec<u32> {
+        common::processes_under(&fleet.root)
+            .into_iter()
+            .map(|p| p.0)
+            .filter(|pid| {
+                fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|c| c.starts_with("tmux: server"))
+            })
+            .collect()
+    };
+    let left_unrecorded = |name: &skein::util::Name| -> u32 {
+        let record = skein::state::places::record(&skein::config::skein_home(), name);
+        fs::create_dir_all(record.join("in-the-way")).unwrap();
+        let why = start(name).expect_err("the start cannot record the box");
+        fs::remove_dir_all(&record).unwrap();
+        let left: Vec<u32> = servers()
+            .into_iter()
+            .filter(|pid| {
+                fs::read(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|c| String::from_utf8_lossy(&c).contains(&box_sock(name)))
+            })
+            .collect();
+        assert_eq!(
+            left.len(),
+            1,
+            "no session was left, so this is not it: {why}"
+        );
+        assert!(shared_record(name).is_none());
+        left[0]
+    };
+
+    let again = skein::util::Name::new("demo-again").unwrap();
+    let left = left_unrecorded(&again);
+    let started = start(&again);
+    let record = shared_record(&again);
+    let stopped = stop_box(&again, skein::reports::StopReason::Cockpit);
+    started.expect("the next start brings the box up");
+    let anchor = record.expect("and records it").ns_pid;
+    assert_ne!(anchor, left, "the next start kept the session it found");
+    anchor_gone(left);
+    stopped.expect("and it can be stopped");
+    anchor_gone(anchor);
+
+    let gone = skein::util::Name::new("demo-gone").unwrap();
+    let left = left_unrecorded(&gone);
+    destroy_box(&gone).expect("the failed create is removed");
+    let still = servers();
+    if still.contains(&left) {
+        let _ = Command::new("kill")
+            .args(["-KILL", &left.to_string()])
+            .status();
+    }
+    assert_eq!(
+        still,
+        Vec::<u32>::new(),
+        "the deleted box's session is still running"
+    );
+}

@@ -256,6 +256,23 @@ pub(crate) fn end_session(
     )
 }
 
+/// End the session of a box with **no placement record**: a start whose launch worked and which
+/// failed, or was killed, before it wrote one (SKEIN-2073). Nothing can enter that session, and
+/// [`adopt_anchor`] refuses it, so without this no start, stop or delete of the name reached it.
+///
+/// For a box whose record is not there at all. One that is there and cannot be read may be of a box
+/// that is working, so a caller leaves it to [`adopt_anchor`] to refuse.
+///
+/// Nothing here is taken as its address. What is ended is found by the box's name: its cgroup, and
+/// what answers at its socket when that is shown to be the box's own ([`server_end`]).
+pub(super) fn end_unrecorded_session(fleet: &Place, name: &Name) -> Result<(), String> {
+    let nowhere = PlaceRecord {
+        sock: box_sock(name),
+        ..Default::default()
+    };
+    end_session(fleet, name, &nowhere)
+}
+
 /// Whether the script that said `said`, a stop's or a destroy's, ended the box's session.
 pub(crate) fn ended(name: &str, said: &str) -> Result<(), String> {
     match said.lines().any(|line| line.trim() == STILL_RUNNING) {
