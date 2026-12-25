@@ -33,8 +33,6 @@
 
     /* A few lines of a command here, and all of it in the ask. */
     .qrow[data-item^="permission/"] .qtext { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
-    /* In sight wherever the list was left. */
-    #inboxleft { position:sticky; top:0; z-index:1; flex:none; border-bottom:1px solid var(--line); background:var(--elevated); color:var(--text); }
 
     /* Settings: the list of its pages, or one of them. */
     .setpage { flex-direction:column; }

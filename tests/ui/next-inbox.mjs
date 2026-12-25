@@ -360,6 +360,22 @@ await check("at 820px the item opens as a panel over the list, and Escape closes
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator("#inboxlist .qrow").first().click();
 });
+// SKEIN-2123. What would make this fail: only a phone's list saying so, while the panel, and the line
+// in it, close with the ask; or the line kept once the person left the Inbox.
+await check("at 820px an ask that goes while its panel is open is said on the list", async () => {
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.locator("#inboxlist .qrow").nth(1).click();
+  if (!(await until(() => detail.isVisible(), 2000))) throw new Error("the click did not open the panel");
+  await page.evaluate(() => { const gone = NX.queue.find(w => JSON.stringify(w).includes("libvips-dev")); takeQueue({ waiting: NX.queue.filter(w => w !== gone), standing: NX.standing }); });
+  const left = page.locator("#inboxleft");
+  if (!(await until(async () => (await left.count()) === 1 && (await left.isVisible()), 2000))) throw new Error("the panel closed and nothing says why");
+  if (!/^The request you had open from \S+ is no longer waiting\./.test(await left.innerText())) throw new Error(`it says ${await left.innerText()}`);
+  if (await detail.isVisible()) throw new Error("the panel is still open");
+  await page.evaluate(() => { go("fleet"); go("inbox"); return loadQueue(); });
+  if (await left.count()) throw new Error("the line is still up on coming back to the Inbox");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator("#inboxlist .qrow").first().click();
+});
 
 console.log("\nanswering");
 // What would make this fail: the answer sent with the label's text changed, the question not

@@ -12,7 +12,7 @@
 const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
-  left: "",             // on a phone, the key of an ask that went away while it filled the screen, which the list says
+  left: "",             // in a narrow window, the key of an ask that went away while it was open over the list, which the list says
   open: false,          // whether the item is open as a panel over the list (narrow window)
   moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   movedAt: 0,           // when it did, for a press meant for the item before (IB_PRESS_MS)
@@ -157,7 +157,7 @@ function renderInbox() {
     else {
       if (IB.sel) IB.gone = IB.sel;
       // Not one this page is answering or restarting: what became of that is said where it lands.
-      if (IB.sel && IB.open && phOn() && NX.place === "inbox" && IB.sel !== IB.sending && IB.sel !== (IB.restart || {}).key) IB.left = IB.sel;
+      if (IB.sel && IB.open && ibNarrow() && NX.place === "inbox" && IB.sel !== IB.sending && IB.sel !== (IB.restart || {}).key) IB.left = IB.sel;
       const first = NX.queueAt ? ibWaiting(groups)[0] : null;
       if (!first) IB.gone = "";
       IB.sel = first && !IB.gone ? first.key : null;

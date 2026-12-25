@@ -66,8 +66,9 @@ function loadView() {
 // `box` is the page to open, by its key.
 function go(place, box, asked = false) {
   if (place === "boxes" && !phOn()) place = "inbox";
-  // A phone comes to the Inbox by its list (phone.js).
-  if (place === "inbox" && NX.place !== "inbox" && phOn()) { IB.open = false; IB.left = ""; renderInbox(); }
+  // A phone comes to the Inbox by its list (phone.js), and what the list said of an ask that went is
+  // said once.
+  if (place === "inbox" && NX.place !== "inbox" && (phOn() || IB.left)) { if (phOn()) IB.open = false; IB.left = ""; renderInbox(); }
   // And to Settings by its list, unless a page of it is named.
   if (place === "settings" && settingPage(box)) { NX.setting = box; NX.settingOpen = true; }
   else if (place === "settings" && NX.place !== "settings") NX.settingOpen = !phOn();

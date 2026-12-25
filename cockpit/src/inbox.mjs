@@ -879,7 +879,7 @@ export function inboxRefused({ status, error, answer }, when) {
   return { text: error || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: status === 409 && !!error };
 }
 
-// What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),
+// What a narrow window's list says of the ask that was open over it and went away (`key`, `inboxKeyOf`'s),
 // or "" for an item that is no ask. Only the requests skein keeps a record of say what became of
 // them; a prompt answered in its box's terminal, and one whose turn was stopped, both just go.
 export function inboxLeftSays(key, lists) {
