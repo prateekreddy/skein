@@ -1073,6 +1073,47 @@ await check("a delete the server accepts closes the box", async () => {
   if (await page.locator("#notices").count()) throw new Error(`a delete with nothing left to do said ${JSON.stringify(await text("#notices"))}`);
   await page.evaluate(n => openBox(n), BOX);
 });
+// SKEIN-2072. A box deleted from its own page, and one the list no longer has. What would make it
+// fail: the terminal of the box the page moves to given the focus, so what is typed next reaches
+// its agent; or that terminal never focused, when the person goes to it themselves.
+await check("after a delete the page moves to another box, and what is typed next reaches no terminal", async () => {
+  const GONE = "alpha-gone";
+  const row = (await page.evaluate(() => NX.boxes)).find(b => b.name === BOX);
+  let names = [BOX, GONE];
+  const list = route => route.fulfill(json(names.map(name => ({ ...row, name, state: "idle", agent: "claude" }))));
+  await page.route("**/api/boxes", list);
+  await page.route(`**/api/boxes/${GONE}/settings`, route => route.fulfill(json({ ...settings, name: GONE })));
+  await page.route(`**/api/boxes/${GONE}/unpushed`, route => route.fulfill(json({ known: true, commits: 0, changes: 0, stashes: 0, from: "box" })));
+  await page.route(`**/api/boxes/${GONE}/destroy`, route => { names = [BOX]; route.fulfill(json({ ok: true })); });
+  const typedNowhere = async (words, how) => {
+    if (!(await until(async () => (await page.evaluate(() => NX.place === "box" && NX.box)) === BOX))) throw new Error(`${how}: the page did not move to ${BOX}`);
+    await page.waitForTimeout(300);
+    await page.keyboard.type(words);
+    await page.waitForTimeout(500);
+    if ((await screenOf("agent", BOX)).includes(words)) throw new Error(`${how}: what was typed reached ${BOX}'s agent`);
+  };
+  const reopen = async () => { names = [BOX, GONE]; await page.evaluate(() => loadBoxes()); await page.evaluate(n => openBox(n), GONE); };
+  try {
+    await page.evaluate(n => { setPane(n, "agent"); openBox(n); }, BOX);
+    await reopen();
+    await openDelete();
+    await page.locator("#bstyped").fill(GONE);
+    await page.locator("#bsdelgo").click();
+    await typedNowhere("zqzq", "deleted here");
+    await reopen();
+    names = [BOX];
+    await page.evaluate(() => loadBoxes());
+    await typedNowhere("zxzx", "gone from the list");
+    await page.evaluate(n => openBox(n), BOX);
+    await page.waitForTimeout(300);
+    await page.keyboard.type("zyzy");
+    if (!(await until(async () => (await screenOf("agent", BOX)).includes("zyzy")))) throw new Error("gone to by the person, its terminal does not take what is typed");
+  } finally {
+    await page.unroute("**/api/boxes", list);
+    for (const r of ["settings", "unpushed", "destroy"]) await page.unroute(`**/api/boxes/${GONE}/${r}`);
+    await page.evaluate(([one, two]) => { closeBox(two); loadBoxes(); openBox(one); }, [BOX, GONE]);
+  }
+});
 await check("a delete that left something to do says so in the page, until it is closed", async () => {
   destroyWarning = "its work-tracking token was not revoked: revoke it by hand";
   try {

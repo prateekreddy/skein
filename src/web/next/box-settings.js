@@ -312,7 +312,7 @@ async function deleteBox(name) {
     boxEnd = boxEndFresh("");
     if (boxSetOpen) toggleBoxSettings();
   }
-  closeBox(name);
+  closeBox(name, true);
   notice(destroyNotice(name, d), "warn");
   await loadBoxes();
 }

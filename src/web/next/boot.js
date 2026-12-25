@@ -39,7 +39,7 @@ function takeBoxes(listed, at) {
   // A tab for a box this page knew and this list leaves out goes, and the view is saved without
   // it (closeBox). The tabs restored from the saved view are known from the first list on.
   if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
-  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name, true);
   for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
   renderAll();
   frAfterBoxes();

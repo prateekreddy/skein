@@ -393,7 +393,7 @@ async function removeRepoNow() {
     loadBoxes();
     return;
   }
-  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name);
+  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name, true);
   closeRepoRemove();
   RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
   go("fleet");

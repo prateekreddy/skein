@@ -1212,6 +1212,7 @@ function loadView() {
 // Go to a place. Every view change goes through here so the rail, the strip and the view agree.
 function go(place, box) {
   NX.place = place;
+  boxMovedTo = "";
   if (place === "box") NX.box = box;
   if (place === "repo" && box) NX.repo = box;
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
@@ -2194,7 +2195,7 @@ const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
   open: false,          // whether the item is open as a panel over the list (narrow window)
-  moved: false,         // the page selected the item shown after an answer; no digit answers it until the person chooses it
+  moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
@@ -2468,7 +2469,7 @@ function renderInboxDetail(item) {
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
     // Under the answers, so its going moves none of them.
-    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The number keys wait until you click here or press another key, so a second press for the last answer does not answer this.</div>`;
+    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
       body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
@@ -4103,6 +4104,7 @@ document.getElementById("boxtabs").addEventListener("click", e => {
   const t = e.target.closest("[data-pane]");
   if (!t || !NX.box) return;
   setPane(NX.box, t.dataset.pane);
+  boxMovedTo = "";
   showBox(NX.box);
 });
 
@@ -4305,6 +4307,9 @@ function termOnScreen() {
   const pane = paneOf(NX.box);
   return pane === "agent" ? terms.get(NX.box) : pane === "shell" ? shells.get(NX.box) : null;
 }
+// The box the page went to by itself, because the one on screen was deleted. Its terminal is not
+// given the focus until the person goes to it, or the keys they type next would reach its agent.
+let boxMovedTo = "";
 // Show a box with its open tab. A terminal is made the first time its tab is shown and kept, so
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
 function showBox(name) {
@@ -4317,7 +4322,7 @@ function showBox(name) {
   let s = null;
   if (isTerm && !restartHolds(name)) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
-  if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
+  if (s) requestAnimationFrame(() => { fitTerm(s); if (boxMovedTo !== name) s.term.focus(); });
   else if (pane === "files") showFiles(name);
   else if (pane === "transcript") showTranscript(name);
   else if (pane === "rules") showRules(name);
@@ -4331,7 +4336,8 @@ function openBox(name) {
   if (!NX.tabs.includes(name)) NX.tabs.push(name);
   go("box", name);
 }
-function closeBox(name) {
+// Close a box's tab. `gone` when the box is, rather than the person closing its tab.
+function closeBox(name, gone = false) {
   const i = NX.tabs.indexOf(name);
   if (i < 0) return;
   NX.tabs.splice(i, 1);
@@ -4343,6 +4349,10 @@ function closeBox(name) {
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");
+    // Read once the box is shown, on the next frame; with no box left, the Inbox's item was not
+    // chosen either.
+    if (gone && next) boxMovedTo = next;
+    else if (gone) { IB.moved = true; renderInbox(); }
   } else {
     renderTabs(); renderRail(); saveView();
   }
@@ -5296,7 +5306,7 @@ async function deleteBox(name) {
     boxEnd = boxEndFresh("");
     if (boxSetOpen) toggleBoxSettings();
   }
-  closeBox(name);
+  closeBox(name, true);
   notice(destroyNotice(name, d), "warn");
   await loadBoxes();
 }
@@ -6101,7 +6111,7 @@ async function removeRepoNow() {
     loadBoxes();
     return;
   }
-  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name);
+  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name, true);
   closeRepoRemove();
   RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
   go("fleet");
@@ -10207,7 +10217,7 @@ function takeBoxes(listed, at) {
   // A tab for a box this page knew and this list leaves out goes, and the view is saved without
   // it (closeBox). The tabs restored from the saved view are known from the first list on.
   if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
-  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name, true);
   for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
   renderAll();
   frAfterBoxes();

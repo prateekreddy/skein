@@ -172,6 +172,7 @@ document.getElementById("boxtabs").addEventListener("click", e => {
   const t = e.target.closest("[data-pane]");
   if (!t || !NX.box) return;
   setPane(NX.box, t.dataset.pane);
+  boxMovedTo = "";
   showBox(NX.box);
 });
 
@@ -374,6 +375,9 @@ function termOnScreen() {
   const pane = paneOf(NX.box);
   return pane === "agent" ? terms.get(NX.box) : pane === "shell" ? shells.get(NX.box) : null;
 }
+// The box the page went to by itself, because the one on screen was deleted. Its terminal is not
+// given the focus until the person goes to it, or the keys they type next would reach its agent.
+let boxMovedTo = "";
 // Show a box with its open tab. A terminal is made the first time its tab is shown and kept, so
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
 function showBox(name) {
@@ -386,7 +390,7 @@ function showBox(name) {
   let s = null;
   if (isTerm && !restartHolds(name)) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
-  if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
+  if (s) requestAnimationFrame(() => { fitTerm(s); if (boxMovedTo !== name) s.term.focus(); });
   else if (pane === "files") showFiles(name);
   else if (pane === "transcript") showTranscript(name);
   else if (pane === "rules") showRules(name);
@@ -400,7 +404,8 @@ function openBox(name) {
   if (!NX.tabs.includes(name)) NX.tabs.push(name);
   go("box", name);
 }
-function closeBox(name) {
+// Close a box's tab. `gone` when the box is, rather than the person closing its tab.
+function closeBox(name, gone = false) {
   const i = NX.tabs.indexOf(name);
   if (i < 0) return;
   NX.tabs.splice(i, 1);
@@ -412,6 +417,10 @@ function closeBox(name) {
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");
+    // Read once the box is shown, on the next frame; with no box left, the Inbox's item was not
+    // chosen either.
+    if (gone && next) boxMovedTo = next;
+    else if (gone) { IB.moved = true; renderInbox(); }
   } else {
     renderTabs(); renderRail(); saveView();
   }

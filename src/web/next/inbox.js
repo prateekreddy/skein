@@ -9,7 +9,7 @@ const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
   open: false,          // whether the item is open as a panel over the list (narrow window)
-  moved: false,         // the page selected the item shown after an answer; no digit answers it until the person chooses it
+  moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
@@ -283,7 +283,7 @@ function renderInboxDetail(item) {
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
     // Under the answers, so its going moves none of them.
-    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The number keys wait until you click here or press another key, so a second press for the last answer does not answer this.</div>`;
+    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
       body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
