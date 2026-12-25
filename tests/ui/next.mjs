@@ -444,6 +444,31 @@ await check("a visitor with no token is told how to open the cockpit, not shown 
   const top = await visitor.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("#noauth") != null);
   if (!top) throw new Error("the wall is not what is on top of the page");
 });
+// SKEIN-2084. What would make it fail: the command on one line that does not wrap, which made the
+// card wider than a phone and cut every sentence at both sides.
+await check("the wall fits a phone: every line of it is on the screen, and it scrolls from its first", async () => {
+  try {
+    for (const [width, height] of [[390, 844], [320, 568], [844, 390]]) {
+      await visitor.setViewportSize({ width, height });
+      const out = await visitor.evaluate(() => {
+        const wall = document.getElementById("noauth"), bad = [];
+        const lines = document.createTreeWalker(wall, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        while (lines.nextNode()) {
+          range.selectNodeContents(lines.currentNode);
+          for (const r of range.getClientRects()) if (r.left < 0 || r.right > innerWidth) bad.push(`${lines.currentNode.textContent.slice(0, 40)} at ${Math.round(r.left)}–${Math.round(r.right)}`);
+        }
+        const inner = wall.querySelector(".noauth-c");
+        wall.scrollTop = 0;
+        const top = wall.querySelector(".noauth-t").getBoundingClientRect().top;
+        wall.scrollTop = wall.scrollHeight;
+        const bottom = wall.querySelector(".noauth-card").getBoundingClientRect().bottom;
+        return { bad, wide: wall.scrollWidth - wall.clientWidth, cut: inner.scrollWidth - inner.clientWidth, top, bottom, tall: innerHeight };
+      });
+      if (out.bad.length || out.wide > 0 || out.cut > 0 || out.top < 0 || out.bottom > out.tall) throw new Error(`at ${width}x${height}: ${JSON.stringify(out)}`);
+    }
+  } finally { await visitor.setViewportSize({ width: 1280, height: 800 }); }
+});
 await check("the wall notices the token arrive and opens the cockpit by itself", async () => {
   // The way it arrives in life: the `?t=` link opened in another tab of the same browser, which
   // sets the cookie. The walled tab is not touched, and it must be walled to start with, or the
