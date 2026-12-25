@@ -146,6 +146,44 @@ test('CI is told finished only once two looks find the same runs completed', asy
   expect(b.submitted).toEqual([`skein: CI finished on lane/wake (${SHA.slice(0, 12)}), which this box pushed to origin: all 2 checks passed.`])
 })
 
+// What would make it fail: a look a minute however often `gh` fails, a wait that grows past its limit,
+// or the long wait kept once GitHub answers. A commit not in `runs` makes `gh` fail.
+test('while gh fails GitHub is asked less and less often, and at the usual pace once it answers', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000)]
+
+  const looks: number[] = []
+  const minutes = async (n: number) => {
+    for (let i = 0; i < (n * LOOK) / TICK; i++) {
+      const before = b.asked.length
+      await b.clock.advance(TICK)
+      if (b.asked.length > before) looks.push(b.clock.now())
+    }
+  }
+  const gaps = () => looks.slice(1).map((t, i) => (t - (looks[i] ?? 0)) / LOOK)
+
+  await minutes(62)
+  expect(gaps()).toEqual([2, 4, 8, 15, 15, 15])
+
+  b.runs.set(SHA, [running('fmt')])
+  looks.length = 0
+  await minutes(18)
+  expect(gaps().length).toBeGreaterThan(1)
+  expect(gaps().every(g => g === 1)).toBe(true)
+})
+
+// What would make it fail: one commit GitHub cannot answer for slowing the looks at the others.
+test('one push gh cannot answer for does not slow the rest', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000), pushed('lane/other', OTHER, NOW + 2_000)]
+  b.runs.set(SHA, [running('fmt')])
+
+  await b.clock.advance(TICK + LOOK * 4)
+  expect(b.asked.filter(s => s === SHA)).toHaveLength(5)
+})
+
 // What would make it fail: a box woken for CI its own turn pushed and waited out, or a turn that
 // only overlapped the run taken for one that saw it end. Watched: with `sawItself` answering false,
 // the first comparison read a prompt for SHA.
