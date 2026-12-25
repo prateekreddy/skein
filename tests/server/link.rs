@@ -77,6 +77,7 @@ impl Link {
     }
 
     pub(super) fn mend(&self) {
+        self.quiet.store(false, Ordering::SeqCst);
         self.up.store(true, Ordering::SeqCst);
     }
 

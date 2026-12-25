@@ -509,3 +509,96 @@ fn a_move_whose_sender_stopped_is_called_off_and_moves_again() {
     assert_eq!(pr["stage"], "done", "{pr}");
     assert!(row_on(&m.to, "web")["archived"] != true);
 }
+
+/// Where the laptop's skein stops in [`a_restart_of_the_laptop_at_each_stage_of_a_move`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Packing,
+    Sending,
+    Importing,
+    Imported,
+    Recorded,
+}
+
+impl Machines {
+    /// Bring the move to `at` and stop the laptop's skein there, with the command that packs.
+    fn stopped_at(&mut self, at: At) {
+        self.move_it();
+        match at {
+            At::Packing => {
+                progress_until(&self.from, "web", &["pack"], 60);
+            }
+            At::Sending => self.half_sent(),
+            At::Importing => {
+                self.half_sent();
+                progress_until(&self.from, "web", &["check"], 60);
+            }
+            At::Imported | At::Recorded => {
+                self.half_sent();
+                self.link.go_quiet();
+                let deadline = Instant::now() + Duration::from_secs(90);
+                while row_on(&self.to, "web").is_null() {
+                    assert!(Instant::now() < deadline, "the import never landed");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        self.laptop = None;
+        for (pid, _) in common::processes_under(self.from_home.path()) {
+            // SAFETY: a process of this test's own scratch directory.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        if at == At::Recorded {
+            let file = self.from_home.join("repos.json");
+            let mut rows: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            rows[0]["moving"]["arrived"] = true.into();
+            std::fs::write(&file, rows.to_string()).unwrap();
+        }
+        self.link.mend();
+    }
+}
+
+/// What a restart of the laptop's skein leaves at each stage of a move:
+///
+/// - packing: nothing went; the repo stays archived with its move recorded, and nothing goes on.
+/// - sending: the same, and mac-studio keeps nothing.
+/// - sent, waiting for the import: the same here; the copy lands there and waits for a code.
+/// - imported there, not recorded here: the same.
+/// - recorded here, not started there: it is archived on both, until a person carries the code.
+///
+/// At every one the laptop says nothing is being moved, and refuses Cancel.
+#[test]
+fn a_restart_of_the_laptop_at_each_stage_of_a_move() {
+    for (at, copy) in [
+        (At::Packing, false),
+        (At::Sending, false),
+        (At::Importing, true),
+        (At::Imported, true),
+        (At::Recorded, true),
+    ] {
+        let mut m = Machines::new(&format!("at-{at:?}").to_lowercase());
+        m.stopped_at(at);
+        m.start_laptop();
+        std::thread::sleep(Duration::from_secs(10));
+        let (_, raw) = http_get(&m.from, "/api/repos/web/move-progress");
+        assert_eq!(body_of(&raw), "null", "{at:?}");
+        let (status, raw) = post(&m.from, "/api/repos/web/move-cancel", serde_json::json!({}));
+        assert_eq!(status, 404, "{at:?}: {raw}");
+        let here = row_on(&m.from, "web");
+        assert!(
+            here["archived"] == true && here["moving"].is_object(),
+            "{at:?}: {here}"
+        );
+        match copy {
+            false => m.studio_keeps_nothing(&format!("{at:?}")),
+            true => {
+                let there = row_on(&m.to, "web");
+                assert!(
+                    there["archived"] == true && there["arrival"].is_object(),
+                    "{at:?}: {there}"
+                );
+            }
+        }
+    }
+}
