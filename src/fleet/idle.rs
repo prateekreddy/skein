@@ -3,7 +3,7 @@
 //! **Idle** means between turns with nothing waiting: the agent's turn has ended, no question is
 //! open to the person, and no subagent is still running. The state read is the engine's own
 //! (`signals::engine_turn_state`), never the board's fusion of hooks and screen
-//! (`docs/inventory.md` §9.1), and only for a box whose process is up: `waiting` is "the turn ended
+//! (`docs/architecture.md` §11.1), and only for a box whose process is up: `waiting` is "the turn ended
 //! and the agent is at its prompt", and every other state is not idle. A box whose engine says
 //! nothing, or went quiet (`not-reporting`), is not known to be idle, so nothing acts on it
 //! unattended (SKEIN-1580).

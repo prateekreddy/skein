@@ -419,7 +419,7 @@ pub fn read_transcript_at(
     let empty = empty_view;
     let runtime = agent_for_box(name);
     // Claude keeps `~/.claude/projects/<slug>/<session>.jsonl`. Another runtime's files would be a
-    // different shape and are NOT read here rather than guessed at — see docs/inventory.md §9.1 for
+    // different shape and are NOT read here rather than guessed at — see docs/architecture.md §11.1 for
     // why skein captures a runtime's format from a real box before claiming to understand it.
     if runtime != "claude" {
         return Ok(empty(&format!(

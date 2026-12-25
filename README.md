@@ -336,7 +336,7 @@ A box's turn state is read from three places, in order (`turn_state`, `src/signa
 record, which knows whether the agent is running at all; the engine, skein's mod inside Claude Code,
 which sees a permission prompt, a question or a usage limit as it happens; and the hooks' edges as
 written. A row that rests on a hook edge alone says so. What the box's screen used to add, and what
-says it now, is [`docs/inventory.md`](docs/inventory.md) §9.1.
+says it now, is [`docs/architecture.md`](docs/architecture.md) §11.1.
 
 Signals come through Claude's `Notification`, `TodoWrite`, and turn lifecycle hooks, written as status,
 task, session and mailbox files that skein reads and ranks.

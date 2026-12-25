@@ -24,7 +24,7 @@
 //! was written ([`got_past`]). A session whose mod loaded is past both prompts.
 //!
 //! The trust half has two overrides in the agent's environment, which the boot record cannot see
-//! (measured on Claude Code 2.1.332, docs/inventory.md §9.1): `CLAUDE_CODE_SANDBOXED` opens no
+//! (measured on Claude Code 2.1.332, docs/architecture.md §11.1): `CLAUDE_CODE_SANDBOXED` opens no
 //! dialog even in an untrusted folder, and `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it in a
 //! trusted one at every start. The shell that runs the agent records both in its `started` launch
 //! record (`box-launch.sh`, `signals::AgentLaunch::trust_env`), and that word beats the boot

@@ -5,7 +5,7 @@
 //! a session with no mod is read by. The shell that ran the agent says only whether the process is
 //! gone. The box's screen is not read: the grammar that guessed `working`, `waiting` or a dialog
 //! from it, and the fusion that weighed that guess against the hooks, went with SKEIN-1523, and
-//! docs/inventory.md §9.1 lists what the screen said that nothing says now.
+//! docs/architecture.md §11.1 lists what the screen said that nothing says now.
 
 use crate::digest::read_journal;
 use crate::registry::store_for_box;
@@ -174,7 +174,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // An agent process that started and has said nothing since: no hook, no engine beat, no edge
     // later than its start. It is starting for [`MOD_GRACE_SECS`], and past that it is held at a
     // screen before its session: the trust and sign-in screens come before any hook
-    // (docs/inventory.md §9.1), so this is the one place the row can know it; the board says which
+    // (docs/architecture.md §11.1), so this is the one place the row can know it; the board says which
     // of them, when the box's files predict one (`board::not_started_line`).
     if let Some(status) = before_first_hook(
         launch.as_ref(),
@@ -214,7 +214,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // read as written: nothing corrects an edge no hook clears (a dialog dismissed with `Esc`), and
     // the row's `engine_health` says the mod is absent beside it.
     //
-    // **A session with no mod is a fleet that has one** (docs/inventory.md §9.1): every box loads
+    // **A session with no mod is a fleet that has one** (docs/architecture.md §11.1): every box loads
     // skein's plugin, and its turn-state hooks, by the launcher's argv, but only the full variant
     // names the hooks module the mod is (`register.tsx`). A fleet whose plugin switch is off
     // loads the narrow variant, which carries the hooks and no module (`runtime::box_plugin`,
@@ -269,7 +269,7 @@ pub struct AgentLaunch {
     pub resume_failed: Option<i64>,
 }
 
-/// [`AgentLaunch::trust_env`]: measured on Claude Code 2.1.332 (docs/inventory.md §9.1),
+/// [`AgentLaunch::trust_env`]: measured on Claude Code 2.1.332 (docs/architecture.md §11.1),
 /// `CLAUDE_CODE_SANDBOXED` opens no folder-trust dialog even in an untrusted folder, and
 /// `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it in a trusted one, at every start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -760,7 +760,7 @@ pub fn engine_agents_line(engine: &EngineRead) -> Option<String> {
 /// state is `error`, and the last rate-limit window the mod saw cross a mark crossed 100% and has
 /// not reset yet. Measured on Claude Code 2.1.332, a subscription's limit reaches the mod as a
 /// `session.measure` at 100% and then the turn's end with `error`, in the same millisecond
-/// (docs/inventory.md §9.1), so the two are read together here.
+/// (docs/architecture.md §11.1), so the two are read together here.
 ///
 /// The row stays `error`: a box at its limit needs nobody to sign in, which is what the `auth`
 /// kind tells a person to do, and nothing to answer. What it needs is the time, so the line says

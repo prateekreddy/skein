@@ -3,9 +3,7 @@
 //! # Why this exists as a type at all
 //!
 //! docs/decisions/five-nouns-replace-the-primitives.md has been the design since the rewrite was written down, and the codebase has been *shaped*
-//! like it for longer than that — `docs/inventory.md` counts twenty-one `ensure_*` functions and
-//! observes that "skein is already written as idempotent ensures; the Operation primitive names
-//! something the codebase does rather than importing a pattern". What it did not have was the two
+//! like it for longer than that, in its `ensure_*` functions. What it did not have was the two
 //! qualifications that make the pattern safe rather than merely tidy, and both of them are here:
 //!
 //! **`unknown` may never drive a doer.** A binary check makes "the daemon is wedged" and "the fleet
