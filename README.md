@@ -118,7 +118,7 @@ clones skein, builds it with a toolchain of its own, and starts the cockpit. The
 install, no service to keep running, and no Rust on your machine — `bootstrap.sh` is the whole
 install, it is ordinary shell, and it is worth reading before you run it. It installs the latest
 `master`, not a release, and so does every update (`SKEIN_SOURCE_REF` in the
-[`bootstrap.sh` table](docs/operating.md#configuration) names another branch, tag or sha). The first
+[`bootstrap.sh` table](docs/operating.md#configuration) names another branch, tag or sha, which updates then keep to). The first
 build takes minutes, and that cost is the point: what runs is what was published.
 
 **The `-p` is the cockpit's port**, and it is on the `create` because that is the one thing a

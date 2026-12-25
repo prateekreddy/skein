@@ -75,11 +75,24 @@ pub fn disk_health() -> HealthCheck {
         // The walk's names are directory names, so each is minted as it is asked about.
         |name| crate::util::Name::new(name).and_then(|name| crate::fleet::box_disk_limit(&name)),
     );
-    super::volume::with_volume_and_allowances(
+    let check = super::volume::with_volume_and_allowances(
         fleet_disk_health(),
         super::volume::volume_disk(),
         &over,
-    )
+    );
+    with_setting_said(check, crate::fleet::default_box_disk_problem())
+}
+
+/// `check` with a stored per-box disk share that is not a size said in its detail. Not a fault:
+/// the disk is no fuller for it, and a disk fault is announced to the boxes ([`crate::announce`]).
+fn with_setting_said(mut check: HealthCheck, wrong: Option<String>) -> HealthCheck {
+    if let Some(why) = wrong {
+        if check.is_fault() && check.problem.is_empty() {
+            check.problem = check.detail.clone();
+        }
+        check.detail = format!("{}; {why}", check.detail);
+    }
+    check
 }
 
 /// The fleet's own two filesystems: the half of [`disk_health`] the sandbox answers.
@@ -266,7 +279,9 @@ pub struct DiskDemand {
     /// the line with nothing for any box to free — and so is a fleet sitting exactly on it.
     /// Nothing is asked of anybody then; who is still told is [`crate::announce`]'s question.
     pub over_by: u64,
-    /// Every box holding disk, largest first — [`biggest_first`] itself, never a second ordering.
+    /// Every running box holding disk, largest first: [`biggest_first`]'s order, less the boxes
+    /// that are stopped. An ask goes to a box's agent, and a stopped box has none to read it; the
+    /// disk's health row names the largest boxes to the person, stopped or not.
     pub boxes: Vec<(String, u64)>,
 }
 
@@ -276,11 +291,17 @@ pub struct DiskDemand {
 /// a thirty-second gate, so one tick's verdict and its demand are the same
 /// reading rather than two.
 pub(crate) fn disk_demand() -> DiskDemand {
+    let up = crate::fleet::fleet_liveness();
+    let mut boxes = biggest_first();
+    // An empty map is a fleet whose boxes could not be read, not one with none running.
+    if !up.is_empty() {
+        boxes.retain(|(name, _)| up.get(name) == Some(&true));
+    }
     DiskDemand {
         over_by: crate::fleet::fleet_resources()
             .map(|r| over_by(&r))
             .unwrap_or(0),
-        boxes: biggest_first(),
+        boxes,
     }
 }
 
@@ -659,6 +680,42 @@ mod tests {
             "nothing tells the reader skein is still asking: {}",
             blind.detail
         );
+    }
+
+    /// **A stored per-box disk share that is not a size is said on the disk's row, and is no fault
+    /// of its own** (SKEIN-2077): a disk fault is announced to the boxes, who can do nothing about a
+    /// setting.
+    ///
+    /// What would make it fail: `disk_health` leaving the setting out, or making the row a fault
+    /// for it.
+    #[test]
+    fn a_disk_share_that_is_not_a_size_is_said_on_the_disks_row() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/nonexistent/cgroup")
+            .set(crate::util::TEST_DISK, "100000 1000 99000");
+        let _seam = crate::place::seam::install(Box::new(|_| Some(vec!["false".to_string()])));
+        let said_with = |share: &str| {
+            crate::config::save_config(&crate::config::Config {
+                box_disk_max: share.into(),
+                ..Default::default()
+            })
+            .unwrap();
+            disk_health()
+        };
+        let row = said_with("10gb");
+        assert!(
+            row.detail
+                .contains("Per-box disk share: \"10gb\" is not a size")
+                && row.detail.contains("skein uses 10g until it is fixed"),
+            "the row does not say the setting cannot be read: {}",
+            row.detail
+        );
+        assert!(!row.is_fault(), "a setting made the disk a fault: {row:?}");
+        assert!(!said_with("10g").detail.contains("is not a size"));
     }
 
     /// **A reading that carried no total says how to ask by hand, stale or not** (SKEIN-752).

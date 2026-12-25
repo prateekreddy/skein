@@ -1,9 +1,10 @@
 //! Did skein's own repairs work? The `repairs` check (SKEIN-1591).
 //!
-//! skein repairs two things without being asked (DECISIONS A10, A11): at every server start it
+//! skein repairs three things without being asked (DECISIONS A10, A11): at every server start it
 //! brings the fleet sandbox's box launcher and shared ceilings up to date with this build
-//! ([`crate::fleet::heal_fleet`]), and while it runs it restarts the Docker daemon when that dies
-//! ([`crate::dockerd`]). The server's stderr is read by nobody, so a repair that failed only there
+//! ([`crate::fleet::heal_fleet`]), while it runs it restarts the Docker daemon when that dies
+//! ([`crate::dockerd`]), and at each box start it installs the approved packages the sandbox lacks
+//! ([`crate::fleet::ensure_substrate`], whose record of those it could not is read here). The server's stderr is read by nobody, so a repair that failed only there
 //! would look exactly like one that worked. This check is where each says so instead, in one sentence of what it tried and what happened, with what clears it —
 //! and, being a check, it reaches the Inbox as a failed-check item (`queue::who_needs_you`).
 //!
@@ -74,7 +75,47 @@ pub fn repairs_health() -> HealthCheck {
     // Only a process that ran no repair of its own reads the record: the server's own report is
     // about the repair it ran, which is the one the record says too.
     let last = heal.is_none().then(last_start);
-    repairs_from(heal.as_ref(), last.as_ref(), &crate::dockerd::snapshot())
+    let check = repairs_from(heal.as_ref(), last.as_ref(), &crate::dockerd::snapshot());
+    // state-paths: named in what the person reads
+    let approved = crate::state::home::substrate(&crate::config::skein_home());
+    with_packages(check, &crate::fleet::packages_not_installed(), &approved)
+}
+
+/// `check`, and a fault as well for the approved packages the last box start could not install:
+/// each by name, with what apt or npm said of it, and `approved`, the file that lists them.
+pub(crate) fn with_packages(
+    check: HealthCheck,
+    failed: &[crate::fleet::NotInstalled],
+    approved: &Path,
+) -> HealthCheck {
+    if failed.is_empty() {
+        return check;
+    }
+    let named = failed
+        .iter()
+        .map(|f| format!("{} from {} ({})", f.name, f.kind, f.why))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let detail = format!(
+        "When a box last started, skein tried to install the packages you approved, and could not \
+         install: {named}. Boxes start without them."
+    );
+    let fix = format!(
+        "nothing needs restarting: the next box start tries again. To stop skein trying one, take \
+         its name out of {}",
+        approved.display()
+    );
+    let cost =
+        "a box that needs one of these packages does not have it, and each box start spends \
+                time trying it again";
+    match check.is_fault() {
+        true => HealthCheck::unsatisfied(
+            format!("{} {detail}", check.detail),
+            format!("{}; and {fix}", check.fix),
+            format!("{}; and {cost}", check.if_declined),
+        ),
+        false => HealthCheck::unsatisfied(detail, fix, cost),
+    }
 }
 
 /// The last server start's fleet repair, as [`record_start`] wrote it: for a process that ran none

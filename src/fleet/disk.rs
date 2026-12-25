@@ -3725,6 +3725,7 @@ mod tests {
             "skein-link-browsers.sh",
             "skein-server",
             "skein-startup.sh",
+            "source-ref",
             "start-door.sh",
         ];
 

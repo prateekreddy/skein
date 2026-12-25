@@ -416,6 +416,17 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
                 refused = Some(why.clone());
                 return Err(why);
             }
+            // The fleet-wide sizes, only those this save sends: one stored before they were judged
+            // is said where it is used, and does not refuse a save of something else.
+            for (key, value) in patch {
+                if let Some(why) = value
+                    .as_str()
+                    .and_then(|v| skein::fleet::fleet_size_problem(key, v))
+                {
+                    refused = Some(why.clone());
+                    return Err(why);
+                }
+            }
             *c = next;
             Ok(())
         })
@@ -491,6 +502,62 @@ mod tests {
         let (status, why) = post(serde_json::json!({ "box_memory_max": "18g" }));
         assert_eq!(status, StatusCode::OK, "{why}");
         assert_eq!(skein::config::load_config().box_memory_max, "18g");
+    }
+
+    /// **A fleet-wide size that does not parse is refused on save, with the sentence in a 400 and
+    /// nothing written; a size, an empty one and `none` for the disk share are saved. One stored
+    /// before does not refuse a save of another setting** (SKEIN-2077).
+    ///
+    /// What would make it fail: `api_set_settings` not asking `fleet_size_problem` (`10gb` is saved,
+    /// answered 200), or asking it of what is stored as well as of what is sent.
+    #[test]
+    fn a_fleet_wide_size_that_does_not_parse_is_refused_and_nothing_is_saved() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("2077");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let post = |body: serde_json::Value| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let response = api_set_settings(Json(body)).await;
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&body).to_string())
+                })
+        };
+        let stored = || {
+            let c = skein::config::load_config();
+            [c.box_disk_max, c.fleet_memory, c.fleet_disk]
+        };
+        let before = stored();
+        for (key, value) in [
+            ("box_disk_max", "10gb"),
+            ("box_disk_max", "1.5g"),
+            ("box_disk_max", "0g"),
+            ("fleet_memory", "lots"),
+            ("fleet_disk", "none"),
+        ] {
+            let (status, why) = post(serde_json::json!({ key: value }));
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}={value}: {why}");
+            assert!(why.contains("is not a size"), "{key}={value}: {why}");
+            assert_eq!(stored(), before, "a refused size was written");
+        }
+        for value in ["12g", "", "none"] {
+            let (status, why) = post(serde_json::json!({ "box_disk_max": value }));
+            assert_eq!(status, StatusCode::OK, "{value:?}: {why}");
+            assert_eq!(stored()[0], value);
+        }
+        skein::config::update_config(|c| {
+            c.box_disk_max = "10gb".into();
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        let (status, why) = post(serde_json::json!({ "fleet_disk": "40g" }));
+        assert_eq!(status, StatusCode::OK, "{why}");
     }
 
     /// **The browser store's limits are refused on save when the cap is over the budget, under

@@ -1511,6 +1511,62 @@ fn skein_is_on_the_path_after_an_install_an_update_and_a_restart() {
     );
 }
 
+/// **A cockpit stopped with `skein cockpit-stop` is started again by `start-door.sh`**, which a
+/// person runs by hand and every sandbox start runs (SKEIN-2077).
+///
+/// What would make it fail: `start-door.sh` leaving the server's link away, so the doorway holds the
+/// port with nothing behind it until skein is installed again.
+#[test]
+fn a_stopped_cockpit_is_started_again_by_the_script_every_sandbox_start_runs() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let door = fleet.door_pid();
+
+    fs::write(
+        fleet.home.join("config.json"),
+        format!("{{\"fleet_sandbox\": \"{FLEET}\"}}\n"),
+    )
+    .unwrap();
+    let was = {
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &fleet.fleet_root);
+        pins.set("SKEIN_HOME", &fleet.home);
+        pins.set("SKEIN_SERVER_PORT", fleet.port.to_string());
+        let _real = skein::place::seam::real_crossings();
+        stop_serving(FLEET).expect("the stop")
+    };
+    assert_eq!(was, "running");
+    // Past the doorway's two-second restart: the stop holds until somebody undoes it.
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        !fleet.fleet_root.join(".skein/skein-server").exists() && fleet.door_pid() == door,
+        "the cockpit was not stopped with its door left open, so nothing here is undone"
+    );
+
+    let started = Command::new(fleet.fleet_root.join(".skein/start-door.sh"))
+        .env_clear()
+        .env("PATH", fleet.path())
+        .env("HOME", fleet.root.join("container-home"))
+        .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+        .env("SKEIN_HOME", &fleet.home)
+        .env("SKEIN_SERVER_PORT", fleet.port.to_string())
+        .output()
+        .expect("start-door.sh ran");
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "the stopped cockpit did not come back; it answers as {:?}:\n{}",
+        fleet.answering(),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(fleet.door_pid(), door, "the door was replaced to do it");
+}
+
 /// **An update to a build that will not start leaves the cockpit on the build before it, and the
 /// install says so** (SKEIN-1557, TARGET.md outcome 1b). The second build exits at start; the
 /// doorway swaps `current` and `previous` and starts the first build again, and the install's
@@ -1691,6 +1747,54 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
     assert_eq!(
         state, "",
         "the build answers, and release-state still says nothing serves"
+    );
+}
+
+/// **After two updates in a row that never answered, the last build that did is still kept, and it
+/// is the one started** (SKEIN-2077).
+///
+/// The first bad update ends with neither build answering, which leaves the bad one as `current`:
+/// the good build is made unable to start for the length of it, as one would be that finds its port
+/// or its volume busy. It is mended, and a second bad update follows.
+///
+/// What would make it fail: the swap making whatever was `current` the `previous` build, answered
+/// or not. The second update then keeps `broken2`, deletes `aaaa111`, and nothing is left to serve.
+#[test]
+fn two_bad_updates_in_a_row_leave_the_last_build_that_answered() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let good = fs::canonicalize(fleet.fleet_root.join(".skein/current")).unwrap();
+    let serves = fs::read_to_string(good.join("skein-server")).unwrap();
+    let put = |body: &str| {
+        let staged = good.join("skein-server.tmp");
+        crate::common::write_executable(&staged, body);
+        fs::rename(&staged, good.join("skein-server")).unwrap();
+    };
+
+    put("#!/bin/sh\nexit 3\n");
+    let (ok, said) = fleet.bootstrap("broken2", 30);
+    assert!(
+        !ok && fleet.link("current").starts_with("releases/broken2"),
+        "the fixture is wrong: the first bad update did not end with neither build answering:\n{said}"
+    );
+
+    put(&serves);
+    let (_, said) = fleet.bootstrap("broken3", 30);
+    assert!(
+        good.join("skein-server").is_file(),
+        "the last build that answered was deleted by the second bad update:\n{said}"
+    );
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "the last build that answered was not started again; the cockpit answers as {:?}:\n{said}",
+        fleet.answering()
     );
 }
 
@@ -2697,6 +2801,113 @@ fn the_updates_fetch_sends_no_stored_token_even_when_a_helper_has_one() {
 
 /// **A first install's clone, refused a login, names the address it was given** (SKEIN-1171).
 ///
+/// **The page compares and Update fetches one address and branch, across a sandbox restart**
+/// (SKEIN-2077): an install given a fork and a branch, then a server and an Update whose environment
+/// carries neither, as after a restart, and then an install given another branch of another address.
+///
+/// **What would make it fail:** the page's address or branch read from the environment or the default
+/// rather than what was built; bootstrap fetching the old `origin` when it is given another address,
+/// or not recording the branch.
+#[test]
+fn the_page_and_update_use_the_address_and_branch_last_built() {
+    let _env = env_lock();
+    let root = scratch();
+    let fleet = Install::new(&root);
+    fleet.use_real_git();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .env_clear()
+            .env("PATH", fleet.path())
+            .env("HOME", &root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Two repositories, each with a default branch and another one step on.
+    let source = |name: &str| {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "trunk"]);
+        fs::write(dir.join(".gitignore"), "target\n").unwrap();
+        git(&dir, &["add", ".gitignore"]);
+        git(&dir, &["commit", "-qm", name]);
+        git(&dir, &["checkout", "-qb", "next"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        git(&dir, &["checkout", "-q", "trunk"]);
+        (
+            format!("file://{}", dir.display()),
+            git(&dir, &["rev-parse", "trunk"]),
+            git(&dir, &["rev-parse", "next"]),
+        )
+    };
+    let (fork, fork_trunk, fork_next) = source("fork");
+    let (other, _, other_next) = source("other");
+
+    // Bootstrap as far as the build, with only these two of its variables: `None` is unset.
+    let install = |url: Option<&str>, reference: Option<&str>| {
+        let script = fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/bootstrap.sh"));
+        let mut run = Command::new("bash");
+        run.stdin(script.expect("bootstrap.sh"))
+            .env_clear()
+            .env("PATH", fleet.path())
+            .env("HOME", fleet.root.join("container-home"))
+            .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+            .env("SKEIN_HOME", &fleet.home)
+            .env("SKEIN_MEMINFO", fleet.root.join("meminfo"))
+            .env("SKEIN_FLEET_MEMORY", "4g")
+            .env("SKEIN_FLEET_CPUS", "2")
+            .env("SKEIN_CLI_LINK_DIR", fleet.cli_bin())
+            .env("SKEIN_BOOTSTRAP_STOP_AFTER", "build");
+        if let Some(url) = url {
+            run.env("SKEIN_SOURCE_URL", url);
+        }
+        if let Some(reference) = reference {
+            run.env("SKEIN_SOURCE_REF", reference);
+        }
+        let out = run.output().expect("bootstrap.sh ran");
+        assert!(
+            out.status.success(),
+            "the install failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git(&fleet.fleet_root.join(".skein/src"), &["rev-parse", "HEAD"])
+    };
+    // What the page compares with, in a server whose environment names neither.
+    let page = || {
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &fleet.fleet_root);
+        pins.unset("SKEIN_SOURCE_URL");
+        pins.unset("SKEIN_SOURCE_REF");
+        (
+            skein::fleet::skein_source_url(),
+            skein::fleet::skein_source_ref(),
+        )
+    };
+
+    assert_eq!(install(Some(&fork), Some("next")), fork_next);
+    assert_eq!(
+        page(),
+        (fork.clone(), "next".to_string()),
+        "the page compares with something else than the install built"
+    );
+    // Update passes both on, as the page has them, and a run by hand names neither.
+    let (url, reference) = page();
+    assert_eq!(install(Some(&url), Some(&reference)), fork_next);
+    assert_eq!(install(None, None), fork_next);
+
+    // Another address given to an installed skein is the one fetched, and the page follows.
+    assert_eq!(install(Some(&other), None), other_next);
+    assert_eq!(page(), (other.clone(), "next".to_string()));
+    // The remote's default is a choice too, and is kept.
+    assert_eq!(install(Some(&fork), Some("")), fork_trunk);
+    assert_eq!(page(), (fork, String::new()));
+}
+
 /// With no checkout yet, bootstrap clones `$SKEIN_SOURCE_URL` rather than fetching `origin`, and
 /// the sentence names that address.
 ///

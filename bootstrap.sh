@@ -654,7 +654,16 @@ mkdir -p "$src" "$toolchain"
 #
 # A shim is not a toolchain, and the gate has to ask for the toolchain. Running cargo is the ask:
 # a shim with nothing behind it fails it, and every real cargo passes it.
-if ! cargo --version >/dev/null 2>&1; then
+#
+# A function because it is asked twice: here, and after the fetch when the source wants a newer Rust
+# than a toolchain that is not rustup's can become ("the Rust the source asks for", below).
+toolchain_not_downloaded() {
+  say "rustup could not download the Rust toolchain (its reason is the line above; a download"
+  say "that sends nothing for $stall seconds is given up on rather than waited on), so the build"
+  say "cannot start. Check that this sandbox can reach static.rust-lang.org, then $again."
+  exit 1
+}
+install_toolchain() {
   # A toolchain a killed install left part unpacked is one rustup then calls installed: "unchanged
   # - (error reading rustc version)", and cargo still does not run (install run 51052144784, where
   # the kernel killed rustup-init for memory). Its toolchains and the hashes rustup keeps of them
@@ -697,10 +706,7 @@ if ! cargo --version >/dev/null 2>&1; then
   # download, that it was given up on deliberately, or what to do (SKEIN-1090).
   if ! printf '%s\n' "$rustup_sh" \
     | CURL_HOME="$curl_home" sh -s -- -y --no-modify-path --default-toolchain stable >/dev/null; then
-    say "rustup could not download the Rust toolchain (its reason is the line above; a download"
-    say "that sends nothing for $stall seconds is given up on rather than waited on), so the build"
-    say "cannot start. Check that this sandbox can reach static.rust-lang.org, then $again."
-    exit 1
+    toolchain_not_downloaded
   fi
   # bash remembers where it found a command and does not look again while the file is still there.
   # The `cargo` a moment ago was the shim further down the PATH, and rustup has just written a
@@ -712,6 +718,9 @@ if ! cargo --version >/dev/null 2>&1; then
   # mid-download leaves behind. `--default-toolchain` is not honoured on that path, so the one
   # thing that state is missing has to be asked for separately. Idempotent when it is not.
   cargo --version >/dev/null 2>&1 || "$CARGO_HOME/bin/rustup" default stable
+}
+if ! cargo --version >/dev/null 2>&1; then
+  install_toolchain
 fi
 
 # Before the clone and the build, not after: cargo failing to resolve a toolchain is minutes of
@@ -832,18 +841,62 @@ source_git() {
 }
 net_tries_left=0
 
+# Which address and which branch: the ones this run was given, and for one it was not given, the
+# last one built. The checkout's `origin` is the record of the address, and `source-ref` of the
+# branch, tag or sha, empty for the remote's default; `fleet::skein_source_url` and
+# `fleet::skein_source_ref` read the same two, so the Update page compares what Update fetches,
+# whatever environment the server was started in. A variable set to nothing is a choice for the
+# branch, the remote's default, and none for the address.
+source_ref="$skein_dir/source-ref"
 if [ -d "$src/.git" ]; then
+  if [ -z "${SKEIN_SOURCE_URL:-}" ]; then
+    built_from=$(git -C "$src" config --get remote.origin.url 2>/dev/null || true)
+    [ -z "$built_from" ] || url=$built_from
+  fi
+  if [ -z "${SKEIN_SOURCE_REF+given}" ] && [ -f "$source_ref" ]; then
+    IFS= read -r ref < "$source_ref" || true
+  fi
   say "fetching ${ref:-the default branch}"
   # `HEAD` is a ref the remote always has, and it is the same thing a bare clone would take.
-  source_git "$(git -C "$src" remote get-url origin 2>/dev/null || printf '%s' "$url")" \
-    -C "$src" fetch --depth 1 origin "${ref:-HEAD}"
+  source_git "$url" -C "$src" fetch --depth 1 "$url" "${ref:-HEAD}"
   git -C "$src" checkout -f FETCH_HEAD
+  # After the fetch, so an address that does not answer is not what the next run asks.
+  git -C "$src" config remote.origin.url "$url"
 else
   say "cloning $url at ${ref:-the default branch}"
   if [ -n "$ref" ]; then
     source_git "$url" clone --depth 1 --branch "$ref" "$url" "$src"
   else
     source_git "$url" clone --depth 1 "$url" "$src"
+  fi
+fi
+printf '%s\n' "$ref" > "$source_ref.new"
+mv "$source_ref.new" "$source_ref"
+# The record speaks from here on. A server started below would otherwise carry this run's values
+# for as long as it runs, past a later run given others.
+unset SKEIN_SOURCE_URL SKEIN_SOURCE_REF
+
+# ---- the Rust the source asks for ---------------------------------------------------------------
+
+# The toolchain above is `stable` as it was on the day it was installed, and `Cargo.toml` states the
+# oldest Rust its source builds with. When that has passed the one here, the build below can only
+# fail, on this update and on every one after it, so the toolchain is brought up to date first.
+# Nothing is fetched when it is new enough, or when either version cannot be read: cargo then says
+# what is wrong in its own words. rustup's download is bounded by RUSTUP_DOWNLOAD_TIMEOUT, at the top.
+wants_rust=$(sed -n '/^rust-version *=/{s/^[^"]*"\([0-9.]*\)".*/\1/p;q;}' "$src/Cargo.toml" 2>/dev/null || true)
+has_rust=$(rustc --version 2>/dev/null | sed -n 's/^rustc \([0-9.]*\).*/\1/p' || true)
+if [ -n "$wants_rust" ] && [ -n "$has_rust" ] \
+  && awk -v has="$has_rust" -v wants="$wants_rust" 'BEGIN {
+    split(has, h, "."); split(wants, w, ".")
+    for (i = 1; i <= 3; i++) if (h[i] + 0 != w[i] + 0) exit !(h[i] + 0 < w[i] + 0)
+    exit 1
+  }'; then
+  say "this source needs Rust $wants_rust and skein's own toolchain is $has_rust; updating it"
+  if [ -x "$CARGO_HOME/bin/rustup" ]; then
+    # `--no-self-update`: rustup itself is not what is too old, and it is one more download to fail.
+    "$CARGO_HOME/bin/rustup" update --no-self-update stable >/dev/null || toolchain_not_downloaded
+  else
+    install_toolchain
   fi
 fi
 
@@ -928,9 +981,12 @@ if [ -f "$server" ] && [ ! -L "$server" ] && [ ! -L "$skein_dir/current" ]; then
   relink "releases/$before" "$skein_dir/current"
 fi
 
-# The swap: what was current becomes previous, and the new build becomes current.
+# The swap: the new build becomes current, and what was current becomes previous. A current that
+# never answered (it has no `answered`, which the doorway writes) does not take the place of a
+# previous that did: after two bad updates that one is still the build the doorway falls back to.
 was=$(readlink "$skein_dir/current" 2>/dev/null || true)
-if [ -n "$was" ] && [ -d "$skein_dir/$was" ]; then
+if [ -n "$was" ] && [ -d "$skein_dir/$was" ] \
+  && { [ -e "$skein_dir/$was/answered" ] || [ ! -e "$skein_dir/previous/answered" ]; }; then
   relink "$was" "$skein_dir/previous"
 fi
 relink "releases/$release" "$skein_dir/current"
@@ -1124,6 +1180,16 @@ mkdir -p "$private"
 chmod 700 "$private"
 
 supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
+
+# `skein cockpit-stop` stops the server by taking away the link the doorway starts it by, because a
+# doorway that finds one starts it again two seconds after it ends. The build is still in its release,
+# so the link goes back here: run by hand this starts the cockpit again, and so does the next start of
+# the sandbox. Nothing to do on a fleet with no release yet.
+if [ ! -e "$server" ] && [ -x "$skein_dir/current/skein-server" ]; then
+  say "the cockpit was stopped; starting it again"
+  ln -sfn current/skein-server "$server.new"
+  mv -T "$server.new" "$server"
+fi
 
 # The doorway the stamp names, and the reload: the same bytes `fleet::door_pid` and
 # `fleet::reload_server` run, so the two ways into a cockpit cannot pick different processes.

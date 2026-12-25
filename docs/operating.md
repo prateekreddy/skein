@@ -276,7 +276,9 @@ Nothing is installed, and the command still fails. The ask lands in a queue in t
 (`$SKEIN_FLEET_ROOT/.skein/substrate/requests`), the cockpit's Inbox lists it, and the fleet's
 owner approves or denies it there. **Approve** installs it once, for every box, and records it in
 `~/.skein/substrate.json` on the **host** so a rebuilt sandbox reinstalls it; **Approve once**
-installs it now without recording it. Identical asks collapse into one
+installs it now without recording it. A recorded package that cannot be installed when a box starts
+does not stop the others or the box: the health report names it and says what apt or npm said, and
+the next box start tries it again. Identical asks collapse into one
 decision however many boxes make them, or however often an agent retries.
 
 This is a chokepoint and an audit trail, not a security boundary: any box can already reach the
@@ -540,8 +542,8 @@ bash < bootstrap.sh` line, as [Getting started](../README.md#getting-started) do
 | var | what | default |
 |-----|------|---------|
 | `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (the size gate in `bootstrap.sh`, before the toolchain is installed). The numbers to choose are in the README's [sizing table](../README.md#getting-started) | none: the install refuses |
-| `SKEIN_SOURCE_URL` | the repository the fleet builds skein from: a fork, or a private mirror with an `sbx secret` behind it. The cockpit's Update passes its own value on (`bootstrap_env`, `src/fleet/server.rs`) | `https://github.com/prateekreddy/skein.git` |
-| `SKEIN_SOURCE_REF` | the branch, tag or sha to build | the remote's `HEAD` |
+| `SKEIN_SOURCE_URL` | the repository the fleet builds skein from: a fork, or a private mirror with an `sbx secret` behind it | the address last built from, and `https://github.com/prateekreddy/skein.git` on a first install |
+| `SKEIN_SOURCE_REF` | the branch, tag or sha to build. The cockpit's Update fetches the address and the branch last built; run the install again with these set to change them, and with this one set to nothing for the remote's `HEAD` | the one last built, and the remote's `HEAD` on a first install |
 | `SKEIN_NET_STALL_SECS` | seconds a download may stall before the install gives up on it; a whole number, or it is ignored | `60` |
 
 > The `*_CMD` templates run via `sh -c`; values you substitute are shell-quoted, but only

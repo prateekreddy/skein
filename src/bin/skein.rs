@@ -2281,7 +2281,8 @@ fn cmd_cockpit_stop(sandbox: &str) -> Result<(), String> {
     );
     println!(
         "{DIM}the doorway still holds the cockpit's port, so nothing else in the fleet can take \
-         it; the supervisor puts a server back behind it as soon as one is on disk{RESET}"
+         it. To start the cockpit again, run {} — the sandbox's next start does it too{RESET}",
+        skein::fleet::start_door_path()
     );
     println!("{DIM}every box keeps running — this stops watching the fleet, not the fleet{RESET}");
     Ok(())

@@ -1169,8 +1169,7 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
     crate::mailbox::with_inbox_lock(&req.box_name, || install_outcome_recorded(&path, &done))?;
 
     // Recorded only once it actually installed. Recording on approval would put a package that
-    // apt could not find into every future launch, where it fails again and takes the rest of the
-    // substrate install down with it.
+    // apt could not find into every future launch, where it fails again each time.
     if state == "installed" && req.remember && req.kind != "playwright" {
         record(&req)?;
     }
@@ -1270,7 +1269,10 @@ fn record(req: &Request) -> Result<(), String> {
     crate::state::locks::update_json(&manifest_path(), |m: &mut Manifest| {
         *m = merged(std::mem::take(m), req);
         Ok(())
-    })
+    })?;
+    // It is installed now, whatever a box start last said of it.
+    crate::fleet::package_was_installed(&req.kind, &req.packages);
+    Ok(())
 }
 
 /// The packages a rebuilt sandbox must reinstall, as one `ensure_substrate` can splice in.

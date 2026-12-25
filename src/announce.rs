@@ -260,9 +260,9 @@ pub struct Ask {
     ///
     /// **Non-zero means the fleet's boxes are not, between them, holding enough to clear it**, and
     /// nothing weaker: with no cap on the audience, [`cover`] runs out of ranking before it runs
-    /// out of overage only when it has asked *every* box for *everything* it has. So the rest of
-    /// the space is not in a box at all — it is the substrate, the image store, or something
-    /// stranded — and no amount of clearing inside one will reach it.
+    /// out of overage only when it has asked *every* running box for *everything* it has. So the
+    /// rest of the space is in a stopped box, or in none — the substrate, the image store, or
+    /// something stranded — and no amount of clearing inside a running one will reach it.
     ///
     /// Rare, and kept because a note that let its reader believe the line will clear would be lying
     /// to the one person acting on it. When this is not zero the note never promises the line comes
@@ -332,7 +332,7 @@ fn asked_of_you(ask: &Ask) -> String {
                 .collect();
             format!(
                 "\n\nClear {} of storage you are not using. The fleet is {} over what it can \
-                 spare and {} are holding more of it than any other box{}.",
+                 spare and {} are holding more of it than any other running box{}.",
                 gib(ask.free),
                 gib(ask.over_by),
                 crate::util::and_list(&holders),
@@ -342,14 +342,14 @@ fn asked_of_you(ask: &Ask) -> String {
                 }
             )
         }
-        // They do not — which, with no cap on the audience, means every box in the fleet has been
+        // They do not — which, with no cap on the audience, means every running box has been
         // asked for everything it has and it is still not enough. The others are not enumerated
-        // because "every box in it" *is* the enumeration, and the sentence never promises the line
+        // because "every running box" *is* the enumeration, and the sentence never promises the line
         // comes back under, because it will not.
         short => format!(
             "\n\nClear what you can of the {} you are holding. The fleet is {} over what it can \
-             spare, and emptying every box in it would still leave {} of that — the rest is not in \
-             a box.",
+             spare, and emptying every running box would still leave {} of that — the rest is in \
+             stopped boxes, or in no box.",
             gib(ask.free),
             gib(ask.over_by),
             gib(short)
@@ -575,13 +575,13 @@ pub(crate) fn cover(demand: DiskDemand) -> Result<Vec<Ask>, String> {
         }
     }
     if chosen.is_empty() {
-        // Over the line with no box holding anything is a real state — the space is somewhere
-        // else entirely — and there is nobody in a box to tell about it. Not an error, and not
+        // Over the line with no running box holding anything is a real state — the space is in
+        // stopped boxes or somewhere else entirely — and there is nobody in a box to tell about it. Not an error, and not
         // a silent success either: it is reported, and the record is not written, so the moment
         // there is a box to tell it is still a crossing.
         return Err(
-            "the fleet is over the line and no box is holding any of it, so there is nobody in \
-             a box to tell — `skein doctor` has the figures"
+            "the fleet is over the line and no running box is holding any of it, so there is \
+             nobody in a box to tell — `skein doctor` has the figures"
                 .into(),
         );
     }
@@ -1290,8 +1290,8 @@ mod tests {
     /// letting its reader clear everything it has and find the fleet still over the line.
     ///
     /// With no cap on the audience this is the only way [`Ask::short_by`] can be non-zero: every
-    /// box has been asked for everything it has and it is still short, so the rest of the space is
-    /// not in a box at all. Rare, and the box being asked is the one person in a position to be
+    /// running box has been asked for everything it has and it is still short, so the rest of the
+    /// space is in a stopped box or in none. Rare, and the box being asked is the one person in a position to be
     /// misled by the difference.
     ///
     /// The sabotage each assertion was named against and proved by, in order:
@@ -1322,7 +1322,7 @@ mod tests {
         assert!(
             told[0].contains(
                 "Clear what you can of the 5.9G you are holding. The fleet is 19.6G over what it \
-                 can spare, and emptying every box in it would still leave 6.9G of that"
+                 can spare, and emptying every running box would still leave 6.9G of that"
             ),
             "the note does not say that emptying the fleet's boxes still leaves it over the line: \
              {}",

@@ -38,13 +38,69 @@ const SUBSTRATE_SCRIPT: &str = concat!(
          apt_want="$need$extra";
          [ -n "$apt_want" ] || [ -n "$npm" ] || exit 0;
          : >"$log";
+         began=$(date +%s);
+         # What the installer in log $2 said, in one line. apt puts its reason in its last `E:`
+         # line; npm in its first error line after the code, with a pointer to a log file last.
+         said() {
+           case "$1" in
+             apt) w=$(grep '^E: ' "$2" | tail -n 1) ;;
+             *) w=$(grep -E '^npm (error|ERR!)' "$2" | grep -vE ' code | A complete log' | head -n 1) ;;
+           esac;
+           [ -n "$w" ] || w=$(grep '[^[:space:]]' "$2" | tail -n 1);
+           printf '%s' "$w" | tr '\t' ' ' | cut -c1-300;
+         };
+         installed() {
+           case "$1" in
+             apt) dpkg-query -W -f='${Status}' "$2" 2>/dev/null | grep -q 'ok installed' ;;
+             *) npm ls -g --depth=0 "$2" >/dev/null 2>&1 ;;
+           esac;
+         };
+         # An approved package that is not there after its install, on stdout for the caller to
+         # tell. The packages in `need` are checked as commands at the end instead.
+         not_installed() {
+           case " $need " in *" $2 "*) return ;; esac;
+           installed "$1" "$2" || printf 'skein-not-installed: %s\t%s\t%s\n' "$1" "$2" "$3";
+         };
+         # install KIND UNTIL PACKAGE...: all at once, and where that fails each on its own, since
+         # apt and npm install none of a list that holds one name they cannot. A timeout is not
+         # tried again, as in the install itself; and no install begins after UNTIL seconds, which
+         # leaves the longest one time to end inside this script's own deadline (900s).
+         install() {
+           kind=$1; until_s=$2; shift 2;
+           late='skein ran out of time before trying it';
+           timed_out='the install did not finish in the time skein gives it';
+           if [ $(($(date +%s) - began)) -gt "$until_s" ]; then
+             for p; do not_installed "$kind" "$p" "$late"; done; return;
+           fi;
+           : >"$log.one"; "skein_${kind}_install" "$log.one" "$@"; rc=$?;
+           cat "$log.one" >>"$log";
+           [ "$rc" -ne 0 ] || return 0;
+           if [ "$rc" -eq 124 ] || [ $# -eq 1 ]; then
+             why=$timed_out; [ "$rc" -eq 124 ] || why=$(said "$kind" "$log.one");
+             for p; do not_installed "$kind" "$p" "$why"; done; return;
+           fi;
+           for p; do
+             if [ $(($(date +%s) - began)) -gt "$until_s" ]; then
+               not_installed "$kind" "$p" "$late"; continue;
+             fi;
+             : >"$log.one"; "skein_${kind}_install" "$log.one" "$p"; rc=$?;
+             cat "$log.one" >>"$log";
+             case "$rc" in
+               0) ;;
+               124) until_s=-1; not_installed "$kind" "$p" "$timed_out" ;;
+               *) not_installed "$kind" "$p" "$(said "$kind" "$log.one")" ;;
+             esac;
+           done;
+         };
          [ -z "$apt_want" ] || echo 'skein-step: installing system packages' >&2;
-         [ -z "$apt_want" ] || skein_apt_install "$log" $apt_want;
-         # npm's failure does not fail the launch: an approved package that did not arrive is
-         # named by what later needs it, and a box that does not need it still starts.
-         if [ -n "$npm" ] && command -v npm >/dev/null 2>&1; then
-           echo 'skein-step: installing npm packages' >&2;
-           skein_npm_install "$log" $npm || true;
+         [ -z "$apt_want" ] || install apt 240 $apt_want;
+         if [ -n "$npm" ]; then
+           if command -v npm >/dev/null 2>&1; then
+             echo 'skein-step: installing npm packages' >&2;
+             install npm 640 $npm;
+           else
+             for p in $npm; do not_installed npm "$p" 'there is no npm in the sandbox'; done;
+           fi;
          fi;
          missing=''; for t in $need; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done;
          [ -z "$missing" ] || {
@@ -69,6 +125,9 @@ const SUBSTRATE_SCRIPT: &str = concat!(
 /// continuing would give every box the sandbox's own `/tmp` and `$HOME` — the exact collision this
 /// design exists to prevent.
 ///
+/// An approved package that cannot be installed does not fail this, nor keep the others out: it is
+/// said on stderr and kept for the health report ([`packages_not_installed`]).
+///
 /// The script names its installs as it starts them (`skein-step:` lines), and they go to `step`.
 pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String> {
     // Read on the host, because the record of what was approved lives there — see
@@ -80,7 +139,84 @@ pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String
             Duration::from_secs(900),
             step,
         )
-        .map(|_| ())
+        .map(|said| record_not_installed(&not_installed_in(&said)))
+}
+
+/// An approved package a box start could not install, and what apt or npm said of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NotInstalled {
+    /// `apt` or `npm`.
+    pub kind: String,
+    pub name: String,
+    pub why: String,
+}
+
+/// The packages [`SUBSTRATE_SCRIPT`]'s stdout says it could not install.
+fn not_installed_in(said: &str) -> Vec<NotInstalled> {
+    said.lines()
+        .filter_map(|l| l.strip_prefix("skein-not-installed: "))
+        .filter_map(|l| {
+            let mut parts = l.splitn(3, '\t').map(|p| p.trim().to_string());
+            Some(NotInstalled {
+                kind: parts.next()?,
+                name: parts.next()?,
+                why: parts.next()?,
+            })
+        })
+        .collect()
+}
+
+/// Keep what this start found for [`packages_not_installed`], in place of what the last one did.
+/// A record that cannot be written is said and is no reason to fail a start.
+fn record_not_installed(failed: &[NotInstalled]) {
+    for f in failed {
+        eprintln!(
+            "skein: the approved {} package {} could not be installed: {}",
+            f.kind, f.name, f.why
+        );
+    }
+    let at = crate::state::home::substrate_failed(&skein_home());
+    let kept = match failed.is_empty() {
+        true => match std::fs::remove_file(&at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+        false => serde_json::to_vec_pretty(failed)
+            .map_err(|e| e.to_string())
+            .and_then(|body| {
+                let home = at.parent().unwrap_or(std::path::Path::new("/"));
+                crate::util::write_atomic(&at, home, &body)
+            }),
+    };
+    if let Err(e) = kept {
+        eprintln!("skein: {} could not be written: {e}", at.display());
+    }
+}
+
+/// The approved packages the last box start could not install. One whose name has been taken out
+/// of the approved list since is not one any more.
+pub fn packages_not_installed() -> Vec<NotInstalled> {
+    let (apt, npm) = crate::substrate::approved_packages();
+    std::fs::read(crate::state::home::substrate_failed(&skein_home()))
+        .ok()
+        .and_then(|body| serde_json::from_slice::<Vec<NotInstalled>>(&body).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| match f.kind.as_str() {
+            "npm" => npm.contains(&f.name),
+            _ => apt.contains(&f.name),
+        })
+        .collect()
+}
+
+/// `names` of `kind` were installed another way, so what the last box start said of them is over.
+pub(crate) fn package_was_installed(kind: &str, names: &[String]) {
+    let mut left = packages_not_installed();
+    let before = left.len();
+    left.retain(|f| f.kind != kind || !names.contains(&f.name));
+    if left.len() != before {
+        record_not_installed(&left);
+    }
 }
 
 /// The whole of what [`ensure_substrate`] sends: the approved lists, then [`SUBSTRATE_SCRIPT`].
@@ -172,6 +308,153 @@ mod tests {
             "",
             "already-installed approved packages are installed again on every launch"
         );
+    }
+
+    /// **One approved package that cannot be installed keeps no other out and fails no start, and is
+    /// named with what the installer said** (SKEIN-2077). apt and npm here do what the real ones do
+    /// with a list holding a name they do not know: install none of it.
+    ///
+    /// The tools a box cannot run without are asked for beside it and are command-checked, so the
+    /// first run is a new sandbox with no tmux; the second is one where apt cannot find tmux
+    /// either, which fails the start.
+    ///
+    /// **What makes it fail:** each package not tried on its own after the list was refused (tmux is
+    /// missing, and the start fails); the refused package not reported, or without its reason; the
+    /// record not reaching the health report's `repairs`, or outliving the start that found it.
+    #[test]
+    fn one_package_that_cannot_be_installed_keeps_no_other_out() {
+        let dir = crate::testutil::tempdir();
+        let stubs = dir.join("stubs");
+        let have = dir.join("have");
+        std::fs::create_dir_all(&stubs).unwrap();
+        std::fs::create_dir_all(&have).unwrap();
+        for tool in ["jq", "bwrap", "ps", "sleep"] {
+            stub(&stubs, tool, "exit 0");
+        }
+        // apt-get install: every name it knows, or none of them.
+        stub(
+            &stubs,
+            "sudo",
+            r#"case "$*" in *fuser*) exit 1 ;; *"apt-get install"*) ;; *) exit 0 ;; esac
+shift 5
+for p; do case " $UNKNOWN " in *" $p "*) echo "E: Unable to locate package $p"; exit 100 ;; esac; done
+for p; do : >"$HAVE/$p"; [ "$p" != tmux ] || { echo '#!/bin/sh' >"$STUBS/tmux"; chmod +x "$STUBS/tmux"; }; done"#,
+        );
+        stub(
+            &stubs,
+            "dpkg-query",
+            r#"for p; do :; done; [ -e "$HAVE/$p" ] && echo 'install ok installed'"#,
+        );
+        stub(
+            &stubs,
+            "npm",
+            r#"for p; do :; done
+case "$1" in config) exit 0 ;; ls) [ -e "$HAVE/$p" ]; exit ;; esac
+shift 2
+for p; do case " $UNKNOWN " in *" $p "*) printf 'npm error code E404
+npm error 404 Not Found - %s
+npm error A complete log of this run can be found in: x
+' "$p"; exit 1 ;; esac; done
+for p; do : >"$HAVE/$p"; done"#,
+        );
+        // sudo is what runs npm where npm names no prefix.
+        let sudo = std::fs::read_to_string(stubs.join("sudo")).unwrap();
+        stub(
+            &stubs,
+            "sudo",
+            &format!(
+                "case \"$2\" in npm) shift; exec \"$@\" ;; esac\n{}",
+                sudo.trim_start_matches("#!/bin/sh\n")
+            ),
+        );
+        let script = script_for_stubs("libgone libnss3", "nosuch prettier").replace(
+            "/tmp/skein-substrate.log",
+            &dir.join("log").to_string_lossy(),
+        );
+        // Where the test's machine has a tmux of its own, the script would find it.
+        let bare = dir.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        for tool in [
+            "sh", "bash", "cat", "grep", "tail", "head", "cut", "tr", "date", "chmod", "sed",
+            "timeout",
+        ] {
+            let at = ["/usr/bin", "/bin"]
+                .iter()
+                .map(|d| std::path::Path::new(d).join(tool))
+                .find(|p| p.exists())
+                .unwrap_or_else(|| panic!("no {tool} on this machine"));
+            std::os::unix::fs::symlink(at, bare.join(tool)).unwrap();
+        }
+        let start = |unknown: &str| {
+            std::process::Command::new(bare.join("bash"))
+                .args(["-c", &script])
+                .env_clear()
+                .env("PATH", format!("{}:{}", stubs.display(), bare.display()))
+                .env("STUBS", &stubs)
+                .env("HAVE", &have)
+                .env("UNKNOWN", unknown)
+                .output()
+                .unwrap()
+        };
+
+        let out = start("libgone nosuch tmux");
+        assert!(
+            !out.status.success()
+                && String::from_utf8_lossy(&out.stderr).contains("missing required tools: tmux"),
+            "a sandbox with no tmux started a box: {out:?}"
+        );
+
+        std::fs::remove_dir_all(&have).unwrap();
+        std::fs::create_dir_all(&have).unwrap();
+        let out = start("libgone nosuch");
+        assert!(
+            out.status.success(),
+            "one unknown package failed the start: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for there in ["tmux", "libnss3", "prettier"] {
+            assert!(
+                have.join(there).exists(),
+                "{there} was kept out by another package"
+            );
+        }
+        let failed = not_installed_in(&String::from_utf8_lossy(&out.stdout));
+        let said: Vec<_> = failed
+            .iter()
+            .map(|f| format!("{} {}: {}", f.kind, f.name, f.why))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "apt libgone: E: Unable to locate package libgone",
+                "npm nosuch: npm error 404 Not Found - nosuch"
+            ]
+        );
+
+        let _env = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        env.set("SKEIN_HOME", &home);
+        std::fs::write(
+            crate::state::home::substrate(&home),
+            r#"{"apt":["libgone","libnss3"],"npm":["nosuch"]}"#,
+        )
+        .unwrap();
+        record_not_installed(&failed);
+        let row = crate::health::repairs_health();
+        assert!(
+            row.is_fault()
+                && row
+                    .detail
+                    .contains("libgone from apt (E: Unable to locate package libgone)")
+                && row.detail.contains("nosuch from npm"),
+            "{row:?}"
+        );
+        package_was_installed("apt", &["libgone".into()]);
+        assert_eq!(packages_not_installed(), failed[1..]);
+        record_not_installed(&[]);
+        assert_eq!(packages_not_installed(), []);
     }
 
     /// The approved list reaches the script as one quoted value, whatever is in it.
