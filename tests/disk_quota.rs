@@ -56,7 +56,7 @@ fn boxes_mount_options(image_root: Option<&Path>) -> String {
 
 /// Make `img` the way the image makes `skein-boxes`: by its `/usr/lib/skein/skein-mkfs`. From a
 /// built image root it runs inside that root, so the mkfs is the image's own; the image file is
-/// reached through the root's `/tmp`.
+/// reached through the root's `/tmp`, by one test at a time.
 fn make_boxes_volume(image_root: Option<&Path>, img: &Path) {
     match image_root {
         None => {
@@ -71,6 +71,8 @@ fn make_boxes_volume(image_root: Option<&Path>, img: &Path) {
             assert!(ok.success(), "{} skein-boxes", script.display());
         }
         Some(root) => {
+            static ROOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _root = ROOT.lock().unwrap_or_else(|e| e.into_inner());
             let (tmp, proc_) = (root.join("tmp"), root.join("proc"));
             let (tmp, proc_) = (tmp.to_str().unwrap(), proc_.to_str().unwrap());
             sudo(&[
