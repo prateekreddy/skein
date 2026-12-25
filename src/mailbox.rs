@@ -1813,6 +1813,79 @@ mod tests {
         assert_eq!(said(run("boxB", &["wake"])), "");
     }
 
+    /// **Mail a turn's hook printed to nobody is still unread** (SKEIN-2092): `mailbox.sh inbox` and
+    /// `mailbox.sh stop-check`, run for a session that had ended, with mail from a box and from the
+    /// owner.
+    ///
+    /// What would make it fail: either's mail marked seen before it is printed (`unread` reads less
+    /// than 3), or a copy made for the mark left in the mailbox.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mail_a_turn_hook_printed_to_an_ended_session_is_still_unread() {
+        let _g = env_lock();
+        for hook in ["inbox", "stop-check"] {
+            let home = tempdir();
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &home);
+            let store = home.join("store").join(".claude");
+            ensure_store(&store).unwrap();
+            let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
+            let run = |vmid: &str, args: &[&str]| {
+                let mut c = box_shell(&home);
+                c.arg(&mailbox_sh)
+                    .args(args)
+                    .env("SKEIN_BOX", vmid)
+                    .env("SANDBOX_VM_ID", "the-shared-sandbox")
+                    .stdin(std::process::Stdio::null());
+                c
+            };
+            let said = |mut c: std::process::Command| {
+                let out = c.output().expect("run mailbox.sh");
+                String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+            };
+            for body in ["first", "second"] {
+                said(run(
+                    "boxA",
+                    &["send", "--to", "boxB", "--kind", "note", "--body", body],
+                ));
+            }
+            let own = home.join(".box-script").join("state").join("inbox");
+            fs::create_dir_all(&own).unwrap();
+            fs::write(
+                own.join("1-skein.json"),
+                r#"{"from":"skein","to":"boxB","kind":"note","body":"third"}"#,
+            )
+            .unwrap();
+            assert_eq!(said(run("boxB", &["unread"])).trim(), "3");
+
+            let gone = || {
+                let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+                drop(reader);
+                std::os::fd::OwnedFd::from(writer)
+            };
+            run("boxB", &[hook])
+                .stdout(gone())
+                .stderr(gone())
+                .status()
+                .unwrap();
+            assert_eq!(
+                said(run("boxB", &["unread"])).trim(),
+                "3",
+                "{hook} marked mail it told nobody"
+            );
+            let mut find = std::process::Command::new("find");
+            find.arg(&home).args(["-name", ".mail-seen.*"]);
+            assert_eq!(said(find), "", "{hook} left copies behind");
+
+            // The next one that is read tells all three, once.
+            let told = said(run("boxB", &[hook]));
+            for body in ["first", "second", "third"] {
+                assert_eq!(told.matches(body).count(), 1, "{hook}: {told}");
+            }
+            assert_eq!(said(run("boxB", &[hook])), "");
+        }
+    }
+
     /// **An answer that tells the agent only what it already knows is no mail, and holds up no
     /// stop; an answer from the owner and skein's refusal are** (SKEIN-1914, design §2.7 of
     /// `docs/designs/one-outbox.md`). `received` says skein has what the box filed, and

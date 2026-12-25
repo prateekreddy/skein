@@ -18,7 +18,7 @@
 # Delivery is TURN-BOUNDARY, not a background watcher: `inbox` is wired from UserPromptSubmit (shows
 # unread mail as additional context at the start of a turn) and `stop-check` from Stop (blocks the
 # stop with exit 2 + stderr if mail arrived mid-turn, so it can't be missed just because nobody asked).
-# Both mark seenBy as they deliver, so the same message never blocks twice. This is the fix
+# Both mark mail seen once it is printed, so the same message never blocks twice. This is the fix
 # for the one *silent* failure mode skein cannot tolerate: a message that sits unread because nothing
 # ever re-checked after SessionStart. A Claude session that is idle has no turn boundary to wait
 # for, so skein's plugin also takes this box's shared mail with `wake` while it is idle and starts a
@@ -32,13 +32,12 @@
 #   mailbox.sh send --to <box of this repo> \
 #                   --kind <review-request|handoff|note|journal|...> \
 #                   (--body "text" | --body-file <path|->) [--branch <branch>]
-#   mailbox.sh inbox        # unread for THIS box (UserPromptSubmit hook); prints them, marks seen
+#   mailbox.sh inbox        # unread for THIS box (UserPromptSubmit hook); prints them, then marks seen
 #   mailbox.sh stop-check   # same delivery, but for the Stop hook: silent exit 0 if nothing unread,
 #                           # else prints to stderr and exit 2 (blocks the stop so it can't be missed)
 #   mailbox.sh unread       # how many `inbox` would deliver now, as one number; marks nothing
-#   mailbox.sh wake         # this box's unread SHARED mail, marked seen, one JSON line each: what
-#                           # skein's plugin wakes an idle session with (owner's inbox not read);
-#                           # marked only once it is printed
+#   mailbox.sh wake         # this box's unread SHARED mail, one JSON line each, then marked seen: what
+#                           # skein's plugin wakes an idle session with (owner's inbox not read)
 #   mailbox.sh list         # all messages (read-only, no seen mutation)
 #   mailbox.sh prune [days] # delete fully-seen messages older than N days (default 14)
 set -uo pipefail
@@ -230,14 +229,35 @@ marked_copy() { # $1 = message file
   printf '%s\n' "$tmp"
 }
 
-# Takes one shared message for this box: marks it, then prints it through the jq filter `$2`. Fails,
-# printing nothing, when it is not to be taken.
-take_shared() ( # $1 = message file, $2 = jq filter rendering it
-  flock -w 5 8 || exit 1
-  tmp="$(marked_copy "$1")" || exit 1
-  mv "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
-  jq -r "$2" "$1" 2>/dev/null
-) 8<"$lock"
+# Takes this box's unread shared mail, at most `$2` messages: each is added to `out` as the jq filter
+# `$1` renders it, a line each, and none is marked. `mark_taken`, called once `out` is printed, marks
+# them. In that order because the session a hook runs for can end while this script does, and mail
+# marked but not printed would be told by nobody (SKEIN-2092). So a print that finds nobody reading
+# ends the script there, with nothing marked. The mailbox lock is held from here to `mark_taken`.
+# Fails when it cannot be had.
+files=(); copies=(); out=""
+take_shared() { # $1 = jq filter rendering a message, $2 = the most to take
+  local f copy line
+  lock_ready || return 1
+  { exec 8<"$lock"; } 2>/dev/null || return 1
+  flock -w 5 8 || return 1
+  trap '[ "${#copies[@]}" -eq 0 ] || rm -f "${copies[@]}"' EXIT
+  for f in "$box"/*.json; do
+    [ "${#files[@]}" -lt "$2" ] || break
+    [ -e "$f" ] || continue
+    copy="$(marked_copy "$f")" || continue
+    line="$(jq -r "$1" "$copy" 2>/dev/null)" || { rm -f "$copy"; continue; }
+    files+=("$f"); copies+=("$copy")
+    out="$out$line
+"
+  done
+}
+mark_taken() {
+  local i
+  [ "${#files[@]}" -eq 0 ] || for i in "${!files[@]}"; do mv "${copies[$i]}" "${files[$i]}"; done
+  copies=()
+  { exec 8<&-; } 2>/dev/null
+}
 
 case "$cmd" in
   send)
@@ -297,29 +317,13 @@ case "$cmd" in
       # A Stop hook that already caused a continuation must not block recursively.
       printf '%s' "$payload" | jq -e '.stop_hook_active == true' >/dev/null 2>&1 && exit 0
     fi
-    found=0
-    out=""
-    shared=1
-    lock_ready || shared=0
-    for f in "$box"/*.json; do
-      [ "$shared" = 1 ] || break
-      [ -e "$f" ] || continue
-      # **The name is shown with the fact that nobody checked it.** A name rendered as a name is
-      # how one box speaks as another — or as you.
-      line="$(take_shared "$f" '"  • [\(.kind // "note")] from \(.from // "?") (a box; this name is not checked) on \(.branch // "?"): \(.body // "")"')" || continue
-      if [ "$found" -eq 0 ] && [ "$cmd" = "inbox" ]; then
-        echo "[mailbox] unread hand-off for $vmid:"
-      fi
-      found=$((found+1))
-      if [ "$cmd" = "inbox" ]; then
-        printf '%s\n' "$line"
-      else
-        out="$out$line
-"
-      fi
-    done
+    # **The name is shown with the fact that nobody checked it.** A name rendered as a name is
+    # how one box speaks as another — or as you.
+    take_shared '"  • [\(.kind // "note")] from \(.from // "?") (a box; this name is not checked) on \(.branch // "?"): \(.body // "")"' 1000000
+    found="${#files[@]}"
     # And the owner's, from the directory no box can write. Read after the shared ones so that a
     # flood of box mail cannot push them off a screen — they are last, which is where the eye ends.
+    told=()
     if [ -d "$own" ]; then
       for f in "$own"/*.json; do
         [ -e "$f" ] || continue
@@ -329,60 +333,39 @@ case "$cmd" in
         grep -Fxq "$id" "$seen_file" 2>/dev/null && continue
         jq -e --arg v "$vmid" "$owner_for_me" "$f" >/dev/null 2>&1 || continue
         line="$(jq -r '"  • [\(.kind // "note")] from you: \(.body // "")"' "$f" 2>/dev/null)" || continue
-        printf '%s\n' "$id" >> "$seen_file" 2>/dev/null || true
-        if [ "$found" -eq 0 ] && [ "$cmd" = "inbox" ]; then
-          echo "[mailbox] unread hand-off for $vmid:"
-        fi
+        told+=("$id")
         found=$((found+1))
-        if [ "$cmd" = "inbox" ]; then
-          printf '%s\n' "$line"
-        else
-          out="$out$line
-"
-        fi
-      done
-    fi
-    prune_seen 30 0
-    if [ "$cmd" = "stop-check" ] && [ "$found" -gt 0 ]; then
-      {
-        echo "[mailbox] you have $found unread hand-off(s) — read them before stopping:"
-        printf '%s' "$out"
-      } >&2
-      exit 2
-    fi
-    [ "$found" -eq 0 ] && exit 0
-    ;;
-
-  wake)
-    # The shared mail an idle session is woken with (the plugin's wake.ts, SKEIN-1468): taken
-    # under the lock and with the mark `inbox` takes it with, so each message is delivered once by
-    # whichever of the three runs first. All of it is printed before any of it is marked: the session
-    # that runs this can end while it does, and what was marked by then would be told by nobody
-    # (SKEIN-2092). A print that finds nobody reading ends this with nothing marked. One JSON object a line, `{from, body, cut}`, the sender's
-    # claimed name cut to 64 characters and the body to 2048, `cut` saying whether the body was. At
-    # most 10 messages a run, so the output stays well inside what the caller reads: the rest wait
-    # for the next run or the turn-boundary hooks. The owner's inbox is not read here; wake.ts reads
-    # it itself, because only some of its answers wake a session (`docs/designs/one-outbox.md` §2.7).
-    lock_ready || exit 0
-    (
-      flock -w 5 8 || exit 0
-      files=(); copies=(); out=""
-      trap '[ "${#copies[@]}" -eq 0 ] || rm -f "${copies[@]}"' EXIT
-      for f in "$box"/*.json; do
-        [ "${#files[@]}" -lt 10 ] || break
-        [ -e "$f" ] || continue
-        copy="$(marked_copy "$f")" || continue
-        line="$(jq -r '(.body // "" | tostring) as $b
-          | {from: ((.from // "?") | tostring | .[0:64]), body: $b[0:2048], cut: (($b | length) > 2048)}
-          | tojson' "$copy" 2>/dev/null)" || { rm -f "$copy"; continue; }
-        files+=("$f"); copies+=("$copy")
         out="$out$line
 "
       done
-      [ "${#files[@]}" -gt 0 ] || exit 0
-      printf '%s' "$out" || exit 0
-      for i in "${!files[@]}"; do mv "${copies[$i]}" "${files[$i]}"; done
-    ) 8<"$lock"
+    fi
+    # Printed, and only then marked, the owner's as the boxes' (`take_shared`).
+    if [ "$found" -gt 0 ]; then
+      if [ "$cmd" = "stop-check" ]; then
+        printf '%s\n%s' "[mailbox] you have $found unread hand-off(s) — read them before stopping:" "$out" >&2 || exit 2
+      else
+        printf '%s\n%s' "[mailbox] unread hand-off for $vmid:" "$out" || exit 0
+      fi
+    fi
+    mark_taken
+    [ "${#told[@]}" -eq 0 ] || printf '%s\n' "${told[@]}" >> "$seen_file" 2>/dev/null || true
+    prune_seen 30 0
+    [ "$cmd" = "stop-check" ] && [ "$found" -gt 0 ] && exit 2
+    ;;
+
+  wake)
+    # The shared mail an idle session is woken with (the plugin's wake.ts, SKEIN-1468): taken and
+    # marked as `inbox` takes it, so each message is delivered once by whichever of the three runs
+    # first. One JSON object a line, `{from, body, cut}`, the sender's claimed name cut to 64
+    # characters and the body to 2048, `cut` saying whether the body was. At most 10 messages a run,
+    # so the output stays well inside what the caller reads: the rest wait for the next run or the
+    # turn-boundary hooks. The owner's inbox is not read here; wake.ts reads it itself, because only
+    # some of its answers wake a session (`docs/designs/one-outbox.md` §2.7).
+    take_shared '(.body // "" | tostring) as $b
+      | {from: ((.from // "?") | tostring | .[0:64]), body: $b[0:2048], cut: (($b | length) > 2048)}
+      | tojson' 10 || exit 0
+    printf '%s' "$out" || exit 0
+    mark_taken
     ;;
 
   unread)
