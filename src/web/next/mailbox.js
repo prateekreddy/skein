@@ -39,9 +39,7 @@ async function loadMailboxReader() {
   const ticket = ++mbTicket;
   let rows = null, err = "";
   try {
-    const r = await fetch("/api/mailbox");
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    rows = mailboxRows(await r.json());
+    rows = mailboxRows(await ask("/api/mailbox", { line: true }));
     if (!rows) err = "skein's answer was not a list of messages.";
   } catch (e) { err = e.message || String(e); }
   if (ticket !== mbTicket || !MB.open) return;

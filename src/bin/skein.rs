@@ -2741,13 +2741,13 @@ mod tests {
     fn a_restart_through_the_server_keeps_the_warnings_its_answer_carries() {
         let warning = "skein: thing-x is running WITHOUT a memory ceiling (no-limit-computed)";
         let read = super::restarted_from(&serde_json::json!({
-            "ok": true, "branch": "feat/x", "warnings": [warning]
+            "branch": "feat/x", "warnings": [warning]
         }));
         assert_eq!(
             (read.branch.as_str(), read.warnings),
             ("feat/x", vec![warning.to_string()])
         );
-        let older = super::restarted_from(&serde_json::json!({ "ok": true, "branch": "" }));
+        let older = super::restarted_from(&serde_json::json!({ "branch": "" }));
         assert!(older.warnings.is_empty(), "{:?}", older.warnings);
     }
 

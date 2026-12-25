@@ -120,11 +120,11 @@ await page.route(`**/api/boxes/${BOX}/settings`, route => route.fulfill(json(box
 await page.route(`**/api/boxes/${BOX}/tracking`, route => route.fulfill({ status: 204, body: "" }));
 await page.route(`**/api/boxes/${BOX}/sync`, route => {
   boxCur = { ...boxCur, wired: true };
-  route.fulfill(json({ ok: true, note: `${BOX} is tracking work as skein-test-agent. Restart its agent to load the tracker's tools`, restart_agent: true }));
+  route.fulfill(json({ note: `${BOX} is tracking work as skein-test-agent. Restart its agent to load the tracker's tools`, restart_agent: true }));
 });
-let agentAnswer = { ok: true };
-await page.route(`**/api/boxes/${BOX}/restart-agent`, route => route.fulfill(json(agentAnswer)));
-await page.route(`**/api/boxes/${BOX}/restart`, route => route.fulfill(json({ ok: true })));
+let agentAnswer = null;
+await page.route(`**/api/boxes/${BOX}/restart-agent`, route => route.fulfill(agentAnswer ? { ...json(agentAnswer), status: 409 } : { status: 204 }));
+await page.route(`**/api/boxes/${BOX}/restart`, route => route.fulfill(json({ branch: "", warnings: [] })));
 const dialogs = [];
 page.on("dialog", d => { dialogs.push(`${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
 
@@ -275,11 +275,11 @@ await check("the agent's restart is asked of its own route, with its runtime", a
 await check("the agent's restart in a box out of date asks about the whole box, whose restart answers for both", async () => {
   await page.locator("#bswirego").click();
   if (!(await until(async () => (await page.locator("#bsrestartagent").count()) > 0))) throw new Error("no restart is offered");
-  agentAnswer = { ok: false, stale: ["launcher"], error: `${BOX} started before the last update` };
+  agentAnswer = { stale: ["launcher"], error: `${BOX} started before the last update` };
   await page.locator("#bsrestartagent").click();
   if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 1))) throw new Error(`no question: ${await text("#boxhead")}`);
   if (!(await until(async () => (await text("#bswiresaid")) === `Its agent was not restarted: ${BOX} started before the last update`))) throw new Error(`it says ${await text("#bswire")}`);
-  agentAnswer = { ok: true };
+  agentAnswer = null;
   await page.locator("#boxrestartyes").click();
   if (!(await until(async () => (await text("#bswiresaid")).startsWith("Its agent restarted")))) throw new Error(`it says ${await text("#bswire")}`);
   if (await page.locator("#bsrestartagent").count()) throw new Error("the agent's restart is still offered");

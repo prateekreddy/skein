@@ -95,7 +95,7 @@ page.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
 // No terminal reaches a server from here: a box's socket is stood in for.
 await page.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, () => {});
 // Every write under the fleet and the boxes is a stand-in's unless a check routes it itself.
-await page.route(/\/api\/(fleet|boxes)\//, r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: { ok: true } }));
+await page.route(/\/api\/(fleet|boxes)\//, r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: {} }));
 
 // The one box, running, as `/api/boxes` would list it.
 const ROW = { name: BOX, repo: "acme", branch: "main", state: "working", agent: "claude" };
@@ -369,7 +369,7 @@ await check("a refused box setting says why on its own row, and nothing else was
 // row says only "Saved."), or reads the warning as a refusal ("Not saved").
 await check("a tracking change that saved with a warning says it saved, and the warning, on its row", async () => {
   const warning = `${BOX}'s work tracking is changed, but the token old gave it could not be revoked (the gateway could not be reached). skein will try again when that tracker answers; to be sure now, revoke the agent ${BOX} there by hand.`;
-  await page.route(`**/api/boxes/${BOX}/tracking`, r => r.fulfill({ status: 200, json: { ok: true, warning } }));
+  await page.route(`**/api/boxes/${BOX}/tracking`, r => r.fulfill({ status: 200, json: { warning } }));
   try {
     await boxSettings();
     await page.locator('#boxset select[data-set="tracking"]').selectOption("none");
@@ -389,7 +389,7 @@ console.log("\nan error stays until it is closed");
 // replaces, or drops the server's reason; and if the notice goes by itself, or its Close does not
 // close it.
 await check("a refused Update skein says why in a notice that stays until it is closed, its lines kept", async () => {
-  await page.route("**/api/update/start", r => r.fulfill({ json: { ok: false, error: "an update is already running\nwait for it to finish" } }));
+  await page.route("**/api/update/start", r => r.fulfill({ status: 409, json: { error: "an update is already running\nwait for it to finish" } }));
   try {
     await page.evaluate(() => { NX.setting = "update"; go("settings"); });
     await page.evaluate(() => pressUpdateSkein());
@@ -408,7 +408,7 @@ await check("a refused Update skein says why in a notice that stays until it is 
 // to its first line.
 await check("Stop pressed twice sends one request, says Stopping… meanwhile, and its refusal is said whole, its lines kept", async () => {
   const stops = await holdPosts(`**/api/boxes/${BOX}/stop`,
-    { json: { ok: false, error: "sbx stop failed\nthe sandbox is busy resizing; try again in a minute" } }, 800);
+    { status: 500, json: { error: "sbx stop failed\nthe sandbox is busy resizing; try again in a minute" } }, 800);
   try {
     await boxSettings();
     // A box whose agent is at work is asked about first, so the question's own button is the one pressed.

@@ -50,9 +50,7 @@ function updBoxesMoved() {
 async function loadUpdate(again) {
   if (!again) loadVersions();
   try {
-    const r = await fetch("/api/update", { headers: { accept: "application/json" } });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().slice(0, 200));
-    UPD.state = await r.json();
+    UPD.state = await ask("/api/update", { line: 200 });
     UPD.error = "";
   } catch (e) {
     UPD.error = e.message;
@@ -65,9 +63,7 @@ async function loadUpdate(again) {
 
 async function loadVersions() {
   try {
-    const r = await fetch("/api/fleet/versions", { headers: { accept: "application/json" } });
-    if (!r.ok) return;
-    UPD.versions = await r.json();
+    UPD.versions = await ask("/api/fleet/versions");
   } catch { return; /* the last answer stays up */ }
   drawUpdate();
 }
@@ -176,8 +172,7 @@ async function pressSeal() {
   if (!o) return;
   UPD.sealSaid = { busy: true };
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/seal", { method: "POST", body: { to: o.to } }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/seal", { method: "POST", json: { to: o.to } });
   UPD.sealAsk = false;
   UPD.sealSaid = updSealSaid(r);
   loadUpdate(false);
@@ -222,26 +217,19 @@ function updVersionsHtml() {
   return html + `</div>`;
 }
 
-// Read a refusal's text: the version routes answer a refusal as plain text with a 409. The method
-// is written at each call, as the other pages' helpers do, so the route gate reads what is sent.
-async function updSend(url, { method, body } = {}) {
-  let r;
-  try {
-    r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  } catch { throw new Error("the host is not answering"); }
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
-  return r.json();
-}
+const UPD_AWAY = "the host is not answering";
+const updSend = (url, init) => ask(url, { line: 300, away: UPD_AWAY, ...init });
+const updPress = (url, init) => askEither(url, { away: UPD_AWAY, ...init });
 
 async function updVersionPress(act, a) {
   UPD.busy = `${a.c}/${a.e}`;
   drawUpdate();
   try {
     if (act === "rollout") {
-      await updSend("/api/fleet/versions/rollout", { method: "POST", body: { component: a.c, entry: a.e } });
+      await updSend("/api/fleet/versions/rollout", { method: "POST", json: { component: a.c, entry: a.e } });
       UPD.said = { tone: "ok", text: UPD_WORDS.rolled(a.e) };
     } else {
-      const d = await updSend("/api/fleet/versions/clean", { method: "POST", body: { kind: a.k, names: [a.e] } });
+      const d = await updSend("/api/fleet/versions/clean", { method: "POST", json: { kind: a.k, names: [a.e] } });
       UPD.said = { tone: "ok", text: UPD_WORDS.removed(a.e, updMb(d && d.freed)) };
     }
   } catch (e) {
@@ -257,8 +245,7 @@ async function updVersionPress(act, a) {
 async function pressUpdateSkein() {
   UPD.saw = ""; UPD.logAt = 0; UPD.ended = ""; UPD.quiet = 0; UPD.starting = true;
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/start", { method: "POST" }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/start", { method: "POST" });
   UPD.starting = false;
   if (!r.ok) { notice(UPD_WORDS.startFailed(r.error || "no reason given"), "warn"); drawUpdate(); return; }
   if (UPD.state) UPD.state.running = true;
@@ -287,9 +274,7 @@ function tailUpdate() {
   const step = async () => {
     let r;
     try {
-      const res = await fetch(`/api/update/log?from=${UPD.logAt}`, { headers: { accept: "application/json" } });
-      if (!res.ok) throw new Error(res.statusText);
-      r = await res.json();
+      r = await ask(`/api/update/log?from=${UPD.logAt}`);
     } catch {
       UPD.tail = setTimeout(step, 1500);
       return;
@@ -339,8 +324,7 @@ async function pressCancelUpdate() {
   UPD.cancelling = true;
   const b = updEl.querySelector("#updcancel");
   if (b) { b.disabled = true; b.textContent = UPD_WORDS.cancelling; }
-  let r;
-  try { r = await updSend("/api/update/cancel", { method: "POST", body: { run: UPD.run } }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/cancel", { method: "POST", json: { run: UPD.run } });
   if (!r.ok) {
     UPD.cancelling = false;
     notice(UPD_WORDS.cancelFailed(r.error || "no reason given"), "warn");
@@ -357,8 +341,7 @@ async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/restart", { method: "POST" }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/restart", { method: "POST" });
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
@@ -366,11 +349,11 @@ async function pressRestartBuild() {
   while (Date.now() - began < UPD_RESTART_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
     if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
-  try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
+  try { holder = await ask("/api/update/restart", { signal: AbortSignal.timeout(5000) }); } catch { /* nothing answered */ }
   UPD.restart = { tone: "warn", text: UPD_WORDS.didNotTake(holder, want, Math.round(UPD_RESTART_WAIT_MS / 1000)), cmd: (holder || r.holder || {}).look || "" };
   loadUpdate(false);
 }
@@ -384,19 +367,18 @@ async function pressRoll() {
   const was = (UPD.state && UPD.state.skein || {}).running || "";
   UPD.roll = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  let r;
-  try { r = await updSend("/api/update/rollback", { method: "POST", body: { to: o.to } }); } catch (e) { r = { ok: false, error: e.message }; }
+  const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
   const began = Date.now();
   while (Date.now() - began < UPD_ROLL_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
     if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
-  try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
+  try { holder = await ask("/api/update/restart", { signal: AbortSignal.timeout(5000) }); } catch { /* nothing answered */ }
   UPD.roll = { tone: "warn", text: UPD_WORDS.didNotTake(holder, o.to, Math.round(UPD_ROLL_WAIT_MS / 1000)), cmd: (holder || {}).look || "" };
   loadUpdate(false);
 }

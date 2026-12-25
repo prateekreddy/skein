@@ -3,20 +3,31 @@
 // The event stream carries the data (SKEIN-1523): the board rows and the Inbox arrive in it, and a
 // route it does not carry is named when its answer changes, so the page asks that one route again
 // (`NX_STALE`). The routes below are still read once at the start and after the page's own acts.
-async function readJson(url) {
-  const r = await fetch(url, { headers: { accept: "application/json" } });
-  if (r.status !== 200) return null;
-  return r.json();
+//
+// Every request that says why it was refused goes through `ask`: the JSON a route answered (null for
+// none), or an Error whose message is the reason, with its `status` and the whole `answer`
+// (`refusalOf`, cockpit/src/answer.mjs). `init` is fetch's own, with `json` for a body sent as JSON,
+// `line` to say only the reason's first line, and `away` for the words when nothing answered. The
+// method is written at each call, where the route check (`tools/route-check.py`) reads it.
+async function ask(url, init) {
+  const text = await (await askFor(url, init)).text();
+  return text ? JSON.parse(text) : null;
 }
-// The same for a read whose failure is drawn: throws why there is no answer, in skein's own words
-// when it gave some.
-async function readOrWhy(url) {
+// The same for an answer that is not JSON: the response itself.
+async function askFor(url, { json, line, away, ...init } = {}) {
+  if (json != null) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
   let r;
-  try { r = await fetch(url, { headers: { accept: "application/json" } }); } catch { throw new Error("skein did not answer"); }
-  if (r.status === 200) return r.json();
-  const said = (await r.text().catch(() => "")).trim();
-  throw new Error(said && !said.startsWith("<") ? said.slice(0, 400) : `skein answered ${r.status} and no reason`);
+  try { r = await fetch(url, init); } catch (e) { throw away ? new Error(away) : e; }
+  if (r.ok) return r;
+  throw Object.assign(new Error(), refusalOf(r.status, r.statusText, await r.text(), line));
 }
+// The same for a caller that goes on either way: `ok` says which, and a refusal keeps what came with it.
+const askEither = (url, init) => ask(url, init).then(d => ({ ...d, ok: true }), e => ({ ...e.answer, ok: false, error: e.message }));
+// A read whose refusal is drawn as nothing known.
+const readJson = url => ask(url).catch(e => { if (e.status) return null; throw e; });
+// A read whose failure is drawn, in skein's own words when it gave some.
+const readOrWhy = url => ask(url, { away: "skein did not answer" })
+  .catch(e => { throw e.error === "" ? new Error(`skein answered ${e.status} and no reason`) : e; });
 // What stands in place of what could not be read: why, and a button that reads it again.
 function unreadNote(what, why) {
   return `<div class="note unread" role="status">skein could not read ${esc(what)}: ${esc(why)} <button type="button" class="btn" data-readagain>Try again</button></div>`;

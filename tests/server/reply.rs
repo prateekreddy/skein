@@ -330,7 +330,7 @@ fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_f
     assert_eq!(codes, [200, 409], "{said:?}");
     let first = said.iter().find(|(_, c, _)| *c == 200).unwrap().0;
     let (_, _, lost) = said.iter().find(|(_, c, _)| *c == 409).unwrap();
-    let sentence = lost.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let sentence = super::movestream::why_of(lost);
     assert!(
         sentence.starts_with("web-main's question was already answered, at ")
             && sentence.ends_with(&format!(
@@ -862,7 +862,7 @@ fn a_finished_box_is_listed_until_it_is_answered_or_dismissed() {
         "/api/boxes/web-main/say",
         serde_json::json!({"text": " Yes, push it. ", "finish": first["finish"]}),
     );
-    assert_eq!(code, 200, "{raw}");
+    assert_eq!(code, 204, "{raw}");
     let sent: Vec<serde_json::Value> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
         .unwrap()
         .filter_map(|f| serde_json::from_slice(&std::fs::read(f.unwrap().path()).unwrap()).ok())
@@ -879,13 +879,13 @@ fn a_finished_box_is_listed_until_it_is_answered_or_dismissed() {
     assert!(next["aside"].is_null(), "its next finish is hidden: {next}");
     let set_aside = "/api/boxes/web-main/set-aside";
     let (code, raw) = post(set_aside, serde_json::json!({"finish": first["finish"]}));
-    assert_eq!(code, 200, "{raw}");
+    assert_eq!(code, 204, "{raw}");
     assert!(
         row()["aside"].is_null(),
         "dismissing an earlier finish hid this one"
     );
     let (code, raw) = post(set_aside, serde_json::json!({"finish": next["finish"]}));
-    assert_eq!(code, 200, "{raw}");
+    assert_eq!(code, 204, "{raw}");
     assert_eq!(row()["aside"], true, "a dismissed box is still listed");
 
     let (code, raw) = post("/api/boxes/web-main/say", serde_json::json!({"text": "  "}));

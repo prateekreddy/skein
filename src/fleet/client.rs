@@ -163,7 +163,7 @@ impl Server {
     }
 
     /// `method path` with `body` as JSON, answered as `T`: the route's own refusal is the error,
-    /// in its words, and so is an answer of `{"ok": false, "error": …}`.
+    /// in its words.
     pub fn call<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
@@ -196,12 +196,6 @@ impl Server {
             text => serde_json::from_str(text)
                 .map_err(|e| format!("skein's server answered something that is not JSON: {e}"))?,
         };
-        if value["ok"] == serde_json::json!(false) {
-            return Err(value["error"]
-                .as_str()
-                .unwrap_or("skein's server refused it, and did not say why")
-                .to_string());
-        }
         serde_json::from_value(value)
             .map_err(|e| format!("skein's server answered in a shape this skein cannot read: {e}"))
     }

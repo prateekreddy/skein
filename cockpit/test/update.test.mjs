@@ -53,18 +53,18 @@ test("a refused token is sent where that token is replaced", () => {
 
 test("a refused restart says why, and offers the command when there is one", () => {
   const h = { port: 7878, server: 42, doorway: 0 };
-  assert.deepEqual(updRestartRefused({ ok: false, why: "no-doorway", holder: h }), { tone: "warn", text: UPD_WORDS.noDoorway(h), cmd: "kill 42", declined: UPD_WORDS.noDoorwayDeclined(h) });
-  assert.deepEqual(updRestartRefused({ ok: false, why: "nothing-newer" }), { tone: "", text: UPD_WORDS.nothingNewer, cmd: "", declined: "" });
+  assert.deepEqual(updRestartRefused({ code: "no-doorway", holder: h }), { tone: "warn", text: UPD_WORDS.noDoorway(h), cmd: "kill 42", declined: UPD_WORDS.noDoorwayDeclined(h) });
+  assert.deepEqual(updRestartRefused({ code: "nothing-newer", error: "Nothing newer." }), { tone: "", text: "Nothing newer.", cmd: "", declined: "" });
   assert.equal(updRestartRefused({ ok: false, error: "boom" }).text, "Could not restart: boom");
 });
 
 test("the restart's kill line says what leaving it unrun leaves (SKEIN-452)", () => {
   // Fails if the line is offered with no cost of declining, or if that sentence stops naming the
   // server it is about, or reads as a fault.
-  const r = updRestartRefused({ ok: false, why: "no-doorway", holder: { port: 7878, server: 42, doorway: 0 } });
+  const r = updRestartRefused({ code: "no-doorway", holder: { port: 7878, server: 42, doorway: 0 } });
   assert.match(r.declined, /^If you don't: this server \(pid 42\) goes on serving this page/);
   assert.match(r.declined, /Nothing breaks\.$/);
-  assert.equal(updRestartRefused({ ok: false, why: "no-doorway" }).declined, "", "no command, so nothing to decline");
+  assert.equal(updRestartRefused({ code: "no-doorway" }).declined, "", "no command, so nothing to decline");
 });
 
 test("Claude Code offers no Roll out, a Rust toolchain that passed does, and Remove is the server's word", () => {
@@ -209,9 +209,10 @@ test("a person's roll back is said as theirs, not as the doorway's fall-back (SK
 });
 
 test("a refused roll says why in the pane's words (SKEIN-1877)", () => {
-  assert.equal(updRollRefused({ why: "moved" }).text, UPD_WORDS.rollMoved);
-  assert.equal(updRollRefused({ why: "nothing-to-roll-to" }).text, UPD_WORDS.rollNothing);
-  assert.equal(updRollRefused({ why: "no-doorway", holder: { port: 7878, server: 12 } }).cmd, "kill 12");
+  assert.deepEqual(updRollRefused({ code: "moved", error: "Not rolled." }), { tone: "warn", text: "Not rolled.", cmd: "", declined: "" });
+  assert.equal(updRollRefused({ code: "nothing-to-roll-to", error: "Nothing." }).tone, "");
+  assert.equal(updRollRefused({ error: "boom" }).text, "Could not roll: boom");
+  assert.equal(updRollRefused({ code: "no-doorway", holder: { port: 7878, server: 12 } }).cmd, "kill 12");
 });
 
 test("an update whose new doorway did not start says the doorway from before was kept (SKEIN-1886)", () => {
@@ -276,8 +277,8 @@ test("the seal card is offered only while a schema change is held, and its confi
   assert.match(o.ask, /build before cannot open your data/);
   assert.match(updSeal({ to: 3, changes: ["a", "b"] }).text, /holds back 2 changes/);
   assert.deepEqual(updSealSaid({ ok: true, schema: 2 }), { tone: "ok", text: UPD_WORDS.sealed });
-  assert.equal(updSealSaid({ ok: false, why: "moved" }).text, UPD_WORDS.sealMoved);
-  assert.equal(updSealSaid({ ok: false, why: "failed", error: "disk full" }).text, "Could not seal: disk full");
+  assert.deepEqual(updSealSaid({ code: "moved", error: "Not sealed." }), { tone: "warn", text: "Not sealed." });
+  assert.equal(updSealSaid({ error: "disk full" }).text, "Could not seal: disk full");
 });
 
 test("a CLI with nothing rolled out says the next start makes one, never that boxes run the sandbox's own (SKEIN-1382)", () => {

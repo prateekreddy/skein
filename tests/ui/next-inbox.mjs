@@ -1100,9 +1100,10 @@ const restartAnswers = [];
 await page.route(`**/api/boxes/*/restart*`, async route => {
   const req = route.request();
   restarts.push({ path: new URL(req.url()).pathname, method: req.method(), body: req.postData() || null });
-  const answer = restartAnswers.shift() || { ok: true, clears: false };
+  const answer = restartAnswers.shift() || { clears: false };
   if (answer.clears) { signIn.boxes = []; fakeQueue = []; }
-  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: answer.ok, ...(answer.error ? { error: answer.error } : {}), ...(answer.stale ? { stale: answer.stale } : {}) }) });
+  const { clears, ...sent } = answer;
+  route.fulfill({ status: sent.error ? 409 : 200, json: sent });
 });
 signIn.live = true;
 signIn.boxes = [BOX];
@@ -1161,7 +1162,7 @@ await check("a Restart being asked goes with its item, and the next one asks for
 // What would make this fail: success taken from the route's answer rather than health read after
 // it (the item would vanish while the box still opens on the sign-in screen), or nothing said.
 await check("a restart that leaves the box at the sign-in screen keeps the item, and says so and what next", async () => {
-  restartAnswers.push({ ok: true, clears: false });
+  restartAnswers.push({ clears: false });
   await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
   await page.locator("#ibrestartyes").click();
   if (!(await until(() => restarts.length === 1))) throw new Error(`${restarts.length} restarts sent`);
@@ -1177,7 +1178,7 @@ await check("a restart that leaves the box at the sign-in screen keeps the item,
 // What would make this fail: inbox.js saying the refusal with nothing to press.
 await check("an agent's restart the server answers is out of date is asked about whole", async () => {
   const before = restarts.length;
-  restartAnswers.push({ ok: false, error: "older", stale: ["launcher"] });
+  restartAnswers.push({ error: "older", stale: ["launcher"] });
   await page.evaluate(b => {
     const plan = boxRestartPlan({ ...boxNamed(b), cover: "", stale: [] }, groupOf);
     ibRestartNow(ibSelected(ibItems()), b, plan);
@@ -1192,7 +1193,7 @@ await check("an agent's restart the server answers is out of date is asked about
 // What would make this fail: the row left up once health no longer names the box, or the
 // recovery not said once its item has gone.
 await check("a restart that takes the box past the sign-in screen takes the item away and says so", async () => {
-  restartAnswers.push({ ok: true, clears: true });
+  restartAnswers.push({ clears: true });
   await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
   await page.locator("#ibrestartyes").click();
   if (!(await until(() => restarts.length === 2))) throw new Error(`${restarts.length} restarts sent`);

@@ -58,17 +58,8 @@ function openMemories(repo) {
   go("memories");
   loadMemories();
 }
-// One request, answered with the body or thrown with the server's own words. Each caller writes its
-// URL and its method out where it asks, which is what the server's route check reads.
-async function memAsk(url, opts) {
-  const r = await fetch(url, opts);
-  if (!r.ok) {
-    const e = new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    e.status = r.status;
-    throw e;
-  }
-  return r.json();
-}
+// One request, said as one line when it is refused.
+const memAsk = (url, opts) => ask(url, { line: true, ...opts });
 // Whether a rule is being written that is not what the page has for it.
 function mrTyped() {
   if (MR.mode === "add") return !!MR.draft.trim();
@@ -99,7 +90,7 @@ async function sendSharedRule(body) {
   let after = null, err = "";
   try {
     after = await memAsk(`/api/repos/${encodeURIComponent(repo)}/rules`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", json: body,
     });
   } catch (e) { err = e.message; }
   if (MR.repo !== repo) return;
@@ -246,7 +237,7 @@ async function saveMemory(text, done) {
   renderMemories();
   try {
     const file = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, text, base: MM.file.rev }),
+      method: "POST", json: { name, text, base: MM.file.rev },
     });
     if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
     if (!memoryIsFor(file, repo, name)) throw new Error("skein answered for another file");
@@ -278,7 +269,7 @@ async function deleteMemory() {
   renderMemories();
   try {
     const list = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file`, {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, base: MM.file.rev }),
+      method: "DELETE", json: { name, base: MM.file.rev },
     });
     if (MM.repo !== repo) { MM.busy = false; return; }
     if (!memoryIsFor(list, repo)) throw new Error("skein answered for another repo");

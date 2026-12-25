@@ -3,7 +3,7 @@
 
 use axum::Json;
 
-pub(super) async fn api_asks() -> Result<Json<Vec<skein::asks::Ask>>, super::Died> {
+pub(super) async fn api_asks() -> super::Answer<Vec<skein::asks::Ask>> {
     // Blocking: it execs into the sandbox to read the queue.
     super::blocking(skein::asks::fleet_asks).await.map(Json)
 }

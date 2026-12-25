@@ -868,19 +868,15 @@ export function inboxStale(refusal, when) {
   return null;
 }
 
-// What the card says when its answer was refused, from the route's status and body. The box
+// What the card says when its answer was refused, from the refusal (`refusalOf`, answer.mjs). The box
 // withdrew or replaced the question first ([`inboxStale`]); or another answer got there first, the
 // route's 409 in words (SKEIN-1564), which says what that answer was and is said whole, and the
 // card is `answered`, so a line typed on it goes; or the server's own words, and the status when
 // it gave none.
-export function inboxRefused(status, body, when) {
-  const said = String(body || "").trim();
-  let refusal = null;
-  try { refusal = JSON.parse(said); } catch { /* a refusal in words */ }
-  const stale = inboxStale(refusal, when);
+export function inboxRefused({ status, error, answer }, when) {
+  const stale = inboxStale(answer, when);
   if (stale) return { text: stale.text, withdrawn: stale.withdrawn, answered: false };
-  if (status === 409 && said && !refusal) return { text: said, withdrawn: false, answered: true };
-  return { text: said || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: false };
+  return { text: error || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: status === 409 && !!error };
 }
 
 // What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),

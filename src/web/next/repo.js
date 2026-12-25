@@ -110,8 +110,7 @@ async function askRepoLosses(id) {
   for (const r of rows) {
     let u;
     try {
-      const resp = await fetch(`/api/boxes/${encodeURIComponent(r.name)}/unpushed`);
-      u = resp.ok ? await resp.json() : { known: false, why: ((await resp.text()) || resp.statusText).trim() };
+      u = await ask(`/api/boxes/${encodeURIComponent(r.name)}/unpushed`);
     } catch (e) { u = { known: false, why: e.message }; }
     if (RP.id !== id) return;
     RP.losses[r.name] = u;
@@ -302,8 +301,7 @@ function repoMovedBackRows(rec) {
 }
 // Check again and Accept answer what is still moved backwards; the record on screen takes it, and
 // a notice cleared says so where it was. `send` makes the request, written whole at each call with
-// its method, so the route check (`tools/route-check.py`) can see which route the page calls and
-// how.
+// its method, for the route check.
 async function repoBackPost(what, send) {
   const id = RP.id;
   if (!id || (repoBack.id === id && repoBack.busy)) return;
@@ -311,9 +309,7 @@ async function repoBackPost(what, send) {
   repoBack = { id, busy: what, said: null };
   renderRepo();
   try {
-    const r = await send();
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    const d = await r.json();
+    const d = await send();
     if (RP.id !== id) return;
     RP.rec = { ...RP.rec, moved_back: d.moved_back || [] };
     const left = repoMovedBack(RP.rec).length;
@@ -390,11 +386,7 @@ async function removeRepoNow() {
   renderRepoRemove();
   let d;
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}`, {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: RP.rm.typed.trim() }),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json().catch(() => ({}));
+    d = await ask(`/api/repos/${encodeURIComponent(id)}`, { method: "DELETE", json: { name: RP.rm.typed.trim() } }) || {};
   } catch (e) {
     RP.rm.busy = false; RP.rm.said = `Not removed: ${e.message}`;
     renderRepoRemove();
@@ -477,8 +469,7 @@ function repoMoveRows(mv) {
 async function askCopyLeftBehind(id) {
   let copy;
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`);
-    copy = r.ok ? await r.json() : { error: ((await r.text()) || r.statusText).trim().split("\n")[0] };
+    copy = await ask(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`, { line: true });
   } catch (e) { copy = { error: e.message }; }
   if (repoMv.id !== id) return;
   repoMv.copy = copy;
@@ -497,11 +488,9 @@ async function repoMoveCode() {
   let d;
   try {
     // Each route written whole where it is called, so the route gate reads which one is asked.
-    const r = mv.kind === "arrival"
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json();
+    d = mv.kind === "arrival"
+      ? await ask(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", json: { code } })
+      : await ask(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", json: { code } });
   } catch (e) {
     repoMv.busy = false;
     repoMv.said = { text: `${mv.kind === "arrival" ? "Not started" : "Not recorded"}: ${e.message}`, tone: "bad" };
@@ -567,11 +556,9 @@ async function repoMoveBoxGo() {
   let d;
   try {
     const name = repoMv.typed.trim();
-    const r = del
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json().catch(() => ({}));
+    d = (del
+      ? await ask(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", json: { name } })
+      : await ask(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", json: { name } })) || {};
   } catch (e) {
     repoMv.busy = false; repoMv.dsaid = `${del ? "Not deleted" : "Not brought back"}: ${e.message}`;
     renderRepoMoveBox();
@@ -637,11 +624,7 @@ async function archiveRepoNow(on) {
   archiveBusy = true; RP.archiveAsk = ""; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived: on }),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    const d = await r.json().catch(() => ({}));
+    const d = await ask(`/api/repos/${encodeURIComponent(id)}/archive`, { method: "POST", json: { archived: on }, line: true }) || {};
     if (RP.id !== id) return;
     // A move called off by unarchiving is gone from the record, which leaves the field out.
     if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived, moving: d.repo.moving };
@@ -692,11 +675,7 @@ function saveRepoSetting(key, body, fields = []) {
   });
 }
 async function sendRepoSetting(id, key, body) {
-  const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-  const rec = await r.json().catch(() => null);
+  const rec = await ask(`/api/repos/${encodeURIComponent(id)}/settings`, { method: "POST", json: body, line: true });
   // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
   // the answer says what became of them: revoked, or not yet and why.
   const t = rec && rec.tracking;
@@ -744,11 +723,7 @@ function saveRepoCiBuilds(key, el) {
     const body = { dirs: was.dirs || [], cap: was.cap || "" };
     if (key === "ci_dirs") body.dirs = sent.split("\n").map(d => d.trim()).filter(Boolean);
     else body.cap = sent.trim();
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/ci-builds`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    const declared = await r.json();
+    const declared = await ask(`/api/repos/${encodeURIComponent(id)}/ci-builds`, { method: "POST", json: body, line: true });
     repoCiWrites++;
     if (RP.id === id) {
       const ci = RP.ci || kept;
@@ -802,11 +777,10 @@ if (repoEl) {
     if (e.target.closest("#rparchivego")) { archiveRepoNow(true); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
     if (e.target.closest("#rpleave")) { saveRepoSetting("jobs_may_leave", { jobs_may_leave: !(RP.rec && RP.rec.jobs_may_leave) }); return; }
-    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }
+    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => ask(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }
     const accept = e.target.closest("[data-accept]");
-    if (accept) { repoBackPost(accept.dataset.accept, () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/accept-history`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ branch: accept.dataset.accept, now: accept.dataset.now || null }),
+    if (accept) { repoBackPost(accept.dataset.accept, () => ask(`/api/repos/${encodeURIComponent(RP.id)}/accept-history`, {
+        method: "POST", json: { branch: accept.dataset.accept, now: accept.dataset.now || null },
       }));
       return;
     }
@@ -847,14 +821,10 @@ async function newBoxFromRepo(id) {
   const btn = document.getElementById("rpnew");
   if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
   try {
-    const named = await (await fetch(`/api/repos/${encodeURIComponent(id)}/box-name`)).json();
-    if (!named.box) throw new Error(named.error || "no name was suggested");
-    const r = await fetch(`/api/boxes/${encodeURIComponent(named.box)}/create`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo: id }),
-    });
-    if (r.status !== 202) throw new Error(((await r.json().catch(() => ({}))).error) || r.statusText);
+    const { box } = await ask(`/api/repos/${encodeURIComponent(id)}/box-name`);
+    await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo: id } });
     await loadBoxes();
-    openBox(named.box);
+    openBox(box);
   } catch (e) {
     RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     renderRepo();

@@ -325,12 +325,12 @@ fn a_running_box_moves_through_a_cut_link_and_a_stopped_server() {
     }
     in_the_box(&m.from_home, &tree, "echo 'not committed' > work.txt");
     let start_here = |m: &Machines| {
-        let (_, raw) = post(
+        let (code, raw) = post(
             &m.from,
             &format!("/api/boxes/{BOX}/restart"),
             serde_json::json!({}),
         );
-        assert_eq!(json_of(&raw)["ok"], true, "{raw}");
+        assert_eq!(code, 200, "{raw}");
         until_box("the box did not start again on the laptop", &m.from_home);
     };
 
@@ -409,16 +409,12 @@ fn a_running_box_moves_through_a_cut_link_and_a_stopped_server() {
         !tree.join(".said.tmp").exists() && !tree.join(".said").exists(),
         "the box there works in the laptop's checkout"
     );
-    let (_, raw) = post(
+    let (code, raw) = post(
         &m.from,
         &format!("/api/boxes/{BOX}/restart"),
         serde_json::json!({}),
     );
-    assert_eq!(
-        json_of(&raw)["ok"],
-        false,
-        "the laptop started it too: {raw}"
-    );
+    assert_eq!(code, 500, "the laptop started it too: {raw}");
 }
 
 fn until_box(what: &str, home: &Scratch) {

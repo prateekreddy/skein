@@ -5,15 +5,15 @@
 //! (`skein::box_rules::read_shared_rules`, SKEIN-1525).
 
 use super::*;
-use skein::memories::{Memory, Refused, Watch, LOOK_EVERY};
+use skein::memories::{FileView, Listing, Memory, Refused as Kept, Watch, LOOK_EVERY};
 
-/// The memory of the repo in the URL, or `None` for a repo skein does not have. The repo is looked up by its id and the directory
-/// taken from its own record, so no request can name a directory.
-fn memory_of(id: &str) -> Option<Memory> {
-    skein::repos::load_repos()
-        .into_iter()
-        .find(|r| r.id == id)
-        .map(|r| Memory::of(&r.id, &r.store))
+/// The memory of the repo in the URL. The repo is looked up by its id and the directory taken from
+/// its own record, so no request can name a directory.
+fn memory_of(id: &str) -> Result<Memory, Refused> {
+    let repos = skein::repos::load_repos();
+    let repo = repos.iter().find(|r| r.id == id);
+    repo.map(|r| Memory::of(&r.id, &r.store))
+        .ok_or_else(|| missing(skein::repos::no_such_repo(id)))
 }
 
 /// **Every repo's memory history, taken every [`LOOK_EVERY`] with no cockpit open** (SKEIN-1672),
@@ -55,36 +55,20 @@ impl skein::reconcile::Reconciler for Memories {
     }
 }
 
-fn no_repo(id: &str) -> Response {
-    (StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()
-}
-
-fn refused(r: Refused) -> Response {
-    let status = match &r {
-        Refused::Bad(_) => StatusCode::BAD_REQUEST,
-        Refused::Missing(_) => StatusCode::NOT_FOUND,
-        Refused::Changed(_) => StatusCode::CONFLICT,
-        Refused::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (status, r.words().to_string()).into_response()
-}
-
-async fn answered<T: serde::Serialize + Send + 'static>(
-    work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-) -> Response {
-    match tokio::task::spawn_blocking(work).await {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(r)) => refused(r),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+/// Why a memory was not read or changed, under the status its kind is.
+fn kept(r: Kept) -> Refused {
+    match &r {
+        Kept::Bad(_) => bad(r.words()),
+        Kept::Missing(_) => missing(r.words()),
+        Kept::Changed(_) => conflict(r.words()),
+        Kept::Failed(_) => failed(r.words()),
     }
 }
 
 /// The repo's memory files: `memories::Listing`.
-pub(super) async fn api_memory(Path(id): Path<String>) -> Response {
-    match memory_of(&id) {
-        Some(m) => answered(move || m.list()).await,
-        None => no_repo(&id),
-    }
+pub(super) async fn api_memory(Path(id): Path<String>) -> Answer<Listing> {
+    let m = memory_of(&id)?;
+    answered(kept, move || m.list()).await
 }
 
 /// One file with its history, `?name=`; with `&at=<commit>`, the text it had at that step:
@@ -92,13 +76,11 @@ pub(super) async fn api_memory(Path(id): Path<String>) -> Response {
 pub(super) async fn api_memory_file(
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
-) -> Response {
+) -> Answer<FileView> {
     let name = q.get("name").cloned().unwrap_or_default();
     let at = q.get("at").cloned().unwrap_or_default();
-    match memory_of(&id) {
-        Some(m) => answered(move || m.read(&name, &at)).await,
-        None => no_repo(&id),
-    }
+    let m = memory_of(&id)?;
+    answered(kept, move || m.read(&name, &at)).await
 }
 
 #[derive(Deserialize)]
@@ -116,33 +98,27 @@ pub(super) struct MemoryChange {
 pub(super) async fn api_write_memory(
     Path(id): Path<String>,
     Json(c): Json<MemoryChange>,
-) -> Response {
-    match memory_of(&id) {
-        Some(m) => answered(move || m.write(&c.name, &c.text, &c.base)).await,
-        None => no_repo(&id),
-    }
+) -> Answer<FileView> {
+    let m = memory_of(&id)?;
+    answered(kept, move || m.write(&c.name, &c.text, &c.base)).await
 }
 
 /// The owner's delete: `{name, base}`, answered with the listing after it.
 pub(super) async fn api_delete_memory(
     Path(id): Path<String>,
     Json(c): Json<MemoryChange>,
-) -> Response {
-    match memory_of(&id) {
-        Some(m) => answered(move || m.delete(&c.name, &c.base)).await,
-        None => no_repo(&id),
-    }
+) -> Answer<Listing> {
+    let m = memory_of(&id)?;
+    answered(kept, move || m.delete(&c.name, &c.base)).await
 }
 
 /// The rules that reach past one box, beside the repo's memory files (SKEIN-1525): those for every
 /// box in every repo and those for every box of this repo — `box_rules::SharedRules`. Read off the
 /// host: no box is entered.
-pub(super) async fn api_shared_rules(Path(id): Path<String>) -> Response {
-    match tokio::task::spawn_blocking(move || skein::box_rules::read_shared_rules(&id)).await {
-        Ok(Ok(rules)) => Json(rules).into_response(),
-        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+pub(super) async fn api_shared_rules(
+    Path(id): Path<String>,
+) -> Answer<skein::box_rules::SharedRules> {
+    answered(missing, move || skein::box_rules::read_shared_rules(&id)).await
 }
 
 /// The owner's change to one of them — add, edit, retract, merge or widen (`box_rules::Change`) —
@@ -150,13 +126,9 @@ pub(super) async fn api_shared_rules(Path(id): Path<String>) -> Response {
 pub(super) async fn api_change_shared_rules(
     Path(id): Path<String>,
     Json(change): Json<skein::box_rules::Change>,
-) -> Response {
-    let done =
-        tokio::task::spawn_blocking(move || skein::box_rules::change_shared_rules(&id, &change))
-            .await;
-    match done {
-        Ok(Ok(rules)) => Json(rules).into_response(),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+) -> Answer<skein::box_rules::SharedRules> {
+    answered(conflict, move || {
+        skein::box_rules::change_shared_rules(&id, &change)
+    })
+    .await
 }

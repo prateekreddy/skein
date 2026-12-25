@@ -151,9 +151,7 @@ async function wireBox(name) {
   renderBoxWire();
   let d = {};
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/sync`, { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    d = await r.json().catch(() => ({}));
+    d = await ask(`/api/boxes/${encodeURIComponent(name)}/sync`, { method: "POST", line: true }) || {};
   } catch (e) {
     if (boxWiring.name !== name) return;
     boxWiring = { name, busy: "", said: `Not wired: ${e.message}`, tone: "bad", restart: false };
@@ -171,11 +169,8 @@ async function restartWiredAgent(name) {
   renderBoxWire();
   let d = {};
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/restart-agent`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime: (boxSetCur && boxSetCur.agent) || "" }),
-    });
-    d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    d = await askEither(`/api/boxes/${encodeURIComponent(name)}/restart-agent`, { method: "POST", json: { runtime: (boxSetCur && boxSetCur.agent) || "" } });
+    if (!d.ok) throw new Error(d.error);
   } catch (e) {
     // Out of date: its page asks about the whole box, whose start loads the tracker's tools too.
     if (!boxRestarts.get(name)?.busy) askIfOlder(name, d);
@@ -272,8 +267,7 @@ async function askLoss(name) {
   renderBoxEnd();
   let u = null;
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/unpushed`);
-    u = r.ok ? await r.json() : { known: false, why: ((await r.text()) || r.statusText).trim() };
+    u = await ask(`/api/boxes/${encodeURIComponent(name)}/unpushed`);
   } catch (e) { u = { known: false, why: e.message }; }
   if (ticket !== boxLossTicket || boxEnd.name !== name) return;
   boxEnd.loss = u;
@@ -302,9 +296,8 @@ async function stopBox(name) {
   renderBoxEnd();
   let came = ["Stopped. Its checkout is kept.", "ok"];
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
-    const d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
+    if (!d.ok) throw new Error(d.error);
   } catch (e) { came = [`Not stopped: ${e.message}`, "bad"]; }
   await loadBoxes();
   endCame(end, ...came);
@@ -318,11 +311,8 @@ async function deleteBox(name) {
   renderBoxEnd();
   let d;
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/destroy`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed }),
-    });
-    d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    d = await askEither(`/api/boxes/${encodeURIComponent(name)}/destroy`, { method: "POST", json: { name: typed } });
+    if (!d.ok) throw new Error(d.error);
   } catch (e) { endCame(end, `Not deleted: ${e.message}`, "bad"); return; }
   // Gone, and its settings with it; another box's stay as they are. A warning is something left for
   // the person to do (a token not revoked, a clone left behind), so it is a notice the page draws,
@@ -355,8 +345,7 @@ async function askAgentToPush(name) {
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or
 // throws the server's reason. Shared with the repo page's Remove.
 async function saveBoxToMac(name) {
-  const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/bundle`, { method: "POST" });
-  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+  const r = await askFor(`/api/boxes/${encodeURIComponent(name)}/bundle`, { method: "POST", line: true });
   const { file, branches } = savedFile(name, r.headers.get("X-Skein-File"), r.headers.get("X-Skein-Branches"));
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
@@ -400,11 +389,7 @@ function saveBoxSetting(name, key, value, fields = []) {
 async function sendBoxSetting(name, key, w, settle) {
   let warning = "";
   try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
-    if (r.status === 200) warning = ((await r.json().catch(() => ({}))).warning) || "";
+    warning = (await ask(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, { method: "POST", json: w.body, line: true }) || {}).warning || "";
   } catch (e) {
     settle(false);
     // The choice refused is drawn as the server has it.

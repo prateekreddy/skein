@@ -62,9 +62,7 @@ async function frAskInstalled() {
   const id = firstRunIdentity(FR.grants);
   if (!id) return;
   try {
-    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id.id)}`);
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    FR.listing = await r.json();
+    FR.listing = await ask(`/api/github/repos?identity=${encodeURIComponent(id.id)}`);
     delete FR.said.listing;
   } catch (e) {
     FR.said.listing = { text: `GitHub could not be asked about the App: ${e.message}`, tone: "bad" };
@@ -92,13 +90,7 @@ async function loadMachineName() {
   return m;
 }
 async function saveMachineName(name) {
-  const r = await fetch("/api/fleet/machine", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  const said = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(said.error || r.statusText);
+  const said = await ask("/api/fleet/machine", { method: "POST", json: { name } }) || {};
   if (said.machine) NX.machine = said.machine;
   return said.machine;
 }
@@ -220,15 +212,6 @@ function drawFirstRun() {
   if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
 
-// A POST, with the method written at each call so the route check (`tools/route-check.py`) reads it
-// there; this reads the answer.
-const frJson = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-async function frAnswer(sent) {
-  const r = await sent;
-  const text = await r.text();
-  if (!r.ok) throw new Error((text || r.statusText).trim());
-  try { return JSON.parse(text); } catch { return {}; }
-}
 async function frDo(key, work) {
   FR.busy = key;
   delete FR.said[key];
@@ -252,10 +235,10 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; drawFirstRun(); return; }
-    frDo("identity", () => frAnswer(fetch("/api/fleet/identities", { method: "POST", ...frJson(made.body) })));
+    frDo("identity", () => ask("/api/fleet/identities", { method: "POST", json: made.body }));
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
-    frDo("access", async () => { await frAnswer(fetch(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", ...frJson() })); FR.listing = null; });
+    frDo("access", async () => { await ask(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", json: {} }); FR.listing = null; });
   } else if (what === "token" || what === "appsetup") go("settings", "identities");
   else if (what === "skip") {
     FR.skipped = true;
@@ -268,12 +251,10 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "open") openBox(b.dataset.box);
 });
 async function frStartBox(repo) {
-  const named = await (await fetch(`/api/repos/${encodeURIComponent(repo)}/box-name`)).json();
-  if (!named.box) throw new Error(`No box was made: ${named.error || "no name was suggested"}`);
-  const r = await fetch(`/api/boxes/${encodeURIComponent(named.box)}/create`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
-  });
-  if (r.status !== 202) throw new Error(`No box was made: ${((await r.json().catch(() => ({}))).error) || r.statusText}`);
+  try {
+    const { box } = await ask(`/api/repos/${encodeURIComponent(repo)}/box-name`);
+    await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo } });
+  } catch (e) { throw new Error(`No box was made: ${e.message}`); }
   await loadBoxes();
 }
 

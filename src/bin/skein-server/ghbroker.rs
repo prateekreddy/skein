@@ -1,9 +1,9 @@
 //! The GitHub broker's place in the server (SKEIN-2002): started here, each box's switch for it,
 //! and its egress logs served to the cockpit. What it is lives in `skein::ghbroker`.
 
-use axum::extract::{Path, Query};
+use super::answer::*;
+use axum::extract::Query;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 /// Start the broker, on this runtime, beside the cockpit, on the listener the doorway handed in
@@ -35,20 +35,11 @@ pub(super) struct SwitchReq {
 /// from its next start. Behind the router's `gate`, as every box setting is: a box turning its own
 /// off would put its tokens back in it.
 pub(super) async fn api_set_box_gh_broker(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Json(r): Json<SwitchReq>,
-) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
-    match skein::ghbroker::set_for(&skein::config::skein_home(), &name, r.on) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
+) -> Result<StatusCode, Refused> {
+    skein::ghbroker::set_for(&skein::config::skein_home(), &name, r.on).map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Deserialize)]
@@ -61,14 +52,10 @@ pub(super) struct EgressQuery {
 /// as `skein::ghbroker::log::Entry` objects. 200 entries unless `?limit=` asks for fewer or more,
 /// up to 5,000.
 pub(super) async fn api_box_egress(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Query(q): Query<EgressQuery>,
-) -> Response {
+) -> Answer<Vec<skein::ghbroker::log::Entry>> {
     let limit = q.limit.unwrap_or(200).min(5000);
     let home = skein::config::skein_home();
-    match tokio::task::spawn_blocking(move || skein::ghbroker::egress(&home, &name, limit)).await {
-        Ok(Ok(entries)) => Json(entries).into_response(),
-        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    answered(bad, move || skein::ghbroker::egress(&home, &name, limit)).await
 }
