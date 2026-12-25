@@ -381,7 +381,7 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
     .await;
     match res {
         Ok(Ok(added)) => Json(serde_json::json!({
-            "repo": added.repo, "warning": null, "slug": "", "token_note": "", "kept": added.kept,
+            "repo": added.repo, "slug": "", "token_note": "", "kept": added.kept,
         }))
         .into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),

@@ -319,7 +319,7 @@ await page.route("**/api/repos", async route => {
   if (body && body.local) return route.continue();
   if (refuseAdd > 0) { refuseAdd--; return route.fulfill({ status: 400, contentType: "text/plain", body: "git clone failed: could not resolve host github.com" }); }
   const id = String((body && body.source) || "").includes("fresh") ? "fresh" : "web";
-  route.fulfill(json({ repo: { id, source: body.source }, warning: "", slug: "", token_note: "" }));
+  route.fulfill(json({ repo: { id, source: body.source }, slug: "", token_note: "" }));
 });
 // A folder's files, on their way to the real server: which went, and under which ticket.
 // `refuseFolderSend` is the count of sends at which one file is refused, so an upload stops
