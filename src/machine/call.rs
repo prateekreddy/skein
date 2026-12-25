@@ -71,6 +71,15 @@ impl Reply {
             .unwrap_or_else(|| String::from_utf8_lossy(&self.body).trim().to_string())
     }
 
+    /// Whether the far side only said that it is still starting, and so did nothing: what it was
+    /// asked is asked again once it is up (`starting.rs` of the server).
+    pub fn starting(&self) -> bool {
+        self.status == 503
+            && self
+                .read::<serde_json::Value>()
+                .is_some_and(|v| v["starting"] == true)
+    }
+
     /// The answer as a `T`, when it is one.
     pub fn read<T: DeserializeOwned>(&self) -> Option<T> {
         serde_json::from_slice(&self.body).ok()

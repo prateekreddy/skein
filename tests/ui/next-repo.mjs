@@ -777,6 +777,27 @@ await check("a failed clone says why, and carrying on does not make the reposito
   if (JSON.stringify(addPosts.at(-1)) !== JSON.stringify({ source: "https://github.com/wk/fresh.git", identity: "work", credential: "work-pat" })) throw new Error(`the add sent ${JSON.stringify(addPosts.at(-1))}`);
   if (boxCreates[1].box !== "fresh-first") throw new Error(`the box made was ${boxCreates[1].box}`);
 });
+const nothingFailed = async when => {
+  const failed = await page.locator("#addrepo .arstep.failed").allInnerTexts();
+  if (failed.length || (await text("#argo")) !== "Add repo and start box") throw new Error(`with ${when} it still says ${JSON.stringify(failed)}, and the button ${await text("#argo")}`);
+};
+// SKEIN-2123. What would make it fail: the old reason kept beside another URL, or forgotten for a word
+// typed about the first box, which is no other repo.
+await check("a failed clone's reason goes when another URL is typed, and stays for a new box name", async () => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://git.example.com/a/one.git");
+  refuseAdd = 1;
+  await page.locator("#argo").click();
+  const failed = page.locator('#addrepo .arstep.failed[data-step="clone"]');
+  if (!(await until(async () => (await failed.count()) === 1))) throw new Error("the clone step did not fail on screen");
+  await page.locator("#arboxname").fill("first");
+  if ((await failed.count()) !== 1) throw new Error("a box name typed took the reason away");
+  await page.locator("#arpaste").fill("https://git.example.com/a/two.git");
+  await nothingFailed("another URL");
+  await page.locator('#addrepo [data-ar="close"]').first().click();
+});
 // SKEIN-2072. Both adds are refused, so neither makes a box. What would make it fail: the repository
 // made for the first choice sent whatever is chosen after it.
 await check("after a repository is made and its clone fails, another repo chosen is the one added", async () => {
@@ -799,6 +820,9 @@ await check("after a repository is made and its clone fails, another repo chosen
   if (addPosts.at(-1).source !== "https://github.com/acme/web.git") throw new Error(`with acme/web chosen it added ${JSON.stringify(addPosts.at(-1))}`);
   if (createPosts.length !== makes + 1) throw new Error(`the repository was made ${createPosts.length - makes} times`);
   if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the second refusal is not said");
+  // SKEIN-2123. What would make this fail: the reason acme/web was not cloned said of acme/infra.
+  await page.locator('#addrepo [data-slug="acme/infra"]').click();
+  await nothingFailed("acme/infra chosen");
   await page.locator('#addrepo [data-ar="close"]').first().click();
 });
 await check("a repo only on this machine is armed by a name the server takes, and a copy by a git URL", async () => {

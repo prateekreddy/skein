@@ -105,6 +105,13 @@ const arLocalTarget = () => addRepoLocalTarget({
   tooBig: addRepoFolderProblem(AR.local.picked),
 });
 
+// What is being added was chosen again, so what stopped the last choice is not said of this one. The
+// first box's name, branch and task are not that choice: they are what a failed start is carried on with.
+function arChosen() {
+  if (AR.busy || AR.added) return;
+  AR.at = ""; AR.failed = "";
+}
+
 function arRows() {
   const added = (NX.repoSlugs || []);
   return addRepoRows(AR.listing, added, AR.query, Date.now());
@@ -316,13 +323,14 @@ arEl.addEventListener("click", e => {
   // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
   if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
-  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
+  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; arChosen(); renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
   const start = e.target.closest("[data-arstart]");
-  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
+  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; arChosen(); renderAddRepo(); return; }
   const row = e.target.closest("[data-slug]");
   if (row && !row.disabled) {
     AR.pick = arRows().find(r => r.slug === row.dataset.slug) || null;
+    arChosen();
     renderAddRepo();
     return;
   }
@@ -332,6 +340,7 @@ arEl.addEventListener("click", e => {
 arEl.addEventListener("input", e => {
   const el = e.target;
   if (el.id === "arq") { AR.query = el.value; renderAddRepo(); return; }
+  if (["arname", "arowner", "arpaste", "arlname", "arcopy"].includes(el.id)) arChosen();
   if (el.id === "arname") AR.create.name = el.value;
   else if (el.id === "arowner") AR.create.owner = el.value;
   else if (el.id === "arpaste") AR.paste = el.value;
@@ -344,12 +353,14 @@ arEl.addEventListener("input", e => {
   renderAddRepo();
 });
 arEl.addEventListener("change", e => {
-  if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; renderAddRepo(); loadArListing(); }
-  else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
+  if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; arChosen(); renderAddRepo(); loadArListing(); }
+  else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; arChosen(); renderAddRepo(); }
   // A folder picked: what will be sent, and a new ticket, since it may not be the folder sent before.
   else if (e.target.id === "arfolder") {
     arForgetFolder();
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
+    AR.done = AR.done.filter(d => d !== "upload");
+    arChosen();
     // The files are taken, and the input emptied: `redraw` keeps a file input rather than drawing
     // a new empty one, and the same folder chosen again must still be a change.
     e.target.value = "";

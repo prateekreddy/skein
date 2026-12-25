@@ -229,6 +229,9 @@ there then stays switched off: Cancel and the arrival are writes to one record u
 one of them is refused, a restart between them included. A repo list that cannot be read is not one
 without moves: nothing is driven, called off or removed from the moves folder until it reads.
 
+A machine told to start the repo while its own skein is still starting does nothing yet and says so. It is
+asked again each second until it does, and the move says that it waits for that (SKEIN-2123).
+
 A move an earlier skein recorded has no stage. One never packed is called off; a file is left to be
 carried; a bundle packed for a machine may be there, so that machine is asked; and one that had
 arrived has its machine told to start it if it still waits.

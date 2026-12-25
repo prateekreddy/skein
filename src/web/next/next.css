@@ -243,6 +243,8 @@
      phone, phone.css). */
   @media (max-width: 900px) {
     .ilist { max-width:none; border-right:0; }
+    /* In sight wherever the list was left. */
+    #inboxleft { position:sticky; top:0; z-index:1; flex:none; border-bottom:1px solid var(--line); background:var(--elevated); color:var(--text); }
     .idetail { display:none; position:absolute; top:0; right:0; bottom:0; width:min(520px, 92%); z-index:5;
                background:var(--panel); border-left:1px solid var(--border-3); box-shadow:-18px 0 40px rgba(0,0,0,.5); }
     .inbox.open .idetail { display:flex; }

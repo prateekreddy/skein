@@ -273,6 +273,8 @@
      phone, phone.css). */
   @media (max-width: 900px) {
     .ilist { max-width:none; border-right:0; }
+    /* In sight wherever the list was left. */
+    #inboxleft { position:sticky; top:0; z-index:1; flex:none; border-bottom:1px solid var(--line); background:var(--elevated); color:var(--text); }
     .idetail { display:none; position:absolute; top:0; right:0; bottom:0; width:min(520px, 92%); z-index:5;
                background:var(--panel); border-left:1px solid var(--border-3); box-shadow:-18px 0 40px rgba(0,0,0,.5); }
     .inbox.open .idetail { display:flex; }
@@ -1127,8 +1129,6 @@
 
     /* A few lines of a command here, and all of it in the ask. */
     .qrow[data-item^="permission/"] .qtext { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
-    /* In sight wherever the list was left. */
-    #inboxleft { position:sticky; top:0; z-index:1; flex:none; border-bottom:1px solid var(--line); background:var(--elevated); color:var(--text); }
 
     /* Settings: the list of its pages, or one of them. */
     .setpage { flex-direction:column; }
@@ -1353,8 +1353,9 @@ function loadView() {
 // `box` is the page to open, by its key.
 function go(place, box, asked = false) {
   if (place === "boxes" && !phOn()) place = "inbox";
-  // A phone comes to the Inbox by its list (phone.js).
-  if (place === "inbox" && NX.place !== "inbox" && phOn()) { IB.open = false; IB.left = ""; renderInbox(); }
+  // A phone comes to the Inbox by its list (phone.js), and what the list said of an ask that went is
+  // said once.
+  if (place === "inbox" && NX.place !== "inbox" && (phOn() || IB.left)) { if (phOn()) IB.open = false; IB.left = ""; renderInbox(); }
   // And to Settings by its list, unless a page of it is named.
   if (place === "settings" && settingPage(box)) { NX.setting = box; NX.settingOpen = true; }
   else if (place === "settings" && NX.place !== "settings") NX.settingOpen = !phOn();
@@ -2377,7 +2378,7 @@ window.addEventListener("keydown", e => {
 const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
-  left: "",             // on a phone, the key of an ask that went away while it filled the screen, which the list says
+  left: "",             // in a narrow window, the key of an ask that went away while it was open over the list, which the list says
   open: false,          // whether the item is open as a panel over the list (narrow window)
   moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   movedAt: 0,           // when it did, for a press meant for the item before (IB_PRESS_MS)
@@ -2522,7 +2523,7 @@ function renderInbox() {
     else {
       if (IB.sel) IB.gone = IB.sel;
       // Not one this page is answering or restarting: what became of that is said where it lands.
-      if (IB.sel && IB.open && phOn() && NX.place === "inbox" && IB.sel !== IB.sending && IB.sel !== (IB.restart || {}).key) IB.left = IB.sel;
+      if (IB.sel && IB.open && ibNarrow() && NX.place === "inbox" && IB.sel !== IB.sending && IB.sel !== (IB.restart || {}).key) IB.left = IB.sel;
       const first = NX.queueAt ? ibWaiting(groups)[0] : null;
       if (!first) IB.gone = "";
       IB.sel = first && !IB.gone ? first.key : null;
@@ -7625,6 +7626,13 @@ const arLocalTarget = () => addRepoLocalTarget({
   tooBig: addRepoFolderProblem(AR.local.picked),
 });
 
+// What is being added was chosen again, so what stopped the last choice is not said of this one. The
+// first box's name, branch and task are not that choice: they are what a failed start is carried on with.
+function arChosen() {
+  if (AR.busy || AR.added) return;
+  AR.at = ""; AR.failed = "";
+}
+
 function arRows() {
   const added = (NX.repoSlugs || []);
   return addRepoRows(AR.listing, added, AR.query, Date.now());
@@ -7836,13 +7844,14 @@ arEl.addEventListener("click", e => {
   // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
   if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
-  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
+  if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; arChosen(); renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
   const start = e.target.closest("[data-arstart]");
-  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.at = ""; AR.failed = ""; renderAddRepo(); return; }
+  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; arChosen(); renderAddRepo(); return; }
   const row = e.target.closest("[data-slug]");
   if (row && !row.disabled) {
     AR.pick = arRows().find(r => r.slug === row.dataset.slug) || null;
+    arChosen();
     renderAddRepo();
     return;
   }
@@ -7852,6 +7861,7 @@ arEl.addEventListener("click", e => {
 arEl.addEventListener("input", e => {
   const el = e.target;
   if (el.id === "arq") { AR.query = el.value; renderAddRepo(); return; }
+  if (["arname", "arowner", "arpaste", "arlname", "arcopy"].includes(el.id)) arChosen();
   if (el.id === "arname") AR.create.name = el.value;
   else if (el.id === "arowner") AR.create.owner = el.value;
   else if (el.id === "arpaste") AR.paste = el.value;
@@ -7864,12 +7874,14 @@ arEl.addEventListener("input", e => {
   renderAddRepo();
 });
 arEl.addEventListener("change", e => {
-  if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; renderAddRepo(); loadArListing(); }
-  else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
+  if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; arChosen(); renderAddRepo(); loadArListing(); }
+  else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; arChosen(); renderAddRepo(); }
   // A folder picked: what will be sent, and a new ticket, since it may not be the folder sent before.
   else if (e.target.id === "arfolder") {
     arForgetFolder();
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
+    AR.done = AR.done.filter(d => d !== "upload");
+    arChosen();
     // The files are taken, and the input emptied: `redraw` keeps a file input rather than drawing
     // a new empty one, and the same folder chosen again must still be a change.
     e.target.value = "";
