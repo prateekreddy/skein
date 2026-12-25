@@ -3,6 +3,8 @@
 //! which resolves a box name to its place or to nothing.
 
 use super::*;
+use std::io::ErrorKind;
+use std::path::Path;
 
 pub use crate::state::places::{BornAs, PlaceRecord, WallsBorn};
 
@@ -102,12 +104,14 @@ pub(crate) fn parse_anchor_belongs(out: &str) -> Option<(String, u64)> {
 ///     `sed`/`cut` does, and [`parse_proc_starttime`] parses it the same way.
 ///   * **the socket**, for every box the anchors could not decide — no record, no stamp, or a
 ///     record from an earlier boot. `tmux -S <sock> has-session` asked whether *a* tmux server is
-///     listening there, and connecting to the socket asks precisely that: a server accepts, a stale
-///     socket file refuses. architecture §2.3's `socket`, and the reason `FleetLiveness` names two Sources.
+///     listening there, and connecting to the socket asks precisely that ([`answers`]): a server
+///     accepts, a stale socket file refuses. architecture §2.3's `socket`, and the reason `FleetLiveness` names two Sources.
 ///
 /// The fallback's direction is not symmetric and is kept that way: calling a live box stopped
 /// invites somebody to start a second one over its work, so an undecidable box is asked rather
-/// than assumed dead.
+/// than assumed dead. And a box this process could not look at, for a reason of its own (no
+/// descriptors left, no permission), is left out of the map, which every caller reads as "cannot
+/// tell" (SKEIN-2070): only a process that is gone and a socket nothing answers are stopped.
 pub(crate) fn local_liveness(
     root: &str,
     anchors: &[(String, u32, String, u64)],
@@ -116,16 +120,20 @@ pub(crate) fn local_liveness(
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|b| b.trim().to_string())
         .unwrap_or_default();
+    let mut unread: Vec<&String> = Vec::new();
     for (name, pid, generation, start) in anchors {
         // A record from a different boot, or one with no stamp, decides nothing — left to the
         // socket loop rather than reporting a pid that names some other process now.
         if generation.is_empty() || *start == 0 || *generation != boot {
             continue;
         }
-        let seen = fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| parse_proc_starttime(&stat));
-        out.insert(name.clone(), seen == Some(*start));
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
+        match anchor_lives(stat, *start) {
+            Some(live) => {
+                out.insert(name.clone(), live);
+            }
+            None => unread.push(name),
+        }
     }
     // Every box the anchors could not decide, by the old question. The directory listing is also
     // what finds a box with no placement record at all.
@@ -146,10 +154,43 @@ pub(crate) fn local_liveness(
         let sock = path.join("session.sock");
         // A connect and an immediate drop. Nothing is sent, so this cannot disturb the server it
         // is asking about — and a socket file with no server behind it refuses rather than hanging.
-        let live = std::os::unix::net::UnixStream::connect(&sock).is_ok();
-        out.insert(name, live);
+        match answers(&sock) {
+            // The better question went unanswered, so a socket that is not there does not decide
+            // it: a box can unlink its own.
+            Some(false) if unread.contains(&&name) => {}
+            Some(live) => {
+                out.insert(name, live);
+            }
+            None => {}
+        }
     }
     out
+}
+
+/// Whether the process whose `/proc/<pid>/stat` read as `stat` is the one that started at `start`.
+/// `None` when it could not be read for a reason that says nothing about the process.
+fn anchor_lives(stat: std::io::Result<String>, start: u64) -> Option<bool> {
+    match stat {
+        Ok(stat) => parse_proc_starttime(&stat).map(|seen| seen == start),
+        // ESRCH: the process went between the open and the read.
+        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
+            Some(false)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether a server answers at `sock`: a connect and an immediate drop. `Some(false)` is a socket
+/// that is not there or that refuses; `None` is a connect that failed for any other reason, which
+/// says nothing about the server.
+pub(crate) fn answers(sock: &Path) -> Option<bool> {
+    match std::os::unix::net::UnixStream::connect(sock) {
+        Ok(_) => Some(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            Some(false)
+        }
+        Err(_) => None,
+    }
 }
 
 pub(crate) use crate::util::parse_proc_starttime;
@@ -746,6 +787,47 @@ mod tests {
             Some(&false),
             "an anchor from another boot was believed: {cycled:?}"
         );
+    }
+
+    /// **A look that failed for skein's own reason is "cannot tell", never "stopped"**
+    /// (SKEIN-2070): a server short of descriptors showed every box stopped at once.
+    ///
+    /// The errors are the kernel's for each case, and for the socket a real one: a listening
+    /// socket this process may not connect to. What would make it fail: any failed read or connect
+    /// taken for a process that is gone, or a process that is gone taken for one not looked at.
+    #[test]
+    fn a_look_that_failed_for_skeins_own_reason_is_not_a_stopped_box() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let failed = |errno| Err(std::io::Error::from_raw_os_error(errno));
+        for errno in [libc::EMFILE, libc::ENFILE, libc::EACCES, libc::EINTR] {
+            assert_eq!(anchor_lives(failed(errno), 7), None, "errno {errno}");
+        }
+        for errno in [libc::ENOENT, libc::ESRCH] {
+            assert_eq!(anchor_lives(failed(errno), 7), Some(false), "errno {errno}");
+        }
+
+        let root = crate::testutil::tempdir();
+        let socket = |name: &str| {
+            fs::create_dir_all(root.join(name)).unwrap();
+            root.join(name).join("session.sock")
+        };
+        let _up = std::os::unix::net::UnixListener::bind(socket("up")).unwrap();
+        let _barred = std::os::unix::net::UnixListener::bind(socket("barred")).unwrap();
+        fs::set_permissions(socket("barred"), fs::Permissions::from_mode(0o000)).unwrap();
+        // Bound and closed: a socket file with no server behind it.
+        drop(std::os::unix::net::UnixListener::bind(socket("left")).unwrap());
+        socket("none");
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            crate::testutil::skip("root may connect to any socket");
+            return;
+        }
+        let seen = local_liveness(root.to_string_lossy().as_ref(), &[]);
+        let said = |name: &str| seen.get(name).copied();
+        assert_eq!(said("up"), Some(true), "{seen:?}");
+        assert_eq!(said("left"), Some(false), "{seen:?}");
+        assert_eq!(said("none"), Some(false), "{seen:?}");
+        assert_eq!(said("barred"), None, "{seen:?}");
     }
 
     /// **A directory skein could not list says what makes it readable** (SKEIN-752): every caller
