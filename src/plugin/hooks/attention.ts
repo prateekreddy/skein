@@ -252,8 +252,11 @@ export async function onToolCall($: EngineInterface, e: ToolCallInput, origin?: 
   if (origin !== undefined && ours($, origin)) return
   await keep($, 'tool.call')
   await change($, was => {
-    const settles =
-      was.asking === e.tool_use_id || (was.state === 'permission' && was.asking === '')
+    // An MCP server's form names no call either. It is held by an MCP tool's, so another tool
+    // returning beside it says nothing about it.
+    const unnamed =
+      was.state === 'permission' || (was.state === 'question' && String(e.tool).startsWith('mcp__'))
+    const settles = was.asking === e.tool_use_id || (was.asking === '' && unnamed)
     if (was.state !== 'permission' && was.state !== 'question') return null
 
     return settles ? moved(was, 'working', { detail: '', asking: '', agent: '' }) : null
@@ -416,6 +419,27 @@ export function register(on: On): void {
 
     return next(e)
   })
+
+  // An MCP server's form, shown in front of the person in the middle of a tool call (SKEIN-2070),
+  // which `box-status.sh notify-blocked` is wired to too. It is a question put to them, and like
+  // the permission dialog the notification names no call. It is settled by the notification that it
+  // was answered, or by the MCP call that held it returning (`onToolCall`).
+  on('classic.Notification', { notification_type: 'elicitation_dialog' }, async ($, e, next) => {
+    await change($, was => moved(was, 'question', { detail: '', asking: '', agent: '' }))
+
+    return next(e)
+  })
+  on(
+    'classic.Notification',
+    { notification_type: ['elicitation_response', 'elicitation_complete'] },
+    async ($, e, next) => {
+      await change($, was =>
+        was.state === 'question' && was.asking === '' ? moved(was, 'working', {}) : null,
+      )
+
+      return next(e)
+    },
+  )
 }
 
 /** The highest mark `percent` has reached, or 0 for none. */
