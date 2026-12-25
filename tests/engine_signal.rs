@@ -348,7 +348,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     // Each watcher on one line with nothing a terminal acts on, cut to 200 characters, and one
     // that says nothing left out: these are a box's words, and they are told to its agent.
     assert_eq!(
-        skein::signals::engine_watchers(RUNNING),
+        skein::board::engine_watchers(RUNNING),
         [
             "shell: npm run dev [31m --port 4174".to_string(),
             "the log".to_string(),
@@ -367,7 +367,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
         300,
     );
     assert_eq!(skein::board::engine_exact(RUNNING), None);
-    assert!(skein::signals::engine_watchers(RUNNING).is_empty());
+    assert!(skein::board::engine_watchers(RUNNING).is_empty());
     write_facts(
         serde_json::json!({ "complete": true, "asks": 0, "subagents": 0 }),
         0,

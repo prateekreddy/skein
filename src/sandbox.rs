@@ -3233,7 +3233,8 @@ mod tests {
     #[test]
     fn a_stop_says_who_stopped_the_box_once_it_has_run() {
         use crate::reports::StopReason;
-        use crate::signals::{agent_launch, launch_line, LaunchEvent, StatusFrom};
+        use crate::signals::{launch_line, LaunchEvent, Reports, StatusFrom};
+        let agent_launch = |name: &str| Reports::read(name).launch;
         let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();

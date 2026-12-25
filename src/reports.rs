@@ -22,7 +22,8 @@
 //! the move of what the stores still held).
 //!
 //! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
-//! and it decides only what the board shows. The readers are in `signals`.
+//! and it decides only what the board shows. Their one reader for that is
+//! `signals::Reports`.
 
 use crate::boxfile::{between, Beneath};
 use crate::util::Name;

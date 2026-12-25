@@ -246,18 +246,6 @@ impl AgentLaunch {
     }
 }
 
-pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
-    Reports::read(name).launch
-}
-
-pub(crate) fn engine_signal(name: &str) -> EngineRead {
-    Reports::read(name).engine
-}
-
-pub fn boot_record(name: &str) -> Option<serde_json::Value> {
-    Reports::read(name).boot
-}
-
 /// Whether the launch record says this box's agent process is gone and nothing has run since.
 ///
 /// It does when the record is an exit or a CLI never found, and neither the hooks nor the engine
@@ -384,7 +372,7 @@ pub enum TrustPrompt {
 /// What one box's boot record predicts Claude Code will ask about trusting its tree. `unknown`
 /// and an absent field are no claim, never a fault.
 ///
-/// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
+/// `launch` is the box's launch record ([`Reports::launch`]). A `started` one that
 /// says the agent's environment and is not older than the boot record decides the trust half: a
 /// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
 /// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
@@ -513,16 +501,6 @@ pub struct EngineWatcher {
 const WATCHERS_CAP: usize = 20;
 const WATCHER_CAP: usize = 200;
 
-/// The turn facts of a box whose mod is beating and writes them, or `None`: an older mod, a stale
-/// or absent signal, or a file that is not this box's. A decision that acts on a box unattended
-/// reads `None` as not knowing (`fleet::idle::unattended`).
-pub fn engine_turn(name: &str) -> Option<EngineTurn> {
-    match engine_signal(name) {
-        EngineRead::Fresh(sig) => sig.turn,
-        _ => None,
-    }
-}
-
 /// **What a box at work is working on, in its person's own words**: the first line of the prompt
 /// that started the turn now running, from the engine. `None` unless the engine is beating and says
 /// a turn is running (`working`, or `compacting` in the middle of one): once the turn is over the
@@ -539,15 +517,15 @@ pub fn engine_task(engine: &EngineRead) -> Option<String> {
     }
 }
 
-/// What box `name`'s engine held in the background when its main loop last stopped, one line
+/// What a box's engine held in the background when its main loop last stopped, one line
 /// each (`shell: npm run dev`), from a beating mod; none otherwise.
 ///
 /// **A box's words, made safe to repeat.** The file is in the repo's store, which every box of
 /// the repo can write, and these lines are told to the box's agent after a restart. So each is
 /// one line with no control character, [`WATCHER_CAP`] characters at most, at most
 /// [`WATCHERS_CAP`] of them, and whoever tells them says they are the box's own report.
-pub fn engine_watchers(name: &str) -> Vec<String> {
-    let EngineRead::Fresh(sig) = engine_signal(name) else {
+pub fn engine_watchers(engine: &EngineRead) -> Vec<String> {
+    let EngineRead::Fresh(sig) = engine else {
         return Vec::new();
     };
     let plain = |text: &str, cap: usize| -> String {
@@ -656,7 +634,7 @@ pub fn engine_limit_line(engine: &EngineRead, now: DateTime<Utc>) -> Option<Stri
     ))
 }
 
-/// What [`engine_signal`] found.
+/// What a box's engine signal says ([`Reports::engine`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum EngineRead {
     /// The mod is beating, and this is what it says.
@@ -698,14 +676,12 @@ fn beating(seen: DateTime<Utc>, pulse: &Pulse, kept: &std::path::Path, at: Clock
 }
 
 /// **The session box `name`'s engine names, and whether it is beating** (SKEIN-1566): from
-/// [`engine_signal`], `None` when there is none. What an answer is judged late on
+/// [`Reports::engine`], `None` when there is none. What an answer is judged late on
 /// (`transcript::session_ended`), which the server hands this to as `transcript::ENGINE_SESSION`.
 pub fn engine_session(name: &str) -> Option<(String, bool)> {
-    match engine_signal(name) {
-        EngineRead::Fresh(sig) => Some((sig.session, true)),
-        EngineRead::Stale(sig) => Some((sig.session, false)),
-        EngineRead::Absent => None,
-    }
+    let engine = Reports::read(name).engine;
+    let beating = matches!(engine, EngineRead::Fresh(_));
+    engine.last().map(|sig| (sig.session.clone(), beating))
 }
 
 /// The status the engine signal decides, with its blocking kind, or `None` to leave the decision to
@@ -758,8 +734,8 @@ pub use crate::registry::NOT_REPORTING;
 /// every decision that acts on a box unattended reads (the idle test, `fleet::idle`), so that a box
 /// is never restarted on an inference. `None` when the engine says nothing this build reads, which
 /// such a decision must treat as not knowing.
-pub fn engine_turn_state(name: &str) -> Option<String> {
-    engine_decides(&engine_signal(name)).map(|(status, _)| status.to_string())
+pub fn engine_turn_state(engine: &EngineRead) -> Option<&'static str> {
+    engine_decides(engine).map(|(status, _)| status)
 }
 
 /// How long after the agent's process started a session with no word from its mod waits before
@@ -803,7 +779,7 @@ impl ModLoad {
 ///
 /// Two records, neither of them new, and both keyed to the current agent process:
 ///
-/// * **the process**: `launch`, the shell that ran the agent ([`agent_launch`]). Its `at` is when
+/// * **the process**: `launch`, the shell that ran the agent ([`Reports::launch`]). Its `at` is when
 ///   the current process started (or the last one ended), so anything written before it belongs to
 ///   a previous session. A mod file a restart left behind therefore never reads as this session's
 ///   mod: its last `seen` is older than the start. With no launch record, nothing is set aside.
@@ -934,11 +910,11 @@ pub enum StatusFrom {
     /// whose mod is not writing, or a state from a newer mod than this build reads. An edge no hook
     /// clears stays until the next one, which the row's `engine_health` (`absent`) says beside it.
     Edge,
-    /// The box's own engine said it, through skein's mod ([`engine_signal`]): the event itself, at
+    /// The box's own engine said it, through skein's mod ([`Reports::engine`]): the event itself, at
     /// the moment it happened. Also the engine's silence: a signal that stopped beating is `ended`
     /// or `not-reporting` by what it last said ([`engine_decides`]).
     Engine,
-    /// The shell that ran the box's agent said its process is gone ([`agent_launch`]), and nothing
+    /// The shell that ran the box's agent said its process is gone ([`Reports::launch`]), and nothing
     /// has been written by a session since ([`launch_decides`]); or said it started, and nothing
     /// has come from it since ([`before_first_hook`]). The engine was not asked.
     Launcher,

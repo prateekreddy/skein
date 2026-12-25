@@ -549,19 +549,17 @@ depends_on = ["secret", "util"]
 # `health`.
 # `dockerd` for one reading: whether the watchdog's last restart of the daemon failed, and why,
 # which the self-repair check reports (SKEIN-1591).
-# `signals` for one reading: the box's engine signal, whose `seen` after a box's boot record says
-# its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
+# `signals` for what a box reported (`signals::Reports`): its boot report, and its engine signal,
+# whose `seen` after a box's boot record says its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-# `boxfile` and `state` for the agent-login check (SKEIN-1516): it reads the credential and
-# `~/.claude.json` from the box's own home, a box's files read without following its links, and
-# `state::login` judges them into the one answer. Neither depends on `health`.
-# `reports` and `boxfile` for each box's boot report, its boot lines' source, which is in the box's
-# own reports since SKEIN-1954 and is read like every other file a box writes (no link, FIFO or file
-# over the signal cap).
+# `state` for the agent-login check (SKEIN-1516): `state::login` judges the box's credential into the
+# one answer. It does not depend on `health`.
+# `reports` for which boxes have reported: each one's boot lines are its boot report's, read with the
+# rest of its reports by `signals::Reports` (SKEIN-2109).
 # `ghbroker` for whether the GitHub broker the fleet started answers (SKEIN-2002): every box goes to
 # GitHub through it once it has started, so one that does not answer is the `github reach` line.
-depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "ghbroker", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
+depends_on = ["board", "config", "dockerd", "fleet", "ghbroker", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than

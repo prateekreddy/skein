@@ -18,7 +18,7 @@
 //! is read at a glance answers exactly one question and the answer has to be the top row.
 
 use crate::diff::DiffStat;
-use crate::fleet::box_disk_limit;
+use crate::fleet::{box_disk_limit, idle::ExactTurn};
 use crate::place::{fleet_sandbox, placed_boxes, shared_record};
 use crate::registry::{store_for_box, AGENT_STARTING, NOT_STARTED};
 use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
@@ -26,8 +26,8 @@ use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
     classify_message, engine_agents_line, engine_limit_line, engine_stop_line, engine_task,
-    hook_health, is_generic_wait, launch_line, mod_load, trust_prompt_of, turn_state, Pause,
-    Reports, SessionSignal, StatusFrom, TurnState,
+    engine_turn_state, hook_health, is_generic_wait, launch_line, mod_load, trust_prompt_of,
+    turn_state, EngineRead, Pause, Reports, SessionSignal, StatusFrom, TurnState,
 };
 use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
@@ -490,51 +490,67 @@ fn outcome_line(state: &str, reason: Option<&str>) -> String {
     }
 }
 
-/// **The state the idle test reads for a box** (`fleet::idle`): its engine's word
-/// (`signals::engine_turn_state`) while its process is up, `stale` when it is not, and `unknown`
-/// when the engine says nothing or skein cannot tell whether the process is up.
+/// **What the idle test reads for a box** (`fleet::idle`), from one reading of its engine's own
+/// signal ([`Reports::engine`]): its state, the exact facts of its turn, and what it holds in the
+/// background, one line each, for the note a box restarted onto a rollout is left
+/// (`fleet::versions::restarted_note`).
 ///
-/// Never the row's `state`, which falls back to the plugin's hook edges, and which for a box whose
-/// engine went quiet used to read as idle (SKEIN-1580): a rollout restart decided on an
-/// inference cuts off a turn. Here rather than in `fleet::idle` because the two readings it joins,
-/// liveness and the engine, are both ones this module already makes for every row.
+/// The state is the engine's word (`signals::engine_turn_state`) while the box's process is up,
+/// `stale` when it is not, and `unknown` when the engine says nothing or skein cannot tell whether
+/// the process is up. Never the row's `state`, which falls back to the plugin's hook edges, and
+/// which for a box whose engine went quiet used to read as idle (SKEIN-1580): a rollout restart
+/// decided on an inference cuts off a turn.
+///
+/// The facts (`fleet::idle::ExactTurn`) are there while the mod is beating and writes them; `None`
+/// otherwise, and for a mod that could not count its agents, which is not knowing.
+pub fn engine_now(name: &str) -> (String, Option<ExactTurn>, Vec<String>) {
+    let engine = Reports::read(name).engine;
+    let state = match box_liveness(name) {
+        Liveness::Running => engine_turn_state(&engine).unwrap_or("unknown"),
+        Liveness::Stopped => "stale",
+        Liveness::Unknown => "unknown",
+    };
+    let turn = match &engine {
+        EngineRead::Fresh(sig) => sig.turn,
+        _ => None,
+    };
+    let exact = turn.and_then(|turn| {
+        Some(ExactTurn {
+            turn_complete: turn.complete,
+            open_asks: turn.asks,
+            running_subagents: turn.subagents?,
+        })
+    });
+    (
+        state.to_string(),
+        exact,
+        crate::signals::engine_watchers(&engine),
+    )
+}
+
+/// [`engine_now`]'s state.
 pub fn engine_state(name: &str) -> String {
-    match box_liveness(name) {
-        Liveness::Running => crate::signals::engine_turn_state(name),
-        Liveness::Stopped => Some("stale".into()),
-        Liveness::Unknown => None,
-    }
-    .unwrap_or_else(|| "unknown".into())
+    engine_now(name).0
 }
 
-/// **The exact facts the idle test reads for a box** (`fleet::idle::ExactTurn`), from its engine's
-/// own signal while its mod is beating and writes them (`signals::engine_turn`); `None` otherwise,
-/// and for a mod that could not count its agents, which is not knowing. Read beside
-/// [`engine_state`], which is what says the box's process is up.
-pub fn engine_exact(name: &str) -> Option<crate::fleet::idle::ExactTurn> {
-    let turn = crate::signals::engine_turn(name)?;
-    Some(crate::fleet::idle::ExactTurn {
-        turn_complete: turn.complete,
-        open_asks: turn.asks,
-        running_subagents: turn.subagents?,
-    })
+/// [`engine_now`]'s facts of the turn.
+pub fn engine_exact(name: &str) -> Option<ExactTurn> {
+    engine_now(name).1
 }
 
-/// **What a box's engine holds in the background**, one line each, for the note a box restarted
-/// onto a rollout is left (`fleet::versions::restarted_note`): `signals::engine_watchers`, read
-/// here beside the two readings above because all three are one file's, and whoever decides the
-/// restart reads them together.
+/// [`engine_now`]'s background work.
 pub fn engine_watchers(name: &str) -> Vec<String> {
-    crate::signals::engine_watchers(name)
+    engine_now(name).2
 }
 
 /// **What work box `name` has running that a restart would end**, in words for a person; empty when
 /// it is idle (`fleet::restarts::work`).
 pub fn work_now(name: &str) -> Vec<String> {
+    let (state, exact, background) = engine_now(name);
     crate::fleet::restarts::work(
-        crate::fleet::idle::unattended_held(engine_exact(name).as_ref(), &engine_state(name)),
+        crate::fleet::idle::unattended_held(exact.as_ref(), &state),
         || crate::fleet::idle::others_now(name),
-        &engine_watchers(name),
+        &background,
     )
 }
 
