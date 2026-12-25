@@ -575,9 +575,10 @@ only one of them is optional: it is also the box's identity as a set of processe
 "skein computed a limit" gave a box with none *neither* — so the box that most needed containing was
 the one that had nothing containing it, and `2>/dev/null || true` on the kill kept that quiet.
 
-Three states, and they are not one problem. *capped* is the intended one. *uncapped
+Four states, and they are not one problem. *capped* is the intended one. *uncapped
 no-limit-computed* means the box is contained but unbounded — skein's own memory plan produced
-nothing for it, and a restart puts it under the current one. *uncapped no-cgroup-delegation* and
+nothing for it, and a restart puts it under the current one. *uncapped limit-not-written* means its
+memory ceiling did not read back from its cgroup, and a restart tries again. *uncapped no-cgroup-delegation* and
 *could-not-join-cgroup* are the sandbox's answer, and no setting here changes them.
 
 **The forwarded ssh-agent does not change when skein moves in, and that is the answer rather than a

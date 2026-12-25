@@ -651,8 +651,9 @@ pub struct BoxView {
     /// record ([`crate::fleet::ceiling_said`]), which the board reads for nothing. `box-session.sh`'s own comment is the argument: the ceiling "keeps one box's
     /// runaway build from killing every other box in the sandbox."
     ///
-    /// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own
-    /// memory plan producing nothing for this box. *could-not-join-cgroup* and
+    /// Four ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own
+    /// memory plan producing nothing for this box. *limit-not-written* is a ceiling that did not
+    /// read back from the box's cgroup, which another start may write. *could-not-join-cgroup* and
     /// *no-cgroup-delegation* are the sandbox's answer, and need a different fleet rather than a
     /// different setting. The reason travels so the row does not have to guess which.
     #[serde(default)]

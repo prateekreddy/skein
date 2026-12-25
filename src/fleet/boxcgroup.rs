@@ -54,6 +54,10 @@ pub const DIFFERENCES: &[&str] = &[
     //    environment carried the fleet's floors. It now hands them to this verb and unsets them
     //    with the cgroup root and tree, so no box sees them. Nothing in a box read them.
     "a box's environment no longer carries the fleet's floors",
+    // 6. The launcher said `capped <limits>` whenever the box joined its cgroup, whatever became of
+    //    the limits' own writes, and named a limit it had just ignored. Only what reads back is
+    //    named here, and a memory ceiling that does not is `uncapped limit-not-written`.
+    "the state names the limits that read back, not the ones that were asked for",
 ];
 
 /// What skein named for this call, read from the environment the launcher was given.
@@ -184,6 +188,8 @@ pub trait Host {
     fn run(&mut self, op: &Op) -> bool;
     /// `mkdir -p`, directly, then through `sudo -n mkdir -p`.
     fn mkdir(&mut self, dir: &str) -> bool;
+    /// What `file` holds, or `None` when it cannot be read.
+    fn read(&self, file: &str) -> Option<String>;
     /// `[ -d ]`.
     fn is_dir(&self, path: &str) -> bool;
     /// `"<dir>"/*/` as bash expands it in the C locale: each directory in `dir` not starting with
@@ -290,6 +296,10 @@ impl Host for Kernel {
         std::fs::create_dir_all(dir).is_ok() || self.sudo(&["mkdir", "-p", dir])
     }
 
+    fn read(&self, file: &str) -> Option<String> {
+        std::fs::read_to_string(file).ok()
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         Path::new(path).is_dir()
     }
@@ -361,6 +371,37 @@ fn last(dir: &str) -> &str {
 fn digits(size: &str) -> Option<&str> {
     let n = size.strip_suffix('M').unwrap_or(size);
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(n)
+}
+
+/// The file a box's limit is written to, by its key in the limits.
+pub(super) fn limit_file(key: &str) -> Option<&'static str> {
+    match key {
+        "max" => Some("memory.max"),
+        "high" => Some("memory.high"),
+        "pids" => Some("pids.max"),
+        _ => None,
+    }
+}
+
+/// Whether a limit's file, reading `reads`, holds what was written, `wrote`. The kernel answers a
+/// size in bytes, rounded down to a page, which is at most 64 KiB on the machines skein runs on.
+pub(super) fn holds(wrote: &str, reads: &str) -> bool {
+    let bytes = |size: &str| -> Option<u64> {
+        let size = size.trim();
+        let (n, unit) = match size.char_indices().last()? {
+            (at, 'K' | 'k') => (&size[..at], 1 << 10),
+            (at, 'M' | 'm') => (&size[..at], 1 << 20),
+            (at, 'G' | 'g') => (&size[..at], 1 << 30),
+            _ => (size, 1),
+        };
+        n.parse::<u64>().ok()?.checked_mul(unit)
+    };
+    match (bytes(wrote), bytes(reads)) {
+        (Some(wrote), Some(reads)) if wrote == reads => true,
+        // Only a size is rounded: a count of processes is not, and none is this large.
+        (Some(wrote), Some(reads)) => wrote >= 1 << 20 && reads < wrote && wrote - reads < 64 << 10,
+        _ => !wrote.trim().is_empty() && wrote.trim() == reads.trim(),
+    }
 }
 
 /// One run of the cgroup work: what skein named, the machine, and what it says.
@@ -626,22 +667,31 @@ impl<'h> Work<'h> {
             return "uncapped no-cgroup-delegation".to_string();
         }
         self.apply_fleet_ceilings();
+        let (mut held, mut missing) = (Vec::new(), Vec::new());
         for kv in words(limits) {
-            let file = match kv.split_once('=') {
-                Some(("max", v)) => Some(("memory.max", v)),
-                Some(("high", v)) => Some(("memory.high", v)),
-                Some(("pids", v)) => Some(("pids.max", v)),
-                _ => None,
-            };
+            let file = kv
+                .split_once('=')
+                .and_then(|(key, v)| Some((limit_file(key)?, v)));
             match file {
                 Some((file, value)) => {
+                    let path = format!("{cg}/{file}");
                     self.host.run(&Op::Value {
                         value: value.to_string(),
-                        file: format!("{cg}/{file}"),
+                        file: path.clone(),
                     });
+                    match self.host.read(&path).is_some_and(|got| holds(value, &got)) {
+                        true => held.push(kv),
+                        false => missing.push(file),
+                    }
                 }
                 None => self.say(format!("skein: ignoring unknown limit {kv} for {name}")),
             }
+        }
+        if !missing.is_empty() {
+            self.say(format!(
+                "skein: {name}'s {} could not be written, so that limit does not hold",
+                missing.join(" and ")
+            ));
         }
         // The box's processes go in a leaf, `box`, so a granted heavy job can have a cgroup of its
         // own beside them (SKEIN-1419, `jobs::cgroup`); the leaf weighs 50 against a job's 100 a
@@ -676,8 +726,10 @@ impl<'h> Work<'h> {
                     "skein: no memory ceiling computed for {name}; it runs uncapped"
                 ));
                 "uncapped no-limit-computed".to_string()
+            } else if held.is_empty() || missing.contains(&"memory.max") {
+                "uncapped limit-not-written".to_string()
             } else {
-                format!("capped {limits}")
+                format!("capped {}", held.join(","))
             }
         } else {
             self.say(format!(
@@ -1232,6 +1284,36 @@ mod tests {
             .collect()
     }
 
+    /// **A size reads back as the kernel answers it, in bytes and rounded down to a page**, and
+    /// nothing else is taken for what was written.
+    ///
+    /// What would make it fail: the texts compared, when no written ceiling ever reads back; or any
+    /// number taken for any other.
+    #[test]
+    fn a_limit_reads_back_as_the_kernel_answers_it() {
+        for (wrote, reads) in [
+            ("1G", "1073741824\n"),
+            ("1G", "1G\n"),
+            ("max", "max\n"),
+            ("512", "512\n"),
+            // 4194305 KiB, on 16 KiB pages.
+            ("4194305K", "4294967296\n"),
+        ] {
+            assert!(holds(wrote, reads), "{wrote} read back as {reads:?}");
+        }
+        for (wrote, reads) in [
+            ("1G", "max\n"),
+            ("1G", "2147483648\n"),
+            ("1G", "1072693248\n"),
+            ("512", "511\n"),
+            ("512", "max\n"),
+            ("1G", ""),
+            ("", ""),
+        ] {
+            assert!(!holds(wrote, reads), "{wrote:?} taken for {reads:?}");
+        }
+    }
+
     /// **Each write's direct half writes what its `sudo` half's script writes**, so the two ways a
     /// write is made cannot drift: every [`Op`] is run once as `sh -c <script> _ <args>`, as `sudo`
     /// would run it, and once through [`Op::target`], each in a fresh cgroup-shaped directory, and
@@ -1337,6 +1419,32 @@ mod tests {
                     }
                 }
             }
+            // DIFFERENCES 6, asserted as itself and then taken out.
+            let mut old = old;
+            if let Some(asked) = old.state.strip_prefix("capped ") {
+                let stuck = case.stuck.iter().any(|f| f.ends_with("/memory.max"));
+                let want = match stuck {
+                    true => "uncapped limit-not-written".to_string(),
+                    false => {
+                        let known: Vec<&str> = words(asked)
+                            .into_iter()
+                            .filter(|kv| *kv != "weird=3")
+                            .collect();
+                        format!("capped {}", known.join(","))
+                    }
+                };
+                assert_eq!(new.state, want, "case {i}: {case:?}");
+                if stuck {
+                    let line = format!(
+                        "skein: {NAME}'s memory.max could not be written, so that limit does not \
+                         hold"
+                    );
+                    let at = new.said.iter().position(|l| *l == line);
+                    new.said
+                        .remove(at.unwrap_or_else(|| panic!("not said: {:?}", new.said)));
+                }
+                old.state = new.state.clone();
+            }
             assert_eq!(old, new, "case {i}: {case:?}");
             let words: Vec<&str> = old.state.split_whitespace().collect();
             let state = match words.as_slice() {
@@ -1374,6 +1482,7 @@ mod tests {
             "state uncapped no-cgroup-root",
             "state uncapped no-cgroup-delegation",
             "state uncapped could-not-join-cgroup",
+            "state uncapped limit-not-written",
             "direct",
             "sudo",
             "systemctl",

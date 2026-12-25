@@ -678,7 +678,7 @@ pub fn unscoped_reason(why: &str) -> String {
 /// Whether a reported ceiling state is one that actually bounds the box.
 ///
 /// The first word is the answer and the rest is the reason, so this is a prefix test rather than a
-/// list of the three ways to be uncapped — a fourth reason added in the launcher tomorrow is
+/// list of the ways to be uncapped — another reason added in the launcher tomorrow is
 /// reported correctly by a host that has never heard of it.
 pub fn is_capped(state: &str) -> bool {
     state.split_whitespace().next() == Some("capped")

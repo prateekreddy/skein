@@ -1013,12 +1013,27 @@ pub(super) fn box_faults(
         let skeins_own = uncapped
             .iter()
             .any(|(_, state)| state.contains("no-limit-computed"));
+        // The box is in a cgroup here too, and the write of its ceiling did not take.
+        let unwritten = uncapped
+            .iter()
+            .find(|(_, state)| state.contains("limit-not-written"));
         let first = uncapped_boxes
             .first()
             .map(String::as_str)
             .unwrap_or("<box>");
-        let (fix, if_declined) = match skeins_own {
-            true => (
+        let (fix, if_declined) = match (skeins_own, unwritten) {
+            (false, Some((name, _))) => (
+                format!(
+                    "{} — its ceiling could not be written when it started, and a start tries \
+                     again",
+                    crate::place::stop_and_reopen(name)
+                ),
+                format!(
+                    "{name} can use all the memory the boxes share: one runaway build in it gets \
+                     processes in every other box killed. That lasts until a start writes it one"
+                ),
+            ),
+            (true, _) => (
                 format!(
                     "{} — it started before this fleet had a memory plan, and a start puts it \
                      under the current one",
@@ -1029,7 +1044,7 @@ pub(super) fn box_faults(
                      processes in every other box killed. That lasts until it is restarted"
                 ),
             ),
-            false => (
+            (false, None) => (
                 "this sandbox does not delegate cgroups, so skein cannot bound a box in it — \
                  the ceilings on the fleet as a whole still hold, but one box's build can reach \
                  all of them"
@@ -1269,6 +1284,16 @@ mod tests {
                 "stop early with Stop, in Settings on its page, then open its Agent tab, which \
                  starts it again — it started before this fleet had a memory plan, and a start \
                  puts it under the current one"
+            )
+        );
+        let (_, memory) = said(vec![row("shut", "", "uncapped limit-not-written")]);
+        assert_eq!(
+            (memory.problem.as_str(), memory.fix.as_str()),
+            (
+                "One box is running outside that ceiling entirely: shut",
+                "stop shut with Stop, in Settings on its page, then open its Agent tab, which \
+                 starts it again — its ceiling could not be written when it started, and a start \
+                 tries again"
             )
         );
         let (_, memory) = said(vec![

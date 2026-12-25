@@ -222,14 +222,14 @@ pub(crate) fn repairs_from(
     if let Some(e) = docker_failed {
         faults.push((
             format!(
-                "The fleet's Docker daemon stopped, and skein tried to start it again with the \
-                 command line it last ran with, but that failed: {}. No box can run a container \
-                 until the daemon is back.",
+                "The fleet's Docker daemon is not running, and skein tried to start it, but that \
+                 failed: {}. No box can run a container until the daemon is back.",
                 e.trim_end_matches('.')
             ),
             "skein tries again by itself, waiting longer each time up to five minutes, and this \
              clears the moment the daemon is running; if it keeps failing, the reason above is \
-             what to fix (skein starts it with `sudo -n` unless it is already root)"
+             what to fix (skein starts it with `sudo -n` unless it is already root, or as the \
+             user's own `docker.service` where that is what runs it)"
                 .to_string(),
             "no box can run a container while the daemon is down, so builds and tests that use \
              Docker fail in every box"
@@ -265,6 +265,9 @@ pub(crate) fn repairs_from(
             ),
         }),
         docker_watched.then(|| match restarts {
+            _ if docker["waiting"] == true => "the Docker daemon is not running, and skein is \
+                 waiting a moment for something else to start it before it does"
+                .to_string(),
             0 => "the Docker daemon is watched and has not needed restarting".to_string(),
             1 => "the Docker daemon is watched, and skein has restarted it once".to_string(),
             n => format!("the Docker daemon is watched, and skein has restarted it {n} times"),
@@ -337,7 +340,7 @@ mod tests {
         );
         assert!(
             check.detail.starts_with(
-                "The fleet's Docker daemon stopped, and skein tried to start it again"
+                "The fleet's Docker daemon is not running, and skein tried to start it"
             ) && check
                 .detail
                 .contains("but that failed: sudo: a password is required."),
@@ -370,6 +373,16 @@ mod tests {
             check.detail
         );
         assert!(check.fix.is_empty());
+
+        // Gone, with the wait before a restart still running: neither a fault yet nor fine.
+        let mut gone = watched("", 0);
+        gone["waiting"] = json!(true);
+        let check = repairs_from(Some(&Ok(())), None, &gone);
+        assert!(
+            check.detail.contains("the Docker daemon is not running"),
+            "{}",
+            check.detail
+        );
 
         let check = repairs_from(None, None, &serde_json::Value::Null);
         assert_eq!(check.level, Level::Unknown, "{check:?}");
@@ -511,7 +524,7 @@ mod tests {
                 false => Err("sudo: a password is required".into()),
             }),
             now: Box::new(|| "2026-12-10T00:00:00Z".into()),
-            sleep: Box::new(|_| {}),
+            sleep: std::sync::Arc::new(|_| {}),
             log: Box::new(|_| {}),
             kin: Box::new(|_| Vec::new()),
             shield: Box::new(|_| true),

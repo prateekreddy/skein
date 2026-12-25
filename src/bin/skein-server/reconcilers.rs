@@ -529,7 +529,10 @@ pub(super) const OUTSIDE: &[Outside] = &[
 /// the machine's, which on a fleet is the live one, would have its OOM score written and be started
 /// again (`docs/decisions/tests-never-reach-a-live-fleet.md`).
 pub(super) fn look_after_docker() -> Result<Vec<String>, String> {
-    skein::dockerd::look_once(skein::place::may_change_this_machine())
+    skein::dockerd::look_once(
+        skein::place::may_change_this_machine(),
+        skein::fleet::docker_rootless(),
+    )
 }
 
 /// The registry's row for the loop named `name` in [`OUTSIDE`], listed on first asking. `None` for a

@@ -896,27 +896,76 @@ pub(crate) fn id_is_nameable(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// Every box's requests, by box and then by id. A file whose name is not its id, that is not a
-/// plain file, or that does not parse, is skipped.
-pub fn read_requests(dir: &Path) -> BTreeMap<String, BTreeMap<String, Request>> {
-    let mut out = BTreeMap::new();
-    let Ok(boxes) = std::fs::read_dir(dir) else {
-        return out;
+/// What the boxes' drop-boxes hold, and what in them is there and could not be read.
+#[derive(Debug, Default)]
+pub struct Requests {
+    /// By box and then by id.
+    pub boxes: BTreeMap<String, BTreeMap<String, Request>>,
+    /// The folder of every drop-box could not be read, or not all of it.
+    all_unread: bool,
+    /// The boxes whose drop-box could not be read, or not all of it.
+    boxes_unread: BTreeSet<String>,
+    /// The requests, by box and id, whose file could not be read as one.
+    unread: BTreeSet<(String, String)>,
+}
+
+impl Requests {
+    /// Whether job `id` of box `name` has no request here because it could not be read, which says
+    /// nothing about whether there is one.
+    fn unread(&self, name: &str, id: &str) -> bool {
+        let read = self.boxes.get(name).is_some_and(|m| m.contains_key(id));
+        !read
+            && (self.all_unread
+                || self.boxes_unread.contains(name)
+                || self.unread.contains(&(name.to_string(), id.to_string())))
+    }
+}
+
+/// Every box's requests. A file whose name is not its id is skipped. What is there and cannot be
+/// read is kept apart from what is not there ([`Requests::unread`]): the second ends a job.
+pub fn read_requests(dir: &Path) -> Requests {
+    let there = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
+    let mut out = Requests::default();
+    let boxes = match std::fs::read_dir(dir) {
+        Ok(boxes) => boxes,
+        Err(e) => {
+            out.all_unread = there(&e);
+            return out;
+        }
     };
-    for entry in boxes.flatten() {
+    for entry in boxes {
+        let Ok(entry) = entry else {
+            out.all_unread = true;
+            continue;
+        };
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
         // The entry's own type, which is not followed: a box's drop-box is a directory the launcher
         // made, never a link.
-        if !crate::util::valid_name(&name) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+        if !crate::util::valid_name(&name) {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(entry.path()) else {
-            continue;
+        let files = match entry.file_type() {
+            Ok(t) if !t.is_dir() => continue,
+            Ok(_) => std::fs::read_dir(entry.path()),
+            Err(e) => Err(e),
+        };
+        let files = match files {
+            Ok(files) => files,
+            Err(e) => {
+                if there(&e) {
+                    out.boxes_unread.insert(name);
+                }
+                continue;
+            }
         };
         let mut mine = BTreeMap::new();
-        for file in files.flatten() {
+        for file in files {
+            let Ok(file) = file else {
+                out.boxes_unread.insert(name.clone());
+                continue;
+            };
             let Some(id) = file
                 .file_name()
                 .to_str()
@@ -933,17 +982,20 @@ pub fn read_requests(dir: &Path) -> BTreeMap<String, BTreeMap<String, Request>> 
             // can read what no box may, and the box writes this directory: a check of the path
             // followed by a read of the path lets the box swap the file for a link to a host file
             // in between, and a FIFO would park this loop until something wrote to it.
-            let Some(req) = crate::boxfile::read_text(&file.path(), MAX_REQUEST_BYTES)
-                .ok()
-                .and_then(|t| serde_json::from_str::<Request>(&t).ok())
-            else {
+            let req = match crate::boxfile::read_text(&file.path(), MAX_REQUEST_BYTES) {
+                Ok(text) => serde_json::from_str::<Request>(&text).ok(),
+                Err(e) if !there(&e) => continue,
+                Err(_) => None,
+            };
+            let Some(req) = req else {
+                out.unread.insert((name.clone(), id));
                 continue;
             };
             if req.id == id {
                 mine.insert(id, req);
             }
         }
-        out.insert(name, mine);
+        out.boxes.insert(name, mine);
     }
     out
 }
@@ -994,9 +1046,13 @@ fn memory_asked(states: &Path, name: &str) -> bool {
 /// An active job ends when its box marks it `cancelled` or `done`, when its request file is gone,
 /// or when its wrapper has left the box's cgroup: `alive` is given its box, pid and start. A new request is appended, after every job
 /// already queued, if its wrapper is alive and its box has fewer than [`PER_BOX`] active.
+///
+/// **A request that could not be read is not one that is gone** ([`Requests`]): its job is left as
+/// it is while its wrapper lives. Ended, a running job's cores would be given out a second time
+/// while it still uses them, and a waiting one's wrapper would give up.
 pub fn merge(
     queue: &mut Queue,
-    requests: &BTreeMap<String, BTreeMap<String, Request>>,
+    requests: &Requests,
     alive: &dyn Fn(&str, u32, Option<u64>) -> bool,
     repo_of: &dyn Fn(&str) -> String,
     now: DateTime<Utc>,
@@ -1007,8 +1063,13 @@ pub fn merge(
         if !job.is_active() {
             continue;
         }
-        let req = requests.get(&job.box_name).and_then(|m| m.get(&job.id));
+        let req = requests
+            .boxes
+            .get(&job.box_name)
+            .and_then(|m| m.get(&job.id));
+        let unread = requests.unread(&job.box_name, &job.id);
         let end = match req.map(|r| r.state.as_str()) {
+            None if unread && alive(&job.box_name, job.pid, job.started) => continue,
             None => Some("gone"),
             Some("cancelled") => Some("cancelled"),
             Some("done") => Some("done"),
@@ -1028,7 +1089,7 @@ pub fn merge(
         }
         job.box_lock = job.state == "waiting" && req.is_some_and(|r| r.box_lock);
     }
-    for (name, mine) in requests {
+    for (name, mine) in &requests.boxes {
         let mut active = queue
             .jobs
             .iter()
@@ -1783,7 +1844,7 @@ pub fn tick(
     let mut queue = match read_queue(&places.queue) {
         Ok(queue) => queue,
         Err(why) => {
-            say_unread(places, limits, &requests, &why, now)?;
+            say_unread(places, limits, &requests.boxes, &why, now)?;
             return Err(crate::state::locks::unreadable_refusal(&places.queue, &why));
         }
     };
@@ -2028,7 +2089,7 @@ pub fn tick(
     tidy_stops(&stops_dir(places), &stops, &queue);
 
     let mut boxes: BTreeSet<String> = queue.jobs.iter().map(|j| j.box_name.clone()).collect();
-    boxes.extend(requests.keys().cloned());
+    boxes.extend(requests.boxes.keys().cloned());
     for name in boxes {
         let state = places.states.join(&name);
         if !state.is_dir() {
@@ -2048,7 +2109,7 @@ pub fn tick(
     // Each request file of a job that ended a while ago, and each that names no active job and
     // has sat untouched as long: the box's own file, removed by skein because the box need never
     // look at it again.
-    for (name, mine) in &requests {
+    for (name, mine) in &requests.boxes {
         for id in mine.keys() {
             let job = queue
                 .jobs
@@ -3397,6 +3458,69 @@ mod tests {
         );
     }
 
+    /// **A drop-box, or a request in it, that cannot be read leaves its jobs as they were, and one
+    /// that is gone ends them** (SKEIN-2071). The machine has the cores of `j-run` alone, so a job of
+    /// another box that is granted while `j-run` still runs was given cores that are in use.
+    ///
+    /// What would make it fail: what could not be read taken for what is not there, at the folder of
+    /// them all, at the box's or at the file: `j-run` is `gone` and `j-other` is granted. Or the
+    /// other way round, when `j-run` outlives its folder, or its wrapper.
+    #[test]
+    fn a_drop_box_that_cannot_be_read_leaves_its_jobs_and_one_that_is_gone_ends_them() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid cannot fail and touches no memory.
+        assert_ne!(unsafe { libc::geteuid() }, 0, "root can read anything");
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let limits = machine(4);
+        let begun = || {
+            let f = Fleet::new(&["web-main", "api-main"]);
+            f.submit(
+                "web-main",
+                "j-run",
+                601,
+                serde_json::json!({"cores": 4, "min": 4}),
+            );
+            let q = f.tick(0, limits, &[]);
+            assert_eq!(state_of(&q, "j-run"), "granted", "{q:#?}");
+            f.submit(
+                "api-main",
+                "j-other",
+                602,
+                serde_json::json!({"cores": 4, "min": 4}),
+            );
+            f
+        };
+        for what in ["every drop-box", "the box's drop-box", "the request"] {
+            let f = begun();
+            let path = match what {
+                "every drop-box" => f.places.requests.clone(),
+                "the request" => f.places.requests.join("web-main/j-run.json"),
+                _ => f.places.requests.join("web-main"),
+            };
+            mode(&path, 0o000);
+            let q = f.tick(2, limits, &[]);
+            mode(&path, if path.is_dir() { 0o755 } else { 0o644 });
+            assert_eq!(state_of(&q, "j-run"), "granted", "{what}: {q:#?}");
+            assert_ne!(state_of(&q, "j-other"), "granted", "{what}: {q:#?}");
+        }
+
+        let f = begun();
+        std::fs::write(f.places.requests.join("web-main/j-run.json"), "{").unwrap();
+        let q = f.tick(2, limits, &[]);
+        assert_eq!(state_of(&q, "j-run"), "granted", "not JSON: {q:#?}");
+        f.live("web-main", 601, false);
+        let q = f.tick(4, limits, &[]);
+        assert_eq!(state_of(&q, "j-run"), "gone", "its wrapper left: {q:#?}");
+
+        let f = begun();
+        std::fs::remove_dir_all(f.places.requests.join("web-main")).unwrap();
+        let q = f.tick(2, limits, &[]);
+        assert_eq!(state_of(&q, "j-run"), "gone", "{q:#?}");
+        assert_eq!(state_of(&q, "j-other"), "granted", "{q:#?}");
+    }
+
     /// **A link in a box's drop-box is never read, so a host file it points at is never queued.**
     ///
     /// skein-server can read files no box can. A box that put a link to one in its drop-box, or
@@ -3441,7 +3565,7 @@ mod tests {
             "skein followed a box's link and queued a host file as its request: {q:#?}"
         );
         assert!(
-            !read_requests(&f.places.requests)["web-main"].contains_key("j-link"),
+            !read_requests(&f.places.requests).boxes["web-main"].contains_key("j-link"),
             "the link was read"
         );
     }
