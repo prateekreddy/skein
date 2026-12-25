@@ -77,6 +77,8 @@ home_files! {
     unsealed = ".skein-unsealed", Here;
     /// `.skein-import-files/`, which skein-server's repository move owns.
     import_files = ".skein-import-files", Here;
+    /// `.skein-import/`: each repo's import while it lands, and its receipt, which `volume::repo` owns.
+    imports = ".skein-import", Here;
     /// What no box may read, the half of the home the cover keeps from every box: `private/`.
     private = "private", Stays("tokens, logins and pairings, which never travel");
     /// The warden's home on this volume: `warden/`.

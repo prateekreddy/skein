@@ -169,7 +169,7 @@ fn requests_dir() -> String {
 }
 
 /// One box's drop-box, spelled once so what removes it with the box is what reads it
-/// (`fleet::disk`'s `box_side_state`).
+/// (`fleet::disk`'s `forget_gone_box`).
 pub(crate) fn box_requests_dir(box_name: &str) -> String {
     format!("{}/{box_name}", requests_dir())
 }

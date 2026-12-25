@@ -72,6 +72,8 @@ mod declared;
 pub mod depot;
 mod disk;
 mod fleetlogin;
+#[cfg(test)]
+mod gone;
 mod heal;
 pub mod idle;
 mod install;

@@ -13,7 +13,7 @@
 # <port>` (SKEIN-1880; `src/ports.rs`). The launcher binds that directory read-write into this box
 # alone and every other box sees it read-only, so the holder's name is the directory the claim is
 # in, which no box can write into another's name. A destroy removes the box's claims with it
-# (`fleet::disk`'s `box_side_state`). Claims an older skein kept in the jobs drop-box are not read:
+# (`fleet::disk`'s `forget_gone_box`). Claims an older skein kept in the jobs drop-box are not read:
 # a claim lasts an hour, so they had all lapsed by the time this shipped.
 #
 # **A port is held** when another box claimed it within the last hour, or when anything listens on

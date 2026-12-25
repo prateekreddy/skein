@@ -562,7 +562,7 @@ impl Import {
         }
     }
     fn work_home(&self) -> PathBuf {
-        self.home.join(IMPORT_DIR).join(&self.id)
+        crate::state::home::imports(&self.home).join(&self.id)
     }
     fn work_fleet(&self) -> PathBuf {
         self.fleet.join(IMPORT_DIR).join(&self.id)

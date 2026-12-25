@@ -606,10 +606,17 @@ fn starting_path(name: &str) -> Option<std::path::PathBuf> {
 /// Whether a start of this box is running now: its record is there, and the process that wrote it
 /// is alive.
 pub fn start_in_progress(name: &str) -> bool {
-    starting_path(name)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| crate::state::starts::Starting::parse(&text))
-        .is_some_and(|record| record.runs())
+    start_running(name).is_some()
+}
+
+/// Whether a start of this box is running now in another process than this one.
+pub(super) fn started_elsewhere(name: &str) -> bool {
+    start_running(name).is_some_and(|start| start.pid != Some(std::process::id().into()))
+}
+
+fn start_running(name: &str) -> Option<crate::state::starts::Starting> {
+    let text = std::fs::read_to_string(starting_path(name)?).ok()?;
+    crate::state::starts::Starting::parse(&text).filter(|record| record.runs())
 }
 
 /// Why a start whose record outlived it failed: it was stopped from outside (the server restarted,

@@ -212,13 +212,6 @@ pub fn asks_dir() -> String {
     format!("{}/.skein/asks", crate::fleet::fleet_root())
 }
 
-/// The root of the question drop-boxes boxes filed in before the outbox. skein reads none of them,
-/// and no box started now is given one; the server's start removes a departed box's
-/// (`fleet::sweep_departed_ask_drop_boxes`).
-pub(crate) fn requests_dir() -> String {
-    format!("{}/requests", asks_dir())
-}
-
 /// Where the owner's answer to one question is kept: on the **host**, one file per question, under
 /// the box that asked — `gitgate::decision_path`'s place and reasons. Under the box because an id is
 /// not an identity: a box can read every other box's queue and file an id it saw there.
