@@ -380,9 +380,12 @@ fn headline(
     signed_out: bool,
 ) -> Option<String> {
     let by_engine = from == StatusFrom::Engine;
-    // A refused turn reads as waiting on you, so the row says why.
-    if let Some(line) = engine_stop_line(&said.engine) {
-        return Some(line.to_string());
+    // A refused turn reads as waiting on you, so the row says why. Not once the session it was in is
+    // over: there is no prompt to reword it at.
+    if by_engine {
+        if let Some(line) = engine_stop_line(&said.engine) {
+            return Some(line.to_string());
+        }
     }
     match state {
         AGENT_STARTING => return Some("Its agent is starting.".to_string()),
@@ -839,6 +842,38 @@ mod tests {
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **A refused turn is said while its session is up, and not once that session was closed**
+    /// (SKEIN-2123): the row is `ended` then, and says how to start it again.
+    ///
+    /// What would make it fail: the engine's last word, which outlives its session, read before what
+    /// decided the row.
+    #[test]
+    fn a_refused_turn_is_not_said_of_a_session_that_is_over() {
+        let sig = crate::signals::EngineSignal {
+            state: "refused".into(),
+            at: "2026-12-25T10:00:00Z".into(),
+            ..Default::default()
+        };
+        let said = Reports {
+            engine: EngineRead::Fresh(sig),
+            launch: Some(crate::signals::AgentLaunch {
+                agent: "claude".into(),
+                event: crate::signals::LaunchEvent::Closed,
+                at: 1_790_000_000,
+                trust_env: None,
+                resume_failed: None,
+            }),
+            ..Default::default()
+        };
+        let line = |from, state| headline(&said, from, state, "", None, false).unwrap();
+        assert!(line(StatusFrom::Engine, "waiting").contains("Reword it"));
+        let ended = line(StatusFrom::Launcher, "ended");
+        assert!(
+            ended.contains("its session was closed") && !ended.contains("Reword"),
+            "{ended}"
+        );
     }
 
     /// **The board lists what waits on you first, by what each box ended on, then by name**: a box
