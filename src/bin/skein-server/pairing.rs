@@ -622,6 +622,10 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
+            skein::machine::repo::IMPORTING_PATH,
+            post(super::repomove::machine_repo_importing),
+        )
+        .route(
             skein::machine::repo::START_PATH,
             post(super::repomove::machine_repo_start),
         )

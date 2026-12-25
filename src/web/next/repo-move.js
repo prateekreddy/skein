@@ -172,7 +172,7 @@ function renderRepoMove() {
     if (machine && pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>`;
     } else if (there) {
-      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. It is no longer called off from here.` : `${machine} has checked the copy; starting it there.`)}</div>`;
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
         + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
@@ -184,9 +184,10 @@ function renderRepoMove() {
       left += `<div class="rpsaid${pr.stage === "failed" ? " bad" : ""}" id="mvended">${esc(pr.said || pr.stage)}</div>`;
     }
     // A move to a machine that failed before the machine had it whole is still called off here.
-    const cancellable = running || (machine && pr.stage === "failed" && /Cancel brings it back here/.test(pr.said || ""));
+    const waits = running || pr.stage === "check";
+    const cancellable = waits || (machine && pr.stage === "failed" && /Cancel brings it back here/.test(pr.said || ""));
     foot = cancellable
-      ? (running ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
+      ? (waits ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
         + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
       : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
   }
