@@ -2,13 +2,11 @@
 """The paths under skein's home that `src/state/` owns are reached only through it (SKEIN-1974,
 SKEIN-1975).
 
-`places/`, `starts/`, `declared/` and `boxes/` under the skein home each have one module that owns
-the path, the file format and the write discipline: `state::places`, `state::starts`,
-`state::declared` and `state::boxes`, each a function given the home. The files and locks at the
-top of the home (`config.json`, `repos.json`, `identities.json`, the single-owner files, `locks/`)
-are `state::home`'s, and the two grants files `state::access`'s: `OWNED` below is the list. Before them the same `join("places")` was spelled in fourteen
-files, so a rename, a new file beside the records or a change of format had fourteen places to be
-missed in, and nothing said which one was the owner.
+Each name in the table of `docs/designs/state-files.md`, which is `state::belongs`' own and compared
+with it by its test, has one module of `src/state/` that owns the path, each a function given the
+home: `state::home` for the files at the top, and `state::places`, `state::starts`,
+`state::declared`, `state::boxes` and `state::access`. A path `src/state/` joins onto the home and
+the table has no row for is refused too: nothing would know whether a move takes it.
 
 WHAT IT REFUSES. A `.join` of any name in `OWNED` (`.join("boxes")`, `.join("config.json")`),
 or a join whose path starts with one of them (`.join("boxes/web-main/inbox")`), in any Rust file under `src/` outside
@@ -57,31 +55,10 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Each name `src/state/` owns under the home, and the module that owns it.
-OWNED = {
-    "places": "places",
-    "starts": "starts",
-    "declared": "declared",
-    "boxes": "boxes",
-    "git-grants.json": "access",
-    "git-pair-grants.json": "access",
-    **{
-        name: "home"
-        for name in (
-            "config.json", ".config.lock", "repos.json", ".repos.lock", "identities.json",
-            "connections.json", "tracking-revocations", "versions.json", "restarts.json", "pauses.json",
-            "ci.json",
-            "browsers.json", "substrate.json", "substrate-failed.json", "queue-refs.json",
-            "github-app-reads.json", "inbox-seen.json",
-            "disk-announced.json", "usage.json", "usage-digests.json", "update.log",
-            "update.done", "update.run", "first-tasks", "fleet-kit", "moves", ".skein-unsealed",
-            ".skein-import-files", "locks", "private", "warden", "rules", "repo-folders",
-            "memory-history", "gitgate", "gitconfig", "substrate", "jobs", "outbox", "repos",
-            "asks", "launch", "server.log", "server-started.json", "VERSION", "MIGRATING",
-            "moved-to", "written-at",
-        )
-    },
-}
+TABLE = open(os.path.join(ROOT, "docs/designs/state-files.md"), encoding="utf-8").read()
+# Each name `src/state/` owns under the home, and each lock, as the table has them.
+OWNED = {m[1] or m[2] + (".lock" if m[2][0] == "." else "") for m in re.finditer(
+    r"^\| `home/([^/`]+)|(?<=\| `)([^/`]+)(?:/[^`]*)?\.lock` \|$", TABLE, re.M)}
 # Files that call `skein_home()` for the home as a whole, how many times, and why. Exact: a call
 # more or fewer fails, so this list only shrinks by converting a call.
 HOME_USERS = {
@@ -141,20 +118,6 @@ HOME_USERS = {
     "src/volume/rollback.rs": (1, "the volume move's rollback, which restores the whole home"),
     "src/volume/send.rs": (4, "a backup reads the home whole and refuses a destination inside it"),
 }
-# Names test fixtures join onto a scratch home that skein itself never keeps there, and why each is
-# not in `OWNED`. A name here must not be owned, and must still be used, so the list cannot hide an
-# owned name nor outlive its fixture.
-FIXTURE_NAMES = {
-    "layout-moved": "a marker a volume test's own migration writes, to see the migration ran",
-    "app.pem": "a key file a test hands the App setup by path; skein keeps its own under `private/`",
-    "upload": "a folder a test uploads from, which only happens to sit in the scratch home",
-    "claude.log": "a log a test's stand-in `claude` writes, not skein",
-    "monitor.json": "a resource test's own record of what it watched",
-    "fleet": "a test's fleet root beside its home, which is not under the home in production",
-    "store": "a repo's store given by the test, which is the repo's own and not the home's",
-    ".claude": "a box's or a store's `.claude`, never the home's",
-}
-# Files whose joins of an owned name are not this lane's to convert, and why.
 # The files whose type, read and write are in `src/state/`, by the path function outside code may not
 # call, each with the module that reads and writes it (`docs/designs/state-files.md` is the list of
 # every file under the home and whose each one is).
@@ -169,6 +132,7 @@ FORMATS = {
     "home::start_record": "server_start",
 }
 
+# Files whose joins of an owned name are not this check's to refuse, and why.
 NAMES_ELSEWHERE = {
     "src/apiauth.rs": "the hostfloor branch owns this file's `private/` token paths",
 }
@@ -178,16 +142,6 @@ STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 MARK = re.compile(r"//.*state-paths:\s*\S")
 OWNER = "src/state/"
 JOIN = re.compile(r'\.join\(\s*"(%s)(?:/[^"]*)?"\s*,?\s*\)' % "|".join(map(re.escape, OWNED)))
-
-
-def fixture_findings(files):
-    """What `FIXTURE_NAMES` says against the tree: an owned name in it, or a name nothing joins."""
-    out = [f"{n}: in both `FIXTURE_NAMES` and `OWNED`" for n in FIXTURE_NAMES if n in OWNED]
-    for n in FIXTURE_NAMES:
-        joined = re.compile(r'\.join\(\s*"' + re.escape(n) + r'(?:/[^"]*)?"')
-        if not any(joined.search(text) for _, text in files):
-            out.append(f"{n}: `FIXTURE_NAMES` lists it and nothing under src/ joins it; delete it")
-    return out
 
 
 TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s")
@@ -306,6 +260,14 @@ def findings(path, text):
     return out
 
 
+def rowless(files):
+    """Each name `src/state/` joins onto the home that the table has no row for."""
+    return [f"{path}: `{m[1]}` is joined onto the home and `state::belongs` has no row for it"
+            for path, text in files if path.startswith(OWNER)
+            for m in re.finditer(r'\bhome\s*\.join\(\s*"([^"/]+)', TEST_MODULE.split(text)[0])
+            if m[1] not in OWNED]
+
+
 def tree():
     for base, dirs, files in os.walk(os.path.join(ROOT, "src")):
         dirs.sort()
@@ -390,8 +352,9 @@ def self_test():
     for path, text in home_allowed:
         if home_calls(path, text):
             wrong.append(f"home call refused: {path}: {text!r}")
-    if not fixture_findings([("src/x.rs", 'h.join("config.json")')]):
-        wrong.append("a `FIXTURE_NAMES` entry nothing joins was not refused")
+    if not rowless([("src/state/x.rs", 'home.join("no-row")')]) or rowless(
+            [("src/state/x.rs", 'home.join("places")'), ("src/x.rs", 'home.join("no-row")')]):
+        wrong.append("a path of `src/state/` with no row was not refused, or one with a row was")
     if not home_findings([("src/volume.rs", 1)]):
         wrong.append("a `HOME_USERS` count that moved was not refused")
     for path, text in refused:
@@ -421,7 +384,7 @@ def main():
     files = list(tree())
     found = [f for path, text in files for f in findings(path, text)]
     home = home_findings([c for path, text in files for c in home_calls(path, text)])
-    home += fixture_findings(files)
+    home += rowless(files)
     by_path = dict(files)
     home += format_owner_findings(by_path.get)
     clippy = os.path.join(ROOT, "clippy.toml")
@@ -437,7 +400,7 @@ def main():
         print(line, file=sys.stderr)
     for path, line, owned in found:
         print(
-            f"{path}:{line}: `{owned}` under the skein home is `state::{OWNED[owned]}`'s; call "
+            f"{path}:{line}: `{owned}` under the skein home is a `state::` module's; call "
             f"it rather than joining the name here",
             file=sys.stderr,
         )
@@ -454,7 +417,7 @@ def main():
     if found:
         print(
             f"\nstate-paths-check: {len(found)} join(s) of a path `src/state/` owns. The rule: "
-            "each name in `OWNED` is reached through the `state::` module it names, given the "
+            "each name in the table is reached through the `state::` module it is in, given the "
             "home, and a join that is not the home's says so with a `state-paths: <why>` comment.",
             file=sys.stderr,
         )

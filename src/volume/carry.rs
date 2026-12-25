@@ -148,13 +148,11 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         .iter()
         .map(|c| bytes_under(c, &HashSet::new()))
         .sum();
-    let memories = bytes_under(
-        &crate::state::home::repo_rules(&skein_home(), id),
-        &HashSet::new(),
-    ) + bytes_under(
-        &crate::state::home::repo_memory_history(&skein_home(), id),
-        &HashSet::new(),
-    );
+    let memories: u64 = belongs::of(belongs::Whose::Repo)
+        .map(|part| crate::state::belongs::at(&skein_home(), &fleet, part, id))
+        .filter(|at| *at != repo_dir)
+        .map(|at| bytes_under(&at, &HashSet::new()))
+        .sum();
 
     let mut boxes = Vec::new();
     for key in repo_boxes(id) {

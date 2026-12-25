@@ -131,11 +131,8 @@ def world_from_tree():
     kit_boot = one(r'^fleet_kit="\$skein_home/([^"/]+)"', boot,
                    "where it writes the fleet kit (`fleet_kit=\"$skein_home/…\"`)", path)
     # `fleet::kit::fleet_kit_dir` asks `state::home::fleet_kit`, which owns the path (SKEIN-1975).
-    kit_body = fn_body(read(KIT_RS), "fleet_kit")
-    if kit_body is None:
-        raise Refused(f"{KIT_RS} has no `fn fleet_kit` to read the kit's directory from")
-    kit_rs = one(r'\.join\("([^"]+)"\)', kit_body, "the kit's directory (`.join(\"…\")`)",
-                 f"{KIT_RS}::fleet_kit")
+    kit_rs = one(r'^    fleet_kit = "([^"]+)"', read(KIT_RS), "the kit's directory (`fleet_kit = \"…\"`)",
+                 KIT_RS)
     fleet = one(r'fn\s+default_fleet_sandbox\(\)\s*->\s*String\s*\{\s*"([^"]+)"', read(CONFIG_RS),
                 "the default fleet name (`fn default_fleet_sandbox`)", CONFIG_RS)
     try:

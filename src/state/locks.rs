@@ -25,46 +25,52 @@ impl Lock {
     }
 }
 
+/// The lock the row of `path` in [`super::belongs`] names, for box or repo `name`.
+fn of(home: &Path, path: &str, name: &str) -> Lock {
+    let lock = super::belongs::row(path).and_then(|row| row.lock);
+    Lock(home.join(lock.expect("a row with a lock").replace("{}", name)))
+}
+
 /// The lock every read-change-write of `config.json` is done under: `.config.lock`.
 pub fn config(home: &Path) -> Lock {
-    Lock(home.join(".config.lock"))
+    of(home, "home/config.json", "")
 }
 
 /// The lock every change to `repos.json` is done under: `.repos.lock`.
 pub fn repos(home: &Path) -> Lock {
-    Lock(home.join(".repos.lock"))
+    of(home, "home/repos.json", "")
 }
 
 /// The lock every change to `identities.json` is done under: `.identities.json.lock`, the name
 /// [`update_json`] gave it when that took it.
 pub fn identities(home: &Path) -> Lock {
-    Lock(home.join(".identities.json.lock"))
+    of(home, "home/identities.json", "")
 }
 
 /// The lock every change to `versions.json` is done under: `.versions.json.lock`, the name
 /// [`update_json`] gave it when that took it.
 pub fn versions(home: &Path) -> Lock {
-    Lock(home.join(".versions.json.lock"))
+    of(home, "home/versions.json", "")
 }
 
 /// The lock every change to `restarts.json` is done under: `.restarts.json.lock`.
 pub fn restarts(home: &Path) -> Lock {
-    Lock(home.join(".restarts.json.lock"))
+    of(home, "home/restarts.json", "")
 }
 
 /// The lock every change to `connections.json` is done under: `.connections.json.lock`.
 pub fn connections(home: &Path) -> Lock {
-    Lock(home.join(".connections.json.lock"))
+    of(home, "home/connections.json", "")
 }
 
 /// The lock the agent tokens still to be revoked are changed under: `.tracking-revocations.lock`.
 pub fn tracking_revocations(home: &Path) -> Lock {
-    Lock(home.join(".tracking-revocations.lock"))
+    of(home, "home/tracking-revocations", "")
 }
 
 /// The lock every change to the rules is done under: `rules/.lock`.
 pub fn rules(home: &Path) -> Lock {
-    Lock(super::home::rules(home).join(".lock"))
+    of(home, "home/rules/{}.jsonl", "")
 }
 
 /// The locks of the home's per-box writers and of every store's settings, where no box can reach
@@ -75,24 +81,24 @@ fn per_box(home: &Path) -> PathBuf {
 
 /// The lock one box's inbox is written under: `locks/inbox/<name>.lock`.
 pub fn inbox(home: &Path, name: &str) -> Lock {
-    Lock(per_box(home).join("inbox").join(format!("{name}.lock")))
+    of(home, "home/boxes/{}/inbox", name)
 }
 
 /// The lock one box's outbox is copied under: `locks/outbox/<name>.lock`.
 pub fn outbox(home: &Path, name: &str) -> Lock {
-    Lock(per_box(home).join("outbox").join(format!("{name}.lock")))
+    of(home, "home/outbox/{}", name)
 }
 
 /// The lock one box is started under, by whichever process starts it: `locks/start/<name>.lock`
 /// (`fleet::hold_start`).
 pub fn box_start(home: &Path, name: &str) -> Lock {
-    Lock(per_box(home).join("start").join(format!("{name}.lock")))
+    of(home, "home/starts/{}.starting", name)
 }
 
 /// The lock one box's GitHub tokens are refreshed under: `locks/refresh/<name>.lock`
 /// (`gitgate::refresh_tokens`).
 pub fn box_tokens(home: &Path, name: &str) -> Lock {
-    Lock(per_box(home).join("refresh").join(format!("{name}.lock")))
+    of(home, "home/boxes/{}/git-tokens", name)
 }
 
 /// The lease one install for one box is held under: `locks/install/<name>/<id>.lock`.

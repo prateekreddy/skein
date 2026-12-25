@@ -109,7 +109,7 @@ fn holds_credentials(name: &OsStr, parent: &Path) -> bool {
 ///
 /// **A secret, not a file about secrets.** `identities.json` (SKEIN-1599) says which credential
 /// serves which repository and holds no secret of its own, so it is not here and travels with the
-/// rest of the settings (`send.rs`'s `SETTINGS`), as `config.json` travels naming an App key that
+/// rest of the settings (`state::home`), as `config.json` travels naming an App key that
 /// stays behind (SKEIN-1635). Leaving it would break what does travel: `repos.json` names each
 /// repository's identity by id, and with no `identities.json` beside it every one of them reads as
 /// an identity that does not exist, which hands out no credential at all. A restored skein instead
@@ -136,6 +136,21 @@ pub(super) fn never_moves(name: &OsStr, parent: &Path) -> bool {
         || (dir == ".ssh" && name.starts_with("id_") && !name.ends_with(".pub"))
         || (name == "credentials" && dir == ".aws")
         || (name == "hosts.yml" && dir == "gh" && above == Some(OsStr::new(".config")))
+}
+
+/// **What of skein's own state is a credential, by its path in a bundle**, asked of everything about to
+/// be packed and never of `state::belongs`: a row that says one travels does not make it travel.
+pub(super) fn never_packed(tar: &[u8]) -> bool {
+    let tar = String::from_utf8_lossy(tar);
+    match tar.split('/').collect::<Vec<_>>()[..] {
+        ["home", "private" | "warden", ..] | ["fleet", ".skein", "private", ..] => true,
+        ["home", "boxes", _, name, ..] => matches!(name, "git-tokens" | "tracking-minted"),
+        [top @ "home", name] | ["fleet", top @ ".skein", name] => {
+            matches!(name, "tracking-revocations" | "git-credential-pats")
+                || never_moves(OsStr::new(name), Path::new(top))
+        }
+        _ => false,
+    }
 }
 
 /// Whether anything under `path` holds its own git history.

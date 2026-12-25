@@ -27,7 +27,7 @@ home/versions.json goes - - -
 home/private/api-token named - - -
 home/private/tokens/ours named - - -
 home/private/machine/peers.json named - - -
-home/private/ghbroker/boxes/web-one/key named - - -
+home/private/ghbroker/boxes/web-one/key named named gone gone
 home/tracking-revocations named - - -
 home/jobs/queue.json named - - -
 home/restarts.json named - - -
@@ -62,6 +62,7 @@ home/.config.lock - - - -
 home/.repos.lock - - - -
 home/.identities.json.lock - - - -
 home/locks/start/web-one.lock - - - -
+home/made-up/web-one/f goes goes gone gone
 home/rules/.person.jsonl goes - - -
 home/rules/.lock goes - - -
 home/declared/web-one/privileged goes goes gone gone
@@ -147,7 +148,7 @@ fn text_of(path: &str, home: &Path) -> String {
 }
 
 impl Fixture {
-    fn new(paths: &[&str]) -> Fixture {
+    fn of_paths(paths: &[&str]) -> Fixture {
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", dir.join("home"))
@@ -250,8 +251,23 @@ fn each_path_is_moved_and_deleted_as_the_table_says() {
         .map(|row| row.split_whitespace().next().unwrap())
         .chain(UNKNOWN.iter().copied())
         .collect();
-    let fx = Fixture::new(&paths);
+    let fx = Fixture::of_paths(&paths);
     let moved = [fx.fleet_moved(), fx.repo_moved()];
+    // Each is named: tokens whose row is wrong and says they go, and a file of the box no row knows.
+    let named = |said: &str, label: &str, path: &str| {
+        let line = said.lines().find(|line| line.contains(label));
+        assert!(
+            line.unwrap_or_default().contains(path),
+            "{label}: {path}\n{said}"
+        );
+    };
+    named(
+        &moved[0].0,
+        "Credentials, which never travel",
+        "home/git-credential-pats",
+    );
+    let unlisted = "Not on the list of skein state that travels";
+    named(&moved[1].0, unlisted, "home/boxes/web-one/something-new");
     let copy = fx.copy();
     fx.delete_box();
     let teardown = ["fleet/web-one/", "home/places/web-one"];

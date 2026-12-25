@@ -12,7 +12,103 @@ The paths are done. Every name below is a function of `src/state/` given the hom
 a join of any of these names elsewhere. Formats are not done yet: most files are still read and
 written by the module that uses them, through a type kept beside that module.
 
-## 1. What `src/state/` reads and writes
+## 1. Every path: what it moves with, and what deletes it
+
+The table is `state::belongs`', drawn: its test compares the two, and prints this one when they
+differ. A move of one repo, a move of the whole skein, the delete of a box and the delete of the copy
+a move left read it from there. `home/` is skein's home and `fleet/` the fleet root. "Told" is written
+again by the other machine in its own terms; a path that "stays" with no reason is this machine's own
+or is made again. Under "when its box or repo is deleted", a repo's rows are what removing it from
+skein does: deleting the copy a move left takes every row of the repo and of its boxes.
+
+A credential does not travel whatever its row says: `volume::plan::never_packed` refuses it by its
+path. A path with no row stays and the move's report names it.
+
+| Path | With its repo | With the whole skein | When its box or repo is deleted | Lock |
+|---|---|---|---|---|
+| `home/declared/<box>` | goes | goes | goes | - |
+| `home/boxes/<box>/git-tokens` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes | `locks/refresh/<box>.lock` |
+| `home/private/ghbroker/boxes/<box>` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes | `locks/refresh/<box>.lock` |
+| `home/boxes/<box>/rules.jsonl` | goes | goes | goes, and is cleared before a new box of the name | `rules/.lock` |
+| `home/boxes/<box>/permission` | goes | goes | goes, and is cleared before a new box of the name | - |
+| `home/boxes/<box>/tracking` | told | goes | goes, and is cleared before a new box of the name | - |
+| `home/boxes/<box>/inbox` | stays: skein fills it again from the answers that go | stays: skein fills it again from the answers that go | goes, and is cleared before a new box of the name | `locks/inbox/<box>.lock` |
+| `home/gitgate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes, and is cleared before a new box of the name | - |
+| `home/substrate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes, and is cleared before a new box of the name | - |
+| `home/asks/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes, and is cleared before a new box of the name | - |
+| `home/outbox/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | `locks/outbox/<box>.lock` |
+| `fleet/.skein/outbox/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
+| `fleet/.skein/substrate/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
+| `fleet/.skein/gitgate/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
+| `fleet/.skein/asks/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes by the server's start, once the box is gone | - |
+| `fleet/.skein/jobs/requests/<box>` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
+| `fleet/.skein/ports/requests/<box>` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
+| `fleet/.skein/claims/requests/<box>` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
+| `fleet/.skein/reports/<box>` | goes | goes | goes | - |
+| `fleet/<box>` | goes | goes | goes by the teardown, first | - |
+| `home/launch/<box>.json` | told | goes | goes by the delisting | - |
+| `home/first-tasks/<box>` | told | goes | goes by the delisting | - |
+| `home/places/<box>.json` | stays: how it runs on this machine: its next start writes it | goes | goes by the teardown | - |
+| `home/starts/<box>.starting` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
+| `home/starts/<box>.step` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
+| `home/starts/<box>.err` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
+| `home/boxes/<box>/claude-projects` | goes | goes | kept: a box's conversations outlive it | - |
+| `home/boxes/<box>/repo-id` | goes | goes | kept: which repo the conversations kept beside it were for | - |
+| `home/boxes/<box>/tracking-minted` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes by the token's revocation | - |
+| `home/boxes/<box>/signals` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | kept: the next start of the name writes it | - |
+| `home/boxes/<box>/signals.state` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | kept: the next start of the name writes it | - |
+| `home/boxes/<box>/limits.state` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | kept: the next start of the name writes it | - |
+| `home/boxes/<box>/ghbroker.route` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | kept: the next start of the name writes it | - |
+| `home/repos/<repo>` | goes | goes | kept: removing a repo takes its registration and leaves its files | - |
+| `home/rules/<repo>.jsonl` | goes | goes | kept: removing a repo takes its registration and leaves its files | `rules/.lock` |
+| `home/memory-history/<repo>` | goes | goes | kept: removing a repo takes its registration and leaves its files | `memory-history/.lock` |
+| `home/rules/.person.jsonl` | - | goes | - | `rules/.lock` |
+| `home/locks` | - | stays | - | - |
+| `home/.skein-import` | - | stays | - | - |
+| `home/fleet-owner` | - | stays | - | - |
+| `home/fleet-owner.d` | - | stays | - | - |
+| `home/fleet-owner.seen` | - | stays | - | - |
+| `home/moving-out.json` | - | stays | - | - |
+| `home/server-started.json` | - | stays | - | - |
+| `home/config.json` | - | goes | - | `.config.lock` |
+| `home/repos.json` | - | goes | - | `.repos.lock` |
+| `home/identities.json` | - | goes | - | `.identities.json.lock` |
+| `home/connections.json` | - | goes | - | `.connections.json.lock` |
+| `home/tracking-revocations` | - | stays: work-tracking tokens still to be withdrawn, which are secrets | - | `.tracking-revocations.lock` |
+| `home/versions.json` | - | goes | - | `.versions.json.lock` |
+| `home/restarts.json` | - | stays: restarts under way: every box starts afresh on the new fleet | - | `.restarts.json.lock` |
+| `home/pauses.json` | - | stays | - | - |
+| `home/ci.json` | - | stays | - | `.ci.json.lock` |
+| `home/browsers.json` | - | stays | - | `.browsers.json.lock` |
+| `home/substrate.json` | - | goes | - | `.substrate.json.lock` |
+| `home/substrate-failed.json` | - | stays | - | - |
+| `home/queue-refs.json` | - | stays | - | `.queue-refs.json.lock` |
+| `home/inbox-seen.json` | - | stays | - | `.inbox-seen.json.lock` |
+| `home/github-app-reads.json` | - | stays | - | `.github-app-reads.json.lock` |
+| `home/disk-announced.json` | - | stays | - | - |
+| `home/usage.json` | - | goes | - | - |
+| `home/usage-digests.json` | - | goes | - | - |
+| `home/update.log` | - | stays | - | - |
+| `home/update.done` | - | stays | - | - |
+| `home/update.run` | - | stays | - | - |
+| `home/fleet-kit` | - | stays | - | - |
+| `home/moves` | - | stays | - | - |
+| `home/.skein-unsealed` | - | stays | - | - |
+| `home/.skein-import-files` | - | stays | - | - |
+| `home/private` | - | stays: tokens, logins and pairings, which never travel | - | - |
+| `home/warden` | - | stays | - | - |
+| `home/repo-folders` | - | stays | - | - |
+| `home/gitconfig` | - | stays | - | - |
+| `home/jobs` | - | stays: the queue of heavy work: nothing runs across a move | - | - |
+| `home/server.log` | - | stays | - | - |
+| `home/VERSION` | - | goes | - | - |
+| `home/MIGRATING` | - | stays | - | - |
+| `home/moved-to` | - | stays | - | - |
+| `home/written-at` | - | stays | - | - |
+| `home/git-grants.json` | - | goes | - | `.git-grants.json.lock` |
+| `home/git-pair-grants.json` | - | goes | - | `.git-pair-grants.json.lock` |
+
+## 2. What `src/state/` reads and writes
 
 Each of these files has its type, its one read and its one write in `src/state/`. Code anywhere
 else asks for the value and not the path. `state-paths-check` refuses a call of the file's path
@@ -39,9 +135,9 @@ Before this change, `config::configured_field` read `config.json` as an untyped
 `repos::boxes`, and `jobs` read a box's resource signal as a `Value` for its one memory ask. The
 first two are now `state::settings::written_field` and `state::launch`. The memory ask is
 `state::boxes::asked_to_free_memory`, which reads the part of the signal's type it needs. The
-signal's full type and its writer are still `resource_signal`'s (§3).
+signal's full type and its writer are still `resource_signal`'s (§4).
 
-## 2. What the module that uses it reads and writes
+## 3. What the module that uses it reads and writes
 
 These files have one reader and one writer, and both are in the module named. The path is
 `state::home`'s and the format is that module's. Most are written under `state::locks::update_json`,
@@ -64,7 +160,7 @@ which takes the lock beside the file.
 | `first-tasks/<name>` | text | `sandbox` |
 | `server.log` | text | skein-server; `fleet::server` and the health page read it |
 | `gitconfig` | git's own configuration | `gitgate::mint`, `repos`, `fleet::declared`, skein-server's settings |
-| `VERSION`, `migrating`, `moved-to`, `written-at` | text | `volume` |
+| `VERSION`, `MIGRATING`, `moved-to`, `written-at` | text | `volume` |
 | `moves/` | each repo's sealed file for a move, and the bundle a move to a paired machine streams | `repos::moved`, which skein-server's repository move and `volume::carry` also use |
 | `.skein-unsealed/` | the parts of a move being carried | `volume::carry` |
 | `.skein-import-files/` | files being imported | skein-server's repository move |
@@ -84,15 +180,12 @@ which takes the lock beside the file.
 | `repos/<id>/runs/` | each box's journal and token counts, how far into each transcript those counts go, a line for each box destroyed, and the receipt of each shared-home import | `reports`, `sharedhome` |
 | `repos/<id>/mirror/`, `master/`, `store/` | git repositories | `repos`, `volume` |
 
-Every lock skein takes on a file is `state::locks`': it names each lock's path (`.config.lock`,
-`.repos.lock`, `rules/.lock`, `locks/` with each box's inbox, outbox and start lock and each
-install lease, the locks beside `identities.json`, `connections.json`, `versions.json` and
-`tracking-revocations`, `repos/<id>/` with its mirror, mirror-fetch and master locks and
-`runs/.lock`, `private/machine/` with the pairing lock and one beside each record in it, and
-`memory-history/.lock`), and `hold`, `hold_within`, `take`, `take_within` and `update_json` are the
-only ways to take one. `try_take` tests the lock on a file already open, for `volume::seal`'s partial files.
-`clippy.toml` refuses `File`'s lock methods anywhere else, and `state-paths-check` fails if it
-stops refusing them.
+Every lock skein takes on a file is `state::locks`', which names each one's path: a row's in §1, and
+beside those `rules/.lock`, the ones in `repos/<id>/` and `private/machine/`, each install lease and
+the stores' settings lock in `locks/`. `hold`, `hold_within`, `take`, `take_within` and
+`update_json` are the only ways to take one. `try_take` tests the lock on a file already open, for
+`volume::seal`'s partial files. `clippy.toml` refuses `File`'s lock methods anywhere else, and
+`state-paths-check` fails if it stops refusing them.
 
 A file that is read, changed and written back starts empty only when it is not there. One that is
 there and cannot be read is refused, naming the file, and left as it is: `update_json` does it for
@@ -108,7 +201,7 @@ A box's own directory, `boxes/<name>/`, is `state::boxes`'s path. Skein writes i
 and `signals/usage.json` (`resource_signal`). The launcher writes `signals.state` and
 `limits.state`, and the box keeps its conversations in `claude-projects/`.
 
-## 3. Read in more than one module, and not moved yet
+## 4. Read in more than one module, and not moved yet
 
 These are the next to move. Each is read outside the module that owns its type. Each stays where
 it is for a reason another lane or item holds:
