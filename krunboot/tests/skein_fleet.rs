@@ -413,6 +413,44 @@ impl Rig {
     }
 }
 
+/// **A release cut off on its way in is not taken for a whole one.** The temporary directory is on
+/// another file system, as `/tmp` often is, and the `mv` stand-in stops half way where a real one
+/// killed there would have: only a move across file systems has a half way.
+///
+/// What would make it fail: unpacking somewhere else and moving it to the release's name.
+#[test]
+fn a_release_cut_off_half_way_is_fetched_again() {
+    let r = Rig::installed("whole", "1");
+    r.serve("2");
+    r.script(
+        "bin/mv",
+        "if [ -d \"$1\" ] && [ \"$(stat -c %d \"$1\")\" != \"$(stat -c %d \"$(dirname \"$2\")\")\" ]; then\n\
+         mkdir \"$2\" && cp \"$1/VERSION\" \"$2\"; kill -9 $PPID; exit 1; fi\nexec /bin/mv \"$@\"",
+    );
+    let shm = Path::new("/dev/shm").join(format!("skein-fleet-{}", std::process::id()));
+    fs::create_dir_all(&shm).unwrap();
+    let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&fs::metadata(p).unwrap());
+    assert_ne!(dev(&shm), dev(&r.top), "the test needs two file systems");
+    let script = r.data().join("current/skein-fleet");
+    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
+    let tmp = [("TMPDIR", shm.as_path())];
+    let _ = r.command(&script, &update, &tmp);
+    // Whether that one was cut off or not, the next has a whole release to run.
+    let (out, said) = r.command(&script, &update, &tmp);
+    let _ = fs::remove_dir_all(&shm);
+    assert!(out.status.success(), "{said}");
+    let two = r.data().join("releases/2");
+    assert!(two.join("last").exists(), "{said}");
+    assert_eq!(fs::read_link(r.data().join("current")).unwrap(), two);
+
+    // An unpack that fails names nothing, and leaves nothing.
+    r.serve("3");
+    r.script("bin/tar", "/bin/tar \"$@\"; exit 1");
+    let (out, said) = r.run(&update);
+    assert!(!out.status.success(), "{said}");
+    assert_eq!(r.releases(), ["1", "2"], "{said}");
+}
+
 /// **The fleet goes on after a logout and has time to power off**: the install has the person's
 /// manager linger and lengthens its stop, both undone by the uninstall, and where it cannot make it
 /// linger it says so and gives the command.

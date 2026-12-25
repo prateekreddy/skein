@@ -51,6 +51,9 @@ answers recorded in own-the-vm.md §12.
   manager 5 s into its stop (`user@.service.d/timeout.conf`), so the install gives this person's
   manager 120 s, in a drop-in of its own.
 
+- *A release has its name only once it is whole* (SKEIN-2078). It is unpacked beside the others and
+  renamed.
+
 - *A move from sbx is one command, and moves only the boxes* (SKEIN-2021). `skein-fleet migrate`
   runs `skein migrate send --stop` inside the sbx sandbox (its boxes stop once idle and their
   starts are held), copies the backup out of the sandbox into `~/.skein/.skein-move`, and restarts

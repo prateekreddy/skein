@@ -286,16 +286,24 @@ sign() {
 # ## Releases
 
 # Fetch the release at $1 for this machine, check it against the release's SHA256SUMS, and unpack
-# it under releases/. Prints the release's directory.
+# it under releases/. Prints the release's directory. It is unpacked beside the releases, on their
+# file system, and gets its name in one rename once it is whole, so a directory with a release's name
+# is a whole release. Called in a subshell, which the traps are for.
 fetch() {
     base=$1
     name="skein-fleet-$(echo "$os" | tr '[:upper:]' '[:lower:]')-$arch.tar.gz"
-    tmp=$(mktemp -d)
+    mkdirs userdir "$releases"
+    # What a fetch that was killed left.
+    rm -rf "$releases"/.fetch.*
+    tmp=$(mktemp -d "$releases/.fetch.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     run curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
     run curl -fSL --progress-bar -o "$tmp/$name" "$base/$name"
     grep "  $name\$" "$tmp/SHA256SUMS" > "$tmp/want" || die "$base/SHA256SUMS has no line for $name"
     (cd "$tmp" && run sha256_check want) >&2 || die "$name does not match its checksum in $base/SHA256SUMS"
-    mkdirs userdir "$releases"
     run mkdir "$tmp/x"
     run tar -xzf "$tmp/$name" -C "$tmp/x"
     v=$(cat "$tmp/x/VERSION")
@@ -304,9 +312,10 @@ fetch() {
         say "release $v is already here"
     else
         if [ "$os" = Darwin ]; then sign "$tmp/x/skein-krun" >&2; fi
+        # Written out before it is named, so that a power cut cannot leave a name with less behind it.
+        run sync
         run mv "$tmp/x" "$releases/$v"
     fi
-    rm -rf "$tmp"
     echo "$releases/$v"
 }
 
