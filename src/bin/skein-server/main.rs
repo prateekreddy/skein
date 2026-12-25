@@ -502,7 +502,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             get(fenced::api_machine).post(fenced::api_name_machine),
         )
         .route("/api/fleet/plan", get(api_fleet_plan))
-        .route("/api/fleet/resize", post(api_fleet_resize))
         .route("/api/fleet/limits", post(api_fleet_limits))
         .route("/api/fleet/resources", get(api_fleet_resources))
         .route("/api/fleet/load", get(api_fleet_load))

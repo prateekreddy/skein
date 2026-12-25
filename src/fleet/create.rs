@@ -105,7 +105,7 @@ pub fn create_line(sandbox: &str) -> String {
 /// irreversible half worked (SKEIN-467).
 ///
 /// **It lives here, in the library, rather than in either binary** (SKEIN-679). The cockpit's
-/// rebuild route and `skein resize` are one person meeting one wall from two directions, and the
+/// fleet page and `skein resize` are one person meeting one wall from two directions, and the
 /// wall has to say one thing; the CLI stating it in its own voice would be a second message
 /// drifting from the first the moment either is edited. That is the argument [`create_line`] makes
 /// for itself just above — "a second renderer beside the first is exactly the drift the prompt was

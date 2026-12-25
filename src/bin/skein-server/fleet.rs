@@ -277,11 +277,9 @@ pub(super) async fn api_claude_limits() -> Response {
 pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
     let (sandbox, refusal) = tokio::task::spawn_blocking(|| {
         let sandbox = skein::place::fleet_sandbox();
-        // What the rebuild route would refuse with, verbatim — null only if this blocking task
-        // itself failed. It is here because the page HIDES that button in-fleet, and a hidden control
-        // with no replacement is a dead end: this is the `sbx` lines to run on the host instead.
-        // Rendering the refusal itself rather than the page composing its own means what somebody
-        // is told here and what pressing would have said cannot drift.
+        // The refusal `skein resize` gives, verbatim — null only if this blocking task itself
+        // failed. The page has no button that rebuilds the fleet, so this is the lines to run on the
+        // host instead, in the one wording both give.
         let refusal = Some(skein::fleet::fleet_lifecycle_refusal("rebuild", true));
         (sandbox, refusal)
     })
@@ -293,25 +291,6 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
         // The page's words about the size, which differ by what the host line does.
         "size": skein::place::Way::here().size_page,
     }))
-}
-
-/// Changing the fleet sandbox's memory, CPUs or disk: **refused, always, with the lines to run on
-/// the host.**
-///
-/// sbx fixes all three at creation, so a resize is a destroy followed by a create, and this process
-/// is inside the sandbox the destroy takes. The destroy is the half that cannot be undone, and
-/// in-fleet it is the half that would succeed (SKEIN-467). So this answers with
-/// [`skein::fleet::fleet_lifecycle_refusal`], the same refusal `skein resize` gives.
-///
-/// The route stays, declared in `tools/route-check.py` as one no page asks: a post can still
-/// arrive, and what should meet it is this refusal, not a 404.
-///
-/// **No body is read.** What was asked for changes nothing here, so a page's JSON, a script's or
-/// none at all get the same refusal. They do not get a 415 or a 422 about the shape of a request
-/// this was never going to act on.
-pub(super) async fn api_fleet_resize() -> Response {
-    let why = skein::fleet::fleet_lifecycle_refusal("rebuild", true);
-    (StatusCode::CONFLICT, why).into_response()
 }
 
 #[cfg(test)]
@@ -495,60 +474,6 @@ mod tests {
             body["sandbox"]["stalled_secs"].is_u64(),
             "the look now out is past its bound, and the body does not say so: {body}"
         );
-    }
-
-    /// **The rebuild route refuses, with the host lines, and asks the warden nothing** (SKEIN-1811).
-    ///
-    /// Driven for real, which this test could not do while the route went on to
-    /// `fleet::resize_fleet`: on the day the gate broke that call copied every box out and asked
-    /// the warden to destroy the sandbox. That body is deleted, so what is left can be called.
-    /// The warden is pinned at a listener this test holds, so a destroy the route asked for is a
-    /// connection that arrived.
-    ///
-    /// What would make it fail: any answer but 409 (an `OK` reads to a page as a resize under way);
-    /// a body without the destroy and create lines, which leaves a person nothing to run; or a
-    /// route that asks the warden for anything.
-    #[test]
-    fn the_rebuild_route_refuses_with_the_host_lines_and_asks_the_warden_nothing() {
-        let _env = super::super::env_lock();
-        let home = super::super::scratch_dir("1811");
-        let warden = std::net::TcpListener::bind("127.0.0.1:0").expect("a stand-in warden");
-        warden.set_nonblocking(true).unwrap();
-        let mut env = super::super::env_pins();
-        env.set("SKEIN_HOME", home.join("skein"))
-            // state-paths: the fleet root, beside the skein home at `skein/`
-            .set("SKEIN_FLEET_ROOT", home.join("boxes"))
-            .set(
-                "SKEIN_WARDEN",
-                format!("127.0.0.1:{}", warden.local_addr().unwrap().port()),
-            );
-        let (status, said) = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("a tokio runtime for this test's body")
-            .block_on(async {
-                let response = api_fleet_resize().await;
-                let status = response.status();
-                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                (status, String::from_utf8_lossy(&body).to_string())
-            });
-        assert_eq!(status, StatusCode::CONFLICT, "{said}");
-        assert!(
-            said.contains("cannot rebuild it from here"),
-            "the refusal does not say what was refused: {said}"
-        );
-        assert!(
-            said.contains("'rm' '-f'") && said.contains("create it on the host with"),
-            "the refusal does not carry the destroy and create lines a person runs: {said}"
-        );
-        assert!(
-            matches!(warden.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
-            "the rebuild route asked the warden for something, and the only act it has ever had to \
-             ask for is the destroy"
-        );
-        drop(env);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// **The plan carries the size page's words for how this fleet runs** (SKEIN-2079), and the
