@@ -88,7 +88,7 @@ skein-fleet wait
 
 It downloads the newest release, stops the VM, and starts it on that release. Boxes and their files
 are kept, and packages you approved are installed again. Any other change to the VM's own system
-files is lost. If you are on the newest release already, it says so and stops nothing.
+files is lost. If you are on the newest release already, it says so, and downloads and stops nothing.
 
 If the new one is worse, go back to the one before. Only the VM goes back: skein and your boxes stay
 as they are.

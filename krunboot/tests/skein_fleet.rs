@@ -688,6 +688,68 @@ fn an_update_writes_the_service_again_and_keeps_two_releases() {
     );
 }
 
+/// **An update to the release in use downloads only the list of hashes** (SKEIN-2112), and stops
+/// nothing; one to a release that is kept, after a rollback, goes to it without downloading it either.
+/// A release whose files are not as they were unpacked is fetched again and replaced, by an update and
+/// by an install.
+///
+/// What would make it fail: the release downloaded before the list is read; "already on" said of a
+/// release by its name while a file of it is gone or changed; the replaced one made the release a
+/// rollback goes back to.
+#[test]
+fn an_update_to_the_release_in_use_downloads_nothing_large_and_repairs_it() {
+    let r = Rig::installed("newest", "1");
+    r.serve("2");
+    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
+    let install = ["install", "--release-url", "http://127.0.0.1:8765"];
+    let (out, said) = r.run(&update);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("updated from 1 to 2"), "{said}");
+    let downloads = |said: &str| said.matches("--progress-bar").count();
+
+    let (out, said) = r.run(&update);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("skein-fleet: already on 2"), "{said}");
+    assert_eq!(downloads(&said), 0, "{said}");
+    assert!(!said.contains("systemctl"), "{said}");
+
+    let two = r.data().join("releases/2");
+    let last = || fs::read_to_string(two.join("last")).unwrap_or_default();
+    for args in [&update, &install] {
+        for damage in ["gone", "changed"] {
+            match damage {
+                "gone" => fs::remove_file(two.join("last")).unwrap(),
+                _ => fs::write(two.join("last"), "something else").unwrap(),
+            }
+            let (out, said) = r.run(args);
+            assert!(out.status.success(), "{args:?}, {damage}: {said}");
+            assert_eq!(downloads(&said), 1, "{args:?}, {damage}: {said}");
+            assert_eq!(last(), "the end of the release", "{args:?}, {damage}");
+            assert!(!said.contains("already on"), "{args:?}, {damage}: {said}");
+            assert!(r.top.join("active").exists(), "{args:?}, {damage}: {said}");
+            assert_eq!(r.releases(), ["1", "2"], "{args:?}, {damage}: {said}");
+        }
+    }
+
+    let (out, said) = r.run(&["rollback"]);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("rolled back from 2 to 1"), "{said}");
+    let (out, said) = r.run(&update);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("updated from 1 to 2"), "{said}");
+    assert_eq!(downloads(&said), 0, "{said}");
+
+    // One unpacked by a skein-fleet that kept no hashes is known once it has been downloaded again.
+    fs::remove_file(two.join(".archive")).unwrap();
+    fs::remove_file(two.join(".files")).unwrap();
+    for times in [1, 0] {
+        let (out, said) = r.run(&update);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("skein-fleet: already on 2"), "{said}");
+        assert_eq!(downloads(&said), times, "{said}");
+    }
+}
+
 /// **An update or a rollback of a VM that is stopped is done in full where something else has the
 /// cockpit's port** (SKEIN-2103): it says so, and then that the VM was not started, and why.
 ///

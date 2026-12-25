@@ -131,8 +131,8 @@ set_setting() {
     say "$1 is now $2 in $settings"
 }
 
-sha256_check() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$@"; else shasum -a 256 -c "$@"; fi
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 
 # What the install made outside its own directories, one line each (`file PATH`, `dir PATH`,
@@ -301,10 +301,17 @@ sign() {
 
 # ## Releases
 
+# Whether every file of the release in $1 is as the list in $2 has it.
+intact() { [ -f "$2" ] && (cd "$1" && sha256 -c "$2") >/dev/null 2>&1; }
+
 # Fetch the release at $1 for this machine, check it against the release's SHA256SUMS, and unpack
 # it under releases/. Prints the release's directory. It is unpacked beside the releases, on their
 # file system, and gets its name in one rename once it is whole, so a directory with a release's name
 # is a whole release. Called in a subshell, which the traps are for.
+#
+# Each release keeps the line of SHA256SUMS it came by (.archive) and the hash of each of its files
+# (.files). The one SHA256SUMS names is not downloaded again while its files are as they were; one
+# whose files are not is replaced.
 fetch() {
     base=$1
     name="skein-fleet-$(echo "$os" | tr '[:upper:]' '[:lower:]')-$arch.tar.gz"
@@ -317,19 +324,32 @@ fetch() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     run curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
-    run curl -fSL --progress-bar -o "$tmp/$name" "$base/$name"
     grep "  $name\$" "$tmp/SHA256SUMS" > "$tmp/want" || die "$base/SHA256SUMS has no line for $name"
-    (cd "$tmp" && run sha256_check want) >&2 || die "$name does not match its checksum in $base/SHA256SUMS"
+    for d in "$releases"/*; do
+        cmp -s "$tmp/want" "$d/.archive" || continue
+        say "release $(basename "$d") is already here; checking its files"
+        if intact "$d" "$d/.files"; then echo "$d"; return 0; fi
+        say "its files are not as they were unpacked, so it is fetched again"
+    done
+    run curl -fSL --progress-bar -o "$tmp/$name" "$base/$name"
+    (cd "$tmp" && run sha256 -c want) >&2 || die "$name does not match its checksum in $base/SHA256SUMS"
     run mkdir "$tmp/x"
     run tar -xzf "$tmp/$name" -C "$tmp/x"
     v=$(cat "$tmp/x/VERSION")
     case $v in '' | */* | .*) die "the release names itself '$v'" ;; esac
-    if [ -d "$releases/$v" ]; then
+    if [ "$os" = Darwin ]; then sign "$tmp/x/skein-krun" >&2; fi
+    # shellcheck disable=SC2046 # a release's files have no spaces in their names
+    (cd "$tmp/x" && sha256 $(find . -type f) > "$tmp/files")
+    if intact "$releases/$v" "$tmp/files"; then
         say "release $v is already here"
+        cp "$tmp/files" "$releases/$v/.files"
+        cp "$tmp/want" "$releases/$v/.archive"
     else
-        if [ "$os" = Darwin ]; then sign "$tmp/x/skein-krun" >&2; fi
+        cp "$tmp/files" "$tmp/x/.files"
+        cp "$tmp/want" "$tmp/x/.archive"
         # Written out before it is named, so that a power cut cannot leave a name with less behind it.
         run sync
+        [ ! -d "$releases/$v" ] || run mv "$releases/$v" "$tmp/replaced"
         run mv "$tmp/x" "$releases/$v"
     fi
     echo "$releases/$v"
@@ -852,17 +872,23 @@ cmd_update() {
         esac
     done
     old=$(readlink "$current")
+    # The directory itself, by its number: a release that was replaced has its name and is another.
+    stood=$(ls -di "$old" 2>/dev/null) || stood=''
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
-    if [ "$rel" = "$old" ]; then say "already on $(basename "$rel")"; return 0; fi
+    if [ "$(ls -di "$rel")" = "$stood" ]; then say "already on $(basename "$rel")"; return 0; fi
     cmd_stop
     host_setup "$rel"
-    run ln -sfn "$old" "$previous"
+    [ "$rel" = "$old" ] || run ln -sfn "$old" "$previous"
     use_release "$rel"
     # The new release's own skein-fleet writes the service it is run by.
     run sh "$current/skein-fleet" service
     prune
     # Last: the update is done whether or not the VM can be started now (`port_refused`).
-    say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
+    if [ "$rel" = "$old" ]; then
+        say "release $(basename "$rel") is put back as it was published"
+    else
+        say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
+    fi
     cmd_start
 }
 
