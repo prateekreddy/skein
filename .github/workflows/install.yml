@@ -363,13 +363,15 @@ jobs:
   # **An sbx fleet moves onto skein's own VM (SKEIN-2021).** The sbx fleet is a fixture on this
   # runner, laid out as sbx lays one out (krunboot/ci/sbxmove.py): its volume at the host's own
   # ~/.skein, its fleet root on what would be the sandbox's disk, and an `sbx` that runs a command
-  # "inside" it as sbx would, with this commit's skein. Then the curl line, `skein-fleet migrate`,
-  # and the checks: every class of thing arrived (the box on the VM's skein-boxes volume, read off
+  # "inside" it as sbx would, with this commit's skein, and publishes a cockpit on 127.0.0.1:7878
+  # while its sandbox runs (krunboot/ci/sbx-stub). Then the curl line, which must not start a VM
+  # beside it nor take that cockpit for the VM's (SKEIN-2079); `skein-fleet migrate`, which stops
+  # the sandbox, and whose VM builds skein on that first boot; and the checks: every class of thing arrived (the box on the VM's skein-boxes volume, read off
   # the disk image, in a project quota of its own; the rest where it was on the shared volume),
   # no credential travelled or is readable by anyone else, and the sbx fleet's root is byte for
   # byte as it was. Then the way back: work done on the VM, `skein-fleet migrate --back` killed
   # once the VM has written its boxes out (the VM is still the volume's one owner) and run again,
-  # and the checks: the box on the sbx fleet is the VM's, with that work, the sbx fleet's copy from
+  # and the checks: the sandbox runs again with its cockpit, the box on it is the VM's, with that work, the sbx fleet's copy from
   # before the move is set aside whole, and the sbx fleet owns the volume, which holds the VM's
   # rules, memory and login and points where the sbx fleet sees it.
   migrate:
@@ -417,18 +419,27 @@ jobs:
       - name: the sbx fleet, running
         run: |
           python3 krunboot/ci/sbxmove.py plant "$SBX_STUB_HOME" "$SBX_STUB_FLEET"
+          mkdir -p "$SBX_STUB_HOME/fleet-kit"
+          sbx run -d --name skein-fleet --kit "$SBX_STUB_HOME/fleet-kit"
           sbx exec skein-fleet skein fleet-owner check
           python3 krunboot/ci/sbxmove.py snapshot "$SBX_STUB_HOME" "$SBX_STUB_FLEET" "$RUNNER_TEMP/before.json"
-      # The VM's first boot finds the volume owned by the sbx fleet: it builds skein and opens a
-      # fenced door, writing nothing to the volume.
-      - name: the curl line, beside the sbx fleet
+      - name: the curl line, beside the sbx fleet, installs and does not start the VM
         run: |
-          curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
-          ~/.local/bin/skein-fleet wait --timeout 900 --quiet 300
+          rc=0
+          curl -fsSL "$RELEASE_URL/install.sh" \
+            | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh > "$RUNNER_TEMP/install.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/install.log"
+          test "$rc" = 1
+          grep -q 'the sbx sandbox skein-fleet has 127.0.0.1:7878' "$RUNNER_TEMP/install.log"
+          grep -q 'skein-fleet migrate --sandbox skein-fleet' "$RUNNER_TEMP/install.log"
+          ! systemctl --user is-active skein-fleet.service
+          curl -fsS http://127.0.0.1:7878/ | grep "the sandbox's cockpit"
       - name: skein-fleet migrate
         run: |
           ~/.local/bin/skein-fleet migrate
           ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300
+          sbx ls --json | grep '"status": "stopped"'
+          systemctl --user is-active skein-fleet.service
       - name: the box is on the VM's volume, in a project quota of its own
         run: |
           ~/.local/bin/skein-fleet stop
@@ -472,12 +483,15 @@ jobs:
           pid=$!
           for _ in $(seq 9000); do test -f ~/.skein/.skein-move/back.status && break; sleep 0.2; done
           kill -9 -- "-$pid" 2>/dev/null || kill -9 "$pid" || true
+          # A command in the sandbox starts it, on the port the VM may still have.
+          ~/.local/bin/skein-fleet stop
           cat "$RUNNER_TEMP/back-killed.log"
           test "$(cat ~/.skein/.skein-move/back.status)" = 0
           rc=0
           sbx exec skein-fleet skein fleet-owner check || rc=$?
           echo "the sbx fleet's fleet-owner check, killed half way: exit $rc"
           test "$rc" = 3
+          sbx stop skein-fleet
       - name: skein-fleet migrate --back, run again
         run: |
           set -o pipefail
@@ -490,6 +504,7 @@ jobs:
           sbx exec skein-fleet skein fleet-owner check
           sbx exec skein-fleet skein repoint | tee "$RUNNER_TEMP/repoint.txt"
           grep -q 'nothing to repoint' "$RUNNER_TEMP/repoint.txt"
+          curl -fsS http://127.0.0.1:7878/ | grep "the sandbox's cockpit"
           ! systemctl --user is-active --quiet skein-fleet.service
           ! systemctl --user is-enabled --quiet skein-fleet.service
           test ! -e ~/.skein/.skein-move

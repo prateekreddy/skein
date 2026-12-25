@@ -576,9 +576,10 @@ fn removal_offer(dot: &Path) -> Option<String> {
     Some(format!(
         "The fleet this moved from ran in the sbx sandbox {name}. Its boxes are stopped and nothing \
          of it was deleted; everything it held is here, checked against the backup it wrote once \
-         they stopped. Keeping it costs the disk, memory and CPUs it holds on its host, and while \
-         it exists it is the way back.\n  \
-         To free its memory and CPUs and keep it, run on that host:  sbx stop {name}\n  \
+         they stopped. Keeping it costs the disk it holds on its host, and memory and CPUs too \
+         while it runs, and while it exists it is the way back.\n  \
+         To free its memory and CPUs and keep it, run on that host, if it is still running:  \
+         sbx stop {name}\n  \
          To free its disk as well, which cannot be undone:  sbx rm {name}"
     ))
 }

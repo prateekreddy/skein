@@ -1,6 +1,8 @@
 //! `skein-fleet` as it ships, with the real `skein-krun`, against a made-up host: `sbx`, `skein`,
 //! `systemctl` and `journalctl` are stand-ins on the PATH, and `systemctl start` runs the script
-//! `<top>/vm`, which does what the VM would do to the share.
+//! `<top>/vm`, which does what the VM would do to the share. `<top>/active` is there while the VM
+//! runs, and `<top>/sandbox` says whether the sandbox does; each has the cockpit's port meanwhile, and
+//! `<top>/both` is made when one starts while the other has it.
 //!
 //! Linux only: the script takes its macOS paths from `uname`.
 #![cfg(target_os = "linux")]
@@ -32,18 +34,48 @@ impl Rig {
             current.join("skein-fleet"),
         )
         .unwrap();
-        symlink(env!("CARGO_BIN_EXE_skein-krun"), current.join("skein-krun")).unwrap();
+        r.krun();
+        symlink(r.top.join("krun"), current.join("skein-krun")).unwrap();
+        r.sandbox("running");
         let t = r.top.display();
         r.script(
             "bin/systemctl",
-            &format!("case \"$*\" in *' start '*) [ ! -x {t}/vm ] || {t}/vm ;; esac"),
+            &format!(
+                "case \"$*\" in\n\
+                 *' start '*) ! grep -q running {t}/sandbox || touch {t}/both\n\
+                 touch {t}/active; [ ! -x {t}/vm ] || {t}/vm ;;\n\
+                 *' stop '* | *' disable --now '*) rm -f {t}/active ;;\n\
+                 *' is-active '*) [ -f {t}/active ] ;;\n\
+                 esac"
+            ),
+        );
+        // Only whether something has the port: 7 is curl's code for a connection refused.
+        r.script(
+            "bin/curl",
+            &format!(
+                "[ -f {t}/active ] || [ -f {t}/held ] || grep -q running {t}/sandbox || exit 7"
+            ),
+        );
+        r.script(
+            "bin/ss",
+            &format!("[ ! -f {t}/held ] || sed -n 1p {t}/held"),
         );
         r.script("bin/journalctl", &format!("cat {t}/console 2>/dev/null"));
         // The sandbox's /var/tmp is `<top>/inside`.
         r.script(
             "bin/sbx",
             &format!(
-                "shift; [ \"$1\" != -i ] || shift; shift\n\
+                "echo \"$@\" >> {t}/sbx\n\
+                 up() {{ [ ! -f {t}/active ] || touch {t}/both; echo running > {t}/sandbox; }}\n\
+                 case $1 in\n\
+                 ls) printf '{{ \"sandboxes\": [\\n {{ \"name\": \"skein-fleet\", \"id\": \"1\",\\n \
+                 \"status\": \"%s\", \"ports\": [{{\"host_port\":7878}}] }} ] }}\\n' \"$(cat {t}/sandbox)\"; exit ;;\n\
+                 ports) echo 'HOST IP HOST PORT SANDBOX PORT PROTOCOL'; echo '127.0.0.1 7878 7878 tcp'; exit ;;\n\
+                 stop) echo stopped > {t}/sandbox; exit ;;\n\
+                 run) up; exit ;;\n\
+                 esac\n\
+                 grep -q running {t}/sandbox || up\n\
+                 shift; [ \"$1\" != -i ] || shift; shift\n\
                  if [ \"$1\" = sh ]; then c=$3; else c=$*; fi\n\
                  exec sh -c \"$(printf %s \"$c\" | sed 's|/var/tmp/|{t}/inside/|g')\""
             ),
@@ -63,6 +95,32 @@ impl Rig {
         let at = self.top.join(at);
         fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The real `skein-krun`, which here has no VM to ask, so `status` answers for `<top>/active`.
+    fn krun(&self) {
+        self.script(
+            "krun",
+            &format!(
+                "if [ \"$1\" = status ]; then [ ! -f {}/active ] || echo ok state=ready; exit; fi\n\
+                 exec {} \"$@\"",
+                self.top.display(),
+                env!("CARGO_BIN_EXE_skein-krun")
+            ),
+        );
+    }
+
+    fn sandbox(&self, state: &str) {
+        fs::write(self.top.join("sandbox"), format!("{state}\n")).unwrap();
+    }
+
+    fn sandbox_is(&self, state: &str) -> bool {
+        fs::read_to_string(self.top.join("sandbox")).unwrap().trim() == state
+    }
+
+    /// What was asked of `sbx`, one command a line.
+    fn asked_of_sbx(&self) -> String {
+        fs::read_to_string(self.top.join("sbx")).unwrap_or_default()
     }
 
     /// What the VM does once it is started, in the move's folder.
@@ -99,8 +157,10 @@ impl Rig {
         (out, said)
     }
 
-    /// The host's own folder is as it was, and nothing of the backup is left in the sandbox.
+    /// The host's own folder is as it was, nothing of the backup is left in the sandbox, and the
+    /// sandbox and the VM never both had the port.
     fn nothing_leaked(&self, said: &str) {
+        assert!(!self.top.join("both").exists(), "both ran at once\n{said}");
         assert_eq!(fs::read_to_string(self.own()).unwrap(), OWN, "{said}");
         assert_eq!(fs::read_dir(self.top.join("host")).unwrap().count(), 1);
         let left: Vec<_> = fs::read_dir(self.top.join("inside"))
@@ -140,6 +200,149 @@ fn a_move_hands_the_backup_over_and_shows_a_clean_result() {
     assert!(said.contains("received all\n"), "{said}");
     assert!(!said.contains(['\u{1b}', '\u{7}']), "{said:?}");
     assert!(!r.moving("move.bundle").exists());
+    r.nothing_leaked(&said);
+    // The sandbox is stopped, and stopped only once the backup in it was taken away.
+    assert!(r.sandbox_is("stopped"), "{said}");
+    let asked = r.asked_of_sbx();
+    let at = |what: &str| {
+        asked
+            .rfind(what)
+            .unwrap_or_else(|| panic!("no {what}: {asked}"))
+    };
+    assert!(
+        at("exec skein-fleet rm -f") < at("stop skein-fleet"),
+        "{asked}"
+    );
+    assert!(!said.contains("the move is not finished"), "{said}");
+}
+
+/// **A sandbox that is stopped is not started beside the VM**: a command in it would start it, on
+/// the port the VM has. Both ways, and the move back ends with the sandbox up on its own.
+///
+/// What would make it fail: the first `sbx exec` of either move before the VM has stopped; the
+/// sandbox left as `sbx exec` started it, which ends with the last command.
+#[test]
+fn a_stopped_sandbox_is_started_only_once_the_vm_has_stopped() {
+    let r = Rig::new("turns");
+    r.sandbox("stopped");
+    fs::write(r.top.join("active"), "").unwrap();
+    r.vm("echo received > result; echo 0 > status");
+    let (out, said) = r.run(&["migrate"]);
+    assert!(out.status.success(), "{said}");
+    r.nothing_leaked(&said);
+    assert!(r.sandbox_is("stopped") && r.top.join("active").exists());
+
+    r.vm("echo 'the boxes' > back.bundle; echo written > back.result; echo 0 > back.status");
+    let (out, said) = r.run(&["migrate", "--back"]);
+    assert!(out.status.success(), "{said}");
+    r.nothing_leaked(&said);
+    assert!(r.sandbox_is("running") && !r.top.join("active").exists());
+    let kit = r.top.join("home/.skein/fleet-kit");
+    let last = format!(
+        "stop skein-fleet\nrun -d --name skein-fleet --kit {}\n",
+        kit.display()
+    );
+    assert!(r.asked_of_sbx().contains(&last), "{}", r.asked_of_sbx());
+}
+
+/// **A move the VM does not receive says that the sandbox is stopped and how to go back to it**, and
+/// one the sandbox refuses to begin leaves it running.
+///
+/// What would make it fail: the sandbox stopped before the backup is whole; no word of it.
+#[test]
+fn a_move_that_fails_says_how_the_sandbox_is_and_how_to_go_back() {
+    let r = Rig::new("notreceived");
+    let works = fs::read_to_string(r.top.join("bin/skein")).unwrap();
+    r.script("bin/skein", "exit 1");
+    let (out, said) = r.run(&["migrate"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(r.sandbox_is("running"), "{said}");
+    assert!(
+        !r.asked_of_sbx().contains("\nstop "),
+        "{}",
+        r.asked_of_sbx()
+    );
+
+    fs::write(r.top.join("bin/skein"), works).unwrap();
+    r.vm("echo no room > result; echo 1 > status");
+    let (out, said) = r.run(&["migrate"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("The sandbox skein-fleet is stopped"),
+        "{said}"
+    );
+    assert!(
+        said.contains("sbx run -d --name skein-fleet --kit "),
+        "{said}"
+    );
+    r.nothing_leaked(&said);
+}
+
+/// **Nothing is started where something else has the cockpit's port**, and what has it is said, with
+/// what to run. An sbx sandbox is named with the move, and a program by its name.
+///
+/// What would make it fail: a start that does not look; the sandbox stopped for the person; the
+/// port's other holder taken for the VM's cockpit by `wait`.
+#[test]
+fn a_start_says_what_has_the_cockpits_port() {
+    let r = Rig::new("port");
+    let (out, said) = r.run(&["start"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("the sbx sandbox skein-fleet has 127.0.0.1:7878"),
+        "{said}"
+    );
+    assert!(
+        said.contains("skein-fleet migrate --sandbox skein-fleet\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("sbx stop skein-fleet && skein-fleet start\n"),
+        "{said}"
+    );
+    assert!(!r.top.join("active").exists() && r.sandbox_is("running"));
+
+    r.sandbox("stopped");
+    let held = "LISTEN 0 5 127.0.0.1:7878 0.0.0.0:* users:((\"python3\",pid=4242,fd=3))\n";
+    fs::write(r.top.join("held"), held).unwrap();
+    let (out, said) = r.run(&["start"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("python3 (process 4242) has 127.0.0.1:7878"),
+        "{said}"
+    );
+    assert!(!said.contains("sbx"), "{said}");
+    assert!(!r.top.join("active").exists());
+
+    // The VM's own hold on it is no reason not to start it again.
+    fs::remove_file(r.top.join("held")).unwrap();
+    for _ in 0..2 {
+        let (out, said) = r.run(&["start"]);
+        assert!(out.status.success(), "{said}");
+    }
+}
+
+/// **An install beside an sbx fleet installs, and leaves the VM for the move to start.** The sbx
+/// fleet's cockpit answers there, and is not taken for the VM's.
+///
+/// What would make it fail: the install starting the VM, or ending as if its cockpit had answered.
+#[test]
+fn an_install_beside_an_sbx_fleet_leaves_the_vm_for_the_move() {
+    let r = Rig::installed("beside", "1");
+    let (_, said) = r.run(&["stop"]);
+    assert!(!r.top.join("active").exists(), "{said}");
+    r.sandbox("running");
+    let install = ["install", "--release-url", "http://127.0.0.1:8765"];
+    let (out, said) = r.sh(&r.top.join("first"), &install);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("sbx stop skein-fleet && skein-fleet create\n"),
+        "{said}"
+    );
+    assert!(!said.contains("the cockpit answered"), "{said}");
+    r.vm("echo received > result; echo 0 > status");
+    let (out, said) = r.run(&["migrate"]);
+    assert!(out.status.success(), "{said}");
     r.nothing_leaked(&said);
 }
 
@@ -227,6 +430,7 @@ fn a_move_back_leaves_no_backup_in_the_sandbox_either_way() {
 #[test]
 fn an_older_copy_of_passt_is_said_and_does_not_stop_the_start() {
     let r = Rig::new("passt");
+    r.sandbox("stopped");
     let script = r
         .top
         .join("home/.local/share/skein-fleet/current/skein-fleet");
@@ -254,6 +458,8 @@ fn an_older_copy_of_passt_is_said_and_does_not_stop_the_start() {
     assert!(out.status.success(), "{said}");
     assert!(!said.contains("older copy"), "{said}");
     fs::remove_file(r.top.join("started")).unwrap();
+    let (out, said) = r.run(&["stop"]);
+    assert!(out.status.success(), "{said}");
 
     r.script("passt", "# 2");
     let (out, said) = r.run(&["start"]);
@@ -291,6 +497,7 @@ impl Rig {
     /// what it runs as root is written to `<top>/root`.
     fn host(&self) {
         let t = self.top.display().to_string();
+        self.sandbox("stopped");
         let script = self
             .top
             .join("home/.local/share/skein-fleet/current/skein-fleet");
@@ -310,7 +517,9 @@ impl Rig {
         self.script(
             "bin/curl",
             &format!(
-                "case \"$*\" in *http_code*) cat {t}/http 2>/dev/null; exit 0 ;; esac\n\
+                "case \"$*\" in *--noproxy*) [ -f {t}/active ] || [ -f {t}/held ] || \
+                 grep -q running {t}/sandbox || exit 7; exit 0 ;; esac\n\
+                 case \"$*\" in *http_code*) cat {t}/http 2>/dev/null; exit 0 ;; esac\n\
                  while [ $# -gt 1 ]; do [ \"$1\" != -o ] || o=$2; shift; done\n\
                  cp {t}/serve/\"${{1##*/}}\" \"$o\""
             ),
@@ -349,7 +558,7 @@ impl Rig {
                     &format!("release {v}, written by"),
                 );
         fs::write(x.join("skein-fleet"), self.on_this_host(&script)).unwrap();
-        symlink(env!("CARGO_BIN_EXE_skein-krun"), x.join("skein-krun")).unwrap();
+        symlink(self.top.join("krun"), x.join("skein-krun")).unwrap();
         fs::write(x.join("VERSION"), v).unwrap();
         fs::write(x.join("last"), "the end of the release").unwrap();
         let name = format!("skein-fleet-linux-{}.tar.gz", std::env::consts::ARCH);
@@ -599,10 +808,7 @@ fn an_earlier_starts_failure_is_not_this_ones() {
         "case $1 in -m) echo arm64 ;; *) echo Darwin ;; esac",
     );
     r.script("bin/launchctl", "");
-    let current = r.data().join("current");
-    fs::remove_file(current.join("skein-krun")).unwrap();
     r.script("krun", "echo ok state=booting");
-    symlink(r.top.join("krun"), current.join("skein-krun")).unwrap();
     let log = r.top.join("home/Library/Logs/skein-fleet.log");
     fs::create_dir_all(log.parent().unwrap()).unwrap();
     let start = |console: &str| {
