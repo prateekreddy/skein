@@ -242,7 +242,7 @@ since 2026-10-15, SKEIN-1241).
   which puts every GitHub repository with none chosen to the owner.
 - `src/fleet/boxgithub.rs` — how a box reaches GitHub, set up at every box's start with nothing
   that skips it.
-- `src/gitgate/credentials.rs:1765` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1742` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
   names no repository. A GitHub App is not in it, because an installation token is not a person.

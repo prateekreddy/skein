@@ -991,7 +991,7 @@ From the 191 production `Err(String)` sites outside `src/bin/`. Excluded as not 
 the reason: the input-validation one-liners guarding `pub(crate)` writers, whose callers map them —
 `src/sandbox.rs:269`, `src/sandbox.rs:284`;
 `src/gitgate/credentials.rs:216`,
-`src/gitgate/credentials.rs:1388`, `src/gitgate/credentials.rs:1443`; `src/files.rs:105`,
+`src/gitgate/credentials.rs:1390`, `src/gitgate/credentials.rs:1445`; `src/files.rs:105`,
 `src/files.rs:112`, `src/files.rs:119`. For the name guards
 in `src/fleet/` — `src/fleet/disk.rs:695` and
 `src/fleet/create.rs:762` — **cannot tell**: the callers are
