@@ -117,7 +117,7 @@ HOME_USERS = {
     "src/fleet/launcher.rs": (3, "the GitHub broker route a box runs against its switch, and whether the broker runs; and the home a covered box's recorded manifest must name for the "
                               "box to have been walled off from it (SKEIN-2012)"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
-    "src/fleet/start.rs": (2, "the fence's may-start check, given the home; and the GitHub route a start expects and settles (`ghbroker::expect_route`)"),
+    "src/fleet/start.rs": (3, "the fence's may-start check, given the home, for a whole start and for a terminal's; and the GitHub route a start expects and settles (`ghbroker::expect_route`)"),
     "src/fleet/login.rs": (1, "the visiting list is given the home"),
     "src/fleet/stop.rs": (1, "a stopped box's run is filed in its repo's directory by `reports`, which is "
                              "given the home; its paths are `state::runs`"),

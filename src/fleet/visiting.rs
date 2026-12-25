@@ -47,9 +47,13 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
     let sandbox = fleet_sandbox();
     ensure_fleet(&sandbox)?;
     let fleet = sandbox_itself(&sandbox);
-    let (_, has_session) = box_progress(&fleet, name)?;
+    let (_, mut has_session) = box_progress(&fleet, name)?;
     if has_session && place_of(name).is_some() {
         return Ok(());
+    }
+    if has_session && crate::place::place_recorded_at(name).is_none() {
+        end_unrecorded_session(&fleet, name)?;
+        has_session = false;
     }
     let (launched, born, (ns_pid, generation, ns_start)) = if has_session {
         (None, None, adopt_anchor(&sandbox, name)?)
