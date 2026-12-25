@@ -1321,7 +1321,10 @@ mod linux {
         }
         // The first is the start's and the last says the restore is complete.
         let units = &receipts[1..receipts.len() - 1];
-        assert!(units.len() >= 8 && units.len().is_multiple_of(2), "{receipts:?}");
+        assert!(
+            units.len() >= 8 && units.len().is_multiple_of(2),
+            "{receipts:?}"
+        );
         let roots = [into.join("fleet"), into.join("home")];
         for unit in units.chunks(2) {
             let during = &changes[unit[0]..unit[1]];
