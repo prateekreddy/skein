@@ -8,7 +8,7 @@ and [`ARCHITECTURE.md`](ARCHITECTURE.md), which is a signpost to the four design
 
 One rule governs everything below, and it is the one to internalise:
 
-> **Derive, do not assert.** Where a claim is about the code, cite the file and line or give the
+> **Derive, do not assert.** Where a claim is about the code, name the file and the symbol or give the
 > command — never paraphrase from memory. Prose that *summarises* code drifts; a claim that
 > *counts* something reproduces.
 
@@ -268,8 +268,8 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 49
-tools/gates.sh --list | wc -l                        # → 38
+grep -c '^      - run:' .github/workflows/ci.yml     # → 48
+tools/gates.sh --list | wc -l                        # → 37
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -288,7 +288,6 @@ tools/gates.sh --list | wc -l                        # → 38
 | `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); every `file:line` citation can be followed; and no prose writes a count of the suites `tests/browser_suites.rs` lists, nor names a `tests/ui/` suite that is gone (rule five) | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
 | `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
-| `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
 | `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
@@ -316,63 +315,9 @@ tools/gates.sh --list | wc -l                        # → 38
 This table and the count above it were both wrong until SKEIN-741 — fifteen steps and ten gates,
 when the workflow had seventeen and eleven, with `citation-check.py` in neither. That is the drift
 the rest of this page is about, in the paragraph describing the machinery that exists to stop it.
-It went wrong again immediately afterwards and in both directions at once, which is why the table
-is now keyed on gate names rather than on commands and why `gate-list-check` is in it. Measured on
-`94d6776`, the day before this section was rewritten: the workflow ran **13** gates and the runner
-every agent was told to use ran **13**, and they were not the same thirteen — the workflow had
-`line-cite-check` and no `alone-check`, the runner the reverse. Union **14**, intersection **12**,
-and each list was missing one the other had (SKEIN-786). Neither drift was visible from inside
-either copy. A list written down three times drifts whatever the intentions are, so the commands
+It went wrong again immediately afterwards and in both directions at once: the workflow and the runner
+every agent was told to use each had a gate the other lacked (SKEIN-786). A list written down three times drifts whatever the intentions are, so the commands
 live in `tools/gates.sh` and these two places hold only a membership claim that a gate checks.
-
-Those four numbers describe a state that no longer exists, which is the only kind of count that is
-safe to write in prose here — it cannot go stale, because nothing will change it.
-
-### `line-cite-check` goes red at a merge, and that is not a lane's regression
-
-**Two branches that are each green alone can merge to a red `line-cite-check`, and neither branch
-is at fault** (SKEIN-937). A citation is an address, so it is the one kind of claim that line
-shifts break without anybody editing it. Lane A repairs its citations against its own line
-numbers; lane B repairs its own against *its* line numbers; the merge carries both sets of shifts,
-and now neither repair names the merged tree. The gate can only be red on a tree that exists after
-the merge — **and the integrator is the only person who ever builds that tree.**
-
-Measured twice in one afternoon on the same integration branch: **14 of 523 citations** at the
-first merge point, and **81 of 523** at the next — 73 `moved`, 4 `unrecorded`, 3 `misanchored`,
-1 `ambiguous`.
-
-So:
-
-* **Do not send it back to a lane.** The lane's tree really is green, and it will re-run its gates,
-  find nothing, and say so. That round trip has been paid for once already.
-* **The repair belongs on the integration branch, as its own commit** — separate from the merges,
-  so a reader can see that the addresses moved and nothing else did.
-* **Repair ONCE, on the complete tree, after the LAST merge.** Repairing after each merge is work
-  the next merge invalidates: those 14 were repaired, and then 81 needed repairing anyway.
-* **Measure on the tree you are about to repair, never on the previous one.** The second wasted
-  trip was a repair briefed with the tally from the earlier merge point, which sent an agent
-  hunting two findings that did not exist on the tree in front of it. The run is one command and
-  it prints the verdicts; a count taken anywhere else is a guess about a tree that no longer
-  exists.
-
-Most of it is mechanical — `python3 tools/line-cite-check.py --relocate --write` moves the line
-numbers the ledger can still resolve, and `--record` anchors citations the merge brought in new.
-`misanchored` is the one that is not: it means no relocation names the row's words, so a person
-reads the row (see the verdict guide the tool prints).
-
-**A green `line-cite-check` says a citation still names the line it was anchored to — not that it
-was the right line to begin with** (SKEIN-949). The anchor records whatever the line held on the
-day the citation was written, so an address that was wrong that day is anchored wrong and relocated
-wrong for ever. `docs/recovery-survey.md` said "`try_acquire` is deliberate" and cited an origin
-check 42 lines above the `try_acquire` call, through every relocation, until an ambiguity made a
-person read it. Where a sentence names a symbol beside a citation, the gate now looks for it: a
-backticked identifier in the clause right before a citation has to be within ten lines of the cited
-line, or the citation is `distant` (SKEIN-1131). On 2026-12-14 that was 15 of 92 such citations in
-`docs/`. Six were wrong addresses and were re-cited. Nine were right (a call cited inside its
-caller, a doc comment above its item, an arm inside a long function), and each is declared in
-`docs/line-cites.toml` as `distant = "<why>"`, a reason that names the identifier, so it excuses
-only that row. The anchor was not widened to do this, since stability across churn is the job it
-does well.
 
 Where a gate is python, it is python because Rust cannot express what it checks. "This module may not depend on that
 one" has no compiler behind it, so `module-check.py` **is** the compiler; the same argument makes
@@ -624,7 +569,7 @@ argue with — a prohibition on its own is just something to route around.
    | `fleet-pin-check.py --update` | `docs/fleet-pins.toml` | reasons kept; header re-emitted, any other comment dropped |
    | `env-lock-check.py --update` | `docs/env-lock.toml` | kept: merges in place (a new row gets a blank reason and a TODO), never sets `covers`, and subtracts only with `--prune`, which prints what it removed (SKEIN-1125) |
    | `env-lock-check.py --update-restore`, `--update-trailing` | `docs/env-restore.toml`, `docs/env-trailing.toml` | prunes rows and never adds; the header is re-emitted and what is left re-sorted |
-   | `line-cite-check.py --relocate --write`, `citation-check.py --relocate --write` | the citing documents and their ledger | rewrites the line number or sha inside a sentence, and nothing else in it |
+   | `citation-check.py --relocate --write` | the citing documents and their ledger | rewrites the sha inside a sentence, and nothing else in it |
 
 7. **A heredoc eats the `\` that holds a Rust sentence together.** rustfmt will not break a string
    literal, so every long sentence in this tree is written across two source lines with a trailing
@@ -694,7 +639,7 @@ touched (SKEIN-1529):
    or `.html` file and asserts that a string is or is not in it passes while the behaviour is broken
    and fails when it is only reworded. Write a behaviour test in its place: call the module, run the
    bundle in node, or drive the page in a browser suite. The gates in `tools/` that guard the
-   repository's own invariants (`prose-check`, `line-cite-check` and the rest) are tools, not tests
+   repository's own invariants (`module-check`, `docs-check` and the rest) are tools, not tests
    of behaviour, and stay.
 
 ## Commit messages

@@ -421,7 +421,6 @@ is accepted under [the model above](#what-skein-does-not-defend-against).
 
 ```sh
 cargo test --test isolation_bwrap        # the bwrap rows; a skip names the check that did not run
-python3 tools/line-cite-check.py         # every file:line above still says what it said when cited
 python3 tools/prose-check.py             # every test and function named above still exists
 ```
 

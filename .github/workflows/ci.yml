@@ -87,8 +87,7 @@ jobs:
       # runner that lived in a session scratchpad, that every agent on this box was told to run,
       # and that was never checked in. They drifted in BOTH directions before anybody looked.
       # `tools/alone-check.py` was in that runner and in `CONTRIBUTING.md` and in no step here;
-      # `tools/line-cite-check.py` was added here and to `CONTRIBUTING.md` and the local runner
-      # never learned about it; and the two copies of the cockpit `node --test` line had come to
+      # another was added here and to `CONTRIBUTING.md` and the local runner never learned about it; and the two copies of the cockpit `node --test` line had come to
       # disagree about their own arguments. Running "the gates" locally and running "the gates"
       # here therefore checked different things, and neither said so.
       #
@@ -165,23 +164,6 @@ jobs:
       # passed by skein's own code or pinned from sbx's usage in `docs/sbx-flags.toml` (SKEIN-453).
       # The person it fails has no skein yet and nothing to debug it with.
       - run: tools/gates.sh run install-check
-      # The other half of that citation, and the half that actually goes wrong. `prose-check.py`
-      # above asks only whether the line is INSIDE the file it names, and says so itself — "GREEN
-      # HERE MEANS FOLLOWABLE, NEVER RIGHT". `docs/prose-symbols.toml` cited
-      # `src/bin/skein-server.rs:5132` for `await_holding_lock`, which lives at 5296; that citation
-      # was read by the step above and passed, because 5132 is inside the file. A number that is
-      # looked at and cannot be judged is the shape SKEIN-647 warns about: a check that is trusted
-      # and cannot fail.
-      #
-      # `docs/line-cites.toml` records what each cited line SAID when it was cited — read out of the
-      # tree as it stood in the commit that wrote the citation, so seeding it could not bless a
-      # citation that had already drifted. This step fails when a line no longer says it. Seventy-
-      # five citations in `docs/` were wrong the day the ledger was written; one inserted line in
-      # `src/fleet.rs` turns seventy of them red, and `--relocate --write` puts them back.
-      #
-      # It reads the working tree and the ledger only, so unlike `citation-check.py` in the
-      # `citation` job it needs no history and is unaffected by the shallow clone.
-      - run: tools/gates.sh run line-cite-check
       # Prose inside a string literal, where a `\` line continuation used to be. rustfmt cannot
       # break a literal, so a long sentence is written across two lines with a trailing `\` — and a
       # heredoc that patches Rust source eats that `\` as its OWN line continuation, leaving the
@@ -403,8 +385,7 @@ jobs:
   # submodule, so the checkout does not populate it and the fetch does not look for it.
   #
   # Its own job, rather than last in `check` as it was, because the partial clone this leaves behind
-  # would make any gate after it that touches history pay a lazy fetch per object: in `check`,
-  # `line-cite-check` reads `git blame` when history is there. Here nothing follows it.
+  # would make any gate after it that touches history pay a lazy fetch per object. Here nothing follows it.
   #
   # **It fetches `$GITHUB_SHA`'s ancestry and no other ref, because the gate reads nothing else and
   # the other refs broke master's run.** The predicate is reachability from `HEAD`

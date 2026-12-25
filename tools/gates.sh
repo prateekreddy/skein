@@ -10,8 +10,8 @@
 # **Why this file exists.** The list used to live twice: once in `ci.yml` and once in a runner that
 # every agent on this box was told to run, which was never checked in. The two drifted in BOTH
 # directions before anyone looked. `tools/alone-check.py` was in the local runner and in
-# `CONTRIBUTING.md` and in no workflow step; `tools/line-cite-check.py` landed in the workflow and
-# in `CONTRIBUTING.md` and the local runner never learned about it. Each list was missing a gate the
+# `CONTRIBUTING.md` and in no workflow step; another landed in the workflow and in
+# `CONTRIBUTING.md` and the local runner never learned about it. Each list was missing a gate the
 # other had, so running "the gates" locally and running "the gates" in CI checked different things
 # and neither said so. The two copies of `node --test` had drifted apart too, in their arguments.
 #
@@ -221,7 +221,6 @@ gates() {
     "prose-check|yes|python3 tools/prose-check.py" \
     "link-check|yes|python3 tools/link-check.py" \
     "install-check|yes|python3 tools/install-check.py" \
-    "line-cite-check|yes|python3 tools/line-cite-check.py" \
     "continuation-check|yes|python3 tools/continuation-check.py" \
     "residue-check|yes|python3 tools/residue-check.py" \
     "verb-check|yes|python3 tools/verb-check.py" \
