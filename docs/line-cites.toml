@@ -2038,15 +2038,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:885"]
+["src/volume/repo.rs:886"]
 line = "\"{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:897"]
+["src/volume/repo.rs:898"]
 line = "\"{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:998"]
+["src/volume/repo.rs:999"]
 line = "\"the free space at {} could not be read. Nothing was imported. \\"
 cited_by = ["docs/recovery-survey.md"]
 
