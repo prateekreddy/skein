@@ -60,6 +60,7 @@ fn each_route_of_the_machine_port_serves_only_whom_it_is_for() {
         ("/machine/jobs/stop", false, false),
         ("/machine/repos/room", false, false),
         ("/machine/repos/send", false, false),
+        ("/machine/repos/importing", false, false),
         ("/machine/repos/start", false, false),
         ("/machine/forget", false, true),
     ] {

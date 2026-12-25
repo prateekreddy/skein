@@ -13,9 +13,9 @@ use super::tls::{Identity, Pin};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::ToSocketAddrs;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whom a route serves. A certificate nobody paired with reaches [`Who::Anyone`]'s routes only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,20 @@ impl<'a> Link<'a> {
 
     /// [`Link::ask`] with a body of `len` bytes that `write` writes as it goes.
     pub fn send(&mut self, route: &Route, len: u64, write: Writes) -> Result<Reply, String> {
+        self.send_while(route, len, write, &mut || Ok(()))
+    }
+
+    /// [`Link::send`], waiting for the answer only while `go_on` says so: it is asked every [`LOOK`],
+    /// and its `Err` ends the wait and is what is answered. A connection that died without a word
+    /// reads as one that has not answered yet, so a long wait needs something else to say that it is
+    /// over.
+    pub fn send_while(
+        &mut self,
+        route: &Route,
+        len: u64,
+        write: Writes,
+        go_on: GoOn,
+    ) -> Result<Reply, String> {
         let mut open = match self.kept.take().filter(Open::lasts) {
             Some(open) => open,
             None => {
@@ -133,7 +147,7 @@ impl<'a> Link<'a> {
                 Open::to(&identity(self.home)?, &at, pin)?
             }
         };
-        let (reply, speaks) = open.send(route, len, write)?;
+        let (reply, speaks) = open.send(route, len, write, go_on)?;
         if reply.status == 200 {
             self.kept = Some(open);
             if route.who == Who::SameSkein && speaks != Some(PROTOCOL) {
@@ -150,13 +164,19 @@ impl<'a> Link<'a> {
 /// What writes a request's body.
 pub type Writes<'a> = &'a mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>;
 
+/// What says whether to go on waiting.
+pub type GoOn<'a> = &'a mut dyn FnMut() -> Result<(), String>;
+
+/// How often a wait is asked whether to go on.
+const LOOK: Duration = Duration::from_secs(1);
+
 /// How long connecting may take, and each step of the handshake and of writing a request.
 const CONNECT: Duration = Duration::from_secs(5);
 const STEP: Duration = Duration::from_secs(15);
 
 /// A finished TLS handshake with the machine port at `at`, and the fingerprint it presented.
 pub(super) struct Open {
-    tls: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+    tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
     pub(super) theirs: String,
     at: Address,
 }
@@ -177,7 +197,7 @@ impl Open {
         let mut last: Option<std::io::Error> = None;
         let mut stream = None;
         for addr in addrs {
-            match TcpStream::connect_timeout(&addr, CONNECT) {
+            match std::net::TcpStream::connect_timeout(&addr, CONNECT) {
                 Ok(s) => {
                     stream = Some(s);
                     break;
@@ -235,6 +255,7 @@ impl Open {
         route: &Route,
         len: u64,
         write: Writes,
+        go_on: GoOn,
     ) -> Result<(Reply, Option<u32>), String> {
         let at = &self.at;
         let kind = match route.asks {
@@ -251,7 +272,9 @@ impl Open {
             .and_then(|_| write(&mut self.tls))
             .and_then(|_| self.tls.flush())
             .map_err(|e| format!("{at} stopped answering: {e}"))?;
-        self.tls.sock.set_read_timeout(Some(route.wait)).ok();
+        let look = LOOK.min(route.wait);
+        self.tls.sock.set_read_timeout(Some(look)).ok();
+        let mut heard = Instant::now();
         let mut raw = Vec::new();
         let mut some = [0u8; 16 << 10];
         loop {
@@ -263,8 +286,17 @@ impl Open {
             }
             match self.tls.read(&mut some) {
                 Ok(0) => return Err(not_a_machine_port(at)),
-                Ok(n) => raw.extend_from_slice(&some[..n]),
+                Ok(n) => {
+                    raw.extend_from_slice(&some[..n]);
+                    heard = Instant::now();
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                        && heard.elapsed() < route.wait =>
+                {
+                    go_on()?
+                }
                 Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
             }
         }
@@ -339,6 +371,7 @@ pub(crate) mod tests {
             fleet_id: "f1ee7mini".into(),
             name: "mini-01".into(),
             address: Some(listener.local_addr().unwrap().to_string()),
+            first_address: None,
             paired_at: 0,
             fingerprint: id.fingerprint.clone(),
             ssh: None,

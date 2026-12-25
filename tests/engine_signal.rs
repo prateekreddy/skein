@@ -1235,7 +1235,7 @@ fn the_trust_and_login_prompts_are_failed_checks() {
     fs::write(
         &credential,
         serde_json::json!({"claudeAiOauth": {
-            "accessToken": "a", "refreshToken": "r",
+            "accessToken": "a", "refreshToken": "r", "scopes": ["user:inference"],
             "refreshTokenExpiresAt": (chrono::Utc::now() + chrono::Duration::days(30)).timestamp_millis(),
         }})
         .to_string(),

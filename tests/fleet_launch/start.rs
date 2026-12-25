@@ -69,7 +69,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     let sandbox_home = root.join("sandbox-home");
     fs::create_dir_all(sandbox_home.join(".claude")).unwrap();
     // Shaped like the real thing, because the sync now reads it rather than moving it about: it
-    // tells a login from the husk a logout leaves, and it carries only the login across. A
+    // tells a login from a husk with its tokens blanked, and it carries only the login across. A
     // placeholder like `{"tok":"…"}` passed straight through the old copy and would say nothing
     // about either. The `mcpOAuth` block is what the sandbox must KEEP when a box's login arrives —
     // those grants are per-repo, and copying the file whole used to discard the receiver's.

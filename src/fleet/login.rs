@@ -10,7 +10,7 @@ use super::*;
 /// [`share_login_script`] — the path an interactive `skein login` runs, and the one the owner
 /// reports as the only one that works — did a whole-file `cp`. So every login handed every box the
 /// sandbox's `mcpOAuth` and destroyed the box's own, which is its identity at a work-tracking
-/// gateway and which SURVIVES a logout, that being exactly why `rank` ignores those grants when
+/// gateway and says nothing of whether its agent is signed in, so `rank` ignores those grants when
 /// judging a login (SKEIN-489). A shared string cannot drift; two of them did.
 ///
 /// Interpolated into a `format!`, so it carries no `{}` of its own to escape — which is the second
@@ -86,7 +86,7 @@ def blocks(data):
 def carries(path):
     """Is there a login in this file at all — the husk test, and never `mcpOAuth`.
 
-    Those grants survive a logout, so counting them would make every corpse look alive."""
+    A file can hold those grants beside blanked tokens, so counting them would make it a login."""
     try:
         data, _ = own(path)
     except Exception:
@@ -189,7 +189,7 @@ pub(super) const LOGIN_KEYS: [&str; 2] = ["accessToken", "refreshToken"];
 ///
 /// The `claudeAiOauth` block, never `mcpOAuth`: that block holds a per-repo grant for an
 /// MCP server, and an MCP token says nothing about whether the *agent* is signed in. Counting it
-/// would make every husk look like a login, since the grants survive a logout.
+/// would make a login of a husk, a file with its tokens blanked and its grants kept.
 ///
 /// Unparseable or empty ⇒ `false`, which is the safe direction: it only ever declines to propagate.
 pub(super) fn carries_login(bytes: &[u8]) -> bool {
@@ -232,8 +232,9 @@ pub enum LoginState {
     /// Tokens are present but the refresh token died then — every box holds the same dead one,
     /// and the fix is one `skein login`, not one per box.
     Expired { at_ms: i64 },
-    /// No credential: missing file, unparseable, a logout's husk with its tokens blanked, or one
-    /// that expires later than a real one can ([`EXPIRY_LIMIT_MS`]).
+    /// No credential: missing file, unparseable, a husk with its tokens blanked, one that Claude
+    /// Code does not take for a login ([`login_state`]), or one that expires later than a real one
+    /// can ([`EXPIRY_LIMIT_MS`]).
     Absent,
 }
 
@@ -270,7 +271,34 @@ pub fn login_ago(then_ms: i64, now_ms: i64) -> String {
     crate::state::login::hours_words(hours_ago(then_ms, now_ms))
 }
 
-/// Judge one credentials file, against `now_ms`.
+/// **Judge one credentials file as reporting does**, against `now_ms`: what its tokens are worth
+/// ([`tokens_state`]), of a login that Claude Code takes for one. One it does not take is
+/// [`LoginState::Absent`], since the agent asks for a sign-in over it (SKEIN-2104).
+pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
+    match claude_takes(bytes) {
+        true => tokens_state(bytes, now_ms),
+        false => LoginState::Absent,
+    }
+}
+
+/// Whether Claude Code takes the `claudeAiOauth` block for a login: an access token in it, and the
+/// scope that lets it ask a model. With only a refresh token, or with no such scope, it says "Not
+/// logged in" and never refreshes (`the_cli_and_skein_agree_on_which_file_is_a_login`).
+///
+/// **Reporting's question only.** What carries a login between copies asks whether one is present
+/// ([`carries_login`], docs/decisions/propagation-is-not-reporting.md).
+fn claude_takes(bytes: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    let block = &v["claudeAiOauth"];
+    let token = block["accessToken"].as_str().unwrap_or_default();
+    let scopes = block["scopes"].as_array();
+    !token.trim().is_empty() && scopes.is_some_and(|s| s.iter().any(|s| s == "user:inference"))
+}
+
+/// What the tokens in one credentials file are worth, against `now_ms`, whether or not Claude Code
+/// takes the file for a login. The guard on the fleet's own move asks this (`login_move`).
 ///
 /// **`refreshTokenExpiresAt` decides whether it is dead** — the same eyes as the launcher's heal
 /// script (`rank()` in [`heal_logins_script`]), which keeps a copy as a candidate on that field
@@ -283,7 +311,7 @@ pub fn login_ago(then_ms: i64, now_ms: i64) -> String {
 /// `claudeAiOauth` block's fields are the ones believed, which is the heal script's walk exactly;
 /// `the_host_and_the_launcher_agree_on_what_a_login_is` holds the two implementations together on
 /// what is dead.
-pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
+pub(super) fn tokens_state(bytes: &[u8], now_ms: i64) -> LoginState {
     if !carries_login(bytes) {
         return LoginState::Absent;
     }
@@ -427,7 +455,7 @@ def rank(path):
         return None
     found, worked = False, 0
     for b in blocks(data):
-        # Never `mcpOAuth`: those grants survive a logout and would make every corpse look alive.
+        # Never `mcpOAuth`: those grants are no login, and would make every corpse look alive.
         if not any(str(b.get(k) or "").strip() for k in KEYS):
             continue
         dies, v = number(b.get("refreshTokenExpiresAt")), number(b.get("expiresAt"))
@@ -483,9 +511,11 @@ for rel in {files}; do
   SKEIN_LOGIN_ROOT={root} SKEIN_LOGIN_REL="$rel" python3 - "$HOME/$rel"{homes} <<'SKEIN_HEAL'
 {prelude}
 
-# A box with no credentials file has no copy. The sandbox's own may be absent and is still listed:
-# it is the one path here a heal may create.
-paths = sys.argv[1:2] + [p for p in sys.argv[2:] if os.path.lexists(p)]
+# **A box with no credentials file is a copy worth nothing, not no copy** (SKEIN-2104): signing out
+# in Claude Code deletes the file, and such a box is given the login as one with blanked tokens is,
+# and as its next start would give it. A box with no `.claude` has not started, and its start gives
+# it one. The sandbox's own is listed whatever is there.
+paths = sys.argv[1:2] + [p for p in sys.argv[2:] if os.path.isdir(os.path.dirname(p))]
 rel = os.environ.get("SKEIN_LOGIN_REL", "")
 for p in paths:
     whose = "fleet" if p == sys.argv[1] else "box"
@@ -943,7 +973,7 @@ pub(super) struct Shared {
 ///
 /// **It merges — it does not copy the file.** This copied `.credentials.json` whole, and that file
 /// is not only the login: it carries an `mcpOAuth` grant per MCP server, which is a box's identity
-/// at its own work-tracking gateway and which survives a logout. So the one path reported as
+/// at its own work-tracking gateway. So the one path reported as
 /// working destroyed, on every single login, the per-box state that `heal_logins_script` takes
 /// care to preserve — while claiming in that script's own comment that this path already enforced
 /// the rule (SKEIN-489). [`LOGIN_MERGE_PY`] is now the only implementation either can reach.
@@ -1219,8 +1249,8 @@ mod tests {
     /// A logout must not propagate, however new it is.
     ///
     /// Credentials sync both ways between a box and the sandbox so that logging in once is enough.
-    /// "Newest wins" was the whole rule, and it cannot see the difference that matters: a logged-out
-    /// agent leaves the file in place with its tokens blanked, and that husk is *newer* than the
+    /// "Newest wins" was the whole rule, and it cannot see the difference that matters: a file whose
+    /// tokens have been blanked is a husk, and that husk is *newer* than the
     /// working copy it replaced. So a single logged-out box flowed its emptiness up on the next
     /// start, seeded every box created after it, and pulled it back down over logins that were fine
     /// — turning "log in once" into "log in to each box separately", which is the bug this was
@@ -1232,7 +1262,7 @@ mod tests {
     fn a_logged_out_box_cannot_log_out_the_fleet() {
         let dir = tempdir();
         let root = dir.as_ref() as &std::path::Path;
-        // A real login, and the husk a logout leaves: identical structure, blanked tokens. The husk
+        // A real login, and a husk: identical structure, blanked tokens. The husk
         // is what the fleet actually had, so it is written as it was found rather than invented.
         let login = r#"{"claudeAiOauth":{"accessToken":"skein-test-sk-live","refreshToken":"skein-test-sk-ref","expiresAt":1786308957532},"mcpOAuth":{"sync|a":{"accessToken":"mcp-token"}}}"#;
         let husk = r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0},"mcpOAuth":{"sync|a":{"accessToken":"mcp-token"}}}"#;
@@ -1621,7 +1651,7 @@ mod tests {
         let (_, fleet_side) = credential_sync(&start, Some(&made_up), None, "box");
         assert!(!fleet_side.contains("made-up"), "{fleet_side}");
         assert_eq!(
-            login_state(made_up.as_bytes(), hours_ahead(0)),
+            tokens_state(made_up.as_bytes(), hours_ahead(0)),
             LoginState::Absent
         );
     }
@@ -1833,12 +1863,12 @@ mod tests {
     /// between them is a fleet that heals in one direction and poisons in the other, which is
     /// exactly what "shared login doesn't work" looks like from outside.
     ///
-    /// The mcpOAuth case is the one worth having: those grants SURVIVE a logout, so counting them
-    /// would make every husk look like a login and put the original bug straight back.
+    /// The mcpOAuth case is the one worth having: a husk can keep those grants, so counting them
+    /// would make it look like a login and put the original bug straight back.
     ///
     /// **And they must not disagree about what a DEAD login is.** The second phase drives the heal
     /// script's own `rank()` — the judgement that decides what propagates — against the host's
-    /// [`login_state`], on `refreshTokenExpiresAt`. The host side went years asking only "is a
+    /// [`tokens_state`], on `refreshTokenExpiresAt`. The host side went years asking only "is a
     /// token string non-empty", so a credential that expired days ago reported as signed in and a
     /// fleet-wide logout read as "each box needs a login" instead of "the fleet's credential is
     /// dead".
@@ -1862,7 +1892,7 @@ mod tests {
                 r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#,
                 false,
             ),
-            // A logout leaves the MCP grants behind. They are not a login.
+            // MCP grants alone. They are not a login.
             (r#"{"mcpOAuth":{"sync|a":{"accessToken":"grant"}}}"#, false),
             (r#"{"claudeAiOauth":{"accessToken":"   "}}"#, false),
             // Codex's `auth.json` shapes, a login until SKEIN-1511 removed that runtime: now no
@@ -1970,7 +2000,7 @@ mod tests {
                 "the heal script disagrees about `{body}`: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            let host = login_state(body.as_bytes(), now_ms);
+            let host = tokens_state(body.as_bytes(), now_ms);
             assert_eq!(host, host_wants, "the host disagrees about `{body}`");
             assert_eq!(
                 matches!(host, LoginState::Live | LoginState::Stale { .. }),
@@ -1998,7 +2028,7 @@ mod tests {
                 .map(|e| format!(r#","expiresAt":{e}"#))
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"sk","refreshToken":"r","refreshTokenExpiresAt":{dies}{expires}}}}}"#
+                r#"{{"claudeAiOauth":{{"accessToken":"sk","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{dies}{expires}}}}}"#
             );
             login_state(body.as_bytes(), now)
         };
@@ -2118,7 +2148,7 @@ mod tests {
             // The mirror: a wonderful access token behind a refresh token that is spent. Not a
             // source at all, however good it looks.
             ("spent", oauth("sk", near, PAST), 1_600_000_004),
-            // Blanked on BOTH sides, because that is what a logout leaves. Blanking only the
+            // Blanked on BOTH sides, as the husks found in a live fleet were. Blanking only the
             // access token leaves a file that still carries a login, which is not this case.
             (
                 "husk",
@@ -2153,7 +2183,7 @@ mod tests {
                 1_600_000_008,
             ),
             ("garbage", "not json at all".to_string(), 1_600_000_009),
-            // A logout leaves the grants behind. They are not a login, on either side.
+            // Grants alone. They are not a login, on either side.
             (
                 "grants-only",
                 r#"{"mcpOAuth":{"sync|a":{"accessToken":"grant","refreshTokenExpiresAt":253402300799000}}}"#
@@ -2372,8 +2402,7 @@ for a in sys.argv[2:]:
             );
             // **And it keeps what was never the login's to replace** (SKEIN-489). `.credentials.json`
             // also carries an `mcpOAuth` grant per server — a box's identity at its own
-            // work-tracking gateway, which survives a logout and is why nothing here counts it as a
-            // login. This copied the file WHOLE, so every `skein login` handed every box the
+            // work-tracking gateway, which nothing here counts as a login. This copied the file WHOLE, so every `skein login` handed every box the
             // sandbox's tracker identity and destroyed the box's own, silently: nothing refuses an
             // agent whose sync tools have simply stopped existing.
             assert!(
@@ -2609,6 +2638,9 @@ for a in sys.argv[2:]:
             &cred(1),
         );
         std::fs::create_dir_all(boxes.join("no-home/tree")).unwrap();
+        // One was signed out of in Claude Code, which deletes the file, and one has never started.
+        std::fs::create_dir_all(boxes.join("signed-out/home/.claude")).unwrap();
+        std::fs::create_dir_all(boxes.join("not-started/home")).unwrap();
         // And something that is not a credential at all, in a box that has one.
         put(&boxes.join("deadA/home/.claude/settings.json"), "{\"x\":1}");
 
@@ -2640,7 +2672,7 @@ for a in sys.argv[2:]:
         );
         // **The login moved; the identity did not.** The healed box keeps ITS grant at ITS
         // gateway — spreading the donor's would make every per-box sync connection setting a
-        // fiction, and destroy a grant that was still valid (they survive a logout).
+        // fiction, and destroy a grant that was still valid.
         assert_eq!(
             grant(&dead_a).as_deref(),
             Some("deadA-own-grant"),
@@ -2653,6 +2685,21 @@ for a in sys.argv[2:]:
             grant(&dead_b),
             None,
             "a box that had no MCP grant was handed the donor's: {dead_b}"
+        );
+
+        // A box with no file is given the login as a dead one is, without the donor's grant
+        // (SKEIN-2104). Fails if the heal lists only the boxes that have a file.
+        let out = read(boxes.join("signed-out/home/.claude/.credentials.json"));
+        assert!(
+            !out.is_empty(),
+            "a box whose sign-out deleted the file was left with no login"
+        );
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(logged_in(&out), "{out}");
+        assert_eq!(grant(&out), None, "it was handed the donor's grant: {out}");
+        assert!(
+            !boxes.join("not-started/home/.claude").exists(),
+            "the heal wrote into a box that has not started"
         );
 
         // UP as well as down. The canonical copy was the corpse; the whole point is that a box's

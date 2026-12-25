@@ -268,7 +268,7 @@ files every current repo already has.
 | Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
 | A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
 | Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs`) | the target removes what arrived; moving again sends it from a new pack |
-| You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
+| You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage, or keeps an archived copy when it had the whole of it |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |
 | No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access. Identities are added under Settings → GitHub identities." | boxes run |
 
@@ -319,8 +319,13 @@ files every current repo already has.
    records the arrival with it and carries the answer back (`/machine/repos/start`), which starts
    the repo there. The bundle is removed however the stream ends. Its progress ticks step 2 while it
    packs and sends (bytes sent of the bundle's size), 3 while the target checks, 4 while it starts.
-   **Cancel** works until the last chunk has gone (one atomic decides between the two): the stream
-   is cut short, which the target discards, and the repo runs here again. A stream that fails before
+   **Cancel** works until the target has answered that the copy is checked (one atomic decides
+   between the two). Before the last chunk has gone the stream is cut short, which the target
+   discards; after, the wait ends, and a copy the target imports all the same stays archived there,
+   since only the source's answer starts it. Either way the repo runs here again. While it waits the
+   source asks the target every 30 seconds whether it is still importing
+   (`/machine/repos/importing`), and five minutes without a yes end the move as failed, so a link
+   that died without a word does not hold it for the three hours an import may take. A stream that fails before
    it is whole leaves Cancel to bring it back; a dropped link does not resume, it is sent again
    from a new pack. A repo with no boxes places nothing under the fleet root, so its import no longer
    asks the two machines to share one. Cancel during a pack signals the command's whole process

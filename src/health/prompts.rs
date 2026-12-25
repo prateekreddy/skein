@@ -318,6 +318,7 @@ mod tests {
                 home.join(".claude/.credentials.json"),
                 serde_json::json!({"claudeAiOauth": {
                     "accessToken": "a", "refreshToken": "r", "refreshTokenExpiresAt": dies,
+                    "scopes": ["user:inference"],
                 }})
                 .to_string(),
             )
@@ -351,7 +352,11 @@ mod tests {
         config(r#"{"hasCompletedOnboarding": false}"#);
         std::fs::remove_file(home.join(".claude/.credentials.json")).unwrap();
         let elsewhere = dir.join("elsewhere.json");
-        std::fs::write(&elsewhere, r#"{"claudeAiOauth":{"accessToken":"a"}}"#).unwrap();
+        std::fs::write(
+            &elsewhere,
+            r#"{"claudeAiOauth":{"accessToken":"a","scopes":["user:inference"]}}"#,
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&elsewhere, home.join(".claude/.credentials.json")).unwrap();
         assert_eq!(said(), None, "a credential that is a link is no claim");
         std::fs::remove_file(home.join(".claude/.credentials.json")).unwrap();
@@ -384,7 +389,7 @@ mod tests {
             std::fs::write(
                 home.join(".claude/.credentials.json"),
                 serde_json::json!({"claudeAiOauth": {
-                    "accessToken": "a", "refreshToken": "r",
+                    "accessToken": "a", "refreshToken": "r", "scopes": ["user:inference"],
                     "refreshTokenExpiresAt": now + 24 * HOUR, "expiresAt": at,
                 }})
                 .to_string(),

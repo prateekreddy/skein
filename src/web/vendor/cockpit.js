@@ -4099,9 +4099,16 @@ function inboxAnsweredToday(lists, now) {
   return inboxDecided(lists).filter(x => day(new Date(x.at)) === today);
 }
 
+// Who a message is by, as the page says it, from the role the server decided (`transcript::whose`):
+// "system" is what Claude Code, a plugin or another agent put where the person's words go.
+function saidBy(role) {
+  return role === "assistant" ? "agent" : role === "harness" ? "system" : "you";
+}
+
 // "Leading up to this": the transcript's messages before the ask, as lines of
-// `{ time, who, text }`. The person's own words are "you"; the agent's turn is its text, or the
-// tools it called when it said nothing. One line each, cut at `max` characters: a step, not a page.
+// `{ time, who, text }`. The person's own words are "you", what was put in their place is "system"
+// (`saidBy`), and the agent's turn is its text, or the tools it called when it said nothing. One
+// line each, cut at `max` characters: a step, not a page.
 function inboxSteps(view, max = 160) {
   const msgs = view && Array.isArray(view.messages) ? view.messages : [];
   return msgs.filter(m => m && !m.sidechain).map(m => {
@@ -4113,7 +4120,7 @@ function inboxSteps(view, max = 160) {
     const two = n => String(n).padStart(2, "0");
     return {
       time: Number.isNaN(d.getTime()) ? "" : `${two(d.getHours())}:${two(d.getMinutes())}`,
-      who: m.role === "assistant" ? "agent" : "you",
+      who: saidBy(m.role),
       text,
     };
   }).filter(s => s.text);

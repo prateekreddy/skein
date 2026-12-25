@@ -1185,6 +1185,8 @@
     .btabs { padding:0; }
     .bbody:has(> .bpanes > #terms.on) + #phkeys { flex:none; display:flex; gap:6px; padding:6px 8px; border-top:1px solid var(--line); background:var(--panel); }
     #phkeys button { flex:1 1 0; border:1px solid var(--border-3); border-radius:6px; background:var(--elevated); color:var(--text); font-family:var(--mono); font-size:14px; }
+    /* A heading and what is said beside it: under it where both do not fit on a line. */
+    .bshead { flex-wrap:wrap; gap:2px 10px; padding-block:8px; }
   }
 </style>
 </head>
@@ -5120,8 +5122,8 @@ async function showTranscript(name, want) {
   const body = (d.messages || []).map(m => {
     const text = m.text ? `<div class="txtext">${m.role === "assistant" ? marked.parse(m.text) : esc(m.text)}</div>` : "";
     const tools = (m.tools || []).map(t => `<div class="txtool mono">${esc(t)}</div>`).join("");
-    return `<div class="txmsg ${m.role === "user" ? "user" : "assistant"}${m.sidechain ? " side" : ""}" data-at="${Number(m.at) || 0}">`
-      + `<div class="txwho">${m.role === "user" ? "you" : "agent"}${m.sidechain ? " · subagent" : ""}<span class="dim">${esc(txTime(m.ts))}</span></div>`
+    return `<div class="txmsg ${m.role === "user" ? "user" : m.role === "harness" ? "harness" : "assistant"}${m.sidechain ? " side" : ""}" data-at="${Number(m.at) || 0}">`
+      + `<div class="txwho">${saidBy(m.role)}${m.sidechain ? " · subagent" : ""}<span class="dim">${esc(txTime(m.ts))}</span></div>`
       + text + tools + `</div>`;
   }).join("");
   const back = txFindBack(d);
@@ -5186,7 +5188,7 @@ function txShowResults(name) {
     list = (d.hits || []).map((h, i) => {
       const where = txFindWhere(h, d, f.all);
       return `<button type="button" class="txhit" data-hit="${i}"><span class="txhitwho">`
-        + `<span>${h.role === "user" ? "you" : "agent"}${h.sidechain ? " · subagent" : ""}</span>`
+        + `<span>${saidBy(h.role)}${h.sidechain ? " · subagent" : ""}</span>`
         + `<span class="dim">${esc(txTime(h.ts))}</span>${where ? `<span class="dim">${esc(where)}</span>` : ""}</span>`
         + `<span class="txsnip">${esc(h.before)}<mark>${esc(h.matched)}</mark>${esc(h.after)}</span></button>`;
     }).join("");
@@ -7406,7 +7408,7 @@ function renderRepoMove() {
     if (machine && pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>`;
     } else if (there) {
-      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. It is no longer called off from here.` : `${machine} has checked the copy; starting it there.`)}</div>`;
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
         + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
@@ -7418,9 +7420,10 @@ function renderRepoMove() {
       left += `<div class="rpsaid${pr.stage === "failed" ? " bad" : ""}" id="mvended">${esc(pr.said || pr.stage)}</div>`;
     }
     // A move to a machine that failed before the machine had it whole is still called off here.
-    const cancellable = running || (machine && pr.stage === "failed" && /Cancel brings it back here/.test(pr.said || ""));
+    const waits = running || pr.stage === "check";
+    const cancellable = waits || (machine && pr.stage === "failed" && /Cancel brings it back here/.test(pr.said || ""));
     foot = cancellable
-      ? (running ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
+      ? (waits ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
         + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
       : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
   }

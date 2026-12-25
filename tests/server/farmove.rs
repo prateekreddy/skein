@@ -429,6 +429,54 @@ fn until_box(what: &str, home: &Scratch) {
     }
 }
 
+/// **A move whose link died without a word once the whole repo was sent is called off**
+/// (SKEIN-2104): Cancel ends the wait at once, the repo runs on the laptop again, and the copy that
+/// landed on mac-studio cannot be started there by hand, so it is live on one machine only.
+///
+/// What would make it fail: Cancel refused once the last chunk has gone, or not ending the wait; the
+/// repo left archived; mac-studio's copy able to run without the laptop's answer.
+#[test]
+fn a_move_that_waits_on_a_dead_link_is_called_off() {
+    let m = Machines::new("quiet");
+    m.move_it();
+    m.half_sent();
+    m.link.go_quiet();
+    progress_until(&m.from, "web", &["check"], 60);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while row_on(&m.to, "web").is_null() {
+        assert!(Instant::now() < deadline, "the import never landed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let pr = progress_until(&m.from, "web", &["check", "done", "failed"], 5);
+    assert_eq!(pr["stage"], "check", "its answer arrived: {pr}");
+
+    let (status, raw) = post(&m.from, "/api/repos/web/move-cancel", serde_json::json!({}));
+    assert_eq!(status, 200, "{raw}");
+    let pr = progress_until(&m.from, "web", &["done", "failed", "cancelled"], 20);
+    assert_eq!(pr["stage"], "cancelled", "{pr}");
+    assert!(
+        pr["said"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("web runs here again. mac-studio had the whole copy")),
+        "{pr}"
+    );
+    let here = row_on(&m.from, "web");
+    assert!(
+        here["archived"] != true && here["moving"].is_null(),
+        "{here}"
+    );
+    let left = names_in(&m.from_home.join("moves"));
+    assert!(left.is_empty(), "its bundle was kept: {left:?}");
+
+    let (status, raw) = post(
+        &m.to,
+        "/api/repos/web/archive",
+        serde_json::json!({ "archived": false }),
+    );
+    assert_ne!(status, 200, "mac-studio runs it too: {raw}");
+    assert_eq!(row_on(&m.to, "web")["archived"], true);
+}
+
 /// **A laptop whose skein stops while it sends the repo says on its page that the move is under
 /// way, and Unarchive calls it off**: mac-studio keeps nothing, no copy of the repo is left in the
 /// laptop's moves folder, and the next move lands.

@@ -661,6 +661,7 @@ mod tests {
             fleet_id: "fleet-cccc".into(),
             name: "mini-01-again".into(),
             address: Some(r.shown()),
+            first_address: None,
             paired_at: 1,
             fingerprint: "ab".repeat(32),
             ssh: Some(r.clone()),

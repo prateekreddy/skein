@@ -120,6 +120,11 @@ pub struct Peer {
     /// line that was pasted; the one that joined, by the first of the addresses it says it is
     /// reached at that answered with its certificate ([`find_way`]).
     pub address: Option<String>,
+    /// The first address it was reached at, once [`find_way`] has put another in its place: the one
+    /// a person gave may be a name or a forwarded port that the machine itself does not know of, so
+    /// it is tried again beside those the machine says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_address: Option<String>,
     /// Unix seconds.
     pub paired_at: u64,
     /// SHA-256 of the certificate it paired with, hex: the only certificate this machine trusts
@@ -900,13 +905,16 @@ pub fn answer(
         let before = read_peers(dir)
             .into_iter()
             .find(|p| p.fleet_id == asked.fleet_id);
-        let (address, ssh) = before.map(|p| (p.address, p.ssh)).unwrap_or_default();
+        let (address, first_address, ssh) = before
+            .map(|p| (p.address, p.first_address, p.ssh))
+            .unwrap_or_default();
         record(
             dir,
             Peer {
                 fleet_id: asked.fleet_id.clone(),
                 name: asked.machine.clone(),
                 address,
+                first_address,
                 paired_at: now,
                 fingerprint: seen.joiner.clone(),
                 ssh,
@@ -947,7 +955,12 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         nonce: nonce.clone(),
     };
     let body = serde_json::to_vec(&asked).map_err(|e| e.to_string())?;
-    let (reply, _) = open.send(&PAIR, body.len() as u64, &mut |w| w.write_all(&body))?;
+    let (reply, _) = open.send(
+        &PAIR,
+        body.len() as u64,
+        &mut |w| w.write_all(&body),
+        &mut || Ok(()),
+    )?;
     match reply.status {
         200 => {}
         403 => {
@@ -981,6 +994,7 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         fleet_id: answer.fleet_id,
         name: answer.machine,
         address: Some(address),
+        first_address: None,
         paired_at: now,
         fingerprint: seen.offerer,
         ssh,
@@ -1150,10 +1164,10 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
 /// How many of the addresses a machine says it is reached at are tried.
 const WAYS_TRIED: usize = 8;
 
-/// Find a way to `peer` among `candidates`, the addresses it said it is reached at, and record the
-/// first where a machine port answers with the certificate it paired with. Anything else at one of
-/// them is not that machine, and is told nothing. A machine reached through SSH keeps that way: it
-/// is what the person chose.
+/// Find a way to `peer` among [`Peer::first_address`] and `candidates`, the addresses it said it is
+/// reached at, and record the first where a machine port answers with the certificate it paired
+/// with. Anything else at one of them is not that machine, and is told nothing. A machine reached
+/// through SSH keeps that way: it is what the person chose.
 pub fn find_way(home: &Path, peer: &Peer, candidates: &[String]) -> Result<Option<String>, String> {
     if peer.ssh.is_some() {
         return Ok(None);
@@ -1165,9 +1179,10 @@ pub fn find_way(home: &Path, peer: &Peer, candidates: &[String]) -> Result<Optio
         Some(at.to_string())
     };
     let found = std::thread::scope(|all| {
-        let tries: Vec<_> = candidates
+        let tries: Vec<_> = peer
+            .first_address
             .iter()
-            .take(WAYS_TRIED)
+            .chain(candidates.iter().take(WAYS_TRIED))
             .map(|c| all.spawn(move || answers(c)))
             .collect();
         tries.into_iter().find_map(|t| t.join().ok().flatten())
@@ -1180,7 +1195,10 @@ pub fn find_way(home: &Path, peer: &Peer, candidates: &[String]) -> Result<Optio
                 p.fleet_id == peer.fleet_id && p.fingerprint == peer.fingerprint && p.ssh.is_none()
             });
             Ok(same.map(|p| {
-                p.address = Some(found.clone());
+                let before = p.address.replace(found.clone());
+                if p.first_address.is_none() {
+                    p.first_address = before;
+                }
                 found.clone()
             }))
         })
@@ -1491,6 +1509,7 @@ mod tests {
             fleet_id: "fleet-bbbb".into(),
             name: "m3-max".into(),
             address: Some(route.shown()),
+            first_address: None,
             paired_at: 1,
             fingerprint: "ee".repeat(32),
             ssh: Some(route.clone()),

@@ -585,6 +585,7 @@ pub(super) fn served() -> Vec<Served> {
         (&skein::remotejob::STOP, post(job::machine_jobs_stop)),
         (&moved::ROOM, post(repo::machine_repo_room)),
         (&moved::SEND, post(repo::machine_repo_send)),
+        (&moved::IMPORTING, post(repo::machine_repo_importing)),
         (&moved::START, post(repo::machine_repo_start)),
     ]
 }
@@ -605,8 +606,8 @@ fn machine_routes(served: Vec<Served>) -> Router {
 /// handshakes in flight, and connections from a certificate no peer paired with. Its own doorstep,
 /// not the cockpit's (`skein::knock::doorstep`): a flood at one port must not evict the other's
 /// arrivals, and this one is reachable from other machines. Smaller than the cockpit's
-/// `knock::ROOM`, because a machine has a handful of peers, each opening one connection per
-/// request, where a browser opens six per tab; a chosen figure, not a measured one.
+/// `knock::ROOM`, because a machine has a handful of peers, each opening a connection or two at a
+/// time, where a browser opens six per tab; a chosen figure, not a measured one.
 pub(super) const MACHINE_ROOM: usize = 16;
 
 /// The machine port's one doorstep, process-wide as the cockpit's is (`skein::knock::doorstep`),
