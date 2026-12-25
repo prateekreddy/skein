@@ -541,9 +541,12 @@ fn a_box_skein_signed_in_and_trusted_is_asked_nothing() {
     assert_eq!(trusted(&tree), true, "the CLI dropped what skein wrote");
 }
 
-/// **The CLI and skein agree on what a login is**: one with its tokens, in date or past it; none
-/// where the tokens are blank, where the file holds only another server's grant, and where it was
-/// signed out by the CLI itself.
+/// **The CLI and skein agree on what a login is**: one with its tokens, in date or past it, or with
+/// an access token alone; none where the tokens are blank, where there is only a refresh token,
+/// where no scope lets it ask a model, where the file holds only another server's grant, and where
+/// it was signed out by the CLI itself, which leaves no file.
+///
+/// What would make it fail: any token at all counted as a login (SKEIN-2104).
 #[test]
 fn the_cli_and_skein_agree_on_which_file_is_a_login() {
     if !pinned_claude() {
@@ -574,6 +577,19 @@ fn the_cli_and_skein_agree_on_which_file_is_a_login() {
     agree("blank tokens", false);
     home.sign_in(&json!({ "mcpOAuth": grant }));
     agree("only a server's grant", false);
+    let without = |field: &str, instead: Value| {
+        let mut one = login(3_600_000);
+        one["claudeAiOauth"][field] = instead;
+        home.sign_in(&one);
+    };
+    without("accessToken", Value::Null);
+    agree("only a refresh token", false);
+    without("scopes", Value::Null);
+    agree("no scopes", false);
+    without("scopes", json!(["user:profile"]));
+    agree("no scope to ask a model", false);
+    without("refreshToken", Value::Null);
+    agree("only an access token", true);
     home.sign_in(&login(-3_600_000));
     agree("past its date", true);
     let mut whole = login(3_600_000);
@@ -583,4 +599,5 @@ fn the_cli_and_skein_agree_on_which_file_is_a_login() {
     let out = home.run(&["auth", "logout"]);
     assert!(out.status.success(), "{out:?}");
     agree("signed out", false);
+    assert!(!file.exists(), "a sign-out keeps the servers' grants");
 }

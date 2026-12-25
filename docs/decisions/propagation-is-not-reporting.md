@@ -35,6 +35,9 @@ which were the only thing that remembered a refusal (SKEIN-1802).
 - `src/fleet/login.rs` — `carries_login`, presence only, and never expiry.
 - `src/fleet/login.rs` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
   it.
+- `src/fleet/login.rs` — `login_state`, reporting: a file whose tokens Claude Code does not take
+  for a login (only a refresh token, or no scope to ask a model) is no login to it. The guard
+  below asks `tokens_state`, which does not look at that, so such a file moves as it did (SKEIN-2104).
 - `src/fleet/fleetlogin.rs` — the move, and the incident, where it is decided.
 - `src/fleet/fleetlogin.rs` — the move's one expiry guard counts a `Stale` copy as usable,
   exactly as it counts a `Live` one, so reporting's doubt about which copy refreshed last moves

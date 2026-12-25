@@ -232,8 +232,9 @@ pub enum LoginState {
     /// Tokens are present but the refresh token died then — every box holds the same dead one,
     /// and the fix is one `skein login`, not one per box.
     Expired { at_ms: i64 },
-    /// No credential: missing file, unparseable, a logout's husk with its tokens blanked, or one
-    /// that expires later than a real one can ([`EXPIRY_LIMIT_MS`]).
+    /// No credential: missing file, unparseable, a husk with its tokens blanked, one that Claude
+    /// Code does not take for a login ([`login_state`]), or one that expires later than a real one
+    /// can ([`EXPIRY_LIMIT_MS`]).
     Absent,
 }
 
@@ -270,7 +271,34 @@ pub fn login_ago(then_ms: i64, now_ms: i64) -> String {
     crate::state::login::hours_words(hours_ago(then_ms, now_ms))
 }
 
-/// Judge one credentials file, against `now_ms`.
+/// **Judge one credentials file as reporting does**, against `now_ms`: what its tokens are worth
+/// ([`tokens_state`]), of a login that Claude Code takes for one. One it does not take is
+/// [`LoginState::Absent`], since the agent asks for a sign-in over it (SKEIN-2104).
+pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
+    match claude_takes(bytes) {
+        true => tokens_state(bytes, now_ms),
+        false => LoginState::Absent,
+    }
+}
+
+/// Whether Claude Code takes the `claudeAiOauth` block for a login: an access token in it, and the
+/// scope that lets it ask a model. With only a refresh token, or with no such scope, it says "Not
+/// logged in" and never refreshes (`the_cli_and_skein_agree_on_which_file_is_a_login`).
+///
+/// **Reporting's question only.** What carries a login between copies asks whether one is present
+/// ([`carries_login`], docs/decisions/propagation-is-not-reporting.md).
+fn claude_takes(bytes: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    let block = &v["claudeAiOauth"];
+    let token = block["accessToken"].as_str().unwrap_or_default();
+    let scopes = block["scopes"].as_array();
+    !token.trim().is_empty() && scopes.is_some_and(|s| s.iter().any(|s| s == "user:inference"))
+}
+
+/// What the tokens in one credentials file are worth, against `now_ms`, whether or not Claude Code
+/// takes the file for a login. The guard on the fleet's own move asks this (`login_move`).
 ///
 /// **`refreshTokenExpiresAt` decides whether it is dead** — the same eyes as the launcher's heal
 /// script (`rank()` in [`heal_logins_script`]), which keeps a copy as a candidate on that field
@@ -283,7 +311,7 @@ pub fn login_ago(then_ms: i64, now_ms: i64) -> String {
 /// `claudeAiOauth` block's fields are the ones believed, which is the heal script's walk exactly;
 /// `the_host_and_the_launcher_agree_on_what_a_login_is` holds the two implementations together on
 /// what is dead.
-pub fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
+pub(super) fn tokens_state(bytes: &[u8], now_ms: i64) -> LoginState {
     if !carries_login(bytes) {
         return LoginState::Absent;
     }
@@ -1621,7 +1649,7 @@ mod tests {
         let (_, fleet_side) = credential_sync(&start, Some(&made_up), None, "box");
         assert!(!fleet_side.contains("made-up"), "{fleet_side}");
         assert_eq!(
-            login_state(made_up.as_bytes(), hours_ahead(0)),
+            tokens_state(made_up.as_bytes(), hours_ahead(0)),
             LoginState::Absent
         );
     }
@@ -1838,7 +1866,7 @@ mod tests {
     ///
     /// **And they must not disagree about what a DEAD login is.** The second phase drives the heal
     /// script's own `rank()` — the judgement that decides what propagates — against the host's
-    /// [`login_state`], on `refreshTokenExpiresAt`. The host side went years asking only "is a
+    /// [`tokens_state`], on `refreshTokenExpiresAt`. The host side went years asking only "is a
     /// token string non-empty", so a credential that expired days ago reported as signed in and a
     /// fleet-wide logout read as "each box needs a login" instead of "the fleet's credential is
     /// dead".
@@ -1970,7 +1998,7 @@ mod tests {
                 "the heal script disagrees about `{body}`: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            let host = login_state(body.as_bytes(), now_ms);
+            let host = tokens_state(body.as_bytes(), now_ms);
             assert_eq!(host, host_wants, "the host disagrees about `{body}`");
             assert_eq!(
                 matches!(host, LoginState::Live | LoginState::Stale { .. }),
@@ -1998,7 +2026,7 @@ mod tests {
                 .map(|e| format!(r#","expiresAt":{e}"#))
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"sk","refreshToken":"r","refreshTokenExpiresAt":{dies}{expires}}}}}"#
+                r#"{{"claudeAiOauth":{{"accessToken":"sk","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{dies}{expires}}}}}"#
             );
             login_state(body.as_bytes(), now)
         };

@@ -413,7 +413,7 @@ enum LoginMove {
 /// this ran twice in a fleet's life — at `ensure_fleet` and at a resize. [`heal_logins`] now runs
 /// it every minute, and at that frequency the window is not a window: any minute the sandbox's copy
 /// is dead and the host's is not, the kept copy is destroyed and there is nothing left to restore
-/// from. So the question this asks is [`login_state`]'s, not [`carries_login`]'s — which is also
+/// from. So the question this asks is [`tokens_state`]'s, not [`carries_login`]'s — which is also
 /// the question the launcher's `login_life` asks one layer down — though only since SKEIN-488,
 /// which is worth knowing before trusting this sentence: it was written as "has always asked" and
 /// it was not true. `login_life` read `expiresAt` and this reads `refreshTokenExpiresAt`, so on a
@@ -444,7 +444,7 @@ fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMo
     // Whether the refresh token can still be spent, and nothing more. `Stale` is reporting's doubt
     // about which copy refreshed last; a copy it doubts is as usable here as a `Live` one, so the
     // match is written out rather than `matches!(_, Live)` (docs/decisions/propagation-is-not-reporting.md).
-    let live = |bytes: &[u8]| match login_state(bytes, now_ms) {
+    let live = |bytes: &[u8]| match tokens_state(bytes, now_ms) {
         LoginState::Live | LoginState::Stale { .. } => true,
         LoginState::Expired { .. } | LoginState::Absent => false,
     };
@@ -808,13 +808,13 @@ mod tests {
         let stale = |tag: &str| cred(tag, now + 60_000, long_ago);
         let dead = |tag: &str| cred(tag, now - 60_000, fresh);
         // The three kinds are what they are named, or the moves below prove nothing about them.
-        assert_eq!(login_state(live("a").as_bytes(), now), LoginState::Live);
+        assert_eq!(tokens_state(live("a").as_bytes(), now), LoginState::Live);
         assert!(matches!(
-            login_state(stale("a").as_bytes(), now),
+            tokens_state(stale("a").as_bytes(), now),
             LoginState::Stale { .. }
         ));
         assert!(matches!(
-            login_state(dead("a").as_bytes(), now),
+            tokens_state(dead("a").as_bytes(), now),
             LoginState::Expired { .. }
         ));
         // The same three moves, once for a credential that works, once for one reporting doubts
@@ -923,7 +923,7 @@ mod tests {
         let now = 1_700_000_000_000i64;
         let copy = |dies: i64, worked: i64| {
             format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","refreshTokenExpiresAt":{dies},"expiresAt":{worked}}}}}"#
+                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{dies},"expiresAt":{worked}}}}}"#
             )
             .into_bytes()
         };
@@ -974,7 +974,7 @@ mod tests {
         let now = chrono::Utc::now().timestamp_millis();
         let copy = |worked: i64| {
             format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","refreshTokenExpiresAt":{},"expiresAt":{worked}}}}}"#,
+                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{},"expiresAt":{worked}}}}}"#,
                 now + 24 * HOUR
             )
         };
@@ -1430,7 +1430,7 @@ mod tests {
         std::fs::write(
             &logged_in,
             format!(
-                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-before-rebuild","refreshToken":"r","refreshTokenExpiresAt":{}}}}}"#,
+                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-before-rebuild","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{}}}}}"#,
                 now_ms + 86_400_000
             ),
         )
