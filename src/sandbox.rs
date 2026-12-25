@@ -442,17 +442,17 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// in its own home (`repos::launch_spec_path`, SKEIN-1954), is this box's branch and runtime.
 ///
 /// The `session.json` report, the last thing the agent said (`box-session.sh`), for the same reason
-/// (SKEIN-1856). `signals::session_signal` reads it as the row's headline and `classify_message`
-/// as why the box paused, and its `box` field names only the box *name*, so a later box of the same
+/// (SKEIN-1856). The row's headline and why the box paused are read from it
+/// (`signals::Reports::session`), and its `box` field names only the box *name*, so a later box of the same
 /// name passes `signal_is_ours` and shows the dead box's last words as its own until its agent
 /// first stops or asks. A restart keeps it (`fleet::start`'s `forget_turn_state`): that is the same box, and
 /// the file is overwritten each turn, so it is no record of a run once the box is gone.
 ///
 /// The `task.json` report, the in-progress TodoWrite item (`box-task.sh`), for that reason again
-/// (SKEIN-1862). `signals::current_task` reads it as what the row says the box is doing, and its
+/// (SKEIN-1862). `signals::Reports::doing` is what the row says the box is doing, and its
 /// `box` field names only the box name too, so a later box of the name showed the dead box's last
 /// task as its own until its agent next wrote a todo list. It was once kept here as history, but
-/// nothing reads it as history: its one other reader, `signals::hook_signal_misfiled`, asks only
+/// nothing reads it as history: its one other reader, `signals::hook_health`, asks only
 /// whose it is, and each TodoWrite overwrites it (to `""` once nothing is in progress), so it never
 /// held more than the last item of a run.
 ///
@@ -2151,7 +2151,7 @@ mod tests {
         let named = |n: &str| crate::util::Name::new(n).unwrap();
         plant("demo-task");
         assert_eq!(
-            crate::signals::current_task("demo-task").as_deref(),
+            crate::signals::Reports::read("demo-task").doing.as_deref(),
             Some("wiring the reducer"),
             "the planted task is not read as the box's task, so its absence below would prove nothing"
         );
@@ -2161,7 +2161,7 @@ mod tests {
             assert!(!f.exists(), "a destroyed box left {} behind", f.display());
         }
         assert_eq!(
-            crate::signals::current_task("demo-task"),
+            crate::signals::Reports::read("demo-task").doing,
             None,
             "a later box named demo-task would show the destroyed box's last task as its own"
         );

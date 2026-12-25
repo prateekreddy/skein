@@ -20,14 +20,14 @@
 use crate::diff::DiffStat;
 use crate::fleet::box_disk_limit;
 use crate::place::{fleet_sandbox, placed_boxes, shared_record};
-use crate::registry::{all_sandboxes, Sandbox};
+use crate::registry::{store_for_box, AGENT_STARTING, NOT_STARTED};
 use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
 use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
-    classify_message, current_status_detail, current_task, engine_agents_line, engine_limit_line,
-    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, mod_load,
-    session_signal, turn_state, Pause, Reports, StatusFrom, TurnState,
+    classify_message, engine_agents_line, engine_limit_line, engine_stop_line, engine_task,
+    hook_health, is_generic_wait, launch_line, mod_load, trust_prompt_of, turn_state, Pause,
+    Reports, SessionSignal, StatusFrom, TurnState,
 };
 use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
@@ -43,7 +43,6 @@ pub fn load_views() -> Vec<BoxView> {
     // module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes
     // `placed_boxes` unconditional here rather than one arm of a fork.
     let fleet = fleet_sandbox();
-    let reg = all_sandboxes();
 
     // Whichever register applies. In the fleet the placement records ARE it — a box exists because
     // skein placed it — and a registry entry for a destroyed box must not resurrect one, which is
@@ -100,7 +99,9 @@ pub fn load_views() -> Vec<BoxView> {
     let mut views: Vec<BoxView> = names
         .into_iter()
         .map(|name| {
-            let r = reg.get(&name);
+            // Everything the box says of itself, read once: what the row says of it is worked out
+            // from this, so no two parts of the row are from different moments (SKEIN-2109).
+            let said = Reports::read(&name);
             // The box's checkout as its placement record names it, which skein writes. Not its
             // registry entry's `dir`, which the box writes (SKEIN-1954, `sbx::lookup_dir`). The
             // `sbx ls` row used to stand in behind it and no longer can: a placed box has no
@@ -119,8 +120,7 @@ pub fn load_views() -> Vec<BoxView> {
             // Branch resolution, most-authoritative first. Lifecycle probes refresh the per-store
             // registry after an in-box checkout. The launch spec is only the creation fallback; the
             // host clone is a different worktree (often on main) and must never override box state.
-            let branch = r
-                .map(|x| x.branch.clone())
+            let branch = Some(said.entry.branch.clone())
                 .filter(|b| !b.is_empty() && b != "?")
                 .or_else(|| repo.as_ref().and_then(|_| launch_spec_branch(&name)))
                 // Nothing is read out of the name: a box is not named after a branch (rebuild
@@ -133,7 +133,6 @@ pub fn load_views() -> Vec<BoxView> {
             // Turn-state: what skein's plugin wrote about the box, its engine where it has a word
             // and its hook edge where it has none, or the launch shell's word that the agent is
             // gone. The box's screen is not read (SKEIN-1523).
-            let said = Reports::read(&name);
             let TurnState {
                 status,
                 blocked_kind,
@@ -141,10 +140,6 @@ pub fn load_views() -> Vec<BoxView> {
                 since,
             } = turn_state(&said, &agent);
             let (engine, launch) = (&said.engine, said.launch.as_ref());
-            let sb = Sandbox {
-                branch: branch.clone(),
-                last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
-            };
             // Liveness through `box_liveness`, the one reading the board and the per-box session
             // view share: a placed box's tmux server in the shared sandbox.
             // A box whose record does not read has no anchor, and the sweep asked its socket.
@@ -166,7 +161,7 @@ pub fn load_views() -> Vec<BoxView> {
             let shown = box_status::derive(&box_status::Observed {
                 turn: status.unwrap_or_default(),
                 live,
-                last_seen_secs: sb.age_secs(),
+                last_seen_secs: said.entry.age_secs(said.at),
                 starting,
                 start_failure: if starting {
                     None
@@ -201,116 +196,60 @@ pub fn load_views() -> Vec<BoxView> {
             // The narrative signal (box-session.sh): a cheap per-box file read, no model call.
             // Headline = the blocking prompt when waiting on you, else the gist of the last
             // message; pause classifies *why* it stopped so the inbox can rank and label it.
-            let sig = session_signal(&name);
+            let sig = said.session.says();
             let blocked = state == "needs-input";
             let last_said = match blocked || tier == 1 {
                 true => sig
-                    .as_ref()
                     .map(|s| s.last_message.trim().chars().take(LAST_SAID_MAX).collect())
                     .unwrap_or_default(),
                 false => String::new(),
             };
-            let finish = match (tier, sig.as_ref()) {
+            let finish = match (tier, sig) {
                 (1, Some(s)) => s.ts.clone(),
                 _ => String::new(),
             };
-            let signal_text = sig.as_ref().map(|s| {
-                if s.kind == "notification" && !s.prompt.trim().is_empty() {
-                    s.prompt.clone()
-                } else {
-                    s.last_message.clone()
-                }
-            });
+            let gist = sig.map(SessionSignal::gist).unwrap_or_default();
             // The live "what's it doing now" signal (box-task.sh / journal `next`), then the first
             // line of the prompt that started the turn now running, from the box's engine
             // (`engine_task`). The terminal title it replaced (SKEIN-1583) is not read: a session
             // whose mod predates the prompt line has no task line from the engine (SKEIN-1523).
-            let task = current_task(&name).or_else(|| engine_task(engine));
-            let mut headline = signal_text.as_deref().and_then(first_line);
-            // When the signal is absent or just the generic "waiting for your input", surface the
-            // current task instead — so even a tier-0 needs-input row says what it was working on.
-            if headline.as_deref().is_none_or(is_generic_wait) {
-                if let Some(t) = task.clone() {
-                    headline = Some(t);
-                }
-            }
-            // error/ended carry their own reason from the probe (the StopFailure `error` / end reason) — that's the
-            // headline that matters for those rows, so it wins over the stale narrative/task signal.
-            let is_outcome = state == "error" || state == "ended";
-            // And then what to do about it (SKEIN-752): the reason alone was the whole row, and the
-            // word beside it says no more. The two lines below replace this one where they apply,
-            // and each says its own step.
-            if is_outcome {
-                headline = Some(outcome_line(
-                    &state,
-                    current_status_detail(&name).as_deref(),
-                ));
-            }
-            // A turn its engine says ended on the usage limit: when it resets, which the hooks'
-            // "API error: rate limit" does not say (SKEIN-1703).
-            if status_from == StatusFrom::Engine {
-                if let Some(line) = engine_limit_line(engine, said.at) {
-                    headline = Some(line);
-                }
-            }
-            // A turn over with agents still at work reads as working (`turn_state`), and says how
-            // many: the last message is the main loop's, which is not what the box is doing now.
-            if status_from == StatusFrom::Engine && state == "working" {
-                if let Some(line) = engine_agents_line(engine) {
-                    headline = Some(line);
-                }
-            }
-            // An agent process its own shell says is gone: the exit status is the reason, or the CLI
-            // that was never found (SKEIN-1685), and the hooks' last detail is the session before
-            // it (SKEIN-1678).
-            if let Some(line) = launch_line(status_from, launch) {
-                headline = Some(line);
-            }
-            // An agent that started and has said nothing since: what it waits on, when the box's
-            // files predict a screen, else that it has not started and the step (SKEIN-2005).
-            if state == crate::signals::NOT_STARTED {
-                headline = Some(not_started_line(&name, launch));
-            }
-            if state == crate::signals::AGENT_STARTING {
-                headline = Some("Its agent is starting.".to_string());
-            }
+            let task = said.doing.clone().or_else(|| engine_task(engine));
             // When that agent started, for the cockpit to age: a fixed time, as `engine_seen` is.
-            let agent_started = match [crate::signals::AGENT_STARTING, crate::signals::NOT_STARTED]
-                .contains(&state.as_str())
-            {
+            let agent_started = match [AGENT_STARTING, NOT_STARTED].contains(&state.as_str()) {
                 true => launch
                     .and_then(|l| chrono::DateTime::from_timestamp(l.at, 0))
                     .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
                     .unwrap_or_default(),
                 false => String::new(),
             };
-            // A refused turn reads as waiting on you, and says why: the engine's stop reason.
-            if let Some(line) = engine_stop_line(engine) {
-                headline = Some(line.to_string());
-            }
-            // A failed start's headline is why it failed: the box's own last words are older.
-            if let Some(why) = failure.as_deref() {
-                headline = first_line(why);
-            }
+            // Only of an agent that has not started: what it waits on, by the box's files (SKEIN-2005).
+            let signed_out = state == NOT_STARTED && signed_out(&name);
             // A placement skein cannot read outranks everything the row says, which it read
-            // without knowing where the box runs.
+            // without knowing where the box runs. Then a failed start's reason: the box's own last
+            // words are older.
             let unreadable = unreadable.get(&name);
-            if let Some(why) = unreadable {
-                headline = Some(why.clone());
-            }
+            let headline = match (unreadable, failure.as_deref()) {
+                (Some(why), _) => Some(why.clone()),
+                (None, Some(why)) => first_line(why),
+                (None, None) => headline(
+                    &said,
+                    status_from,
+                    &state,
+                    gist,
+                    task.as_deref(),
+                    signed_out,
+                ),
+            };
+            let is_outcome = state == "error" || state == "ended";
             let pause = if tier == 3 || is_outcome || failure.is_some() {
                 Pause::None // still working, or a terminal outcome whose pill speaks for itself
             } else {
-                classify_message(signal_text.as_deref().unwrap_or(""), blocked)
+                classify_message(gist, blocked)
             };
-            // Hook-health: never-wired probes, a signal that turned out to be another box's, and
-            // sessions still running an older box-side contract, told apart. This used to be
-            // spelled out here while the refusal it discloses lived in `signals.rs`, so a signal
-            // could be refused there and announced as healthy here. It is `hook_health` now, beside
-            // `signal_is_ours`, so the disclosure cannot be one reason short of the refusal again.
-            let hook_health = hook_health(&name, live == Liveness::Running).to_string();
-            // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let running = live == Liveness::Running;
+            let in_repo = Name::new(&name).is_some_and(|name| store_for_box(&name).is_some());
+            let hook_health = hook_health(&said, running, in_repo).to_string();
+            // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let engine_health = mod_load(&said, &agent, running).key();
             // When the engine last beat: a fixed time rather than an age, so a row that reads
             // `not-reporting` does not change on every tick and is not re-sent on every one.
@@ -351,8 +290,8 @@ pub fn load_views() -> Vec<BoxView> {
                 state,
                 tier,
                 branch,
-                age: sb.age(),
-                age_secs: sb.age_secs(),
+                age: said.entry.age(said.at),
+                age_secs: said.entry.age_secs(said.at),
                 waiting_since,
                 working_since,
                 dir: shorten(&dir),
@@ -413,10 +352,7 @@ pub fn load_views() -> Vec<BoxView> {
                 resume_failed,
                 // Not while a start is under way: the row says the start's step then, and the
                 // record is the stop before it. Nor of a box skein cannot tell about.
-                stopped: match (
-                    live == Liveness::Stopped && !starting,
-                    crate::signals::stopped_by(&name),
-                ) {
+                stopped: match (live == Liveness::Stopped && !starting, said.stopped_by()) {
                     (true, Some(why)) => crate::signals::stopped_words(why).to_string(),
                     _ => String::new(),
                 },
@@ -432,23 +368,90 @@ pub fn load_views() -> Vec<BoxView> {
     views
 }
 
+/// **A box's headline, from what it reported**: the first of these that applies to a row in `state`,
+/// whose turn state came from `from`. `gist` is the last thing it said ([`SessionSignal::gist`]) and
+/// `task` what it is on.
+fn headline(
+    said: &Reports,
+    from: StatusFrom,
+    state: &str,
+    gist: &str,
+    task: Option<&str>,
+    signed_out: bool,
+) -> Option<String> {
+    let by_engine = from == StatusFrom::Engine;
+    // A refused turn reads as waiting on you, so the row says why.
+    if let Some(line) = engine_stop_line(&said.engine) {
+        return Some(line.to_string());
+    }
+    match state {
+        AGENT_STARTING => return Some("Its agent is starting.".to_string()),
+        NOT_STARTED => return Some(not_started_line(said, signed_out)),
+        _ => {}
+    }
+    // An agent process its own shell says is gone: the exit status is the reason, or the CLI that
+    // was never found (SKEIN-1685); the hooks' last detail is of the session before (SKEIN-1678).
+    if let Some(line) = launch_line(from, said.launch.as_ref()) {
+        return Some(line);
+    }
+    // A turn over with agents still at work reads as working (`turn_state`), and says how many: the
+    // last message is the main loop's, which is not what the box is doing now.
+    if by_engine && state == "working" {
+        if let Some(line) = engine_agents_line(&said.engine) {
+            return Some(line);
+        }
+    }
+    // A turn its engine says ended on the usage limit: when it resets, which the hooks' "API error:
+    // rate limit" does not say (SKEIN-1703).
+    if by_engine {
+        if let Some(line) = engine_limit_line(&said.engine, said.at) {
+            return Some(line);
+        }
+    }
+    // The probe's own reason, and what to do about it (SKEIN-752), over anything it said earlier.
+    if state == "error" || state == "ended" {
+        let reason = said.turn.says().and_then(|turn| turn.detail.as_deref());
+        return Some(outcome_line(state, reason));
+    }
+    // What it said or asks; the task when that is nothing, or only the generic "waiting for your
+    // input", so even a `needs-input` row says what it was working on.
+    let gist = first_line(gist);
+    match task {
+        Some(task) if gist.as_deref().is_none_or(is_generic_wait) => Some(task.to_string()),
+        _ => gist,
+    }
+}
+
 /// What a row in `not-started` says: the box's agent started and nothing has come from it since,
 /// so it is at a screen before its session (docs/architecture.md §11.1). The folder-trust question
 /// when the boot record or the agent's environment predicts it (`signals::trust_prompt_of`), then
-/// the sign-in screen when the box's home holds no working login (`fleet::box_login`), the same
-/// two readings the `agent_trust` and `agent_login` health checks make; otherwise that it has not
-/// started. Each says the one step: its terminal is the only place any of them is answered.
-fn not_started_line(name: &str, launch: Option<&crate::signals::AgentLaunch>) -> String {
-    let trust = crate::signals::boot_record(name)
-        .and_then(|boot| crate::signals::trust_prompt_of(&boot, launch));
-    if trust.is_some() {
-        return "Its agent is waiting for you to trust this folder: open its terminal and answer \
-                Yes to \"Do you trust the files in this folder?\"."
-            .to_string();
+/// the sign-in screen when it is [`signed_out`], the same two readings the `agent_trust` and
+/// `agent_login` health checks make; otherwise that it has not started. Each says the one step:
+/// its terminal is the only place any of them is answered.
+fn not_started_line(said: &Reports, signed_out: bool) -> String {
+    let boot = said.boot.as_ref();
+    let trust = boot.and_then(|boot| trust_prompt_of(boot, said.launch.as_ref()));
+    match (trust, signed_out) {
+        (Some(_), _) => {
+            "Its agent is waiting for you to trust this folder: open its terminal and answer Yes \
+             to \"Do you trust the files in this folder?\"."
+        }
+        (None, true) => {
+            "Its agent is waiting for you to sign in: open its terminal and sign in to Claude there."
+        }
+        (None, false) => {
+            "Its agent has not started: nothing has come from it since its session began. Open its \
+             terminal to see what it is showing."
+        }
     }
+    .to_string()
+}
+
+/// Whether box `name`'s home holds no working login (`fleet::box_login`).
+fn signed_out(name: &str) -> bool {
     let login = Name::new(name).and_then(|name| {
         let home = std::path::Path::new(&crate::fleet::box_root(&name)).join("home");
-        // `Live` for the fleet: a copy that is only stale may still work, and this line says a
+        // `Live` for the fleet: a copy that is only stale may still work, and the row says a
         // box IS waiting for sign-in, so a doubt is no reason to say it (the agent-login check says
         // the doubt, with the fleet's freshest copy).
         crate::fleet::box_login(
@@ -457,14 +460,7 @@ fn not_started_line(name: &str, launch: Option<&crate::signals::AgentLaunch>) ->
             crate::fleet::LoginState::Live,
         )
     });
-    if login.is_some() {
-        return "Its agent is waiting for you to sign in: open its terminal and sign in to Claude \
-                there."
-            .to_string();
-    }
-    "Its agent has not started: nothing has come from it since its session began. Open its \
-     terminal to see what it is showing."
-        .to_string()
+    login.is_some()
 }
 
 /// What a row in `error` or `ended` says: the probe's reason, when it gave one, and then the step.

@@ -470,11 +470,11 @@ impl Signal {
                 Cost::free("one JSON file per box, src/place/record.rs `placed_boxes`")
             }
             Signal::BoxStatusEdge => Cost::free("the hook's file, src/signals.rs `status_edge`"),
-            Signal::BoxEngine => Cost::free("the mod's file, src/signals.rs `engine_signal`"),
+            Signal::BoxEngine => Cost::free("the mod's file, src/signals/reported.rs `engine_signal`"),
             Signal::BoxNarrative => {
-                Cost::free("the launcher's file, src/signals.rs `session_signal`")
+                Cost::free("the launcher's file, src/signals/reported.rs `Reports::session`")
             }
-            Signal::BoxTask => Cost::free("the task file, src/signals.rs `current_task`"),
+            Signal::BoxTask => Cost::free("the task file, src/signals/reported.rs `Reports::task`"),
             Signal::BoxDiff => Cost::free("the diffstat file, src/diff.rs `reported`"),
             Signal::BoxBranchFromHead => Cost::free(
                 "`.git/HEAD` as a file, src/sbx.rs `git_branch_for` — it forked a `git rev-parse` \

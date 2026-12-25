@@ -15,7 +15,7 @@
 //! what is already on disk — a store copied, a store restored, a box whose probes predate the fix.
 //! This is the other half, end to end: real signals written under the wrong name and read back
 //! through the board a browser tab renders. It is the one that would notice `signal_is_ours` being
-//! dropped from `status_edge` while `signals::tests` still passes.
+//! dropped from `signals::Reports::read` while `signals::tests` still passes.
 
 mod common;
 
@@ -141,7 +141,7 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
         row(OTHER).state,
         "working",
         "a status naming {OWNER} was rendered as {OTHER}'s turn state. The filename is a claim \
-         about whose signal it is; `signal_is_ours` is what checks it, and `status_edge` has to \
+         about whose signal it is; `signal_is_ours` is what checks it, and `Reports::read` has to \
          apply it before the status is read at all."
     );
     assert_eq!(
@@ -184,7 +184,9 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     // returns "" for a box `box_liveness` cannot confirm is Running, and these
     // are placement records with no live namespace. The store it reads is the fixture's own, so
     // this is still the real files on disk being read back — only the liveness is supplied.
-    use skein::signals::hook_health;
+    let hook_health = |name: &str, running: bool| {
+        skein::signals::hook_health(&skein::signals::Reports::read(name), running, true)
+    };
     assert_eq!(
         hook_health(OWNER, true),
         "",
