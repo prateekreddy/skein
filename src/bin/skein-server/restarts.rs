@@ -160,20 +160,15 @@ impl skein::fleet::restarts::Fleet for Live {
             let background = skein::board::engine_watchers(&name);
             let result = restart_one(&name);
             match &result {
-                Ok(()) => {
-                    skein::fleet::self_asks::restarted(&name);
-                    if let Some(note) = skein::fleet::restarts::back_note(cut_off, &background) {
-                        let kind = skein::fleet::versions::RESTARTED_KIND;
-                        if let Err(e) = skein::mailbox::send_message(&name, kind, &note) {
-                            eprintln!("skein: {name} was not told it was restarted: {e}");
-                        }
-                    }
-                }
+                Ok(None) => {}
+                Ok(Some(why)) => eprintln!("skein: {name}: {why}"),
                 Err(why) => eprintln!("skein: restarting {name} failed: {why}"),
             }
             // Recorded before the hold is let go, so no pass reads the box in between.
             let now = chrono::Utc::now();
-            if let Err(e) = skein::fleet::restarts::finished(&name, result, now) {
+            if let Err(e) =
+                skein::fleet::restarts::finished(&name, result, cut_off, &background, now)
+            {
                 eprintln!("skein: how {name}'s restart ended was not recorded: {e}");
             }
             drop(hold);
@@ -184,8 +179,8 @@ impl skein::fleet::restarts::Fleet for Live {
 
 /// The whole box, as its own Restart does it, then its agent reopened on its conversation. A failed
 /// start is remembered for the board by `restart_box` itself.
-fn restart_one(name: &skein::util::Name) -> Result<(), String> {
-    skein::sandbox::restart_box_and_reopen(name, skein::reports::StopReason::Restart).map(|_| ())
+fn restart_one(name: &skein::util::Name) -> Result<Option<String>, String> {
+    skein::sandbox::restart_box_and_reopen(name, skein::reports::StopReason::Restart)
 }
 
 /// The run carried out: `fleet::restarts::pass`, every two seconds, as often as a box's outbox is

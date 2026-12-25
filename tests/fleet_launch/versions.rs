@@ -851,9 +851,9 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
         fn watchers(&self, _: &str) -> Vec<String> {
             vec![]
         }
-        fn restart(&self, name: &str) -> Result<(), String> {
+        fn restart(&self, name: &str) -> Result<Option<String>, String> {
             (self.relaunch)(name);
-            Ok(())
+            Ok(None)
         }
         fn tell(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
