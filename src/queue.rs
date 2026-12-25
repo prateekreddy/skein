@@ -410,7 +410,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             crate::diskask::list(&sandbox).map(crate::diskask::with_figures),
             crate::permask::fleet_prompts(),
             crate::box_rules::fleet_rule_asks(),
-            crate::outbox::fleet_unreadable(),
+            crate::outbox::fleet_unreadable(crate::request::is_a_kind),
         )
     });
     rows.extend(request_rows(lists, &repo_of));
@@ -2256,7 +2256,7 @@ mod tests {
                 Ok(vec![]),
                 (vec![], vec![]),
                 (vec![], vec![]),
-                crate::outbox::fleet_unreadable(),
+                crate::outbox::fleet_unreadable(crate::request::is_a_kind),
             ),
             &HashMap::new(),
         );
@@ -2305,7 +2305,7 @@ mod tests {
         let root = crate::state::home::outbox_copies(&home);
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
         let listed = std::fs::read_dir(&root).map(|_| ());
-        let unread = crate::outbox::fleet_unreadable();
+        let unread = crate::outbox::fleet_unreadable(crate::request::is_a_kind);
         // Readable again before any assertion, so the temporary directory can be removed.
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
@@ -2375,7 +2375,7 @@ mod tests {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
         let listed = std::fs::read_dir(&root).map(|_| ());
         let boxes = crate::outbox::filing_boxes();
-        let unread = crate::outbox::fleet_unreadable();
+        let unread = crate::outbox::fleet_unreadable(crate::request::is_a_kind);
         // Readable again before any assertion, so the temporary directory can be removed.
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(

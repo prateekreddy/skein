@@ -29,15 +29,16 @@
 //! ([`done`]), and the box is told in its read-only inbox: `received`, then `granted` once skein did
 //! it, or `withdrawn`, `superseded` or `refused` ([`recorded_answers`]).
 
+use crate::mailbox::Queue;
 use crate::outbox::{Copied, Envelope, Refusal, Take};
 use crate::util::Name;
 use serde::{Deserialize, Serialize};
 
 /// One of the kinds: what its body says, and how a box ends one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Kind {
-    /// The envelope's `kind`, and the queue its answers are told in.
-    pub name: &'static str,
+    /// The queue its answers are told in, whose name is the envelope's `kind`.
+    pub queue: &'static Queue,
     /// The one field its body holds, and the one value it may have. A more-time ask's body is read
     /// by [`more_time`] instead.
     field: &'static str,
@@ -50,7 +51,7 @@ pub struct Kind {
 
 /// A box's ask to be restarted onto a rollout once its turn ends.
 pub const RESTART: Kind = Kind {
-    name: "restart",
+    queue: &RESTART_QUEUE,
     field: "when",
     value: "idle",
     one_at_a_time: true,
@@ -59,7 +60,7 @@ pub const RESTART: Kind = Kind {
 
 /// A box's ask to have its disk measured again at skein's next look.
 pub const MEASURE: Kind = Kind {
-    name: "measure",
+    queue: &MEASURE_QUEUE,
     field: "what",
     value: "disk",
     one_at_a_time: false,
@@ -68,12 +69,91 @@ pub const MEASURE: Kind = Kind {
 
 /// A box's ask for more time before the restart it has notice of (`state::notice`).
 pub const MORE_TIME: Kind = Kind {
-    name: "more-time",
+    queue: &MORE_TIME_QUEUE,
     field: "",
     value: "",
     one_at_a_time: false,
     withdrawable: false,
 };
+
+/// A box's ask to be restarted onto a rollout once its turn ends (`fleet::self_asks`,
+/// SKEIN-1517 slice 7): `granted` once skein restarted it, one waiting at a time.
+static RESTART_QUEUE: Queue = Queue {
+    name: "restart",
+    states: &["received", "granted", "withdrawn", "superseded", "refused"],
+    sentence: restart_sentence,
+};
+
+fn restart_sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::reason;
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => format!(
+            "restart request {id}, received: skein restarts this box onto the rolled-out \
+             versions once its turn ends and nothing runs in it"
+        ),
+        "granted" => format!(
+            "restart request {id}, granted: skein restarted this box onto the rolled-out \
+             versions while it was idle"
+        ),
+        "withdrawn" => {
+            format!(
+                "restart request {id}, withdrawn: you took it back before skein restarted this box"
+            )
+        }
+        "superseded" => format!(
+            "restart request {id}, superseded by {}: skein restarts this box for that one instead",
+            a.by.as_deref().unwrap_or("a newer request")
+        ),
+        _ => format!("restart request {id}, refused: {}", reason(a)),
+    }
+}
+
+/// A box's ask to have its disk measured at skein's next look (`fleet::self_asks`): `granted`
+/// once a walk that began after it is in the box's signal file. It cannot be taken back.
+static MEASURE_QUEUE: Queue = Queue {
+    name: "measure",
+    states: &["received", "granted", "refused"],
+    sentence: measure_sentence,
+};
+
+fn measure_sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::reason;
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => format!(
+            "measure request {id}, received: skein measures this box's disk at its next look"
+        ),
+        "granted" => format!(
+            "measure request {id}, granted: this box's disk was measured again, and \
+             disk.measured_at in skein_resources says when"
+        ),
+        _ => format!("measure request {id}, refused: {}", reason(a)),
+    }
+}
+
+/// A box's ask for more time before a restart it has notice of (`fleet::self_asks`, SKEIN-1428):
+/// `granted` once the restart is moved. It cannot be taken back.
+static MORE_TIME_QUEUE: Queue = Queue {
+    name: "more-time",
+    states: &["received", "granted", "refused"],
+    sentence: more_time_sentence,
+};
+
+fn more_time_sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::reason;
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => format!("request {id} for more time before the restart, received"),
+        "granted" => {
+            format!("request {id} for more time before the restart, granted: it is moved")
+        }
+        _ => format!(
+            "request {id} for more time before the restart, refused: {}",
+            reason(a)
+        ),
+    }
+}
 
 const KINDS: [Kind; 3] = [RESTART, MEASURE, MORE_TIME];
 
@@ -92,7 +172,7 @@ pub fn more_time(env: &Envelope) -> Option<(u64, String)> {
 const GRANTED: &str = "granted";
 
 fn kind_named(name: &str) -> Option<Kind> {
-    KINDS.into_iter().find(|k| k.name == name)
+    KINDS.into_iter().find(|k| k.queue.name == name)
 }
 
 /// What skein did with one request, kept in the box's declared state as `<kind>.<id>`.
@@ -110,12 +190,16 @@ fn done(name: &Name, kind: Kind, id: &str) -> Option<Done> {
     if !crate::outbox::id_is_nameable(id) {
         return None;
     }
-    serde_json::from_str(&super::declared_read(name, &format!("{}.{id}", kind.name))?).ok()
+    serde_json::from_str(&super::declared_read(
+        name,
+        &format!("{}.{id}", kind.queue.name),
+    )?)
+    .ok()
 }
 
 /// Why skein will not take `env`'s body as a request of `kind`, or `None` when it will.
 fn problem(kind: Kind, env: &Envelope) -> Option<String> {
-    if kind == MORE_TIME {
+    if kind.queue.name == MORE_TIME_QUEUE.name {
         return more_time(env).is_none().then(|| {
             format!(
                 "a more-time request's body is {{\"minutes\": <number>, \"why\": \"<one line of at \
@@ -129,7 +213,7 @@ fn problem(kind: Kind, env: &Envelope) -> Option<String> {
     (!fine).then(|| {
         format!(
             "a {} request's body is {{\"{}\": \"{}\"}} and nothing else",
-            kind.name, kind.field, kind.value
+            kind.queue.name, kind.field, kind.value
         )
     })
 }
@@ -138,7 +222,7 @@ fn problem(kind: Kind, env: &Envelope) -> Option<String> {
 fn copied(name: &Name, kind: Kind) -> Vec<Copied> {
     crate::outbox::copied(name.as_str())
         .into_iter()
-        .filter(|c| c.envelope.kind == kind.name && problem(kind, &c.envelope).is_none())
+        .filter(|c| c.envelope.kind == kind.queue.name && problem(kind, &c.envelope).is_none())
         .collect()
 }
 
@@ -158,18 +242,6 @@ pub fn waiting(name: &Name, kind: Kind) -> Vec<Copied> {
     out
 }
 
-/// Whether this module judges `env`: a restart or measure ask, or a withdrawal of one skein holds.
-pub fn reads(box_name: &str, env: &Envelope) -> bool {
-    match env.kind.as_str() {
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(box_name, t))
-            .is_some_and(|k| kind_named(&k).is_some()),
-        k => kind_named(k).is_some(),
-    }
-}
-
 /// **The judge of a restart or measure envelope, or of a withdrawal of one**, under the box's copy
 /// lock (`inbox::copy_box` dispatches here).
 ///
@@ -185,11 +257,11 @@ pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
         queue: env.kind.clone(),
         why: format!("unusable box name {box_name:?}"),
     })?;
-    if env.kind == "withdraw" {
+    if env.kind == crate::outbox::WITHDRAW {
         let target = env.withdraws.as_deref().unwrap_or_default();
         let refused = |why: String| {
             Err(Refusal {
-                queue: "withdraw".into(),
+                queue: crate::outbox::WITHDRAW.into(),
                 why,
             })
         };
@@ -200,8 +272,8 @@ pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
         if !kind.withdrawable {
             return refused(format!(
                 "{} request {target} cannot be taken back; {}",
-                kind.name,
-                match kind == MORE_TIME {
+                kind.queue.name,
+                match kind.queue.name == MORE_TIME_QUEUE.name {
                     true => "skein gives or refuses it when it reads it",
                     false =>
                         "skein measures at its next look whatever happens, and it costs this box \
@@ -213,7 +285,7 @@ pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
             return refused(format!(
                 "{} request {target} was already carried out at {}, before skein read your \
                  withdrawal",
-                kind.name,
+                kind.queue.name,
                 crate::mailbox::stamp_of(&d.at)
             ));
         }
@@ -221,11 +293,11 @@ pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
             Some(e) if e.by == env.id => Ok(Take::EndsWhatItNames),
             Some(e) if e.state == "superseded" => refused(format!(
                 "{} request {target} was already replaced by {}; withdraw that one instead",
-                kind.name, e.by
+                kind.queue.name, e.by
             )),
             Some(e) => refused(format!(
                 "{} request {target} was already withdrawn by {} at {}",
-                kind.name,
+                kind.queue.name,
                 e.by,
                 crate::mailbox::stamp_of(&e.at)
             )),
@@ -236,33 +308,33 @@ pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
         .ok_or_else(|| Refusal::envelope(format!("{} is not read here", env.kind)))?;
     if let Some(why) = problem(kind, env) {
         return Err(Refusal {
-            queue: kind.name.into(),
+            queue: kind.queue.name.into(),
             why,
         });
     }
-    if kind == MORE_TIME {
+    if kind.queue.name == MORE_TIME_QUEUE.name {
         return judge_more_time(&name, env).map_err(|why| Refusal {
-            queue: kind.name.into(),
+            queue: kind.queue.name.into(),
             why,
         });
     }
     if let (Some(old), false) = (&env.supersedes, kind.one_at_a_time) {
         return Err(Refusal {
-            queue: kind.name.into(),
+            queue: kind.queue.name.into(),
             why: format!(
                 "it supersedes {old}, but a {0} request replaces nothing: skein's next look \
                  answers every {0} request waiting then, so the one already waiting is enough",
-                kind.name
+                kind.queue.name
             ),
         });
     }
     if let Some(old) = &env.supersedes {
-        if crate::outbox::kind_of(box_name, old).as_deref() != Some(kind.name) {
+        if crate::outbox::kind_of(box_name, old).as_deref() != Some(kind.queue.name) {
             return Err(Refusal {
-                queue: kind.name.into(),
+                queue: kind.queue.name.into(),
                 why: format!(
                     "it supersedes {old}, which is not a {} request skein has from you",
-                    kind.name
+                    kind.queue.name
                 ),
             });
         }
@@ -311,39 +383,36 @@ pub fn settled(box_name: &str, env: &Envelope) -> Option<String> {
         .or_else(|| crate::outbox::ended(box_name, &env.id).map(|e| e.at))
 }
 
-/// The answer this box's inbox should hold for each restart and measure request skein copied from
-/// it, each with when: `granted` once skein carried it out, `withdrawn` or `superseded` once the
+/// The answer this box's inbox should hold for each request of `kind` skein copied from it, each with when: `granted` once skein carried it out, `withdrawn` or `superseded` once the
 /// box ended it, `received` until then. `crate::inbox` keeps the inbox equal to this.
-pub fn recorded_answers(name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
+pub fn recorded_answers(name: &Name, kind: Kind) -> Vec<(crate::mailbox::Answers, String)> {
     let mut out = Vec::new();
-    for kind in KINDS {
-        for c in copied(name, kind) {
-            let id = c.envelope.id;
-            let (fields, at) = match (
-                done(name, kind, &id),
-                crate::outbox::ended(name.as_str(), &id),
-            ) {
-                (Some(d), _) => (
-                    crate::mailbox::Answers {
-                        why: d.why,
-                        ..crate::mailbox::answers_to(kind.name, &id, &d.state)
-                    },
-                    d.at,
-                ),
-                (None, Some(e)) => (
-                    crate::mailbox::Answers {
-                        by: Some(e.by),
-                        ..crate::mailbox::answers_to(kind.name, &id, &e.state)
-                    },
-                    e.at,
-                ),
-                (None, None) => (
-                    crate::mailbox::answers_to(kind.name, &id, "received"),
-                    c.copied,
-                ),
-            };
-            out.push((fields, crate::mailbox::stamp_of(&at)));
-        }
+    for c in copied(name, kind) {
+        let id = c.envelope.id;
+        let (fields, at) = match (
+            done(name, kind, &id),
+            crate::outbox::ended(name.as_str(), &id),
+        ) {
+            (Some(d), _) => (
+                crate::mailbox::Answers {
+                    why: d.why,
+                    ..crate::mailbox::answers_to(kind.queue.name, &id, &d.state)
+                },
+                d.at,
+            ),
+            (None, Some(e)) => (
+                crate::mailbox::Answers {
+                    by: Some(e.by),
+                    ..crate::mailbox::answers_to(kind.queue.name, &id, &e.state)
+                },
+                e.at,
+            ),
+            (None, None) => (
+                crate::mailbox::answers_to(kind.queue.name, &id, "received"),
+                c.copied,
+            ),
+        };
+        out.push((fields, crate::mailbox::stamp_of(&at)));
     }
     out
 }
@@ -384,13 +453,13 @@ fn close(
                     why: why.map(str::to_string),
                 };
                 let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-                super::declared_write(name, &format!("{}.{id}", kind.name), &body)?;
+                super::declared_write(name, &format!("{}.{id}", kind.queue.name), &body)?;
                 if let Err(e) =
-                    crate::mailbox::send_answer(name.as_str(), kind.name, id, state, why, &at)
+                    crate::mailbox::send_answer(name.as_str(), kind.queue, id, state, why, &at)
                 {
                     eprintln!(
                         "skein: the answer to {} request {id} did not reach {name}'s inbox: {e}",
-                        kind.name
+                        kind.queue.name
                     );
                 }
             }
@@ -436,9 +505,15 @@ mod tests {
     /// skein's outbox pass for this module's kinds alone, as `inbox::copy_box` runs it: the copy
     /// with this judge.
     fn pass(name: &Name) {
-        crate::outbox::copy_box(name, |env| match reads(name.as_str(), env) {
-            true => judge(name.as_str(), env),
-            false => Ok(Take::NotMine),
+        crate::outbox::copy_box(name, |env| {
+            match crate::outbox::about(name.as_str(), env)
+                .as_deref()
+                .and_then(kind_named)
+                .is_some()
+            {
+                true => judge(name.as_str(), env),
+                false => Ok(Take::NotMine),
+            }
         })
         .unwrap();
     }
@@ -522,8 +597,9 @@ mod tests {
             measure_asks(&name).is_empty(),
             "the walk did not answer the measure ask"
         );
-        let answers: Vec<(String, String, String)> = recorded_answers(&name)
+        let answers: Vec<(String, String, String)> = KINDS
             .into_iter()
+            .flat_map(|kind| recorded_answers(&name, kind))
             .map(|(a, _)| (a.queue, a.request, a.state))
             .collect();
         for want in [

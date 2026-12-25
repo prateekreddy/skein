@@ -48,6 +48,41 @@ pub const SHAPE: &str = "permask-1";
 /// The kind of the envelope a permission prompt is filed as (`crate::outbox`).
 pub const KIND: &str = "permission";
 
+/// A permission prompt the plugin filed in the box's outbox (`crate::permask`, SKEIN-1517
+/// slice 5): `granted` for the owner's allow, once or always, and `withdrawn` when the box
+/// settled it first, in the terminal or by the call ending. The agent's own question dialog is
+/// filed the same way and reads `answered` once the owner answered it (SKEIN-1369).
+pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
+    name: KIND,
+    states: &[
+        "received",
+        "granted",
+        "denied",
+        "answered",
+        "withdrawn",
+        "refused",
+    ],
+    sentence,
+};
+
+fn sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::reason;
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => format!(
+            "permission prompt {id}, received: the owner can answer it from the Inbox while the \
+             dialog stays open"
+        ),
+        "granted" => format!("permission prompt {id}, allowed by the owner from the Inbox"),
+        "denied" => format!("permission prompt {id}, denied by the owner from the Inbox"),
+        "answered" => format!("question dialog {id}, answered by the owner from the Inbox"),
+        "withdrawn" => format!(
+            "permission prompt {id}, withdrawn: it was settled here before the owner answered it"
+        ),
+        _ => format!("permission prompt {id}, refused: {}", reason(a)),
+    }
+}
+
 /// The tool whose dialog is the agent's own question to its person: its ask is answered with
 /// words, not allowed (SKEIN-1369).
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -420,19 +455,6 @@ pub fn prompt_of(
     }
 }
 
-/// Whether this module judges `env`: a permission prompt, or a withdrawal of one skein holds.
-pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
-    match env.kind.as_str() {
-        KIND => true,
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(box_name, t))
-            .is_some_and(|k| k == KIND),
-        _ => false,
-    }
-}
-
 /// **The judge of a permission envelope, or of a withdrawal of one** (SKEIN-1517, slice 5).
 ///
 /// A prompt is taken when it reads as one. A withdrawal is how the plugin settles a prompt the
@@ -450,13 +472,13 @@ pub fn judge(
     env: &crate::outbox::Envelope,
 ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
     use crate::outbox::{Refusal, Take};
-    if env.kind != "withdraw" {
+    if env.kind != crate::outbox::WITHDRAW {
         return prompt_of(box_name, env).map(|_| Take::New);
     }
     let target = env.withdraws.as_deref().unwrap_or_default();
     let refused = |why: String| {
         Err(Refusal {
-            queue: "withdraw".into(),
+            queue: crate::outbox::WITHDRAW.into(),
             why,
         })
     };
@@ -546,11 +568,7 @@ pub fn copy_every_box() -> Vec<(String, String)> {
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
     let n = name.as_str();
-    crate::outbox::copy_box(name, |env| match reads(n, env) {
-        true => judge(n, env),
-        false => Ok(crate::outbox::Take::NotMine),
-    })
-    .map(|p| p.copied)
+    crate::outbox::copy_kind(name, KIND, |env| judge(n, env)).map(|p| p.copied)
 }
 
 /// The id of the withdrawal that settles prompt `id`: `x-` and the id, cut to an id's 64

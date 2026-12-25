@@ -457,7 +457,7 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
                 .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
             let body = m["body"].as_str().unwrap_or_default().to_string();
             assert_eq!(
-                skein::mailbox::answer_body(&fields),
+                skein::request::sentence(&fields),
                 body,
                 "the fields say something else: {m}"
             );

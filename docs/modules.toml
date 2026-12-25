@@ -612,28 +612,32 @@ depends_on = ["config", "fence", "place", "secret", "state", "util", "warden_cli
 depends_on = ["boxfile", "config", "registry", "reports", "state", "util"]
 
 [current.inbox]
-# Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate`,
-# `diskask` and `fleet` (its `self_asks`, the restart and measure asks) for each kind's
-# `recorded_answers`, read off its own records; `mailbox` for
-# `write_answer`, the one writer of an inbox answer; `fleet` for the boxes' state root; `util` for
-# a box's name. A leaf: only the server's spawn depends on it. `outbox` for the refusals it keeps
-# beside its copies, which this pass tells the box like any answer, and for how often the outbox
-# tick, which runs here because it ends in this module's `keep` (SKEIN-1517). `permask` and
-# `box_rules` for their `recorded_answers` and for their judges: the outbox pass that judges every
-# kind is here, a leaf above every kind, because no kind may depend on another to dispatch to it
-# (`asks` joining `permask` would pull `permask` into the knot).
+# Each box's inbox kept equal to skein's records (SKEIN-1517). `request` for what every kind's record
+# says of its answers and its judge, so this knows no kind by name (SKEIN-2102). `asks` for the note
+# that tells a box its rewrite changes nothing, and for a withdrawal that names nothing skein holds,
+# which it refuses; `mailbox` for the one writer of an inbox answer; `util` for a box's name.
+# `outbox` for the refusals it keeps beside its copies, which this pass tells the box like any
+# answer, and for the outbox tick, which runs here because it ends in this module's `keep`.
 # `config` and `state` for the root of every box's state directory, `state::boxes::root` given
 # skein's home (SKEIN-1975).
 # `unmoved` so a pass reads nothing when no record and no inbox was written (SKEIN-2029).
-depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "state", "substrate", "unmoved", "util"]
+depends_on = ["asks", "config", "mailbox", "outbox", "request", "state", "unmoved", "util"]
+
+[current.request]
+# One record for each kind of request (SKEIN-2102). It is above every kind's module (`asks`,
+# `box_rules`, `diskask`, `fleet` for its `self_asks`, `gitgate`, `permask`, `substrate`), because no
+# kind may depend on another to dispatch to it (`asks` joining `permask` would pull `permask` into the
+# knot), and nothing a kind depends on may depend on this: a kind hands `mailbox` its own `QUEUE`
+# and `outbox` its own `KIND`. `mailbox` and `outbox` for the types a record is written in, `state`
+# and `config` for where each kind's records are, and `util` for a box's name.
+depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "state", "substrate", "util"]
 
 [current.outbox]
 # Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
 # reason when they cannot be read. It knows envelopes and no kind, and depends on nothing in the
 # knot: `boxfile` to read what a box wrote, `config` for skein's home, where the copies are, and
 # `util` for the fleet root, a box's name and the lock. Each kind judges its own envelopes
-# (`asks`, `permask`, `box_rules`, `diskask`, `substrate`, `fleet::self_asks`; `inbox::copy_box`
-# dispatches to them all), so a kind
+# (`request::KINDS`; `inbox::copy_box` dispatches to them all), so a kind
 # depends on this module and never the other way.
 # `state` for one box's copy lock, `state::locks::outbox`, and the one way to take it (SKEIN-1516); the
 # outbox's own paths are under the fleet root, not the home.
@@ -707,8 +711,9 @@ depends_on = ["boxfile", "config", "kit", "registry", "reports", "repos", "runti
 # `outbox::fleet_unreadable` which, and draws each as a row naming its box and file; and why the
 # fleet's outbox or skein's copies could not be listed, as a row naming the directory (SKEIN-1949,
 # SKEIN-1952).
+# `request` for which kinds of request there are (SKEIN-2102).
 # `seen` for which finished boxes were answered or dismissed (SKEIN-2085).
-depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "seen", "substrate", "tracking"]
+depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "request", "seen", "substrate", "tracking"]
 
 [current.reconcile]
 # The registry of the loops `skein-server` runs, and their last run and result (SKEIN-1516). A

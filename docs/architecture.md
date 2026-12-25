@@ -78,17 +78,19 @@ twice.
 
 **A box asks through its outbox and hears back through its inbox.** One envelope per request, one
 file, `<id>.json`, in `<fleet root>/.skein/outbox/<box>/`. The launcher binds that directory writable
-into that box alone, so the directory is who asked. The kinds an envelope may name are
-`outbox::KINDS` (`src/outbox.rs`): a question, a permission prompt, a rule, a package, a write
-grant, disk, a restart, a measurement, more time before a restart, and a withdrawal.
+into that box alone, so the directory is who asked. Each kind an envelope may
+name is one record in `request::KINDS` (`src/request.rs`): a question, a package, a write grant,
+disk, a permission prompt, a rule, a restart, a measurement and more time before a restart. The one
+other envelope is a withdrawal, which its request's kind judges.
 
 - **skein copies each envelope once** into its own record on the host and acts only on that copy
   (`outbox::copy_box`). Rewriting or deleting the box's file afterwards changes nothing. This is the
   rule that the approving side keeps the bytes it showed
   ([`the-approving-side-keeps-the-bytes.md`](decisions/the-approving-side-keeps-the-bytes.md)).
-- **Each kind has a judge**, called from `inbox::copy_box`: `asks` (questions), `permask`
-  (permission prompts), `box_rules`, `substrate` (packages), `gitgate` (write grants), `diskask`,
-  and `fleet::self_asks` (restart, measure and more time). A kind with no judge is refused with a reason.
+- **Each kind has a judge**, in its record and called from `inbox::copy_box`: `asks` (questions),
+  `permask` (permission prompts), `box_rules`, `substrate` (packages), `gitgate` (write grants),
+  `diskask`, and `fleet::self_asks` (restart, measure and more time). An envelope of any other kind
+  is refused with a reason.
 - **A box takes a request back with another envelope**, a `withdraw` or a request that
   `supersedes` it, never by deleting its file. Seven days after the final answer the box's file is
   deleted and skein's copy kept (`outbox::delete_settled`).

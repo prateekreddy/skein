@@ -241,9 +241,9 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                 "answered" if !r.answer.is_empty() => crate::mailbox::Answers {
                     said: Some(r.answer.clone()),
                     late: r.late,
-                    ..crate::mailbox::answers_to("question", &r.id, "answered")
+                    ..crate::mailbox::answers_to(KIND, &r.id, "answered")
                 },
-                "dismissed" => crate::mailbox::answers_to("question", &r.id, "dismissed"),
+                "dismissed" => crate::mailbox::answers_to(KIND, &r.id, "dismissed"),
                 _ => return None,
             };
             let fields = crate::mailbox::Answers {
@@ -275,12 +275,12 @@ fn received_answers(
                 Some(end) => (
                     crate::mailbox::Answers {
                         by: Some(end.by),
-                        ..crate::mailbox::answers_to("question", &ask.id, &end.state)
+                        ..crate::mailbox::answers_to(KIND, &ask.id, &end.state)
                     },
                     end.at,
                 ),
                 None => (
-                    crate::mailbox::answers_to("question", &ask.id, "received"),
+                    crate::mailbox::answers_to(KIND, &ask.id, "received"),
                     c.copied,
                 ),
             };
@@ -296,6 +296,48 @@ fn received_answers(
 
 // ───────────────────────────── the outbox ─────────────────────────────
 
+/// The kind of the envelope a question is filed as (`crate::outbox`).
+pub const KIND: &str = "question";
+
+pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
+    name: KIND,
+    states: &[
+        "received",
+        "answered",
+        "dismissed",
+        "refused",
+        "withdrawn",
+        "superseded",
+    ],
+    sentence,
+};
+
+fn sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::{reason, when_late};
+    let id = &a.request;
+    let quoted = serde_json::to_string(a.question.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
+    match (a.state.as_str(), a.said.as_deref()) {
+        ("received", _) => format!("question {id} {quoted}, received: it waits for the owner"),
+        ("refused", _) => format!("question {id}, refused: {}", reason(a)),
+        ("withdrawn", _) => {
+            format!("question {id} {quoted}, withdrawn: you took it back before the owner answered")
+        }
+        ("superseded", _) => format!(
+            "question {id} {quoted}, superseded by {}: the owner is asked that one instead",
+            a.by.as_deref().unwrap_or("a newer question")
+        ),
+        ("answered", Some(l)) if a.late => {
+            format!(
+                "question {id} {quoted}, {}",
+                when_late(a, format!("\"{l}\""))
+            )
+        }
+        ("answered", Some(l)) => format!("question {id} {quoted}, answered \"{l}\""),
+        _ => format!("question {id} {quoted} was dismissed without an answer"),
+    }
+}
+
 /// The question a box's outbox envelope asks, or why skein will not show it (SKEIN-1517). Only
 /// questions come through the outbox so far: an envelope of any other kind is refused here, and
 /// each kind's slice takes it over.
@@ -304,14 +346,14 @@ pub fn question_of(
     env: &crate::outbox::Envelope,
 ) -> Result<Ask, crate::outbox::Refusal> {
     use crate::outbox::Refusal;
-    if env.kind != "question" {
+    if env.kind != KIND {
         return Err(Refusal::envelope(format!(
             "skein does not read a {} from the outbox yet; ask for it with its own tool",
             env.kind
         )));
     }
     let refused = |why: String| Refusal {
-        queue: "question".into(),
+        queue: KIND.into(),
         why,
     };
     #[derive(Deserialize)]
@@ -474,11 +516,7 @@ pub fn question(box_name: &str, id: &str) -> Option<Ask> {
 /// how many envelopes were new.
 pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     let name = box_name.as_str();
-    let mut judge = Judge::default();
-    let pass = crate::outbox::copy_box(box_name, |env| match reads(name, env) {
-        true => judge.judge(name, env),
-        false => Ok(crate::outbox::Take::NotMine),
-    })?;
+    let pass = crate::outbox::copy_kind(box_name, KIND, |env| judge(name, env))?;
     for id in pass.rewritten {
         tell_rewrite(box_name, &id);
     }
@@ -492,44 +530,6 @@ pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     Ok(pass.copied)
 }
 
-/// Whether this module judges `env`: a question, or a withdrawal of a question skein holds.
-pub fn reads(name: &str, env: &crate::outbox::Envelope) -> bool {
-    match env.kind.as_str() {
-        "question" => true,
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(name, t))
-            .is_some_and(|k| k == "question"),
-        _ => false,
-    }
-}
-
-/// The judge of one box's question envelopes over one pass, which counts the questions that wait
-/// (the cap) once, inside the copy lock, and keeps the count as the pass takes more and ends some.
-#[derive(Default)]
-pub struct Judge {
-    waiting: Option<usize>,
-}
-
-impl Judge {
-    /// Judge one envelope of box `name`'s: a question, or a withdrawal of anything that is not
-    /// another kind's, which is refused when it names nothing skein holds.
-    pub fn judge(
-        &mut self,
-        name: &str,
-        env: &crate::outbox::Envelope,
-    ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
-        let n = self.waiting.get_or_insert_with(|| {
-            copied_questions(name)
-                .iter()
-                .filter(|a| !decided(name, &a.id) && crate::outbox::ended(name, &a.id).is_none())
-                .count()
-        });
-        judge(name, env, n)
-    }
-}
-
 /// When the request an envelope of this box's asked has its final answer, or `None` while one may
 /// still come: a question when the owner answered or dismissed it, or when the box withdrew or
 /// replaced it; a withdrawal skein took, of a request of any kind, when it took it. A question
@@ -537,10 +537,10 @@ impl Judge {
 /// itself.
 pub fn settled(name: &str, env: &crate::outbox::Envelope) -> Option<String> {
     match env.kind.as_str() {
-        "question" => decision(name, &env.id)
+        KIND => decision(name, &env.id)
             .map(|d| d.decided)
             .or_else(|| crate::outbox::ended(name, &env.id).map(|e| e.at)),
-        "withdraw" => env
+        crate::outbox::WITHDRAW => env
             .withdraws
             .as_deref()
             .and_then(|t| crate::outbox::ended(name, t))
@@ -551,32 +551,21 @@ pub fn settled(name: &str, env: &crate::outbox::Envelope) -> Option<String> {
 }
 
 /// **The judge of one envelope from a box's outbox**, under its copy lock: a question, or a
-/// withdrawal of one. `waiting` is how many of the box's questions wait, kept as this pass takes
-/// more and ends some.
-fn judge(
+/// withdrawal, of a question or of nothing skein holds, which is refused.
+pub fn judge(
     name: &str,
     env: &crate::outbox::Envelope,
-    waiting: &mut usize,
 ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
     use crate::outbox::{Refusal, Take};
-    if env.kind == "withdraw" {
-        // Counted off only when it ends one still counted: not on a second look at its own end.
-        let counted = env
-            .withdraws
-            .as_deref()
-            .is_some_and(|t| crate::outbox::ended(name, t).is_none());
-        let take = judge_withdrawal(name, env)?;
-        if counted {
-            *waiting = waiting.saturating_sub(1);
-        }
-        return Ok(take);
+    if env.kind == crate::outbox::WITHDRAW {
+        return judge_withdrawal(name, env);
     }
     let ask = question_of(name, env)?;
     if decided(name, &ask.id) {
         return Ok(Take::New);
     }
     let refused = |why: String| Refusal {
-        queue: "question".into(),
+        queue: KIND.into(),
         why,
     };
     if let Some(old) = &env.supersedes {
@@ -595,12 +584,15 @@ fn judge(
             Standing::Decided(..) | Standing::Ended(_) => {}
         }
     }
-    if *waiting >= CAP {
+    let waiting = copied_questions(name)
+        .iter()
+        .filter(|a| !decided(name, &a.id) && crate::outbox::ended(name, &a.id).is_none())
+        .count();
+    if waiting >= CAP {
         return Err(refused(format!(
             "you already have {CAP} questions waiting; ask again once one is answered or dismissed"
         )));
     }
-    *waiting += 1;
     Ok(Take::New)
 }
 
@@ -614,7 +606,7 @@ fn judge_withdrawal(
     let target = env.withdraws.as_deref().unwrap_or_default();
     let refused = |why: String| {
         Err(Refusal {
-            queue: "withdraw".into(),
+            queue: crate::outbox::WITHDRAW.into(),
             why,
         })
     };
@@ -919,6 +911,7 @@ fn decide_locked(
         }
         if let Err(e) = crate::mailbox::send_question_answer(
             &rendered.box_name,
+            &QUEUE,
             &rendered.id,
             &rendered.question,
             label.as_deref(),
@@ -977,11 +970,9 @@ mod tests {
 
     /// **A kind no judge reads is refused with a reason, never taken as a question** (SKEIN-1517).
     ///
-    /// `inbox::copy_box` hands this judge every envelope no other kind reads. Every kind in
-    /// `outbox::KINDS` has its own judge, so no envelope a box writes reaches here as
-    /// anything but a question or a withdrawal; a kind added to `KINDS` before its judge would, and
-    /// this is the line that keeps it from being asked of the owner. The envelope is made by hand,
-    /// since `outbox::read_envelope` refuses a kind outside `KINDS` before any judge sees it.
+    /// `inbox::copy_box` hands each envelope to its own kind's judge, and refuses one that names no
+    /// kind there is, so only a question or a withdrawal reaches this one. This is the line that
+    /// keeps anything else from being asked of the owner if one ever did.
     ///
     /// What would make it fail: `question_of` reading the body of an envelope whatever its kind.
     #[test]
@@ -1001,7 +992,7 @@ mod tests {
             session: None,
         };
         assert_eq!(
-            Judge::default().judge("web-main", &poem),
+            judge("web-main", &poem),
             Err(crate::outbox::Refusal::envelope(
                 "skein does not read a poem from the outbox yet; ask for it with its own tool"
             ))

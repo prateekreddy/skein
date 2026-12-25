@@ -8,11 +8,9 @@
 //! and five such questions would hold the box at `skein_ask_person`'s cap with nobody left to
 //! answer (SKEIN-1895). So this pass writes it again.
 //!
-//! The records are skein's own and are kept on the host: questions in `asks/<box>/`, packages in
-//! `substrate/<box>/`, writes in `gitgate/<box>/`, the disk ask and what skein did with a restart
-//! or measure ask in the box's declared state. Each
-//! kind turns its own records into answers (`recorded_answers` in `asks`, `substrate`, `gitgate`
-//! and `diskask`), and this pass writes whatever an inbox lacks. It is an Operation in
+//! The records are skein's own and are kept on the host, where each kind's record in
+//! `request::KINDS` says, and each kind turns its own into answers (`Kind::recorded`). This pass
+//! writes whatever an inbox lacks. It is an Operation in
 //! architecture.md's sense: desired state from the records, the check is reading the inbox, and
 //! the doer is the write. An inbox that already holds an answer is left alone.
 //!
@@ -31,13 +29,10 @@ pub const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// Every answer `box_name`'s inbox should hold, from every kind's records, each with the time it
 /// is stamped with.
 pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
-    let mut all = crate::asks::recorded_answers(box_name);
-    all.extend(crate::permask::recorded_answers(box_name));
-    all.extend(crate::box_rules::recorded_answers(box_name));
-    all.extend(crate::substrate::recorded_answers(box_name));
-    all.extend(crate::gitgate::recorded_answers(box_name));
-    all.extend(crate::diskask::recorded_answers(box_name));
-    all.extend(crate::fleet::self_asks::recorded_answers(box_name));
+    let mut all: Vec<_> = crate::request::KINDS
+        .iter()
+        .flat_map(|kind| (kind.recorded)(box_name))
+        .collect();
     all.extend(refused_envelopes(box_name));
     all
 }
@@ -59,13 +54,10 @@ fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> 
         .collect()
 }
 
-/// **Copy what is new in one box's outbox, judging every kind skein reads there** (SKEIN-1517):
-/// a question and its withdrawal by `asks`, a permission prompt and its withdrawal by `permask`, a
-/// rule ask by `box_rules`, a disk ask and its withdrawal by `diskask`, a package request and its
-/// withdrawal by `substrate`, a write request and its withdrawal by `gitgate`, a restart or measure
-/// ask and a restart's withdrawal by `fleet::self_asks`, and anything else refused, since no kind
-/// reads it. A withdrawal is judged by the kind of the request it names; one that names nothing
-/// skein holds goes to `asks`, which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
+/// **Copy what is new in one box's outbox, judging every kind skein reads there** (SKEIN-1517), each
+/// by its own judge (`request::KINDS`), and refusing any other, since no kind reads it. A withdrawal
+/// is judged by the kind of the request it names; one that names nothing skein holds goes to `asks`,
+/// which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
 /// days after its final answer. Returns how many envelopes were new.
 pub fn copy_box(box_name: &Name) -> Result<usize, String> {
     let look = crate::outbox::look(box_name);
@@ -73,44 +65,26 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
         return Ok(0);
     }
     let name = box_name.as_str();
-    let mut questions = crate::asks::Judge::default();
     let pass = crate::outbox::copy_box(box_name, |env| {
-        if crate::permask::reads(name, env) {
-            crate::permask::judge(name, env)
-        } else if crate::box_rules::reads(name, env) {
-            crate::box_rules::judge(name, env)
-        } else if crate::diskask::reads(name, env) {
-            crate::diskask::judge(name, env)
-        } else if crate::substrate::reads(name, env) {
-            crate::substrate::judge(name, env)
-        } else if crate::gitgate::reads(name, env) {
-            crate::gitgate::judge(name, env)
-        } else if crate::fleet::self_asks::reads(name, env) {
-            crate::fleet::self_asks::judge(name, env)
-        } else {
-            // A question, or a withdrawal no other kind reads. Any other kind is refused there too
-            // (`asks::question_of`): every kind in `outbox::KINDS` has its judge above, but a kind
-            // added there before its judge would reach here, and is refused with a reason.
-            questions.judge(name, env)
+        match crate::outbox::about(name, env)
+            .as_deref()
+            .map(crate::request::named)
+        {
+            Some(Some(kind)) => (kind.judge)(name, env),
+            Some(None) if env.kind != crate::outbox::WITHDRAW => Err(
+                crate::outbox::Refusal::envelope(crate::outbox::no_such_kind(&env.kind)),
+            ),
+            _ => crate::asks::judge(name, env),
         }
     })?;
     let mut quiet = pass.copied == 0 && pass.rewritten.is_empty();
     for id in pass.rewritten {
         crate::asks::tell_rewrite(box_name, &id);
     }
-    let settled = |env: &crate::outbox::Envelope| match env.kind.as_str() {
-        crate::permask::KIND => crate::permask::settled(name, env),
-        crate::box_rules::KIND => crate::box_rules::settled(name, env),
-        crate::diskask::KIND => crate::diskask::settled(name, env),
-        crate::substrate::KIND => crate::substrate::settled(name, env),
-        crate::gitgate::KIND => crate::gitgate::settled(name, env),
-        k if k == crate::fleet::self_asks::RESTART.name
-            || k == crate::fleet::self_asks::MEASURE.name
-            || k == crate::fleet::self_asks::MORE_TIME.name =>
-        {
-            crate::fleet::self_asks::settled(name, env)
-        }
-        _ => crate::asks::settled(name, env),
+    let settled = |env: &crate::outbox::Envelope| match crate::request::named(&env.kind) {
+        Some(kind) => (kind.settled)(name, env),
+        // A withdrawal, of a request of any kind.
+        None => crate::asks::settled(name, env),
     };
     match crate::outbox::delete_settled(box_name, chrono::Utc::now(), settled) {
         Ok(deleted) => quiet &= deleted.is_empty(),
@@ -182,36 +156,18 @@ pub fn keep(box_name: &Name) -> (usize, Vec<String>) {
 /// `recorded_answers` reads from these and nowhere else.
 fn sources(box_name: &Name) -> crate::unmoved::Look {
     let name = box_name.as_str();
-    crate::unmoved::Look::default()
-        .at(crate::mailbox::owner_inbox(box_name))
-        .at(crate::outbox::copies_dir(name))
-        .at(crate::state::home::decisions_of(
-            &crate::config::skein_home(),
-            "asks",
-            name,
-        ))
-        .at(crate::state::home::decisions_of(
-            &crate::config::skein_home(),
-            "substrate",
-            name,
-        ))
-        .at(crate::state::home::decisions_of(
-            &crate::config::skein_home(),
-            "gitgate",
-            name,
-        ))
-        .at(crate::state::boxes::permission(
-            &crate::config::skein_home(),
-            name,
-        ))
-        .at(crate::state::boxes::rules(
-            &crate::config::skein_home(),
-            name,
-        ))
-        .at(crate::state::declared::of_box(
-            &crate::config::skein_home(),
-            name,
-        ))
+    let mut kept: Vec<_> = crate::request::KINDS
+        .iter()
+        .map(|kind| (kind.records)(name))
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept.into_iter().fold(
+        crate::unmoved::Look::default()
+            .at(crate::mailbox::owner_inbox(box_name))
+            .at(crate::outbox::copies_dir(name)),
+        |look, records| look.at(records),
+    )
 }
 
 /// [`keep`], whatever the last pass found.
@@ -250,7 +206,12 @@ fn keep_locked(box_name: &Name) -> (usize, Vec<String>) {
     }
     let mut had = crate::mailbox::answers_in(box_name);
     for (answer, ts) in recorded {
-        match crate::mailbox::write_answer_among(&mut had, box_name.as_str(), &answer, &ts) {
+        let wrote_it = crate::request::queue(&answer.queue)
+            .ok_or_else(|| format!("no kind of request is answered in {:?}", answer.queue))
+            .and_then(|queue| {
+                crate::mailbox::write_answer_among(&mut had, box_name.as_str(), queue, &answer, &ts)
+            });
+        match wrote_it {
             Ok(true) => wrote += 1,
             Ok(false) => {}
             Err(e) => failed.push(format!(

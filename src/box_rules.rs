@@ -630,6 +630,27 @@ pub const ASK_SHAPE: &str = "rule-ask-1";
 /// The kind of the envelope a rule ask is filed as (`crate::outbox`).
 pub const KIND: &str = "rule";
 
+/// A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
+/// when the owner accepted it and `denied` when they declined it.
+pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
+    name: KIND,
+    states: &["received", "approved", "denied", "refused"],
+    sentence,
+};
+
+fn sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::reason;
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => {
+            format!("rule ask {id}, received: it waits for the owner in the Rules tab")
+        }
+        "approved" => format!("rule ask {id}, accepted by the owner"),
+        "denied" => format!("rule ask {id}, declined by the owner"),
+        _ => format!("rule ask {id}, refused: {}", reason(a)),
+    }
+}
+
 /// How many of one box's waiting asks are offered at once, the oldest: a box cannot fill the
 /// Inbox by asking.
 pub const ASK_CAP: usize = 10;
@@ -812,19 +833,6 @@ pub(crate) fn ask_of(env: &crate::outbox::Envelope) -> Result<Filed, crate::outb
     Ok(f)
 }
 
-/// Whether this module judges `env`: a rule ask, or a withdrawal of one skein holds.
-pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
-    match env.kind.as_str() {
-        KIND => true,
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(box_name, t))
-            .is_some_and(|k| k == KIND),
-        _ => false,
-    }
-}
-
 /// **The judge of a rule envelope** (SKEIN-1517, slice 5): taken when it reads as an ask. A
 /// withdrawal of a rule ask is refused: an ask is the box's `propose` record, which the owner
 /// answers, and nothing in a box's log takes one back.
@@ -832,9 +840,9 @@ pub fn judge(
     _box_name: &str,
     env: &crate::outbox::Envelope,
 ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
-    if env.kind == "withdraw" {
+    if env.kind == crate::outbox::WITHDRAW {
         return Err(crate::outbox::Refusal {
-            queue: "withdraw".into(),
+            queue: crate::outbox::WITHDRAW.into(),
             why: format!(
                 "a rule ask cannot be taken back: {} waits for the owner, who accepts or declines \
                  it in the Rules tab",
@@ -909,11 +917,7 @@ fn copy_every_box() -> Vec<(String, String)> {
 /// Copy what is new in one box's outbox, rule asks alone.
 fn copy_asks(name: &Name) -> Result<(), String> {
     let n = name.as_str();
-    crate::outbox::copy_box(name, |env| match reads(n, env) {
-        true => judge(n, env),
-        false => Ok(crate::outbox::Take::NotMine),
-    })
-    .map(|_| ())
+    crate::outbox::copy_kind(name, KIND, |env| judge(n, env)).map(|_| ())
 }
 
 /// Every usable ask skein copied from this box.

@@ -22,10 +22,9 @@
 //! ([`Pass::rewritten`], SKEIN-1907). Seven days after a request's final answer the box's file of it
 //! is deleted, and skein's copy kept ([`delete_settled`], §5 of `docs/designs/one-outbox.md`).
 //!
-//! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
-//! answered, is `asks`'s, a permission prompt `permask`'s, a rule ask `box_rules`'s and a disk ask
-//! `diskask`'s ([`copy_box`] takes the judge, and `inbox::copy_box` is the one that judges every kind), which
-//! keeps this one out of the modules that kinds depend on.
+//! This module knows envelopes and nothing of any kind: what one must hold, and what it is answered,
+//! is its kind's (`request::KINDS`). [`copy_box`] takes the judge, and `inbox::copy_box` is the one
+//! that judges every kind, which keeps this one out of the modules that kinds depend on.
 
 use crate::util::Name;
 use std::path::{Path, PathBuf};
@@ -33,20 +32,12 @@ use std::path::{Path, PathBuf};
 /// The version of the envelope a box writes.
 pub const SCHEMA: u64 = 1;
 
-/// Every kind an envelope may name (`docs/designs/one-outbox.md` §2.2). Which of them skein reads from the outbox
-/// yet is the judge's to say ([`copy_box`]).
-pub const KINDS: &[&str] = &[
-    "question",
-    "permission",
-    "rule",
-    "package",
-    "write",
-    "disk",
-    "restart",
-    "measure",
-    "more-time",
-    "withdraw",
-];
+/// The kind of an envelope that takes back another request of its box's. It asks for nothing, so it
+/// has no record in `request::KINDS`: the kind it takes back judges it ([`about`]).
+pub const WITHDRAW: &str = "withdraw";
+
+/// The queue a refusal is told in when skein did not get as far as a kind it reads.
+pub const ENVELOPE: &str = "envelope";
 
 /// How often the outboxes are read: the job queue's tick, so a new request is answered within it.
 pub const COPY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -126,7 +117,17 @@ impl Envelope {
     }
 }
 
-/// Read the envelope in the file `<stem>.json`, or say why it is not one.
+/// Why an envelope of `kind` is refused where no kind of that name is read.
+pub fn no_such_kind(kind: &str) -> String {
+    match kind.len() {
+        0..=40 => format!("{kind:?} is not a kind of request"),
+        _ => "its kind is not a kind of request".to_string(),
+    }
+}
+
+/// Read the envelope in the file `<stem>.json`, or say why it is not one. Which kinds there are is
+/// not known here (`request::KINDS`): a kind that is none of them is refused by the pass that judges
+/// every kind (`inbox::copy_box`).
 ///
 /// The reason goes back to the box in its inbox, so it says what to change.
 pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
@@ -149,12 +150,8 @@ pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
         .get("kind")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    if !KINDS.contains(&kind) {
-        return Err(match kind.len() {
-            0 => "it names no kind".to_string(),
-            1..=40 => format!("{kind:?} is not a kind of request"),
-            _ => "its kind is not a kind of request".to_string(),
-        });
+    if kind.is_empty() {
+        return Err("it names no kind".to_string());
     }
     let at = match o.get("at") {
         None => "",
@@ -180,7 +177,7 @@ pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
             None => return Err("its session is not a session id".into()),
         },
     };
-    match (kind == "withdraw", &supersedes, &withdraws) {
+    match (kind == WITHDRAW, &supersedes, &withdraws) {
         (true, Some(_), _) => return Err("a withdraw supersedes nothing".into()),
         (true, _, None) => {
             return Err("a withdraw names the request it takes back in withdraws".into())
@@ -211,7 +208,7 @@ impl Refusal {
     /// A refusal told in the `envelope` queue: skein did not get as far as a kind it reads.
     pub fn envelope(why: impl Into<String>) -> Refusal {
         Refusal {
-            queue: "envelope".into(),
+            queue: ENVELOPE.into(),
             why: why.into(),
         }
     }
@@ -356,13 +353,18 @@ pub fn copied(box_name: &str) -> Vec<Copied> {
 /// A copy skein cannot read beside a refusal it can is here too: nothing is offered from it, but
 /// a rewrite of the box's file cannot be compared with it, so the box is not told the rewrite
 /// changes nothing until it reads again ([`copy_box`], SKEIN-1949).
-pub fn unreadable(box_name: &str) -> Vec<String> {
+///
+/// So is a copy of a kind `known` does not know, which a newer skein took: nothing here reads it.
+pub fn unreadable(box_name: &str, known: fn(&str) -> bool) -> Vec<String> {
     match held_or_why(box_name) {
         Err(why) => vec![why],
         Ok(held) => held
             .iter()
             .filter_map(|h| match (taken(h), &h.text) {
                 (Some(Err(why)), _) => Some(why),
+                (Some(Ok(env)), _) if !known(&env.kind) => {
+                    Some(format!("{}: {}", h.json.display(), no_such_kind(&env.kind)))
+                }
                 (_, Some(Err(why))) => Some(why.clone()),
                 _ => None,
             })
@@ -386,7 +388,7 @@ pub struct FleetUnread {
 /// [`unreadable`] for every box skein holds copies for, and why either directory the fleet's
 /// requests are listed from could not be: read as no boxes, every box's requests would leave the
 /// Inbox, or never reach it, with nothing said (SKEIN-1949, SKEIN-1952).
-pub fn fleet_unreadable() -> FleetUnread {
+pub fn fleet_unreadable(known: fn(&str) -> bool) -> FleetUnread {
     let outbox = box_dirs_or_why(Path::new(&outbox_dir())).err();
     let (copies, boxes) = match box_dirs_or_why(&copies_root()) {
         Err(why) => (Some(why), Vec::new()),
@@ -395,7 +397,7 @@ pub fn fleet_unreadable() -> FleetUnread {
             names
                 .into_iter()
                 .flat_map(|name| {
-                    unreadable(name.as_str())
+                    unreadable(name.as_str(), known)
                         .into_iter()
                         .map(move |why| (name.as_str().to_string(), why))
                 })
@@ -421,6 +423,15 @@ pub fn kind_of(box_name: &str, id: &str) -> Option<String> {
     }
     let text = std::fs::read_to_string(dir.join(format!("{id}.json"))).ok()?;
     read_envelope(id, &text).ok().map(|e| e.kind)
+}
+
+/// The kind an envelope is judged as: its own, or for a withdrawal the kind of the request it takes
+/// back. `None` for a withdrawal of nothing skein holds.
+pub fn about(box_name: &str, env: &Envelope) -> Option<String> {
+    match env.kind.as_str() {
+        WITHDRAW => kind_of(box_name, env.withdraws.as_deref()?),
+        kind => Some(kind.to_string()),
+    }
 }
 
 /// Every envelope skein refused from this box: its id, why, and when.
@@ -508,7 +519,7 @@ pub enum Take {
     Supersedes(String),
     /// Not this judge's to read: another kind's, which a pass that has that kind's judge takes. It
     /// is left uncopied, so it is read again on the next pass, and nothing about it is written.
-    /// Only a pass for one kind says it (`asks::copy_box`, `permask::copy_every_box`); the pass
+    /// Only a pass for one kind says it ([`copy_kind`]); the pass
     /// that judges every kind (`inbox::copy_box`) refuses what no kind reads.
     NotMine,
 }
@@ -696,7 +707,7 @@ pub fn copy_box(
                     // judge's own choice is checked here.
                     if let Some(target) = target.filter(|t| id_is_nameable(t)) {
                         let end = Ended {
-                            state: if env.kind == "withdraw" {
+                            state: if env.kind == WITHDRAW {
                                 "withdrawn"
                             } else {
                                 "superseded"
@@ -723,6 +734,21 @@ pub fn copy_box(
             COPIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(pass)
+    })
+}
+
+/// [`copy_box`] for one kind and the withdrawals of it, for a reader that wants what was filed since
+/// skein's last pass now. Every other envelope is left for the pass that judges every kind.
+pub fn copy_kind(
+    box_name: &Name,
+    kind: &str,
+    mut judge: impl FnMut(&Envelope) -> Result<Take, Refusal>,
+) -> Result<Pass, String> {
+    copy_box(box_name, |env| {
+        match about(box_name.as_str(), env).as_deref() == Some(kind) {
+            true => judge(env),
+            false => Ok(Take::NotMine),
+        }
     })
 }
 
@@ -1392,7 +1418,7 @@ mod tests {
             let marker = copies_dir("web-main").join(format!("{id}.rewritten"));
             assert!(!marker.exists(), "{}", marker.display());
         }
-        let why = unreadable("web-main");
+        let why = unreadable("web-main", crate::request::is_a_kind);
         assert_eq!(why.len(), 2, "{why:?}");
         for (why, path) in why.iter().zip([&copy, &refused]) {
             assert!(
@@ -1407,7 +1433,7 @@ mod tests {
         }
         pass();
         assert_eq!(notes(&f), 2, "{:?}", messages(&f));
-        assert!(unreadable("web-main").is_empty());
+        assert!(unreadable("web-main", crate::request::is_a_kind).is_empty());
     }
 
     /// Move the time a record of skein's says something happened `days` into the past: the `field`

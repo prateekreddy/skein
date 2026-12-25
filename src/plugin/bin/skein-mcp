@@ -1686,8 +1686,9 @@ def inbox_answers():
     return out
 
 
-# The states an answer can carry, by queue, as `mailbox::STATES` has them. The tools report each as
-# it is, except `not-installed`, which they have always reported as `not installed`.
+# The states an answer can carry, by queue, as each kind's record has them (`Queue::states`,
+# `request::KINDS`). The tools report each as it is, except `not-installed`, which they have always
+# reported as `not installed`.
 STATES = {
     "package": ("received", "granted", "denied", "installed", "not-installed", "withdrawn", "superseded", "refused"),
     "write": ("received", "granted", "denied", "revoked", "withdrawn", "superseded", "refused"),
