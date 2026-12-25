@@ -592,7 +592,7 @@ pub fn peers(home: &Path) -> Vec<Peer> {
     read_peers(&dir(home))
 }
 
-/// Why [`peers`] cannot be read, and `None` when they can, none at all included: the Fleet page says
+/// Why [`peers`] cannot be read, and `None` when they can, none at all included: the page says
 /// it where they are listed, since [`peers`] reads as none.
 pub fn peers_unread(home: &Path) -> Option<crate::state::locks::Unread> {
     let why = crate::util::read_json_or_why::<Vec<Peer>>(&peers_path(&dir(home))).err()?;
@@ -629,7 +629,7 @@ pub enum Told {
     /// a code made here and has never made one itself), so nothing could be sent. It still finds
     /// out: it has this machine's address, since it typed it to pair, and the next time it looks
     /// for this one ([`super::look`]) this machine refuses its certificate, and it forgets this one
-    /// then and says so on its own Fleet page.
+    /// then and says so on its own Settings, Other machines.
     NoAddress,
     /// It could not be reached, or did not answer as a machine port does; the sentence says which.
     /// It keeps its record until it next reaches this machine, when it is refused and forgets this
@@ -800,7 +800,7 @@ pub fn was_forgotten_by(home: &Path, peer: &Peer, now: u64) -> Result<Option<For
             notes.push(note.clone());
         }) {
             eprintln!(
-                "skein: {} forgot this machine, and the Fleet page will not say so: {why}",
+                "skein: {} forgot this machine, and its page will not say so: {why}",
                 note.name
             );
         }

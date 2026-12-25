@@ -78,8 +78,10 @@ export function newPeer(before, after) {
 // Which way a pair of machines can reach each other, and what to do for the way that does not work:
 // `{ line, fix }`. `heard.answered_ago` is how long ago it answered this machine, which is this
 // machine reaching it; `heard.asked_ago` how long ago it asked this one, which is it reaching here.
-// Its status says whether its own switch is on (`lets_in`) and where it is reached (`reached_at`).
-export function peerWays(peer, letin, freshFor = 30) {
+// Its status says whether its own switch is on (`lets_in`), where it is reached (`reached_at`) and
+// whether it takes jobs; `takesHere` is whether this machine does. A way that works carries jobs only
+// to a machine that takes them, so jobs are said only then.
+export function peerWays(peer, letin, freshFor = 30, takesHere = true) {
   const p = peer || {};
   const l = letin || {};
   const h = p.heard || {};
@@ -106,9 +108,15 @@ export function peerWays(peer, letin, freshFor = 30) {
       : list(s.reached_at).length
         ? `For the other way, this machine has to reach one of ${name}'s addresses (${s.reached_at.join(", ")}). ${network}, or forget it and pair again through SSH.`
         : `For the other way, this machine has to reach ${name}. ${network}, or forget it and pair again through SSH.`;
-  if (out && back) return { line: `Each reaches the other: jobs can go both ways.`, fix: "" };
-  if (out) return { line: `One way works: jobs can go from this machine to ${name}.`, fix: inFix };
-  if (back) return { line: `One way works: jobs can go from ${name} to this machine.`, fix: outFix };
+  const there = s.takes_jobs !== false;
+  const takes = [
+    out && !there ? `For jobs to run on ${name}, turn on "Takes jobs from other machines" there.` : "",
+    back && !takesHere ? `For jobs from ${name} to run here, turn on "Takes jobs from other machines" below.` : "",
+  ];
+  const fix = way => [...takes, way].filter(Boolean).join(" ");
+  if (out && back) return { line: there && takesHere ? "Each reaches the other: jobs can go both ways." : "Each reaches the other.", fix: fix("") };
+  if (out) return { line: `One way works: this machine reaches ${name}${there ? ", so jobs can go there" : ""}.`, fix: fix(inFix) };
+  if (back) return { line: `One way works: ${name} reaches this machine${takesHere ? ", so its jobs can come here" : ""}.`, fix: fix(outFix) };
   if (!Number.isFinite(h.at)) return { line: "", fix: "" };
   return { line: "Neither reaches the other now, so no jobs go between them.", fix: `Check that ${name} is awake, that "${LETIN_NAME}" is on on at least one of the two, and that both are on one network.` };
 }

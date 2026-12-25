@@ -66,7 +66,7 @@ function fsPeerHtml(p) {
   const id = String(p.fleet_id || "");
   const F = OM.forget;
   const heard = fleetPeerHeard(p, fsTime, OM.freshFor, OM.protocol);
-  const ways = peerWays(p, OM.letin, OM.freshFor);
+  const ways = peerWays(p, OM.letin, OM.freshFor, !!(FS.settings && FS.settings.takes_jobs));
   let html = `<div class="ompeer" data-peer="${esc(id)}"><span class="mono">${esc(fleetPeerLine(p, fsDay))}</span> `
     + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`)
     + `<div class="bshint${heard.fresh ? "" : " dim"}" data-peerheard="${esc(id)}">${esc(heard.line)}</div>`

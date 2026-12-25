@@ -315,7 +315,7 @@ pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
 ///
 /// Called where that answer is written: a look at the paired machines (each records what it heard,
 /// with its time, so a row's "seen 12 s ago" moves at every look), a machine asking this one, a
-/// pairing made from either side, and a pairing forgotten from either side. The Fleet page asks the
+/// pairing made from either side, and a pairing forgotten from either side. The page asks the
 /// route again on it, rather than on a timer.
 fn peers_moved() {
     skein::stream::stale("/api/machine/peers");
@@ -478,7 +478,7 @@ pub(super) fn look_soon() {
 }
 
 /// The machine port's first pinned route: a paired machine says its status and is answered with
-/// this one's. What it said is what this machine's Fleet page shows of it, which is how a peer this
+/// this one's. What it said is what this machine's own page shows of it, which is how a peer this
 /// machine has no address for is still heard from (`machine::look`).
 async fn machine_hello(
     axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
@@ -508,7 +508,7 @@ async fn machine_hello(
 /// The machine port's notice that the calling peer forgot this machine (SKEIN-1777). The caller is
 /// the certificate the pinned layer found, never a fleet the request names, so only the machine
 /// that paired can end its own pairing here. Its record and secret go, and a note says so on this
-/// machine's Fleet page.
+/// machine's Settings, Other machines.
 async fn machine_forget(
     axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
 ) -> Response {

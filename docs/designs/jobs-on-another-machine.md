@@ -43,12 +43,12 @@ page allows it."
 
 **Add a machine.** A pairing, done once per pair of machines, with you at both:
 
-1. On mini-01: Fleet, **Add a machine**, then **Let another machine pair with this one**. The
-   page shows a pairing code, good for 10 minutes, and asks for the address other Macs reach this
-   one at: an IP address, or a name if your network resolves one. The sandbox cannot see the Mac's name
-   (`src/fence.rs:295` reads the sandbox's own hostname).
-2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's address and
-   the code. Both cockpits then show the other's row.
+1. On mini-01: Settings, Other machines, turn on **Let my other machines reach this skein**. A line
+   appears with a Copy button, good for one pairing within 10 minutes.
+2. On m3-max: Settings, Other machines, paste the line. Both cockpits then show the other's row,
+   and say which way jobs can go.
+
+What each step does is "As built: the switch and the line", below.
 
 The code is typed in the cockpit only, never in chat or a box: the rule for tokens (DECISIONS.md,
 D) applies to it.
@@ -135,13 +135,44 @@ cockpit's port, its token and its page must stay out of reach of other machines.
   classical X25519.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
-- **Reachability [U].** The cockpit's mapping is published by the create line, `-p 7878:7878`
+- **Reachability [U].** (For skein's own VM this is settled, under "As built: the switch and the
+  line".) The cockpit's mapping is published by the create line, `-p 7878:7878`
   (`src/fleet/create.rs:29`). The machine port needs a mapping other Macs reach. That is a host
   act, so it is one command the person runs (`docs/decisions/warden-audits-and-observes.md`;
   question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
   traffic reaches another Mac on the network rather than only the internet. A spike on the two
   Macs answers both before anything is built.
+
+**As built: the switch and the line (SKEIN-2087).** The owner's words of 2026-12-25: a necessary
+feature that must be simpler and more solid.
+
+- **The switch** is a file, `private/machine/let-in`: off on a fresh install, kept by a restart, and
+  not carried by a whole-skein move. The server binds the machine port only while it is there and
+  looks again at every pass of its paired-machines loop. Turned off, the listener and every
+  connection through it end at once, the open line is withdrawn, and the page says what stops.
+  `$SKEIN_MACHINE_ADDR` only says where the port is bound, for tests; it opens nothing.
+- **The computer around the fleet** has to pass the port in. For skein's own VM the server writes
+  `private/machine/open-port` once it holds the port, and the launcher (`krunboot/src/letin.rs`)
+  listens on 7879 on every address of the computer while that file is there, passes connections in,
+  and answers in `host.json` with whether it is open, why not, and the computer's addresses. Nothing
+  restarts. A launcher older than this answers nothing, and the page says to run `skein-fleet
+  update`, which restarts the VM once. From inside an sbx sandbox or an Incus container skein cannot do it,
+  so the page shows the one command and the one that takes it back. **[U]**: that `sbx ports
+  --publish 0.0.0.0:7879:7879` answers beyond loopback, as Docker's documentation says it does.
+- **The line** is `skein-pair://ADDRESS/CODE`: the address and code that were typed apart, in one.
+  The code is what it was: one use, 10 minutes, five wrong tries, and both proofs bind both
+  certificates, so a line seen after it is used, or after its time, pairs nobody. One made later
+  replaces it.
+- **The addresses offered** are the computer's own IPv4 addresses that face out: its local network
+  first, then Tailscale's, then public ones, and never its containers' bridges. With several, the
+  person picks. Pasting the line is the check: the other machine dials that address, and says so if
+  nothing answers.
+- **Both ways.** Each status says whether its machine lets others in and at which addresses. A
+  machine with no working address for a peer tries those, each held to the pinned certificate, and
+  keeps the one that answers (`pair::find_way`); a peer paired through SSH keeps its route, also when
+  it is paired again. The page says which way works from what was last asked and answered in each
+  direction, and what to do for the way that does not.
 
 **SSH as a second way to reach a machine.** When the other Mac answers SSH but its machine port is
 not published, the pairing records "through SSH" with a host, user and port. The warden, on this
@@ -192,7 +223,7 @@ server serves only the take-over page and starts no machine port, so its peers r
 from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
 forgets here first whatever the notice meets; when it has no address, the other machine finds out
 at its next look, when its certificate is refused by the machine it pinned, and forgets this one
-then. Either way the side that was forgotten says so on its Fleet page until dismissed. The machine
+then. Either way the side that was forgotten says so in Settings, Other machines until dismissed. The machine
 port admits connections through a doorstep of its own (`MACHINE_ROOM`, `src/knock.rs`), and a
 connection leaves it by finishing its handshake with a certificate a peer paired with.
 

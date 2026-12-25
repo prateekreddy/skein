@@ -14,7 +14,10 @@ The VM gets:
   guest;
 - **resources:** a fixed number of vCPUs and a fixed memory size, with virtio-balloon free-page
   reporting so memory the guest frees goes back to the host;
-- **ports:** each forwarded port from host loopback only;
+- **ports:** each forwarded port from host loopback only, and one more, from a loopback port picked
+  at each start to the guest's machine port (7879). While the person lets their other machines in,
+  and only then, the launcher listens on 7879 on the host's network addresses and passes connections
+  to it;
 - **control:** two unix sockets in the jail's 0700 socket directory, and nothing on TCP;
 - **clock:** the host's. The guest asks for it every 10 s on its ready connection, and sets its own
   when that is more than a second off.
@@ -58,6 +61,13 @@ of (his answers are in its §12); this record is how it was built.
   give the guest an API that opens ports on the host. v0.9.1 fills an empty address map in with the
   default and always serves the API, so the file maps to an address no machine has and puts a token
   on the API (`krunboot/src/host.rs`).
+- *The machine port is opened by the launcher, not the network helper* (SKEIN-2087). A running passt
+  takes no new forward, and gvproxy takes one only through the API that is closed for the reason
+  above, so opening the port there would mean a restart of the VM. The launcher relays it instead
+  (`krunboot/src/letin.rs`), for a request file on the share. The guest can write that file with no
+  person behind it, and what it gets is its own one port open to the network; it can name no other
+  port and no address. The loopback forward is there while the switch is off, with nothing in the
+  guest listening at its end.
 - *passt under a profile of skein's on Ubuntu.* Ubuntu's AppArmor profile for `/usr/bin/passt` left
   passt bound and silent on GitHub's ubuntu-24.04 runner: it never accepted a connection, with
   every option tried and nothing denied. The same binary at a root-owned path under

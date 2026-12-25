@@ -52,15 +52,21 @@ test("each pair says which way works, and what to do for the other", () => {
   assert.deepEqual(peerWays(peer({ answered_ago: 3, asked_ago: 9 }), vm), { line: "Each reaches the other: jobs can go both ways.", fix: "" });
 
   const out = peerWays(peer({ answered_ago: 3, asked_ago: 31 }), off, 30);
-  assert.equal(out.line, "One way works: jobs can go from this machine to air.");
+  assert.equal(out.line, "One way works: this machine reaches air, so jobs can go there.");
   assert.match(out.fix, /turn on "Let my other machines reach this skein" above/);
   assert.match(peerWays(peer({ answered_ago: 3 }), vm).fix, /air has to reach one of this machine's addresses \(192\.168\.1\.20:7879\)/);
 
   const back = peerWays(peer({ asked_ago: 3, status: { lets_in: false } }), vm);
-  assert.equal(back.line, "One way works: jobs can go from air to this machine.");
+  assert.equal(back.line, "One way works: air reaches this machine, so its jobs can come here.");
   assert.match(back.fix, /turn on "Let my other machines reach this skein" on air/);
   assert.match(peerWays(peer({ asked_ago: 3, status: { lets_in: true, reached_at: ["10.0.0.3:7879"] } }), vm).fix, /reach one of air's addresses \(10\.0\.0\.3:7879\)/);
   assert.match(peerWays(peer({ asked_ago: 3 }, { address: "ssh://me@air" }), vm).fix, /SSH tunnel to air/);
+
+  // Fails if jobs are said to go to a machine that takes none, here or there.
+  const none = peerWays(peer({ answered_ago: 3, asked_ago: 3, status: { takes_jobs: false } }), vm, 30, false);
+  assert.equal(none.line, "Each reaches the other.");
+  assert.match(none.fix, /run on air, turn on "Takes jobs from other machines" there\. For jobs from air to run here, turn on .* below\.$/);
+  assert.doesNotMatch(peerWays(peer({ asked_ago: 3 }), vm, 30, false).line, /jobs/);
 
   assert.match(peerWays(peer({ answered_ago: 90, asked_ago: 90 }), vm).line, /^Neither/);
   assert.deepEqual(peerWays({ name: "air", heard: {} }, vm), { line: "", fix: "" });

@@ -144,13 +144,14 @@ await check("a line that was used pairs nobody else", async () => {
   if ((await b.page.locator("#omjoinline").inputValue()) !== first) throw new Error("a line that did not pair was taken from the field");
 });
 await check("each says which way works, and turning the other's switch on makes it both", async () => {
-  await soon(b, "[data-peerways]", "One way works: jobs can go from this machine to ");
+  await soon(b, "[data-peerways]", "One way works: this machine reaches ");
   want(await b.text("[data-peerways]"), 'turn on "Let my other machines reach this skein" above', "b's fix");
-  await soon(a, "[data-peerways]", "One way works: jobs can go from ");
+  await soon(a, "[data-peerways]", "One way works: ");
+  want(await text("[data-peerways]"), " reaches this machine.", "which way at a");
   want(await text("[data-peerways]"), 'For the other way, turn on "Let my other machines reach this skein" on ', "a's fix");
   await b.page.locator("#omswitch").click();
   // Within one look of each machine at the other.
-  if (!(await until(async () => (await text("[data-peerways]")).includes("both ways") && (await b.text("[data-peerways]")).includes("both ways"), 30000))) {
+  if (!(await until(async () => (await text("[data-peerways]")).includes("Each reaches the other.") && (await b.text("[data-peerways]")).includes("Each reaches the other."), 30000))) {
     throw new Error(`a: ${await text("[data-peerways]")} b: ${await b.text("[data-peerways]")}`);
   }
 });
