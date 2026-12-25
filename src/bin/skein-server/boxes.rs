@@ -7,10 +7,15 @@ use super::*;
 ///
 /// **Not on the two-second tick.** It is a surface's call rather than the board's, which is what
 /// keeps `signal::board_tick` honest.
-pub(super) async fn api_queue() -> Json<serde_json::Value> {
-    let rows = tokio::task::spawn_blocking(skein::queue::who_needs_you)
-        .await
-        .unwrap_or_default();
+pub(super) async fn api_queue() -> Result<Json<serde_json::Value>, Died> {
+    queue_body(skein::queue::who_needs_you).await
+}
+
+/// [`api_queue`]'s answer, over the Inbox as `read` finds it.
+async fn queue_body(
+    read: impl FnOnce() -> Vec<skein::queue::Row> + Send + 'static,
+) -> Result<Json<serde_json::Value>, Died> {
+    let rows = blocking(read).await?;
     // **The standing travels with the rows it was derived from.** `queue::standing` reads the same
     // list, so a client that asked for one and computed the other would be a second implementation
     // of the rule — and the two disagree the day the rule changes, in the direction of a board that
@@ -18,10 +23,10 @@ pub(super) async fn api_queue() -> Json<serde_json::Value> {
     //
     // `waiting` rather than `rows`, because `Standing::NeedsYou` serialises its own `rows` count and
     // two fields of that name in one document is a footgun for whoever reads it next.
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "standing": skein::queue::standing(&rows),
         "waiting": rows,
-    }))
+    })))
 }
 
 /// Start creating a box, and hand back the act to watch.
@@ -105,7 +110,7 @@ pub(super) async fn api_create_box(
     // `Attach::No`: the terminal path ends by attaching because a person is already looking at it.
     // A surface that is not a terminal wants the box made and will attach separately, or not at all
     // — and an attach with nobody on the other end is a tmux session talking to a closed pipe.
-    let command = tokio::task::spawn_blocking(move || {
+    let command = blocking(move || {
         skein::sandbox::launch_command_as(
             &name,
             &branch,
@@ -113,8 +118,12 @@ pub(super) async fn api_create_box(
             skein::sandbox::Attach::No,
         )
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    // An empty command would run, end well, and read as a box that was made.
+    let command = match command {
+        Ok(command) => command,
+        Err(died) => return died.into_response(),
+    };
     match skein::act::begin(&id, &command) {
         Ok(look) => {
             keep_a_launch_that_never_ran(id.clone(), boxed.to_string());
@@ -300,11 +309,8 @@ pub(super) async fn act_stream(ws: WebSocketUpgrade, Path(id): Path<String>) -> 
 /// Still here after the stream became one producer, and for two reasons: a surface that wants the
 /// picture once should not have to open a stream to get it, and it is what a client re-syncs from
 /// when it is told it has fallen behind.
-pub(super) async fn api_boxes() -> Json<Vec<BoxView>> {
-    let views = tokio::task::spawn_blocking(load_views)
-        .await
-        .unwrap_or_default();
-    Json(views)
+pub(super) async fn api_boxes() -> Result<Json<Vec<BoxView>>, Died> {
+    blocking(load_views).await.map(Json)
 }
 
 /// The box's conversation as its own record has it — survives a reboot, a server restart, a page
@@ -883,17 +889,35 @@ pub(super) async fn api_change_box_rules(
 /// keeper filed them — `box_rules::RuleAsk`. Read off the host: no box is entered (SKEIN-1664).
 /// The Inbox lists the answered ones under "Answered today". A box whose asks could not be read is
 /// not this list's to say: the Inbox's own read draws it as a "Could not read" row (SKEIN-1941).
-pub(super) async fn api_rule_asks() -> Json<Vec<skein::box_rules::RuleAsk>> {
-    Json(
-        tokio::task::spawn_blocking(|| skein::box_rules::fleet_rule_asks().0)
-            .await
-            .unwrap_or_default(),
-    )
+pub(super) async fn api_rule_asks() -> Result<Json<Vec<skein::box_rules::RuleAsk>>, Died> {
+    blocking(|| skein::box_rules::fleet_rule_asks().0)
+        .await
+        .map(Json)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A panic while the Inbox is read is a 500, never an Inbox with nothing in it**
+    /// (SKEIN-2080): the page keeps what it last drew on one, and draws an empty list as nothing
+    /// needing the person.
+    ///
+    /// What would make it fail: [`queue_body`] standing an empty list in for a read that died.
+    #[test]
+    fn an_inbox_read_that_died_is_not_answered_as_an_empty_inbox() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        let answer = |read: fn() -> Vec<skein::queue::Row>| {
+            rt.block_on(async { queue_body(read).await.into_response().status() })
+        };
+        assert_eq!(answer(Vec::new), StatusCode::OK);
+        assert_eq!(
+            answer(|| panic!("the read this test breaks")),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 
     /// The whole-box restart's answer, both halves (SKEIN-1326), and a start's warning carried in
     /// it whole (SKEIN-1937). What would make this fail: the error clipped or wrapped in a phrase

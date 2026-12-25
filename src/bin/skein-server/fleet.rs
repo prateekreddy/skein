@@ -16,13 +16,9 @@ pub(super) async fn api_fleet_limits() -> Response {
 }
 
 /// What boxes have asked the fleet to install.
-pub(super) async fn api_substrate() -> Json<Vec<skein::substrate::Request>> {
+pub(super) async fn api_substrate() -> Result<Json<Vec<skein::substrate::Request>>, Died> {
     // Blocking: it execs into the sandbox to read the queue.
-    Json(
-        tokio::task::spawn_blocking(skein::substrate::fleet_requests)
-            .await
-            .unwrap_or_default(),
-    )
+    blocking(skein::substrate::fleet_requests).await.map(Json)
 }
 
 #[derive(serde::Deserialize)]
@@ -107,15 +103,11 @@ pub(super) async fn decide_package(id: String, r: DecideReq) -> Response {
 
 /// The fleet's shared Playwright browsers: each entry's size, the boxes that link it, and whether
 /// requests are waiting for room (SKEIN-1341).
-pub(super) async fn api_browsers() -> Json<skein::fleet::browsers::StoreView> {
+pub(super) async fn api_browsers() -> Result<Json<skein::fleet::browsers::StoreView>, Died> {
     // Blocking: it walks the store and reads the queue in the sandbox.
-    Json(
-        tokio::task::spawn_blocking(|| {
-            skein::fleet::browsers::store_view(&skein::place::fleet_sandbox())
-        })
+    blocking(|| skein::fleet::browsers::store_view(&skein::place::fleet_sandbox()))
         .await
-        .unwrap_or_default(),
-    )
+        .map(Json)
 }
 
 /// Per-box CPU, memory and process count.
@@ -124,12 +116,8 @@ pub(super) async fn api_browsers() -> Json<skein::fleet::browsers::StoreView> {
 /// different moments and cost different amounts: the gauge strip polls every 30 seconds and must
 /// stay cheap, while this measures a rate over half a second and is only wanted when something looks
 /// wrong. Folding it in would have put that half-second into every poll.
-pub(super) async fn api_fleet_load() -> Json<Vec<skein::fleet::BoxLoad>> {
-    Json(
-        tokio::task::spawn_blocking(skein::fleet::box_loads)
-            .await
-            .unwrap_or_default(),
-    )
+pub(super) async fn api_fleet_load() -> Result<Json<Vec<skein::fleet::BoxLoad>>, Died> {
+    blocking(skein::fleet::box_loads).await.map(Json)
 }
 
 /// Every heavy job waiting or running in the fleet, and the cores, for the cockpit's jobs list
