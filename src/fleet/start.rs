@@ -785,6 +785,16 @@ pub fn start_failure_now(name: &str) -> Option<String> {
     })
 }
 
+/// When the start [`start_failure_now`] speaks of failed: when its reason was kept, or, for one
+/// that left none, when it last reached a step.
+pub fn start_failed_at(name: &str) -> Option<chrono::DateTime<Utc>> {
+    let record = match last_start_failure(name) {
+        Some(_) => start_failure_path(name)?,
+        None => starting_path(name)?,
+    };
+    Some(std::fs::metadata(record).ok()?.modified().ok()?.into())
+}
+
 /// **Whether a start record at `path` is older than the box's last success** (SKEIN-1916): its
 /// placement was written after it, and only a start or a relaunch that brought the box up writes
 /// one ([`crate::place::place_recorded_at`]).

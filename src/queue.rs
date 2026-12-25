@@ -1052,7 +1052,8 @@ pub(crate) fn box_row(view: &BoxView) -> Row {
         name: view.name.clone(),
         headline: view.headline.clone().unwrap_or_default(),
         state: view.state.clone(),
-        waiting_secs: view.age_secs,
+        // From what it waits on; a box that gives no time for that, from its last report.
+        waiting_secs: seconds_since(&view.waiting_since).or(view.age_secs),
         url: format!("/#box={}", view.name),
         fix: String::new(),
         if_declined: String::new(),
@@ -1764,6 +1765,27 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((row.need, row.blocked.as_str()), (Need::You, "question"));
+    }
+
+    /// **A box's row has waited since what it waits on came** (SKEIN-2070), and since the box last
+    /// reported only where nothing says when that was. A question a minute old in a turn begun 40
+    /// minutes ago was put above one that had waited half an hour.
+    ///
+    /// What would make it fail: `BoxView::age_secs` taken where `BoxView::waiting_since` is said.
+    #[test]
+    fn a_boxs_wait_is_counted_from_what_it_waits_on() {
+        let waited = |since: String| {
+            box_row(&BoxView {
+                age_secs: Some(2400),
+                waiting_since: since,
+                ..Default::default()
+            })
+            .waiting_secs
+        };
+        let asked = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let secs = waited(asked.to_rfc3339());
+        assert!(secs.is_some_and(|s| (60..120).contains(&s)), "{secs:?}");
+        assert_eq!(waited(String::new()), Some(2400));
     }
 
     /// **A box that ended its turn, however often, has nothing a chat could send** (SKEIN-1569):
