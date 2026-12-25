@@ -348,7 +348,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     // Each watcher on one line with nothing a terminal acts on, cut to 200 characters, and one
     // that says nothing left out: these are a box's words, and they are told to its agent.
     assert_eq!(
-        skein::signals::engine_watchers(RUNNING),
+        skein::board::engine_watchers(RUNNING),
         [
             "shell: npm run dev [31m --port 4174".to_string(),
             "the log".to_string(),
@@ -367,7 +367,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
         300,
     );
     assert_eq!(skein::board::engine_exact(RUNNING), None);
-    assert!(skein::signals::engine_watchers(RUNNING).is_empty());
+    assert!(skein::board::engine_watchers(RUNNING).is_empty());
     write_facts(
         serde_json::json!({ "complete": true, "asks": 0, "subagents": 0 }),
         0,
@@ -618,6 +618,7 @@ fn a_box_at_work_says_what_it_was_asked_from_its_engine() {
 #[test]
 fn mod_not_loaded_is_said_of_the_current_session_only() {
     use skein::signals::{mod_load, AgentLaunch, EngineRead, EngineSignal, LaunchEvent, ModLoad};
+    use skein::signals::{Report, Reports, Turn};
     let now = chrono::Utc::now().timestamp();
     let at = |ago: i64| {
         chrono::DateTime::from_timestamp(now - ago, 0)
@@ -637,8 +638,19 @@ fn mod_not_loaded_is_said_of_the_current_session_only() {
         resume_failed: None,
     };
     let edge = |status: &str, ago: i64| Some((status.to_string(), now - ago));
+    let said =
+        |engine: &EngineRead, launch: Option<&AgentLaunch>, edge: Option<(String, i64)>| Reports {
+            at: chrono::DateTime::from_timestamp(now, 0).unwrap(),
+            engine: engine.clone(),
+            launch: launch.cloned(),
+            turn: edge.map_or(Report::Absent, |(status, at)| {
+                let detail = None;
+                Report::Says(Turn { status, at, detail })
+            }),
+            ..Default::default()
+        };
     let ask = |engine: &EngineRead, launch: Option<&AgentLaunch>, edge: Option<(String, i64)>| {
-        mod_load("claude", true, engine, launch, edge.as_ref(), now)
+        mod_load(&said(engine, launch, edge), "claude", true)
     };
     let mut wrong = Vec::new();
     let mut check = |what: &str, got: ModLoad, want: ModLoad| {
@@ -737,24 +749,18 @@ fn mod_not_loaded_is_said_of_the_current_session_only() {
     check(
         "another runtime",
         mod_load(
+            &said(&EngineRead::Absent, None, edge("waiting", 300)),
             "other",
             true,
-            &EngineRead::Absent,
-            None,
-            edge("waiting", 300).as_ref(),
-            now,
         ),
         ModLoad::NotExpected,
     );
     check(
         "a stopped box",
         mod_load(
+            &said(&EngineRead::Absent, None, edge("waiting", 300)),
             "claude",
             false,
-            &EngineRead::Absent,
-            None,
-            edge("waiting", 300).as_ref(),
-            now,
         ),
         ModLoad::NotExpected,
     );

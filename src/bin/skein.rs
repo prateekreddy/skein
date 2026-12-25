@@ -986,10 +986,8 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
         skein::fleet::may_be_running(names)
     }
     fn idle(&self, name: &str) -> skein::fleet::idle::Idle {
-        skein::fleet::idle::idle(
-            skein::board::engine_exact(name).as_ref(),
-            &skein::board::engine_state(name),
-        )
+        let (state, exact, _) = skein::board::engine_now(name);
+        skein::fleet::idle::idle(exact.as_ref(), &state)
     }
     fn stop(&self, name: &str) -> Result<(), String> {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");

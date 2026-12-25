@@ -617,7 +617,7 @@ pub fn offered(filed: Vec<Prompt>, beating: impl Fn(&str) -> Option<String>) -> 
 
 /// The session a box's engine says is beating, or `None` when it is not beating.
 fn beating(box_name: &str) -> Option<String> {
-    match crate::signals::engine_signal(box_name) {
+    match crate::signals::Reports::read(box_name).engine {
         crate::signals::EngineRead::Fresh(sig) => Some(sig.session),
         _ => None,
     }

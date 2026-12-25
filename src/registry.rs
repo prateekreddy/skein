@@ -160,13 +160,13 @@ impl Sandbox {
     /// How long since the box last wrote its entry; `None` when `lastSeen` does not read. The box
     /// status noun asks it only when nothing else can say whether the box is up
     /// (`state::box_status::derive`).
-    pub fn age_secs(&self) -> Option<i64> {
+    pub fn age_secs(&self, now: DateTime<Utc>) -> Option<i64> {
         let t = DateTime::parse_from_rfc3339(&self.last_seen).ok()?;
-        Some((Utc::now() - t.with_timezone(&Utc)).num_seconds())
+        Some((now - t.with_timezone(&Utc)).num_seconds())
     }
 
-    pub fn age(&self) -> String {
-        self.age_secs().map(ago).unwrap_or_else(|| "?".into())
+    pub fn age(&self, now: DateTime<Utc>) -> String {
+        self.age_secs(now).map(ago).unwrap_or_else(|| "?".into())
     }
 }
 
