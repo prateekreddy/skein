@@ -1076,6 +1076,122 @@ fn a_box_started_inside_a_box_says_once_that_github_is_blocked() {
     }
 }
 
+/// **A push is asked about in the repository it pushes, however git is told which one**
+/// (SKEIN-2069): the shim of a box standing in one repository, given `-C`, `--git-dir` or `-c`
+/// before the verb, files the ask for the other one's remote and names its branch. A push option's
+/// own value is not taken for the remote.
+///
+/// The git is the real one. Each push goes to a repository on this disk through `pushurl`, while the
+/// fetch URL is what the shim reads.
+///
+/// What makes it fail: the shim asking the real git for the branch, the remote or its URL without
+/// the options before the verb (the ask names the repository it stands in); `--git-dir`'s value read
+/// as the verb (none is filed); `-o`'s value read as the remote (none is filed).
+#[test]
+fn a_push_to_a_repository_elsewhere_asks_for_that_one() {
+    let b = Box_::new("elsewhere");
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .expect("git");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new(&real)
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let bare = b.root.join("pushed.git");
+    git(&b.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&bare, &["config", "receive.advertisePushOptions", "true"]);
+    let repo = |name: &str, branch: &str| {
+        let dir = b.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", branch]);
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("push.default", "current"),
+        ] {
+            git(&dir, &["config", k, v]);
+        }
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        for remote in ["origin", "fork"] {
+            let url = format!("https://github.com/acme/{branch}-{remote}.git");
+            git(&dir, &["remote", "add", remote, &url]);
+            let to = bare.to_str().unwrap();
+            git(&dir, &["remote", "set-url", "--push", remote, to]);
+        }
+        dir
+    };
+    let here = repo("here", "main");
+    // A path with a space, which the shim has to hand on whole.
+    let there = repo("over there", "topic");
+    // Its branch follows `fork`, which only the repository itself can say.
+    git(&there, &["config", "branch.topic.remote", "fork"]);
+    let at = there.to_str().unwrap();
+    let git_dir = there.join(".git");
+    let git_dir = git_dir.to_str().unwrap();
+
+    let boxes = b.root.join("boxes");
+    // What the shim files its ask through, there before the start that names it: it writes down
+    // the words it was given.
+    let log = b.root.join("asked");
+    let files = boxes.join(".skein/skein");
+    fs::create_dir_all(files.parent().unwrap()).unwrap();
+    crate::common::write_executable(
+        &files,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+    );
+    let only_git = b.root.join("only-git");
+    fs::create_dir_all(&only_git).unwrap();
+    std::os::unix::fs::symlink(&real, only_git.join("git")).unwrap();
+    let git_shim = git_of_a_box(&boxes, "web-main", &only_git);
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["push"], "acme/main-origin pushing main"),
+        (&["-C", at, "push"], "acme/topic-fork pushing topic"),
+        (
+            &["-C", at, "push", "origin"],
+            "acme/topic-origin pushing topic",
+        ),
+        (
+            &["--git-dir", git_dir, "push"],
+            "acme/topic-fork pushing topic",
+        ),
+        (
+            &["-c", "branch.main.remote=fork", "push"],
+            "acme/main-fork pushing main",
+        ),
+        (
+            &["push", "-o", "ci.skip", "fork", "HEAD:refs/heads/x"],
+            "acme/main-fork pushing main",
+        ),
+    ];
+    for (args, want) in cases {
+        let _ = fs::remove_file(&log);
+        let out = Command::new("sh")
+            .arg(&git_shim)
+            .args(*args)
+            .current_dir(&here)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("SKEIN_GIT_TOKENS", &b.tokens)
+            .env("SKEIN_GITHUB_REACH_URL", "http://127.0.0.1:1/")
+            .env_remove("SKEIN_GIT_ASKED")
+            .output()
+            .unwrap();
+        let asked = fs::read_to_string(&log).unwrap_or_default();
+        let said = String::from_utf8_lossy(&out.stderr);
+        let want = format!("box-request write web-main {want}");
+        assert_eq!(asked.trim(), want, "git {args:?}: {said}");
+        assert!(out.status.success(), "git {args:?} did not push: {said}");
+    }
+}
+
 /// The sentence an inbox answer says, once its fields are checked to say the same (as
 /// `mailbox::told` does for the unit tests): the box reads only the fields.
 fn told_by_fields(m: &serde_json::Value) -> String {
