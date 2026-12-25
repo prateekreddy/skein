@@ -2236,6 +2236,35 @@ mod tests {
             "counts across both assistant entries"
         );
 
+        // A compaction writes the answers it kept again, their tokens zeroed: their calls were
+        // counted when they were made, and only the new one is this turn's (SKEIN-2113).
+        let compacted = home.join("transcript-compacted.jsonl");
+        let call = |ts: &str, input: u64| {
+            serde_json::json!({"type": "assistant", "timestamp": ts, "message": {
+                "usage": {"input_tokens": input}, "content": [{"type": "tool_use", "name": "Bash"}]}})
+            .to_string()
+                + "\n"
+        };
+        let first = call("2026-12-01T12:00:01.000Z", 3);
+        fs::write(&compacted, &first).unwrap();
+        assert!(run_on(&compacted).status.success());
+        let boundary = r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-01T12:00:02.000Z"}"#;
+        let more = [
+            first,
+            format!("{boundary}\n"),
+            call("2026-12-01T12:00:01.000Z", 0),
+            call("2026-12-01T12:00:03.000Z", 4),
+        ];
+        fs::write(&compacted, more.concat()).unwrap();
+        assert!(run_on(&compacted).status.success());
+        let logged = fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(logged.lines().last().unwrap()).unwrap();
+        assert_eq!(last["tools"]["Bash"], 1, "a copied call is no call: {last}");
+        assert_eq!(last["input"], 4);
+        // As it was, for the count of what follows.
+        let kept: Vec<&str> = logged.lines().take(2).collect();
+        fs::write(&log, kept.join("\n") + "\n").unwrap();
+
         // A new session (or /clear) writes a NEW transcript, shorter than the old one. Its first
         // turn is logged — with one count per box it read as "nothing new" until it outgrew the
         // old transcript's four lines, then skipped them (SKEIN-1282).

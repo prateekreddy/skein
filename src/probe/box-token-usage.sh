@@ -16,6 +16,10 @@
 # activity lives in separate transcript files and isn't aggregated here (a known gap, not silent: a
 # turn's logged total is a floor, not the whole cost, whenever sub-agents ran).
 #
+# A compaction can write answers it kept into the transcript again (src/readagain.rs), and those were
+# counted when they were given. The first writing may be before the offset, so a copy is told by
+# itself: it follows a compact_boundary and is older than it.
+#
 # input_tokens is the NEW/uncached input only — prompt caching serves most of a long session's
 # context from cache_read_input_tokens instead, so input_tokens alone looks tiny and is NOT a bug;
 # summing all four fields is what approximates "tokens this turn actually cost".
@@ -81,7 +85,12 @@ if [ -r "$start_marker" ]; then
 fi
 
 stats="$(tail -n "+$((prev + 1))" "$transcript" 2>/dev/null | jq -s '
-    [ .[] | select(.type == "assistant") ] as $entries
+    reduce .[] as $r ({ at: "", entries: [] };
+      if $r.type == "system" and $r.subtype == "compact_boundary" then .at = ($r.timestamp // "")
+      elif $r.type == "assistant" and (($r.timestamp // .at) >= .at)
+      then .entries += [$r]
+      else . end)
+  | .entries as $entries
   | ($entries | map(.message.usage // {})) as $u
   | ($entries | map(.message.content // []) | flatten
      | map(select(.type? == "tool_use") | .name)) as $tool_names
