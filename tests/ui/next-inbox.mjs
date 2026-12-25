@@ -723,6 +723,43 @@ await check("Enter with nothing focused opens the selected item's box, and on a 
   const stepped = await opened();
   if (JSON.stringify(stepped) !== JSON.stringify(["alpha-two"])) throw new Error(`after j it opened ${JSON.stringify(stepped)}`);
 });
+// What would make this fail: the first item selected in the place of the one that went, so the key
+// pressed for the one that went allows the other's prompt.
+await check("a request that goes away while open leaves nothing for a key to answer until another is chosen", async () => {
+  await showQueue([PUSH, OF_B, OF_C], 1);
+  if (!(await until(async () => (await asks()) === "/etc/hosts"))) throw new Error(`open: ${await asks()}`);
+  const before = answers.length;
+  await showQueue([PUSH, OF_C]);
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  if (answers.length !== before) throw new Error(`the key answered another request: ${JSON.stringify(answers[before])}`);
+  const boxes = await opened();
+  if (boxes.length) throw new Error(`Enter opened ${JSON.stringify(boxes)}`);
+  if (await page.locator("#inboxlist .qrow.on").count()) throw new Error("another request is drawn selected");
+  if (!(await detail.innerText()).includes("no longer waiting")) throw new Error(`the pane says ${JSON.stringify(await detail.innerText())}`);
+  await page.keyboard.press("j");
+  if (!(await until(async () => (await asks()) === "git push origin main"))) throw new Error(`after j: ${await asks()}`);
+  await page.keyboard.press("1");
+  if (!(await until(() => answers.length === before + 1))) throw new Error("a key does not answer the request chosen since");
+  if (answers[before].path !== `/api/queue/${PUSH.ref}`) throw new Error(`sent ${JSON.stringify(answers[before])}`);
+});
+// The answered item can leave the list before its own answer lands. What would make this fail: that
+// read as an item that went away, so answering down the list stops after each one.
+await check("an answer whose item leaves before it lands still moves on to the next item", async () => {
+  await showQueue([PUSH, OF_B, OF_C], 1);
+  if (!(await until(async () => (await asks()) === "/etc/hosts"))) throw new Error(`open: ${await asks()}`);
+  let land;
+  const held = new Promise(r => { land = r; });
+  const hold = async route => { await held; await route.fallback(); };
+  await page.route("**/api/queue/*", hold);
+  try {
+    await page.keyboard.press("1");
+    await showQueue([PUSH, OF_C]);
+    land();
+    if (!(await until(async () => (await asks()) === "/etc/passwd"))) throw new Error(`the pane says ${JSON.stringify(await detail.innerText())}`);
+  } finally { land(); await page.unroute("**/api/queue/*", hold); }
+});
 await page.evaluate(() => { openBox = window.__openBox; });
 await page.unroute("**/api/queue/*", promptAnswered);
 
@@ -787,6 +824,9 @@ await page.evaluate(() => loadQueue());
 // What would make this fail: the link not drawn for a missing token, the old page's Settings path
 // shown instead of this page's step, or the link not opening GitHub identities.
 await check("a write request with no token to serve it links to GitHub identities, where one is added", async () => {
+  // The request before it is gone from the list, so nothing is selected until this one is.
+  if (!(await until(async () => (await page.locator("#inboxgone").count()) === 1))) throw new Error(`detail: ${await detail.innerText()}`);
+  await page.locator("#inboxlist .qrow").first().click();
   const why = detail.locator(".idblocked");
   if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
   const said = await why.innerText();
