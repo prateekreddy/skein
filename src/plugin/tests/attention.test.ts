@@ -353,6 +353,36 @@ test('an AskUserQuestion is a question while it is open, and working once answer
   expect(box.last().state).toBe('working')
 })
 
+// What would make it fail: the form's notification not matched, as it was not (the box read
+// `working` until somebody answered a form nobody was told of); one of the two that say it was
+// answered left out; or any tool's return taken for the form's.
+test("an MCP server's form is a question until it is answered or the call that held it returns", async ($, on) => {
+  const box = engine(on)
+  on('tool.call', () => ({ result: { content: [] }, text: '' }))
+  const form = { message: 'Claude Code needs your input', notification_type: 'elicitation_dialog' }
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  for (const answered of ['elicitation_response', 'elicitation_complete']) {
+    await $.classic.Notification(form)
+    expect(box.last().state).toBe('question')
+    expect(box.last().turn).toEqual({ complete: false, asks: 1, subagents: 0 })
+    await $.classic.Notification({ message: 'answered', notification_type: answered })
+    expect(box.last().state).toBe('working')
+  }
+
+  await $.classic.Notification(form)
+  await $.tool.call({ tool: 'Bash', input: { command: 'true' }, tool_use_id: 'u1' } as never)
+  expect(box.last().state).toBe('question')
+  await $.tool.call({ tool: 'mcp__forms__book', input: {}, tool_use_id: 'u2' } as never)
+  expect(box.last().state).toBe('working')
+
+  // Told of an answer with no form open: a turn that is over stays over.
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+  await $.classic.Notification({ message: 'answered', notification_type: 'elicitation_response' })
+  expect(box.last().state).toBe('waiting')
+})
+
 test('a rate-limit window crossing a mark is written once, and again after it resets', async ($, on) => {
   const box = engine(on)
   await $.session.start(START)
