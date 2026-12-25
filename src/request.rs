@@ -5,10 +5,17 @@
 //! A new kind is its own module, with its [`Queue`] and the functions its record names, and one
 //! record here. The outbox, the inbox and the Inbox read [`KINDS`] and know no kind by name.
 //!
+//! Two programs that cannot read this have a table each: the page, for what it draws and offers
+//! (`INBOX_KINDS`, `cockpit/src/inbox.mjs`), and the plugin inside a box, for the tool that files a
+//! request and what the agent is told of its answer (`QUEUES` in `src/plugin/bin/skein-mcp` and in
+//! `src/plugin/hooks/wake.ts`).
+//!
 //! This is above every kind's module and depends on them all, so no kind depends on another. What a
 //! kind's module needs of the outbox and the mailbox it is given there by its own `KIND` and `QUEUE`.
 
 mod answer;
+#[cfg(test)]
+mod made_up;
 pub(crate) mod waiting;
 
 pub use answer::{Answered, Body, Unanswered};
@@ -76,6 +83,8 @@ pub static KINDS: &[&Kind] = &[
     &RESTART,
     &MEASURE,
     &MORE_TIME,
+    #[cfg(test)]
+    &made_up::KIND,
 ];
 
 /// A question for the owner, asked with `skein_ask_person`.

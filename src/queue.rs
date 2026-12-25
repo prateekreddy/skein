@@ -347,15 +347,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // comparator. Each queue is read by the `list` its own panel's reader wraps, so the inbox and
     // the panel cannot disagree about what is waiting; but here a read that fails is kept as the
     // error it is, because the panels' readers turn it into an empty list (SKEIN-1567).
-    let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {
-        let sandbox = crate::place::fleet_sandbox();
-        (
-            crate::request::owners()
-                .map(|kind| (kind, (kind.list)(&sandbox)))
-                .collect(),
-            crate::outbox::fleet_unreadable(crate::request::is_a_kind),
-        )
-    });
+    let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, read_lists);
     rows.extend(request_rows(lists, &repo_of));
     // A red default branch: read from what the server's GitHub tick kept, so asking costs one small
     // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
@@ -430,6 +422,17 @@ pub(crate) fn give_refs(rows: &mut [Row]) -> Option<Row> {
 /// inbox than it is on its own panel; and a decision recorded through the cockpit clears it at once
 /// ([`forget_decisions`]), so an answered card does not linger for the window.
 pub const DECISIONS_FRESH: Duration = Duration::from_secs(5);
+
+/// Every kind's list read now, for [`request_rows`].
+pub(crate) fn read_lists() -> DecisionLists {
+    let sandbox = crate::place::fleet_sandbox();
+    (
+        crate::request::owners()
+            .map(|kind| (kind, (kind.list)(&sandbox)))
+            .collect(),
+        crate::outbox::fleet_unreadable(crate::request::is_a_kind),
+    )
+}
 
 /// Each kind the owner answers with its list as read, and each box's requests skein copied and cannot
 /// read, with why no box's copies, or no box's outbox, could be listed (`outbox::fleet_unreadable`,
