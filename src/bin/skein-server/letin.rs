@@ -2,7 +2,7 @@
 //! switch's two routes, and [`settle`], which makes the port what the switch says. Closing it drops
 //! the listener and every connection it carried at once.
 
-use super::pairing::{look_soon, serve_machine_port, unix_now};
+use super::pairing::{look_soon, serve_machine_port, served, unix_now, IDLE};
 use super::*;
 use skein::machine::letin::{self, Listening, Place, State as LetIn};
 use std::net::SocketAddr;
@@ -61,7 +61,14 @@ async fn open(home: &std::path::Path) -> Result<(Port, SocketAddr), String> {
         .map_err(|e| format!("skein could not take {addr} inside the fleet's machine: {e}."))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let (stop, stopped) = watch::channel(false);
-    let ended = tokio::spawn(serve_machine_port(listener, config, ours, stopped));
+    let ended = tokio::spawn(serve_machine_port(
+        listener,
+        config,
+        ours,
+        stopped,
+        served(),
+        IDLE,
+    ));
     Ok((Port { stop, ended }, bound))
 }
 

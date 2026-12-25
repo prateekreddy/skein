@@ -43,6 +43,8 @@
 //! behind (`crate::volume`'s plan counts all of `private/` out): a pairing is between two
 //! installations, and the peer pairs again.
 
+use super::call::{Link, Open, Route, Who};
+use super::tls::Pin;
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -74,9 +76,19 @@ const CODE_LEN: usize = 20;
 /// Every HMAC input starts with this, so a proof made for one purpose is never valid for another.
 const DOMAIN: &[u8] = b"skein-pair-v1";
 
-/// How long a join waits to connect and then for the answer.
-const CONNECT: Duration = Duration::from_secs(5);
-const REPLY: Duration = Duration::from_secs(15);
+/// A route that asks one small thing of the machine port and is answered at once.
+const fn small(path: &'static str, who: Who) -> Route {
+    Route {
+        path,
+        who,
+        asks: Some(64 << 10),
+        wait: Duration::from_secs(15),
+        answers: 64 << 10,
+    }
+}
+pub static PAIR: Route = small(PAIR_PATH, Who::Anyone);
+pub static HELLO: Route = small(HELLO_PATH, Who::Paired);
+pub static FORGET: Route = small(FORGET_PATH, Who::Paired);
 
 /// This machine, as a pairing names it.
 #[derive(Debug, Clone)]
@@ -168,13 +180,8 @@ impl Way {
 /// Nothing is sent; the connection is dropped once the handshake is done. What a tunnel's
 /// up-detection asks ([`super::tunnel::up`]), since only a machine port can finish it.
 pub fn answers_at(home: &Path, at: &Address, pin: Option<String>) -> Result<(), String> {
-    only_loopback_in_a_test(at)?;
-    let id = identity(home)?;
-    let pin = match pin {
-        Some(fp) => super::tls::Pin::Exactly(fp),
-        None => super::tls::Pin::Learn,
-    };
-    open(&id, at, pin).map(|_| ())
+    let pin = pin.map_or(Pin::Learn, Pin::Exactly);
+    Open::to(&identity(home)?, at, pin).map(|_| ())
 }
 
 /// The two certificates a pairing binds, by fingerprint: the offering machine's, as the joiner saw
@@ -224,11 +231,10 @@ pub struct Hello {
 
 /// The machine routes' protocol. One number, and no older one is spoken: two machines on different
 /// numbers see each other's rows and can forget each other, and no job or repo crosses between
-/// them. [`super::call::call`] says it on each request in [`PROTOCOL_HEADER`], the machine port
-/// refuses another one before the route runs, and an answer that does not say it is refused here.
+/// them ([`Who::SameSkein`]). Each request and each answer says it in [`PROTOCOL_HEADER`].
 pub const PROTOCOL: u32 = 2;
 
-/// The header that carries [`PROTOCOL`] on every job and repo request and on its answer.
+/// The header that carries [`PROTOCOL`].
 pub const PROTOCOL_HEADER: &str = "x-skein-protocol";
 
 /// What is said when the machine `named` speaks another [`PROTOCOL`].
@@ -705,22 +711,14 @@ fn tell_forgotten(home: &Path, peer: &Peer) -> Told {
     if peer.ssh.is_none() && peer.address.is_none() {
         return Told::NoAddress;
     }
-    // Through its tunnel for a machine reached over SSH, whose `address` is the `ssh://` line.
-    let address = peer.address.clone().unwrap_or_default();
-    let pin = peer.fingerprint.clone();
-    let sent = (|| {
-        let at = reach_of(peer)?;
-        only_loopback_in_a_test(&at)?;
-        let id = identity(home)?;
-        let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
-        exchange(&mut open, &at, "POST", FORGET_PATH, Some("{}"))
-    })();
-    match sent {
-        Ok((200, _)) => Told::Yes,
-        Ok((403, _)) => Told::Already,
-        Ok((n, body)) => Told::Unreachable(format!(
-            "{address} refused the notice ({n}): {}",
-            body.trim()
+    match Link::to(home, peer).ask(&FORGET, &serde_json::json!({})) {
+        Ok(r) if r.status == 200 => Told::Yes,
+        Ok(r) if r.status == 403 => Told::Already,
+        Ok(r) => Told::Unreachable(format!(
+            "{} refused the notice ({}): {}",
+            peer.address.as_deref().unwrap_or_default(),
+            r.status,
+            r.said()
         )),
         Err(why) => Told::Unreachable(why),
     }
@@ -935,9 +933,8 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
     let code = normalise_code(typed)?;
     may_record(&dir(&here.home))?;
     let at = way.reach();
-    only_loopback_in_a_test(&at)?;
     let id = identity(&here.home)?;
-    let mut open = open(&id, &at, super::tls::Pin::Learn)?;
+    let mut open = Open::to(&id, &at, Pin::Learn)?;
     let seen = Fingerprints {
         offerer: open.theirs.clone(),
         joiner: id.fingerprint.clone(),
@@ -949,9 +946,9 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         proof: join_proof(&code, &here.fleet_id, &here.machine, &nonce, &seen),
         nonce: nonce.clone(),
     };
-    let body = serde_json::to_string(&asked).map_err(|e| e.to_string())?;
-    let (status, reply) = exchange(&mut open, &at, "POST", PAIR_PATH, Some(&body))?;
-    match status {
+    let body = serde_json::to_vec(&asked).map_err(|e| e.to_string())?;
+    let (reply, _) = open.send(&PAIR, body.len() as u64, &mut |w| w.write_all(&body))?;
+    match reply.status {
         200 => {}
         403 => {
             return Err(format!(
@@ -964,10 +961,11 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
                 "{at} is this machine's own fleet; pair with another machine"
             ))
         }
-        n => return Err(format!("{at} refused the pairing ({n}): {}", reply.trim())),
+        n => return Err(format!("{at} refused the pairing ({n}): {}", reply.said())),
     }
-    let answer: Answer = serde_json::from_str(&reply)
-        .map_err(|_| format!("{at} answered, but not as a skein machine port does"))?;
+    let answer: Answer = reply
+        .read()
+        .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;
     accepted(here, &code, &nonce, &seen, &answer).map_err(|why| match why {
         Accepted::Itself => format!("{at} is this machine's own fleet; pair with another machine"),
         Accepted::Forged => format!(
@@ -1123,15 +1121,9 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
         .into_iter()
         .find(|p| p.fleet_id == fleet_id)
         .ok_or_else(|| missed("this machine is not paired with that fleet".to_string()))?;
-    let pin = peer.fingerprint.clone();
     let at = reach_of(&peer).map_err(missed)?;
-    only_loopback_in_a_test(&at).map_err(missed)?;
-    let id = identity(home).map_err(missed)?;
-    let mut open = open(&id, &at, super::tls::Pin::Exactly(pin)).map_err(missed)?;
-    let body = serde_json::to_string(ours).map_err(|e| missed(e.to_string()))?;
-    let (status, body) =
-        exchange(&mut open, &at, "POST", HELLO_PATH, Some(&body)).map_err(missed)?;
-    match status {
+    let reply = Link::to(home, &peer).ask(&HELLO, ours).map_err(missed)?;
+    match reply.status {
         200 => {}
         403 => {
             return Err(Unheard::Forgot(format!(
@@ -1139,9 +1131,9 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
                 peer.name
             )))
         }
-        n => return Err(missed(format!("{at} refused ({n}): {}", body.trim()))),
+        n => return Err(missed(format!("{at} refused ({n}): {}", reply.said()))),
     }
-    let hello: Hello = serde_json::from_str(&body).map_err(|_| {
+    let hello: Hello = reply.read().ok_or_else(|| {
         missed(format!(
             "{at} answered, but not as a skein machine port does"
         ))
@@ -1193,129 +1185,6 @@ pub fn find_way(home: &Path, peer: &Peer, candidates: &[String]) -> Result<Optio
             }))
         })
     })
-}
-
-pub(super) fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
-    if crate::util::in_test() && !loopback(&at.host) {
-        return Err(format!(
-            "refusing to reach {at} from a test process: a test pairs only over loopback"
-        ));
-    }
-    Ok(())
-}
-
-fn loopback(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
-
-/// A finished TLS handshake with another machine's port, and the fingerprint it presented.
-pub(super) struct Open {
-    pub(super) tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
-    pub(super) theirs: String,
-}
-
-/// Connect to `at` and finish the handshake, presenting `id` and trusting the server by `pin`.
-pub(super) fn open(
-    id: &super::tls::Identity,
-    at: &Address,
-    pin: super::tls::Pin,
-) -> Result<Open, String> {
-    use std::net::ToSocketAddrs;
-    let nothing = |e: &dyn std::fmt::Display| {
-        format!(
-            "nothing answered at {at} ({e}). Check that \"Let my other machines reach this skein\" is \
-             on there, and that both machines are on one network"
-        )
-    };
-    let addrs = (at.host.as_str(), at.port)
-        .to_socket_addrs()
-        .map_err(|e| nothing(&e))?;
-    let mut last: Option<std::io::Error> = None;
-    let mut stream = None;
-    for addr in addrs {
-        match std::net::TcpStream::connect_timeout(&addr, CONNECT) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    let mut sock = stream.ok_or_else(|| match last {
-        Some(e) => nothing(&e),
-        None => nothing(&"the name resolved to no address"),
-    })?;
-    sock.set_read_timeout(Some(REPLY)).ok();
-    sock.set_write_timeout(Some(REPLY)).ok();
-    let pinned = match &pin {
-        super::tls::Pin::Exactly(fp) => Some(fp.clone()),
-        super::tls::Pin::Learn => None,
-    };
-    let (mut conn, seen) = super::tls::client(id, pin)?;
-    while conn.is_handshaking() {
-        if let Err(e) = conn.complete_io(&mut sock) {
-            return Err(match (pinned, seen.get()) {
-                (Some(pinned), Some(shown)) if pinned != shown => format!(
-                    "{at} answered with a different certificate from the one it paired with, so \
-                     nothing was sent to it. If that machine was reinstalled, pair with it again; \
-                     if not, something else is answering at its address."
-                ),
-                _ => format!(
-                    "{at} answered, but not as a skein machine port does ({e}). Check the address, \
-                     and that the other machine runs a skein that speaks TLS on its machine port."
-                ),
-            });
-        }
-    }
-    let theirs = super::tls::peer_fingerprint(&conn)
-        .ok_or_else(|| format!("{at} presented no certificate"))?;
-    Ok(Open {
-        tls: rustls::StreamOwned::new(conn, sock),
-        theirs,
-    })
-}
-
-/// One request, one answer, connection closed.
-fn exchange(
-    open: &mut Open,
-    at: &Address,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-) -> Result<(u16, String), String> {
-    use std::io::{Read, Write};
-    let body = body.unwrap_or("");
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {at}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    open.tls
-        .write_all(request.as_bytes())
-        .and_then(|_| open.tls.flush())
-        .map_err(|e| format!("{at} stopped answering: {e}"))?;
-    let mut raw = Vec::new();
-    match (&mut open.tls).take(64 * 1024).read_to_end(&mut raw) {
-        Ok(_) => {}
-        // A peer that closes the socket without TLS's close message has still said all it said;
-        // the answer is judged by whether it parses.
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-        Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
-    }
-    let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse().ok())
-        .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;
-    Ok((status, body.to_string()))
 }
 
 // ------------------------------------------------------------------------------------------------

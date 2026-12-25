@@ -394,6 +394,13 @@ the measurements as rows, with the commands that repeat them.
   checked in one place on each side. The status and the forget cross between versions: the first is
   how the other's version is learnt, and the second must work whatever it is.
 
+**As built (SKEIN-2107): one link.** Everything one machine asks another goes through
+`src/machine/call.rs`. A `Route` says a route's path, who may call it (anyone, a paired machine, or
+one of the same protocol), and how much and how long it may take; `served` in
+`src/bin/skein-server/pairing.rs` is the one list of what the machine port answers, and its callers
+are judged in one place, from the `Route`. A `Link` keeps its connection between two asks, so a job
+is followed over one; the machine port ends one that carried nothing for a minute.
+
 ## Which primitives it composes
 
 - **State.** Declared: the two switches, the repo's switch, the peer records. Requested: the box's

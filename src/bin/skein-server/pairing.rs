@@ -2,6 +2,7 @@
 //! and the machine port, which answers other machines and serves nothing of the cockpit's.
 
 use super::*;
+use skein::machine::call::Route;
 
 pub(super) fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -387,13 +388,15 @@ async fn machine_pair(
     }
 }
 
-/// Every route but the pairing is served only to a certificate one of this machine's peers paired
-/// with; anything else is refused before the route runs. The peer it is goes on the request.
-async fn pinned(
+/// Ask of a caller what `route` does ([`Route::refusal`]), before the route runs. The peer it is goes
+/// on the request, and the answer says this machine's protocol.
+async fn admitted(
+    axum::extract::State(route): axum::extract::State<&'static Route>,
     axum::Extension(Caller(seen)): axum::Extension<Caller>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    use skein::machine::pair::{PROTOCOL, PROTOCOL_HEADER};
     let home = skein::config::skein_home();
     let peer = tokio::task::spawn_blocking(move || {
         skein::machine::pair::peer_with_fingerprint(&home, &seen.joiner)
@@ -401,36 +404,21 @@ async fn pinned(
     .await
     .ok()
     .flatten();
-    match peer {
-        Some(peer) => {
-            req.extensions_mut().insert(peer);
-            next.run(req).await
-        }
-        None => refused(
-            StatusCode::FORBIDDEN,
-            "this machine is not paired with the certificate that called; pair the two machines \
-             again"
-                .to_string(),
-        ),
-    }
-}
-
-/// A route that serves only a machine speaking this one's protocol, as its request says in
-/// `machine::pair::PROTOCOL_HEADER`; any other is refused before the route runs. The answer says
-/// this machine's own.
-async fn same_protocol(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    use skein::machine::pair::{other_protocol, PROTOCOL, PROTOCOL_HEADER};
-    let theirs = req
+    let speaks = req
         .headers()
         .get(PROTOCOL_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u32>().ok());
-    let mut answer = match theirs {
-        Some(PROTOCOL) => next.run(req).await,
-        _ => refused(
-            StatusCode::UPGRADE_REQUIRED,
-            other_protocol(&skein::machine::status().machine),
+        .and_then(|v| v.to_str().ok()?.trim().parse().ok());
+    let mut answer = match route.refusal(peer.is_some(), speaks) {
+        Some((status, said)) => refused(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
+            said,
         ),
+        None => {
+            if let Some(peer) = peer {
+                req.extensions_mut().insert(peer);
+            }
+            next.run(req).await
+        }
     };
     answer
         .headers_mut()
@@ -577,61 +565,40 @@ impl skein::reconcile::Reconciler for MachineLook {
     }
 }
 
+/// A route of the machine port, and what answers it.
+pub(super) type Served = (&'static Route, axum::routing::MethodRouter);
+
 /// The machine port's routes, and nothing else: no cockpit page, no API, no token. Its own
 /// listener, so the cockpit's port and its token stay out of reach of other machines
-/// (`docs/designs/jobs-on-another-machine.md`, "Finding and trusting each other"). Routes above
-/// the `route_layer` are pinned; the pairing, below it, is the one a certificate nobody has pinned
-/// may reach, and it pairs only with the code.
-///
-/// A job's and a repo's routes serve only a machine of this protocol ([`same_protocol`]). The hello
-/// and the forget serve any, since the hello is how the other's protocol is learnt.
-fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
-    let work = Router::new()
-        // A job from a paired machine (SKEIN-1743): its list, then the job and its files, which
-        // may be any size, unpacked as they arrive.
-        .route(
-            skein::remotejob::OFFER_PATH,
-            post(super::remotejob::machine_jobs_offer).layer(axum::extract::DefaultBodyLimit::max(
-                skein::remotejob::MAX_HEADER_BYTES as usize,
-            )),
-        )
-        .route(
-            skein::remotejob::SEND_PATH,
-            post(super::remotejob::machine_jobs_send)
-                .layer(axum::extract::DefaultBodyLimit::disable()),
-        )
-        // Its output and status, read by offset, and its stop (SKEIN-1744).
-        .route(
-            skein::remotejob::OUTPUT_PATH,
-            post(super::remotejob::machine_jobs_output),
-        )
-        .route(
-            skein::remotejob::STOP_PATH,
-            post(super::remotejob::machine_jobs_stop),
-        )
-        // A repo moved here from a paired machine (SKEIN-1805): the room, then its bundle of
-        // any size, written to disk as it arrives, then the answer that starts it.
-        .route(
-            skein::machine::repo::ROOM_PATH,
-            post(super::repomove::machine_repo_room),
-        )
-        .route(
-            skein::machine::repo::SEND_PATH,
-            post(super::repomove::machine_repo_send)
-                .layer(axum::extract::DefaultBodyLimit::disable()),
-        )
-        .route(
-            skein::machine::repo::START_PATH,
-            post(super::repomove::machine_repo_start),
-        )
-        .route_layer(axum::middleware::from_fn(same_protocol));
-    Router::new()
-        .route(skein::machine::pair::HELLO_PATH, post(machine_hello))
-        .route(skein::machine::pair::FORGET_PATH, post(machine_forget))
-        .merge(work)
-        .route_layer(axum::middleware::from_fn(pinned))
-        .route(skein::machine::pair::PAIR_PATH, post(machine_pair))
-        .layer(axum::Extension(Caller(seen)))
+/// (`docs/designs/jobs-on-another-machine.md`, "Finding and trusting each other"). A new one is a
+/// line here, and who may call it is in its [`Route`].
+pub(super) fn served() -> Vec<Served> {
+    use super::{remotejob as job, repomove as repo};
+    use skein::machine::{pair, repo as moved};
+    vec![
+        (&pair::PAIR, post(machine_pair)),
+        (&pair::HELLO, post(machine_hello)),
+        (&pair::FORGET, post(machine_forget)),
+        (&skein::remotejob::OFFER, post(job::machine_jobs_offer)),
+        (&skein::remotejob::SEND, post(job::machine_jobs_send)),
+        (&skein::remotejob::OUTPUT, post(job::machine_jobs_output)),
+        (&skein::remotejob::STOP, post(job::machine_jobs_stop)),
+        (&moved::ROOM, post(repo::machine_repo_room)),
+        (&moved::SEND, post(repo::machine_repo_send)),
+        (&moved::START, post(repo::machine_repo_start)),
+    ]
+}
+
+/// The routes `served`, each asking of its caller what it says.
+fn machine_routes(served: Vec<Served>) -> Router {
+    served.into_iter().fold(Router::new(), |all, (route, by)| {
+        let most = route.asks.map_or_else(
+            axum::extract::DefaultBodyLimit::disable,
+            axum::extract::DefaultBodyLimit::max,
+        );
+        let asks = axum::middleware::from_fn_with_state(route, admitted);
+        all.route(route.path, by.layer(most).route_layer(asks))
+    })
 }
 
 /// How many connections may be waiting on the machine port's doorstep at once (SKEIN-1780): TLS
@@ -650,6 +617,9 @@ pub(super) fn machine_doorstep() -> &'static std::sync::Arc<skein::knock::Doorst
         std::sync::OnceLock::new();
     ONE.get_or_init(|| skein::knock::Doorstep::with_room(MACHINE_ROOM))
 }
+
+/// How long a connection may be open with no request on its way.
+pub(super) const IDLE: Duration = Duration::from_secs(60);
 
 /// The machine port's accept loop: TLS first, then the routes, with the handshake's two
 /// fingerprints on every request the connection carries. `axum::serve` cannot do the first, so the
@@ -670,14 +640,17 @@ pub(super) async fn serve_machine_port(
     config: std::sync::Arc<rustls::ServerConfig>,
     ours: String,
     mut stopped: tokio::sync::watch::Receiver<bool>,
+    served: Vec<Served>,
+    idle: Duration,
 ) {
-    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
     use hyper_util::server::conn::auto::Builder as ConnBuilder;
     use hyper_util::service::TowerToHyperService;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
     let door = machine_doorstep();
     let grace = skein::knock::grace();
     let mut failing = 0u32;
+    let routes = machine_routes(served);
     loop {
         let arrived = tokio::select! {
             arrived = listener.accept() => arrived,
@@ -700,6 +673,7 @@ pub(super) async fn serve_machine_port(
         let knock = door.admit();
         let acceptor = acceptor.clone();
         let ours = ours.clone();
+        let routes = routes.clone();
         let mut stopped = stopped.clone();
         tokio::spawn(async move {
             let deadline = tokio::time::sleep(grace);
@@ -730,11 +704,19 @@ pub(super) async fn serve_machine_port(
             if pinned {
                 knock.prove();
             }
-            let routes = machine_routes(skein::machine::pair::Fingerprints {
-                offerer: ours,
-                joiner: theirs,
-            });
-            let builder = ConnBuilder::new(TokioExecutor::new());
+            let routes = routes.layer(axum::Extension(Caller(
+                skein::machine::pair::Fingerprints {
+                    offerer: ours,
+                    joiner: theirs,
+                },
+            )));
+            let mut builder = ConnBuilder::new(TokioExecutor::new());
+            // A connection is kept between two asks, and one whose machine went to sleep says
+            // nothing: it ends once no request came for this long.
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(idle);
             let conn =
                 builder.serve_connection(TokioIo::new(tls), TowerToHyperService::new(routes));
             tokio::pin!(conn);
@@ -755,5 +737,81 @@ pub(super) async fn serve_machine_port(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skein::machine::{call, pair, tls};
+
+    /// **A route made up here is asked and answered by its [`Route`] and one line of what is
+    /// served**, only its own caller reaches it, and a connection nobody asks over ends.
+    ///
+    /// What would make it fail: a route that needs anything else written down for it; the peer not
+    /// told to what answers it; `who` not asked of the caller; an idle connection kept for ever.
+    #[test]
+    fn a_made_up_route_is_one_line_here() {
+        static MADE_UP: Route = Route {
+            path: "/machine/made-up",
+            who: call::Who::SameSkein,
+            asks: Some(1 << 10),
+            wait: Duration::from_secs(20),
+            answers: 1 << 10,
+        };
+        async fn made_up(
+            axum::Extension(peer): axum::Extension<pair::Peer>,
+            Json(asked): Json<String>,
+        ) -> String {
+            format!("\"{asked}, {}\"", peer.name)
+        }
+
+        let _env = super::super::env_lock();
+        let dir = super::super::scratch_dir("made-up");
+        let mut pins = super::super::env_pins();
+        pins.set("SKEIN_HOME", dir.join("here"));
+        // Each home's certificate, and its record of the machine whose certificate is `theirs`.
+        let id = |home: &str| {
+            std::fs::create_dir_all(skein::state::home::machine(&dir.join(home))).unwrap();
+            pair::identity(&dir.join(home)).unwrap()
+        };
+        let paired = |home: &str, name: &str, theirs: &tls::Identity, at: Option<String>| {
+            let peer = serde_json::json!({ "fleet_id": name, "name": name, "address": at,
+                "paired_at": 0, "fingerprint": theirs.fingerprint });
+            let record = skein::state::home::machine(&dir.join(home)).join("peers.json");
+            std::fs::write(record, serde_json::json!([peer]).to_string()).unwrap();
+            serde_json::from_value::<pair::Peer>(peer).unwrap()
+        };
+        let (here, there, stranger) = (id("here"), id("there"), id("stranger"));
+        paired("here", "m3-max", &there, None);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let at = listener.local_addr().unwrap().to_string();
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        rt.spawn(serve_machine_port(
+            listener,
+            tls::server_config(&here).unwrap(),
+            here.fingerprint.clone(),
+            stopped,
+            vec![(&MADE_UP, post(made_up))],
+            Duration::from_secs(1),
+        ));
+
+        let peer = paired("there", "mini-01", &here, Some(at));
+        let home = dir.join("there");
+        let mut link = call::Link::to(&home, &peer);
+        let said = link.ask(&MADE_UP, &"hello").unwrap();
+        assert_eq!(said.read::<String>().unwrap(), "hello, m3-max");
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!link.connected(), "a connection nobody asks over was kept");
+        let said = link.ask(&MADE_UP, &"again").unwrap();
+        assert_eq!(said.read::<String>().unwrap(), "again, m3-max");
+        let home = dir.join("stranger");
+        let said = call::Link::to(&home, &peer).ask(&MADE_UP, &"hello");
+        assert_eq!(said.unwrap().status, 403, "{}", stranger.fingerprint);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

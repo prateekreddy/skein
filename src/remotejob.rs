@@ -54,6 +54,7 @@
 
 use crate::jobs::remote::{results_dir, write_outcome, Outcome, Sent, ToSend};
 use crate::jobs::{Places, Request, CLASSES};
+use crate::machine::call::{Link, Reply, Route, Who};
 use crate::volume::jobfiles::{self, Entry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -96,12 +97,38 @@ pub const START_WITHIN: Duration = Duration::from_secs(60);
 const MAX_LIST_BYTES: u64 = 16 << 20;
 /// The most a job's header (the job and its list) may be on the receiving side.
 pub const MAX_HEADER_BYTES: u64 = 64 << 20;
-/// How long an offer may take to be answered: past this the machine is not answering now.
-const OFFER_WAIT: Duration = Duration::from_secs(30);
-/// How long a stop waits for its job to have arrived: within the [`OFFER_WAIT`] it is answered in.
+/// How long a stop waits for its job to have arrived: within what [`STOP`] is answered in.
 const STOP_WAIT: Duration = Duration::from_secs(20);
-/// How long a send may take to be answered: the far side unpacks and may start a box first.
-const SEND_WAIT: Duration = Duration::from_secs(300);
+
+pub static OFFER: Route = Route {
+    path: OFFER_PATH,
+    who: Who::SameSkein,
+    asks: Some(MAX_HEADER_BYTES as usize),
+    // Past this the machine is not answering now.
+    wait: Duration::from_secs(30),
+    answers: MAX_HEADER_BYTES as usize,
+};
+/// The far side unpacks and may start a box before it answers.
+pub static SEND: Route = Route {
+    path: SEND_PATH,
+    asks: None,
+    wait: Duration::from_secs(300),
+    ..OFFER
+};
+/// Asked over a connection that is kept, so one that died without a word is given up sooner than
+/// a machine that was just reached.
+pub static OUTPUT: Route = Route {
+    path: OUTPUT_PATH,
+    asks: Some(64 << 10),
+    wait: Duration::from_secs(10),
+    answers: OUTPUT_CHUNK as usize + (64 << 10),
+    ..OFFER
+};
+pub static STOP: Route = Route {
+    path: STOP_PATH,
+    asks: Some(64 << 10),
+    ..OFFER
+};
 
 /// What the queue's loop sends its `sending` and `sent` jobs to ([`crate::jobs::watch_jobs`]): each
 /// job not already on its way is sent, or followed, on a thread of its own. About once a minute it
@@ -273,9 +300,8 @@ fn send_within(
         (_, Some(peer)) => peer,
         (_, None) => return not_known(places, job),
     };
-    let far = Live {
-        home,
-        peer: &peer,
+    let mut far = Live {
+        link: Link::to(home, &peer),
         from_box: &job.box_name,
         id: &job.id,
     };
@@ -292,7 +318,7 @@ fn send_within(
                 ..Sent::default()
             });
         }
-        match ask_offer(&far, ready.as_ref().ok()) {
+        match ask_offer(&mut far, ready.as_ref().ok()) {
             Asked::Has(started) => return went(&peer.name, ready.ok(), changed, started),
             Asked::Taking => heard = std::time::Instant::now(),
             Asked::GaveUp(said) => return here(refusal.unwrap_or(said)),
@@ -318,7 +344,7 @@ fn send_within(
                             return here(format!("the send could not be noted here ({e})"));
                         }
                     }
-                    match send_files(&far, with, &crossing) {
+                    match send_files(&mut far, with, &crossing) {
                         Went::Taken(started) => {
                             return went(&peer.name, ready.ok(), changed, started)
                         }
@@ -342,7 +368,7 @@ fn send_within(
                 // Nothing to send it with again, so it is given up there, which the next ask says.
                 Err(why) => {
                     refusal = Some(why.clone());
-                    let _ = far.ask(STOP_PATH, 0, 64 << 10);
+                    let _ = far.stop();
                 }
             },
         }
@@ -492,31 +518,28 @@ enum Asked {
 }
 
 /// Offer the job, or with nothing `ready` only ask after it.
-fn ask_offer(far: &Live, ready: Option<&Ready>) -> Asked {
+fn ask_offer(far: &mut Live, ready: Option<&Ready>) -> Asked {
     let ask = OfferAsk {
         id: far.id.to_string(),
         from_box: far.from_box.to_string(),
         from_repo: ready.map(|r| r.repo_id.clone()).unwrap_or_default(),
         files: ready.map(|r| r.listed.entries.clone()).unwrap_or_default(),
     };
-    let Ok(body) = serde_json::to_vec(&ask) else {
-        return Asked::No("its list could not be written".into());
-    };
-    let machine = &far.peer.name;
-    let reply = match far.post(OFFER_PATH, &body, MAX_HEADER_BYTES) {
+    let machine = &far.link.peer.name;
+    let reply = match far.link.ask(&OFFER, &ask) {
         Err(why) => return Asked::No(format!("{machine} did not answer: {why}")),
         Ok(r) if r.status == GIVEN_UP => return Asked::GaveUp(r.said()),
         Ok(r) if r.status != 200 => return Asked::No(r.said()),
         Ok(r) => r,
     };
-    match serde_json::from_slice::<OfferAnswer>(&reply.body) {
-        Err(_) => Asked::No(format!("{machine} answered the offer unreadably")),
-        Ok(OfferAnswer {
+    match reply.read::<OfferAnswer>() {
+        None => Asked::No(format!("{machine} answered the offer unreadably")),
+        Some(OfferAnswer {
             already: Some(started),
             ..
         }) => Asked::Has(started),
-        Ok(answer) if answer.taking => Asked::Taking,
-        Ok(answer) => match refuses(machine, &answer, std::env::consts::ARCH) {
+        Some(answer) if answer.taking => Asked::Taking,
+        Some(answer) => match refuses(machine, &answer, std::env::consts::ARCH) {
             Some(why) => Asked::No(why),
             None => Asked::Lacks(answer),
         },
@@ -534,7 +557,7 @@ enum Went {
 }
 
 /// Send the job with the files `crossing`.
-fn send_files(far: &Live, ready: &Ready, crossing: &[Entry]) -> Went {
+fn send_files(far: &mut Live, ready: &Ready, crossing: &[Entry]) -> Went {
     let req = &ready.req;
     let cwd = Path::new(&req.cwd)
         .strip_prefix(&ready.tree)
@@ -562,34 +585,21 @@ fn send_files(far: &Live, ready: &Ready, crossing: &[Entry]) -> Went {
         return Went::No("the job could not be written".into());
     };
     let mut all_went = false;
-    let reply = crate::machine::call::call(
-        far.home,
-        far.peer,
-        "POST",
-        SEND_PATH,
-        crate::machine::call::Body {
-            content_type: "application/octet-stream",
-            len: 8 + head.len() as u64 + jobfiles::tar_len(crossing),
-            write: &mut |w| {
-                w.write_all(&(head.len() as u64).to_be_bytes())?;
-                w.write_all(&head)?;
-                let written = jobfiles::write_tar(&ready.tree, crossing, w);
-                all_went = written.is_ok();
-                written
-            },
-        },
-        crate::machine::call::Wait {
-            for_answer: SEND_WAIT,
-            max_reply: 1 << 20,
-        },
-    );
-    let machine = &far.peer.name;
+    let len = 8 + head.len() as u64 + jobfiles::tar_len(crossing);
+    let reply = far.link.send(&SEND, len, &mut |w| {
+        w.write_all(&(head.len() as u64).to_be_bytes())?;
+        w.write_all(&head)?;
+        let written = jobfiles::write_tar(&ready.tree, crossing, w);
+        all_went = written.is_ok();
+        written
+    });
+    let machine = &far.link.peer.name;
     match reply {
         Err(why) if all_went => Went::Unknown(format!("sending to {machine} failed: {why}")),
         Err(why) => Went::No(format!("sending to {machine} failed: {why}")),
-        Ok(r) if r.status == 200 => match serde_json::from_slice(&r.body) {
-            Ok(started) => Went::Taken(started),
-            Err(_) => Went::Unknown(format!("{machine} answered the job unreadably")),
+        Ok(r) if r.status == 200 => match r.read() {
+            Some(started) => Went::Taken(started),
+            None => Went::Unknown(format!("{machine} answered the job unreadably")),
         },
         // Not an answer of the route's own, which has always decided when it answers.
         Ok(r) if matches!(r.status, 426 | 500) => Went::Unknown(r.said()),
@@ -1418,59 +1428,28 @@ pub fn follow(
 
 /// The far machine over its machine port.
 struct Live<'a> {
-    home: &'a Path,
-    peer: &'a crate::machine::pair::Peer,
+    link: Link<'a>,
     from_box: &'a str,
     id: &'a str,
 }
 
 impl Live<'_> {
-    fn post(
-        &self,
-        path: &str,
-        body: &[u8],
-        max_reply: u64,
-    ) -> Result<crate::machine::call::Reply, String> {
-        crate::machine::call::call(
-            self.home,
-            self.peer,
-            "POST",
-            path,
-            crate::machine::call::Body {
-                content_type: "application/json",
-                len: body.len() as u64,
-                write: &mut |w| w.write_all(body),
-            },
-            crate::machine::call::Wait {
-                for_answer: OFFER_WAIT,
-                max_reply,
-            },
-        )
-    }
-
-    fn ask(&self, path: &str, from: u64, max_reply: u64) -> Result<Vec<u8>, String> {
-        let body = serde_json::to_vec(&Follow {
-            from_box: self.from_box.to_string(),
-            id: self.id.to_string(),
-            from,
-        })
-        .map_err(|e| e.to_string())?;
-        let reply = self.post(path, &body, max_reply)?;
-        match reply.status {
-            200 => Ok(reply.body),
-            _ => Err(reply.said()),
-        }
+    fn ask(&mut self, route: &Route, from: u64) -> Result<Reply, String> {
+        let (from_box, id) = (self.from_box.to_string(), self.id.to_string());
+        let ask = Follow { from_box, id, from };
+        self.link.ask(route, &ask)?.done()
     }
 }
 
 impl Far for Live<'_> {
     fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
-        let body = self.ask(OUTPUT_PATH, from, OUTPUT_CHUNK + (64 << 10))?;
-        parse_output_reply(&body).ok_or_else(|| format!("{} answered unreadably", self.peer.name))
+        let body = self.ask(&OUTPUT, from)?.body;
+        parse_output_reply(&body)
+            .ok_or_else(|| format!("{} answered unreadably", self.link.peer.name))
     }
 
     fn stop(&mut self) -> Result<(), String> {
-        self.ask(STOP_PATH, 0, 64 << 10).map(|_| ())
+        self.ask(&STOP, 0).map(|_| ())
     }
 }
 
@@ -1571,8 +1550,7 @@ fn follow_live(places: &Places, home: &Path, job: &ToSend) {
         return;
     };
     let mut far = Live {
-        home,
-        peer: &peer,
+        link: Link::to(home, &peer),
         from_box: &job.box_name,
         id: &job.id,
     };
