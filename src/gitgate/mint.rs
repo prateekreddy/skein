@@ -1517,6 +1517,100 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     problems
 }
 
+/// **Put what box `box_name` holds already in the kind the route it is on takes** (SKEIN-2116): its
+/// tokens, or placeholders for them ([`crate::ghbroker::places_placeholders`]). For a box somebody is
+/// waiting at a terminal to have opened again: nothing is asked of GitHub, and a refresh of this box
+/// that is under way is not waited for. The refresh that follows does the rest.
+///
+/// It gives a box nothing [`refresh_tokens`] would not. What the box may no longer hold goes first,
+/// and a placeholder becomes the token behind it only where the box's identity would be given that
+/// token for that file now ([`gives_now`]). Any other is left as it is, worth nothing off the
+/// broker's route. An App's token keeps its age, which is what says when GitHub expires it.
+pub fn fit_tokens_to_route(box_name: &str) -> Vec<String> {
+    let Some(name) = crate::util::Name::new(box_name) else {
+        return vec![crate::util::box_name_refusal(box_name)];
+    };
+    let name = &name;
+    let home = crate::config::skein_home();
+    let dir = box_tokens_dir(name);
+    if let Some(why) = linked_away(box_name, &dir) {
+        return vec![why];
+    }
+    let lock = crate::state::locks::box_tokens(&home, name);
+    let _turn = match crate::state::locks::take_within(&lock, std::time::Duration::ZERO) {
+        Ok(Some(held)) => held,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![format!("could not look at the tokens this box holds: {e}")],
+    };
+    let (_, mut problems) = withdraw_unheld(box_name, &dir);
+    let brokered = crate::ghbroker::places_placeholders(&home, name.as_str());
+    for rel in crate::ghbroker::book::files_under(&dir) {
+        let path = dir.join(&rel);
+        if path == crate::state::access::no_identity_path(&dir) {
+            continue;
+        }
+        let Ok(held) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if crate::ghbroker::book::is_placeholder(held.trim()) == brokered {
+            continue;
+        }
+        let Some(token) = crate::ghbroker::book::token_behind(&home, name, &path) else {
+            continue;
+        };
+        if !brokered && !gives_now(&home, name, &dir, &rel, &token) {
+            continue;
+        }
+        let since = modified(&path);
+        let done = match brokered {
+            true => crate::ghbroker::book::place(&home, name, &path, &token),
+            false => crate::secret::write_for_box(&path, &token),
+        }
+        .and_then(|()| since.map_or(Ok(()), |at| set_modified(&path, at)));
+        if let Err(e) = done {
+            problems.push(format!("{}: {e}", rel.display()));
+        }
+    }
+    problems.extend(crate::ghbroker::book::sweep(&home, name));
+    problems
+}
+
+/// Whether a refresh would give box `name` the token `held` at `rel` in its token directory `dir`,
+/// as far as this machine can say without asking GitHub: by the box's identity as it is now, and
+/// for an App's token, while GitHub still takes it.
+fn gives_now(
+    home: &std::path::Path,
+    name: &crate::util::Name,
+    dir: &std::path::Path,
+    rel: &std::path::Path,
+    held: &Secret,
+) -> bool {
+    let of_the_app = || still_given(home, name, &dir.join(rel), true);
+    let reads = box_reads(name);
+    let file = rel.to_string_lossy();
+    match file.strip_prefix("read/") {
+        Some("_any") => reads.read_token && read_pat().is_some_and(|pat| pat.is(held)),
+        Some(_) => reads.app && of_the_app(),
+        None => {
+            let slug = file.replace("%2F", "/");
+            grant_identity(name, &slug).is_ok_and(|whose| match app_minted(dir, &slug).is_file() {
+                true => whose.owns_app() && of_the_app(),
+                false => credential_of(&slug, &whose).is_some_and(|(_, token)| token.is(held)),
+            })
+        }
+    }
+}
+
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn set_modified(path: &std::path::Path, at: std::time::SystemTime) -> Result<(), String> {
+    std::fs::File::open(path)
+        .and_then(|file| file.set_modified(at))
+        .map_err(|e| format!("its age could not be kept: {e}"))
+}
+
 /// **Whether a failed mint leaves the token a box already holds in place** (SKEIN-1496): only
 /// when GitHub failed to answer ([`crate::github::unreachable_for_now`]) AND the token placed was
 /// minted by the GitHub App, by the record `from_app` ([`app_minted`]).
@@ -3100,6 +3194,204 @@ mod tests {
             "a stored token placed where an App token was is kept through an outage after Forget, \
              because the App's record stayed beside it: {problems:?}"
         );
+    }
+
+    /// **A box opened again has what it holds in the kind its route takes, with nothing asked of
+    /// GitHub and nothing it would not be given now** (SKEIN-2116).
+    ///
+    /// Nothing listens where GitHub was from the first change on, so anything asked would be a
+    /// problem said. What would make it fail, one for each part: the kind not changed, either way; an
+    /// App's token given a new age, so it reads as good past its hour; a refresh under way waited for
+    /// (the test never ends); and [`gives_now`] answering yes to a token forgotten, one whose repo
+    /// changed identity, or an App's past its hour.
+    #[test]
+    fn a_box_opened_again_holds_what_it_held_in_the_kind_its_route_takes() {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        let owned = |two: &str| {
+            identities_and_repos(
+                &[
+                    ("me", "Personal", &[("me-tok", &["b/two"])], true),
+                    ("work", "Work", &[("work-tok", &["b/two"])], false),
+                ],
+                &[("a/one", "me"), ("b/two", two)],
+            )
+        };
+        owned("me");
+        let on = |name: &str, brokered: bool| {
+            on(&home, &crate::util::Name::new(name).unwrap(), brokered)
+        };
+        // Each file, whether it holds a placeholder, the token it stands for and its age.
+        let held = |name: &str| {
+            let name = crate::util::Name::new(name).unwrap();
+            let dir = box_tokens_dir(&name);
+            let mut all: Vec<_> = crate::ghbroker::book::files_under(&dir)
+                .into_iter()
+                .map(|rel| {
+                    let at = dir.join(&rel);
+                    let text = std::fs::read_to_string(&at).unwrap();
+                    let placeholder = crate::ghbroker::book::is_placeholder(text.trim());
+                    let behind = crate::ghbroker::book::token_behind(&home, &name, &at);
+                    let behind = behind.map(|t| t.expose().to_string());
+                    (rel, placeholder, behind, modified(&at).unwrap())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let age = |name: &str, minutes: u64| {
+            let dir = box_tokens_dir(&crate::util::Name::new(name).unwrap());
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
+            for rel in crate::ghbroker::book::files_under(&dir) {
+                set_modified(&dir.join(rel), at).unwrap();
+            }
+        };
+        let boxes = ["a-one-main", "b-two-main"];
+        for name in boxes {
+            on(name, false);
+            refresh_tokens(name);
+            age(name, 30);
+        }
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let none = Vec::<String>::new();
+        for name in boxes {
+            let before = held(name);
+            assert!(
+                before.len() > 1,
+                "{name} has no write and read token: {before:?}"
+            );
+            assert!(before.iter().all(|(_, placeholder, ..)| !placeholder));
+
+            on(name, true);
+            let refreshing = crate::state::locks::take(&crate::state::locks::box_tokens(
+                &home,
+                &crate::util::Name::new(name).unwrap(),
+            ));
+            assert_eq!(fit_tokens_to_route(name), none);
+            assert_eq!(held(name), before, "changed under a refresh");
+            drop(refreshing);
+
+            assert_eq!(fit_tokens_to_route(name), none);
+            let mut behind = before.clone();
+            behind.iter_mut().for_each(|file| file.1 = true);
+            assert_eq!(held(name), behind, "{name} behind the broker");
+            on(name, false);
+            assert_eq!(fit_tokens_to_route(name), none);
+            assert_eq!(held(name), before, "{name} on the direct route again");
+            on(name, true);
+            fit_tokens_to_route(name);
+            on(name, false);
+        }
+
+        // Behind the broker until now, and going direct: none of these is given its token.
+        let given = |name: &str| {
+            assert_eq!(fit_tokens_to_route(name), none);
+            held(name)
+                .into_iter()
+                .filter(|(_, placeholder, ..)| !placeholder)
+                .map(|(rel, ..)| rel.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        age("a-one-main", 61);
+        assert_eq!(given("a-one-main"), none, "an App's token past its hour");
+        // The read tokens are the App's, which is this identity's and not the other's.
+        owned("work");
+        assert_eq!(given("b-two-main"), none, "another identity's tokens");
+        owned("me");
+        remove_write_credential("me-tok").unwrap();
+        let left = given("b-two-main");
+        assert!(
+            !left.is_empty() && left.iter().all(|file| file.starts_with("read/")),
+            "the forgotten token, or not the read ones: {left:?}"
+        );
+    }
+
+    /// **What a box opened again holds is what a start asked for gives it, whatever the owner changed
+    /// while it was stopped** (SKEIN-2116): [`fit_tokens_to_route`] against [`refresh_tokens`], for
+    /// each way the broker's switch may have been turned and each thing that may have been taken away.
+    ///
+    /// What would make it fail: [`fit_tokens_to_route`] not taking out first what the box may no
+    /// longer hold, or changing no kind.
+    #[test]
+    fn a_box_opened_again_holds_no_more_than_a_start_gives_it() {
+        let (_lock, home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        identities_and_repos(&[("me", "Personal", &[("me-tok", &["a/one"])], false)], &[]);
+        set_read_pat("skein-test-pat-read").unwrap();
+        let name = crate::util::Name::new("notes-main").unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "notes".into(),
+            machine_only: true,
+            ..Default::default()
+        }])
+        .unwrap();
+        let grants = crate::state::access::grants_path(&home);
+        let set_up = |brokered: bool| {
+            set_local_identity("notes", Some("me"), Some(false)).unwrap();
+            crate::state::access::update_grants(&grants, |all| {
+                *all = vec![Grant {
+                    box_name: "notes-main".into(),
+                    repo: "a/one".into(),
+                    ..Default::default()
+                }];
+                Ok(())
+            })
+            .unwrap();
+            on(&home, &name, brokered);
+            refresh_tokens(&name);
+        };
+        let held = || {
+            let dir = box_tokens_dir(&name);
+            let mut all: Vec<_> = crate::ghbroker::book::files_under(&dir)
+                .into_iter()
+                .map(|rel| {
+                    let text = std::fs::read_to_string(dir.join(&rel)).unwrap();
+                    match crate::ghbroker::book::is_placeholder(text.trim()) {
+                        true => (rel, "a placeholder".to_string()),
+                        false => (rel, text),
+                    }
+                })
+                .filter(|(rel, _)| dir.join(rel) != crate::state::access::no_identity_path(&dir))
+                .collect();
+            all.sort();
+            all
+        };
+        type Change = (&'static str, usize, fn());
+        let changes: [Change; 4] = [
+            ("nothing", 2, || {}),
+            ("its grant revoked", 1, || {
+                revoke("notes-main", "a/one").unwrap()
+            }),
+            ("reading only", 1, || {
+                set_local_identity("notes", None, Some(true)).unwrap();
+            }),
+            ("no identity", 0, || {
+                set_local_identity("notes", Some(""), None).unwrap();
+            }),
+        ];
+        for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (what, files, change) in changes {
+                let case = format!("broker {first} then {second}, and {what}");
+                set_up(first);
+                assert_eq!(held().len(), 2, "{case}: {:?}", held());
+                on(&home, &name, second);
+                change();
+                fit_tokens_to_route(&name);
+                let opened = held();
+                refresh_tokens(&name);
+                assert_eq!(opened, held(), "{case}");
+                assert_eq!(opened.len(), files, "{case}: {opened:?}");
+            }
+        }
+    }
+
+    /// Box `name` on the broker's route with its switch on, or on the direct one with it off.
+    fn on(home: &std::path::Path, name: &crate::util::Name, brokered: bool) {
+        crate::ghbroker::set_for(home, name, brokered).unwrap();
+        let route = crate::state::boxes::gh_broker_route(home, name);
+        std::fs::create_dir_all(route.parent().unwrap()).unwrap();
+        std::fs::write(&route, if brokered { "broker\n" } else { "direct\n" }).unwrap();
     }
 
     /// **GitHub out of reach leaves a box the App's read tokens, and takes nothing's place**

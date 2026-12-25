@@ -2634,7 +2634,13 @@ fn cmd_attach(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
     if opts.iter().any(|o| o == "--uncovered") {
         skein::fleet::allow_uncovered(name, true)?;
     }
-    skein::fleet::ensure_box_session(name)?;
+    if skein::fleet::ensure_box_session(name)? == skein::fleet::Opened::Again {
+        // Beside the attach, which is what the person is waiting for: GitHub can take seconds. What
+        // goes wrong is the server's to say, at its next refresh; said here it would land in the
+        // attached terminal.
+        let name = name.clone();
+        std::thread::spawn(move || skein::gitgate::refresh_tokens(&name));
+    }
     let dir = skein::sbx::lookup_dir(name).unwrap_or_default();
     run_attach(&skein::sandbox::attach_argv_as(name, &dir, &agent))
         .map_err(|why| attach_failed(name, &why))

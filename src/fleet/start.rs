@@ -1196,9 +1196,6 @@ fn uncapped_warning(name: &str, why: &str) -> String {
     )
 }
 
-/// What a relaunch says when it could not refresh the launcher first (SKEIN-752). A start of the
-/// box ([`start_box`], which `skein restart` is) refreshes the whole fleet before it launches
-/// anything and stops, saying why, when it cannot — so it is both the retry and the diagnosis.
 /// Put the box's directory in its own disk project where its volume keeps projects
 /// (`quota::adopt_box`), making the directory first if the box has none yet. `Some` with a sentence
 /// when the volume keeps projects and this box could not be put in one: it is then measured by
@@ -1213,6 +1210,9 @@ fn adopt_disk(name: &Name) -> Option<String> {
     }
 }
 
+/// What a relaunch says when it could not refresh the launcher first (SKEIN-752). A start of the
+/// box ([`start_box`], which `skein restart` is) refreshes the whole fleet before it launches
+/// anything and stops, saying why, when it cannot — so it is both the retry and the diagnosis.
 fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
     format!(
         "could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
@@ -1224,7 +1224,7 @@ fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
 /// What a start says when it could not copy its repo's standing rules into the box (SKEIN-1823,
 /// under SKEIN-752). The copy is [`crate::box_rules::catch_up`], and two things make it again: a
 /// read of the box's rules, which the cockpit makes when its Rules tab is opened, and the next
-/// start. Nothing makes it on a tick, so the sentence names both.
+/// start of the box, whichever way. Nothing makes it on a tick, so the sentence names both.
 fn rules_not_caught_up(name: &str, why: &str) -> String {
     format!(
         "skein: {name} starts without the standing rules you set for its repo or for every box \
@@ -1327,7 +1327,7 @@ fn absent_start_line(name: &str) -> String {
 /// sentences about the relaunch — goes to this process's stderr, which is right for `skein
 /// attach`: its stderr is the screen of whoever typed it. The cockpit's terminal is not that, and
 /// calls [`ensure_box_session_telling`] instead.
-pub fn ensure_box_session(name: &Name) -> Result<(), String> {
+pub fn ensure_box_session(name: &Name) -> Result<Opened, String> {
     ensure_box_session_telling(name, &mut say_on_stderr)
 }
 
@@ -1336,6 +1336,17 @@ pub fn ensure_box_session(name: &Name) -> Result<(), String> {
 /// functions that take a `tell`.
 pub(super) fn say_on_stderr(said: &str) {
     eprintln!("skein: {said}");
+}
+
+/// What opening a box's terminal did to the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    /// Nothing its caller has to follow: its session was there, it is not skein's to start, or it
+    /// had no checkout and was started whole.
+    AsItWas,
+    /// Its session was gone and it was started from its checkout, on the GitHub tokens it had. The
+    /// caller has them refreshed (`gitgate::refresh_tokens`) without keeping the person waiting.
+    Again,
 }
 
 /// [`ensure_box_session`], handing everything it says to a person to `tell` rather than printing
@@ -1352,7 +1363,10 @@ pub(super) fn say_on_stderr(said: &str) {
 /// A sink rather than a returned list, because a relaunch can fail after the launcher has spoken
 /// (stamping the anchor, recording the placement, provisioning): the notices are told as they are
 /// read, so an `Err` does not swallow them.
-pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub fn ensure_box_session_telling(
+    name: &Name,
+    tell: &mut dyn FnMut(&str),
+) -> Result<Opened, String> {
     // From the read of the box's record to the end (SKEIN-2008). The cockpit opens a box's Agent and
     // Shell terminals as two sockets, and each runs this; side by side, the second read the record
     // before the first had re-recorded the box it had just launched, and ended that box as an
@@ -1362,7 +1376,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     let _one = hold_start_unless_deleted(name, tell)?;
     let may_start = || crate::fence::ensure_may_start(&skein_home());
     let Some(record) = shared_record(name) else {
-        return Ok(()); // not skein's to start — see `absent_box_reason`
+        return Ok(Opened::AsItWas); // not skein's to start — see `absent_box_reason`
     };
     let fleet = sandbox_itself(&record.sandbox);
     // "Alive" is the socket's answer, not the record's. For a record from an earlier boot the
@@ -1391,11 +1405,11 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
         // it started. The record as it now stands names the anchor it was started with.
         let record = shared_record(name).unwrap_or_else(|| record.clone());
         match session_reach(&fleet, name, &record)? {
-            Reach::Current => return Ok(()),
+            Reach::Current => return Ok(Opened::AsItWas),
             // Cannot prove whose the session is, and a working box placed before stamps existed
             // reads exactly like this — so never end it on a guess. The crossing's own refusal
             // names the fix ([`crate::place::stop_and_reopen`]) without killing anything.
-            Reach::Unprovable => return Ok(()),
+            Reach::Unprovable => return Ok(Opened::AsItWas),
             Reach::Orphan(why) => {
                 // Before it is ended: on a fenced fleet nothing would be started in its place.
                 may_start()?;
@@ -1421,14 +1435,14 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
         None => box_progress(&fleet, name)?,
     };
     if has_session {
-        return Ok(()); // raced with someone else's restart between the checks above
+        return Ok(Opened::AsItWas); // raced with someone else's restart between the checks above
     }
     // From here on this starts the box, which a fenced fleet refuses (SKEIN-2073): work done after a
     // move's backup was written is not in it. A box that is up was answered above, whatever the
     // fence says.
     may_start()?;
     if !has_tree {
-        return start_without_checkout(name, &record, tell);
+        return start_without_checkout(name, &record, tell).map(|()| Opened::AsItWas);
     }
     let repo = repo_for_box(name);
     Start {
@@ -1438,7 +1452,10 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
         ..Start::of(Kind::Reopened, name, repo.as_ref(), tell)
     }
     .run()
-    .map(|warnings| tell_each(warnings, tell))
+    .map(|warnings| {
+        tell_each(warnings, tell);
+        Opened::Again
+    })
 }
 
 /// Hand what a start answered for the person ([`start_box`]) to `tell`, which adds the `skein: ` a

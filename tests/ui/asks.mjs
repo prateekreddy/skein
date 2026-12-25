@@ -101,7 +101,9 @@ const inbox = () => {
 const list = page.locator("#inboxlist");
 const rowOf = text => page.locator("#inboxlist .qrow", { hasText: text }).first();
 const detail = page.locator("#inboxdetail");
-const labelsOf = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+// Read in one step: a locator finds them and reads them in two, and one the page drew again in between
+// reads without its layout, as "1Deny".
+const labelsOf = () => detail.evaluate(d => [...d.querySelectorAll(".opt .ot")].map(o => o.innerText.replace(/\s+/g, " ").trim()));
 // Select the question's row and wait for its answers to be built from its record.
 const open = async text => {
   await rowOf(text).click();

@@ -125,6 +125,9 @@ async fn terminal_session(
         let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
     }
     let ensured = ensuring.await;
+    if let Ok(Ok(skein::fleet::Opened::Again)) = ensured {
+        refresh_box_behind(name.clone());
+    }
     // Asked again, because the box can be deleted while this waited (SKEIN-2065): there is then
     // nothing to attach to and nothing to try again.
     let boxed = name.clone();

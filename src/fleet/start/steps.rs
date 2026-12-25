@@ -114,14 +114,7 @@ static STEPS: &[StartStep] = &[
         what_to_do: "The box's checkout is there. Start it again: the checkout is kept.",
         left: Left::Checkout,
         before_stop: false,
-        not_for: &[
-            (
-                Kind::Reopened,
-                "it has the tokens and rules it was last given, and the server refreshes the \
-                 tokens every 20 minutes",
-            ),
-            (Kind::Visiting, "it is given nothing of the owner's"),
-        ],
+        not_for: &[(Kind::Visiting, "it is given nothing of the owner's")],
         run: credentials,
     },
     StartStep {
@@ -228,6 +221,8 @@ pub(crate) struct Start<'a> {
     pub(in crate::fleet) not_restarted: bool,
     /// `(checkout, session)`: what there is of the box, once looked at.
     pub(in crate::fleet) found: Option<(bool, bool)>,
+    /// The box has been stopped, looked at and given its disk project: what follows is done to it.
+    pub(in crate::fleet) settled: bool,
     pub(in crate::fleet) starting: Starting,
     pub(in crate::fleet) refresh: Option<MirrorRefresh>,
     /// Whether the box was given tokens for a route behind the broker.
@@ -259,6 +254,7 @@ impl<'a> Start<'a> {
             stopped: None,
             not_restarted: false,
             found: None,
+            settled: false,
             starting: Starting::unrecorded(),
             refresh: None,
             broker: None,
@@ -312,6 +308,8 @@ impl<'a> Start<'a> {
             // Only where the box is left running without something (SKEIN-1922): before that the
             // terminal says it, and the box is as down as it was.
             (Kind::Reopened, _) => self.starting.step.get().is_some_and(StartStep::box_is_up),
+            // Its box is in no list here. The machine that sent the job is told, and keeps it with
+            // the job (`remotejob::FarJob::why`).
             (Kind::Visiting, _) => false,
         }
     }
@@ -384,8 +382,12 @@ impl<'a> Start<'a> {
             if step.not_for.iter().any(|(kind, _)| *kind == self.kind) {
                 continue;
             }
-            if !step.before_stop && self.found.is_none() {
-                self.stop_and_look()?;
+            if !step.before_stop && !self.settled {
+                if self.found.is_none() {
+                    self.stop_and_look()?;
+                }
+                self.adopt_disk();
+                self.settled = true;
             }
             self.starting.reached(self.name, step);
             (step.run)(self)?;
@@ -421,6 +423,37 @@ impl<'a> Start<'a> {
         }
         self.found = Some((tree, session));
         Ok(())
+    }
+
+    /// Put the box in its own disk project (SKEIN-1521), whichever way it is started: a new box
+    /// before anything is written in it, so its clone is charged to it as it lands, and one made
+    /// before its volume kept projects, or moved to another, while nothing in it writes. A box whose
+    /// session is kept is left for the next start that finds it stopped. No answer stops the start.
+    fn adopt_disk(&mut self) {
+        if self.found.is_some_and(|(_, session)| session) {
+            return;
+        }
+        if let Some(why) = adopt_disk(self.name) {
+            (self.tell)(&why);
+        }
+    }
+
+    /// Say `line`, which begins `skein: `, where the person watching this start reads it.
+    fn say(&mut self, line: &str) {
+        (self.tell)(line.strip_prefix("skein: ").unwrap_or(line));
+    }
+
+    /// Give the box the tokens it may hold, in the kind its route takes. One opened again keeps
+    /// those it has, since somebody is waiting for it and GitHub can take seconds to give new ones:
+    /// who opened it has them refreshed once it is up ([`Opened::Again`]).
+    fn place_tokens(&mut self) {
+        let problems = match self.kind {
+            Kind::Reopened => crate::gitgate::fit_tokens_to_route(self.name),
+            _ => tokens_placed(self.name),
+        };
+        for problem in problems {
+            self.say(&no_write_token_yet(self.name, &problem));
+        }
     }
 
     fn fleet(&self) -> Place {
@@ -583,11 +616,6 @@ fn clone(s: &mut Start) -> Result<(), String> {
         return Ok(());
     }
     let base = s.base(repo)?;
-    // The box's disk project before anything is written in it, so the clone is charged to the box as
-    // it lands (SKEIN-1521).
-    if let Some(why) = adopt_disk(name) {
-        eprintln!("skein: {why}");
-    }
     let script = clone_script(name, &source, &base, s.branch, &upstream);
     s.fleet()
         .exec(
@@ -615,15 +643,13 @@ fn credentials(s: &mut Start) -> Result<(), String> {
     // git and `gh` in the box read the placed file on every call (SKEIN-1332), so a token placed
     // after the launch would leave the box's first turn — the one most likely to push — with only
     // the read credential until it lands.
-    for problem in tokens_placed(name) {
-        eprintln!("{}", no_write_token_yet(name, &problem));
-    }
+    s.place_tokens();
     // The keeper reads `$SKEIN_STATE/rules.jsonl` when its first session starts, and a box made
     // after a repo-wide rule, or one for every box, was set has none of them there until something
     // copies them in (SKEIN-1645). A read of its rules catches it up again — but only a read
     // somebody makes, the box's Rules tab, so the sentence names it.
     if let Err(why) = crate::box_rules::catch_up(name) {
-        eprintln!("{}", rules_not_caught_up(name, &why));
+        s.say(&rules_not_caught_up(name, &why));
     }
     Ok(())
 }
@@ -669,11 +695,6 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
         if let Err(e) = install_launcher(&s.sandbox) {
             (s.tell)(&launcher_not_refreshed(&s.sandbox, name, &e));
         }
-        // Before the session, while nothing in the box writes: a box made before its volume kept
-        // projects, or moved to a new volume, is put in its own project here (SKEIN-1521).
-        if let Some(why) = adopt_disk(name) {
-            (s.tell)(&why);
-        }
     }
     forget_turn_state(name);
     if s.kind.asked() {
@@ -714,9 +735,7 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
     // now rather than at the next refresh.
     if let Some(expected) = s.broker {
         if !crate::ghbroker::settle_route(&skein_home(), name.as_str(), expected) {
-            for problem in tokens_placed(name) {
-                eprintln!("{}", no_write_token_yet(name, &problem));
-            }
+            s.place_tokens();
         }
     }
     let ns_pid = anchor_from_launch(&said)?;
