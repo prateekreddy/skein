@@ -13,6 +13,7 @@ use super::seal::{is_sealed, migrate_seal, migrate_unseal, PassphraseFrom};
 use super::send::{box_caches, box_reports, real_dir, Unit};
 use crate::config::skein_home;
 use crate::repos::{load_repos, move_to_text, sized};
+use crate::state::belongs;
 use crate::util::fleet_root;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -162,15 +163,13 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
             .iter()
             .map(|c| bytes_under(c, &HashSet::new()))
             .sum::<u64>();
-        let state = crate::state::boxes::of_box(&skein_home(), &key);
-        let held: u64 = ["claude-projects", "rules.jsonl", "repo-id"]
-            .iter()
-            .map(|part| bytes_under(&state.join(part), &HashSet::new()))
-            .sum::<u64>()
-            + bytes_under(
-                &crate::state::declared::of_box(&skein_home(), &key),
-                &HashSet::new(),
-            );
+        let held: u64 = belongs::of(belongs::Whose::Box)
+            .filter(|part| part.in_home() && part.with_repo == belongs::Moves::Goes)
+            .map(|part| {
+                let at = crate::state::belongs::at(&skein_home(), &fleet, part, &key);
+                bytes_under(&at, &HashSet::new())
+            })
+            .sum();
         let mut reports = Unit::new(String::new());
         box_reports(&key, &mut reports, &mut LeftOut::default());
         let reported: u64 = (reports.roots.iter())

@@ -10,10 +10,13 @@
 //!   stays behind unless asked for.
 //! - `repo-state:<id>`, the repo-wide rules and the memory history, which live outside that
 //!   directory because a box can write the store.
-//! - per box, `box-state:<key>` (its transcripts, its owner rules, the copy of its repo record,
-//!   and its declared files) and `box:<key>` (its root under the fleet: checkout, home; and what
-//!   of its reports travels, `crate::reports::travels`).
-//! - the repo's one row of `repos.json`, in the manifest, written last on the target.
+//! - per box, `box-state:<key>` (its transcripts, its owner rules and permission answers, the copy
+//!   of its repo record, and its declared files) and `box:<key>` (its root under the fleet:
+//!   checkout, home; and what of its reports travels, `crate::reports::travels`).
+//! - the repo's one row of `repos.json`, in the manifest, written last on the target; and there
+//!   too, each box's tracker choice, branch, agent and unbegun first task ([`BoxNote`]).
+//!
+//! Which paths those are, and why each other one stays, is `crate::state::belongs`.
 //!
 //! Each unit is wholly under `home/` or wholly under `fleet/`, so an import stages it on the disk
 //! it lands on and placing it is a rename. Placement records never travel: they name a sandbox and
@@ -21,7 +24,8 @@
 //! which writes one.
 
 use super::bundle::{
-    hex, BundleReader, DockerNote, LeftOut, Manifest, RepoNote, Stop, FORMAT, KIND_MANIFEST,
+    hex, BoxNote, BundleReader, DockerNote, LeftOut, Manifest, RepoNote, Stop, FORMAT,
+    KIND_MANIFEST,
 };
 use super::plan::plain;
 use super::receive::{clear_stage, parse, walk_units, write_receipt, Landing, Receipt};
@@ -33,7 +37,8 @@ use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
 use crate::boxgit::{rewrite_config, CHECKOUT_CONFIG};
 use crate::config::skein_home;
 use crate::repos::{arrival_code, load_repos, repo_for_box, update_repos, Arrival, Repo};
-use crate::util::{bounded_output, fleet_root, resolved, valid_name};
+use crate::state::belongs::{self, Moves, Part, Whose};
+use crate::util::{bounded_output, fleet_root, resolved, valid_name, write_atomic};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -46,9 +51,15 @@ use std::time::Duration;
 /// leading dot, so nothing that lists boxes reads it as one (`fleet::live_box_names`).
 const IMPORT_DIR: &str = ".skein-import";
 
-/// What of a box's folder under skein's home travels in its `box-state` unit: its transcripts, its
-/// owner rules and the copy of its repo record. The rest of that folder (its tokens) never does.
-const BOX_STATE: [&str; 3] = ["claude-projects", "rules.jsonl", "repo-id"];
+/// The unit of a repo's bundle that row `part` is in, up to the name after the colon.
+fn unit_of(part: &Part) -> &'static str {
+    match (part.whose, part.in_home()) {
+        (Whose::Box, true) => "box-state",
+        (Whose::Box, false) => "box",
+        (Whose::Repo, _) if part.path == "home/repos/{}" => "repo",
+        (Whose::Repo, _) => "repo-state",
+    }
+}
 
 /// What one repo's send was asked to do beyond the default.
 #[derive(Default)]
@@ -192,27 +203,23 @@ fn plan_repo_units(
             .push(format!("fleet/.repo-tools/{}", plain(id)));
     }
 
+    // By why it stays, so a repo of many boxes still has each reason in the report.
+    let mut stays: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for key in boxes {
         let mut held = Unit::new(format!("box-state:{key}"));
-        let state_dir = crate::state::boxes::of_box(&home, key);
-        for part in BOX_STATE {
-            if fs::symlink_metadata(state_dir.join(part)).is_ok() {
-                held.roots.push(root(
-                    state_dir.join(part),
-                    &format!("home/boxes/{key}/{part}"),
-                ));
+        for part in belongs::of(Whose::Box) {
+            let source = belongs::at(&home, &fleet, part, key);
+            if fs::symlink_metadata(&source).is_err() {
+                continue;
+            }
+            match part.with_repo {
+                Moves::Goes if part.in_home() => held.roots.push(root(source, &part.tar(key))),
+                // Its root and its reports, below; and what the manifest says of it ([`told_of`]).
+                Moves::Goes | Moves::Told => {}
+                Moves::Stays(why) => stays.entry(why).or_default().push(plain(&part.tar(key))),
             }
         }
-        let declared = crate::state::declared::of_box(&home, key);
-        if real_dir(&declared) {
-            held.roots
-                .push(root(declared, &format!("home/declared/{key}")));
-        }
         units.push(held);
-        if fs::symlink_metadata(crate::state::places::record(&home, key)).is_ok() {
-            left.not_on_allow_list
-                .push(format!("home/places/{}.json", plain(key)));
-        }
 
         let path = fleet.join(key);
         let mut unit = Unit::new(format!("box:{key}"));
@@ -236,8 +243,78 @@ fn plan_repo_units(
         box_reports(key, &mut unit, left);
         units.push(unit);
     }
+    for (why, paths) in stays {
+        left.on_purpose
+            .push(format!("{} ({why})", super::send::listed(&paths)));
+    }
     units.retain(|unit| !unit.roots.is_empty());
     units
+}
+
+/// What the manifest says of box `key` ([`BoxNote`]), for the import to write in that machine's
+/// terms ([`write_told`]).
+fn told_of(key: &str) -> BoxNote {
+    // A connection that is not configured claims nothing, as none does.
+    let gateway = |id: String| {
+        crate::tracking::load_connections()
+            .into_iter()
+            .find(|c| c.id == id)
+            .map(|c| c.gateway_url)
+            .unwrap_or_default()
+    };
+    BoxNote {
+        tracker: crate::util::Name::new(key)
+            .and_then(|name| crate::tracking::box_tracking(&name))
+            .map(gateway),
+        launch: crate::state::launch::read(&skein_home(), key),
+        first_task: fs::read_to_string(crate::state::home::first_task(&skein_home(), key)).ok(),
+    }
+}
+
+/// The connection of this machine for the tracker at `gateway`, by id.
+fn connection_for(gateway: &str) -> Option<String> {
+    let bare = |url: &str| url.trim_end_matches('/').to_string();
+    crate::tracking::load_connections()
+        .into_iter()
+        .find(|c| !gateway.is_empty() && bare(&c.gateway_url) == bare(gateway))
+        .map(|c| c.id)
+}
+
+/// Write what the manifest told of each box ([`told_of`]). The answer is what to say of a box set to
+/// a tracker this machine has no connection for: it claims no work, rather than its repo's.
+fn write_told(note: &RepoNote, import: &Import) -> Result<String, String> {
+    let put = |path: PathBuf, text: &str| {
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+        write_atomic(&path, dir, text.as_bytes())
+    };
+    let mut said = String::new();
+    for (key, told) in &note.told {
+        if !import.boxes.contains(key) {
+            continue;
+        }
+        if let Some(gateway) = &told.tracker {
+            let here = connection_for(gateway);
+            if here.is_none() && !gateway.is_empty() {
+                said.push_str(&format!(
+                    " {key} claimed its work at {} there and no connection here is for that \
+                     gateway, so it claims none until it is given one on its page.",
+                    plain(gateway)
+                ));
+            }
+            put(
+                crate::state::boxes::tracking(&import.home, key),
+                &here.unwrap_or_default(),
+            )?;
+        }
+        if let Some(launch) = &told.launch {
+            crate::state::launch::write(&import.home, key, launch)?;
+        }
+        if let Some(task) = &told.first_task {
+            put(crate::state::home::first_task(&import.home, key), task)?;
+        }
+    }
+    Ok(said)
 }
 
 /// **Pack repo `id` into `file`, with its boxes, rules and memories and nothing of any other repo**
@@ -316,6 +393,10 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         gateway,
         home_spelled: skein_home().to_string_lossy().into_owned(),
         heads,
+        told: boxes
+            .iter()
+            .map(|key| (key.clone(), told_of(key)))
+            .collect(),
     };
     let docker = DockerNote {
         included: false,
@@ -357,7 +438,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     Ok(format!(
         "Packed {id} into {}\n{space}\nWritten: {}, {} unit(s), each checked by SHA-256.\n\n\
          Included: {boxes_said}, with their checkouts, branches, uncommitted files, homes, \
-         conversations, journals and token counts; the repo's mirror, store and shared folder; its rules and memory history; \
+         conversations, permission answers, journals and token counts; the repo's mirror, store and shared folder; its rules and memory history; \
          its settings.\n\nNOT included:\n  Tokens and logins, which never travel. Docker \
          containers and volumes of its boxes.\n{}\nThis file is NOT encrypted: seal it with \
          `skein migrate seal` before carrying it. Import it on the other machine with: skein \
@@ -388,42 +469,60 @@ impl Import {
     fn receipt(&self) -> PathBuf {
         self.work_home().join("receipt.json")
     }
-    /// Whether an earlier import here stopped part-way. A receipt that cannot be read counts: it
-    /// does not say the import finished.
+    /// Whether an earlier import here stopped part-way ([`Import::stands`]). A receipt that cannot
+    /// be read counts: it does not say the import finished.
     fn unfinished(&self) -> bool {
         match fs::read(self.receipt()) {
-            Ok(text) => {
-                !serde_json::from_slice::<Receipt>(&text).is_ok_and(|receipt| receipt.complete)
-            }
+            Ok(text) => !serde_json::from_slice::<Receipt>(&text)
+                .is_ok_and(|receipt| !self.stands(&receipt)),
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         }
+    }
+
+    /// Whether `receipt` is of an import still to finish: not complete, and it has just begun or
+    /// something it placed is here. One whose files are all gone has nothing to finish: the import
+    /// ended after it wrote the repo's row and before it marked its receipt, and the repo has since
+    /// left (SKEIN-2094).
+    fn stands(&self, receipt: &Receipt) -> bool {
+        let of_receipt = Import {
+            home: self.home.clone(),
+            fleet: self.fleet.clone(),
+            id: self.id.clone(),
+            // The boxes that import brought, which may not be this one's.
+            boxes: (receipt.done.iter())
+                .filter_map(|d| Some(d.name.split_once(':')?.1.to_string()))
+                .collect(),
+        };
+        let placed = |name: &str| {
+            (of_receipt.placed_by(name).iter()).any(|path| fs::symlink_metadata(path).is_ok())
+        };
+        !receipt.complete
+            && (receipt.done.is_empty()
+                || receipt.publishing.is_some()
+                || receipt.done.iter().any(|d| placed(&d.name)))
     }
 
     /// The paths unit `name` places when it lands: what [`already_here`] finds before an import
     /// begins, and what [`discard`] takes back when one fails. None for a name not of this repo.
     fn placed_by(&self, name: &str) -> Vec<PathBuf> {
-        let (home, id) = (&self.home, &self.id);
-        let of_box = |key: &str| self.boxes.iter().any(|b| b == key);
-        match name.split_once(':') {
-            Some(("repo", rest)) if rest == id => vec![crate::state::home::repo(home, id)],
-            Some(("repo-state", rest)) if rest == id => vec![
-                crate::state::home::repo_rules(home, id),
-                crate::state::home::repo_memory_history(home, id),
-            ],
-            Some(("box-state", key)) if of_box(key) => {
-                let mut paths: Vec<PathBuf> = BOX_STATE
-                    .iter()
-                    .map(|part| crate::state::boxes::of_box(home, key).join(part))
-                    .collect();
-                paths.push(crate::state::declared::of_box(home, key));
-                paths
-            }
-            Some(("box", key)) if of_box(key) => vec![
-                self.fleet.join(key),
-                self.fleet.join(".skein/reports").join(key),
-            ],
-            _ => Vec::new(),
-        }
+        self.parts_of(name)
+            .map(|(part, of)| belongs::at(&self.home, &self.fleet, part, of))
+            .collect()
+    }
+
+    /// The rows unit `name` lands, what the manifest tells of a box with its state's, and the box
+    /// or repo they are of. None for a name not of this repo.
+    fn parts_of<'a>(&self, name: &'a str) -> impl Iterator<Item = (&'static Part, &'a str)> {
+        let (unit, of) = name.split_once(':').unwrap_or_default();
+        let ours = match unit {
+            "repo" | "repo-state" => of == self.id,
+            _ => self.boxes.iter().any(|b| b == of),
+        };
+        belongs::PARTS
+            .iter()
+            .filter(move |part| ours && unit_of(part) == unit)
+            .filter(|part| !matches!(part.with_repo, Moves::Stays(_)))
+            .map(move |part| (part, of))
     }
 
     /// Every unit name a bundle of this repo holds.
@@ -440,24 +539,23 @@ impl Import {
     /// The paths, under the stage, a unit of this name may hold, or why the name is not one of
     /// this repo's units.
     fn allowed(&self, name: &str) -> Result<Vec<PathBuf>, String> {
-        let id = &self.id;
-        let of_box = |key: &str| self.boxes.iter().any(|b| b == key);
-        let paths: Vec<String> = match name.split_once(':') {
-            Some(("repo", rest)) if rest == id => vec![format!("home/repos/{id}")],
-            Some(("repo-state", rest)) if rest == id => vec![
-                format!("home/rules/{id}.jsonl"),
-                format!("home/memory-history/{id}"),
-            ],
-            Some(("box-state", key)) if of_box(key) => {
-                vec![format!("home/boxes/{key}"), format!("home/declared/{key}")]
-            }
-            Some(("box", key)) if of_box(key) => vec![
-                format!("fleet/{key}"),
-                format!("fleet/.skein/reports/{key}"),
-            ],
-            _ => return Err(format!("the unit {} is not one of {id}'s", plain(name))),
-        };
-        Ok(paths.into_iter().map(PathBuf::from).collect())
+        let paths: Vec<PathBuf> = self
+            .parts_of(name)
+            .filter(|(part, _)| part.with_repo == Moves::Goes)
+            // All of a box's own directory: another skein may send more of it than this one knows.
+            .map(|(part, of)| match part.in_box_dir() {
+                Some(_) => PathBuf::from(format!("home/boxes/{of}")),
+                None => PathBuf::from(part.tar(of)),
+            })
+            .collect();
+        match paths.is_empty() {
+            true => Err(format!(
+                "the unit {} is not one of {}'s",
+                plain(name),
+                self.id
+            )),
+            false => Ok(paths),
+        }
     }
 }
 
@@ -688,15 +786,7 @@ fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
     }
     // Its identity there is that machine's: chosen here as an add chooses one (SKEIN-1751).
     crate::gitgate::identity_on_arrival(&mut row);
-    row.sync_connection = if note.gateway.is_empty() {
-        String::new()
-    } else {
-        crate::tracking::load_connections()
-            .into_iter()
-            .find(|c| c.gateway_url.trim_end_matches('/') == note.gateway.trim_end_matches('/'))
-            .map(|c| c.id)
-            .unwrap_or_default()
-    };
+    row.sync_connection = connection_for(&note.gateway).unwrap_or_default();
     // Tracked there at a gateway no connection here is for: kept, so its page offers to connect one.
     row.tracker_gateway = match row.sync_connection.is_empty() {
         true => note.gateway.clone(),
@@ -842,9 +932,13 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("reading {}: {e}", import.receipt().display())),
     };
-    // A finished import's receipt answers only for its own file, while the repo it brought is
-    // still here. The repo may have moved on since and be coming back (SKEIN-2075).
-    let held = held.filter(|r| !r.complete || (registered && r.bundle == bundle_id));
+    // A receipt of a repo that is here answers only for its own file, and one of a repo that is not
+    // only while it still has something to finish. The repo may have moved on since and be coming
+    // back (SKEIN-2075).
+    let held = held.filter(|r| match registered {
+        true => r.bundle == bundle_id,
+        false => import.stands(r),
+    });
     let (mut receipt, fresh) = match held {
         Some(receipt) => {
             if receipt.bundle != bundle_id {
@@ -1000,7 +1094,11 @@ fn land<R: std::io::Read + std::io::Seek>(
         Some([]) | None => "None of its boxes was running there, so none is started.".to_string(),
         Some(start) => format!("It starts {}, which were running there.", start.join(", ")),
     };
-    let settled_said = arrival_settled(&row);
+    let mut settled_said = arrival_settled(&row);
+    // A rerun that finishes a registered repo finds what its owner chose since.
+    if !registered {
+        settled_said.push_str(&write_told(note, import)?);
+    }
     record_row(row, registered, rerun)?;
     // Registered now: what follows never takes back the repo's files.
     receipt.complete = true;
@@ -1392,6 +1490,7 @@ mod tests {
             gateway: String::new(),
             home_spelled: String::new(),
             heads: BTreeMap::new(),
+            told: BTreeMap::new(),
             boxes: vec!["web-one".into()],
         };
         let here = home.join("skein");
@@ -1449,6 +1548,7 @@ mod tests {
             gateway: gateway.into(),
             home_spelled: String::new(),
             heads: BTreeMap::new(),
+            told: BTreeMap::new(),
             boxes: Vec::new(),
         };
         let here = home.join("skein");

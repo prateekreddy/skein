@@ -17,7 +17,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
 const HELPER: &str = include_str!("../src/plugin/bin/skein-claim");
-/// The claims queue under the scratch fleet root, as `claims::box_requests_dir` spells it.
+/// The claims queue under the scratch fleet root, as the launcher (`fleet::binds`) spells it.
 const QUEUE: &str = "fleet/.skein/claims/requests";
 
 /// A fleet whose boxes each have the claims drop-box the launcher makes for every box, and a shared

@@ -41,7 +41,7 @@ not a backup: there is no designing for a lost machine (DECISIONS.md, "Already s
   faster." Then the line "Never sent: tokens and logins. On mac-studio the repo uses the identity
   you choose there."
 - **What is not moved**, said before you press: Docker containers and volumes of the repo's boxes,
-  named, as `migrate send` names them today (`src/volume/send.rs:747`).
+  named, as `migrate send` names them today (`src/volume/send.rs:745`).
 - **A warning when work is in flight**: "2 agents are mid-turn and 1 heavy job is running. They are
   stopped at step 1. Wait for them, or move now and lose the turn in progress."
 - **What happens**, five steps on the right, each ticked as it is done: stop the boxes here; copy to
@@ -105,9 +105,9 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:1022`). Its
-units already fall along repo lines: one per repo directory (`src/volume/send.rs:333`), one per
-box (`src/volume/send.rs:357`), and the transcripts of each box (`src/volume/send.rs:297`). A repo's
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:1020`). Its
+units already fall along repo lines: one per repo directory (`src/volume/send.rs:331`), one per
+box (`src/volume/send.rs:355`), and the transcripts of each box (`src/volume/send.rs:293`). A repo's
 send takes:
 
 - `repos/<id>`, the mirror, the store, the shared folder, and a machine-only repo's master copy,
@@ -123,18 +123,24 @@ send takes:
   its machine, whose volume another fleet then claimed and ran it on. If the first fleet takes the
   volume back, it files the turns it never filed, and the other fleet has counted them too. Telling
   the two apart would take a record of which transcript lines each filed line is of;
-- each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
+- each box's branch and agent, its first task when its agent has not begun it, and its tracker, in
+  the manifest: the tracker as the gateway it is at, since a connection's id is each machine's own,
+  so the box is set there to the connection for that gateway, or to none, which the import says
+  (SKEIN-2094). Which paths of a box and of a repo go, and why each other one stays, is one table,
+  `crate::state::belongs`;
+- each box's transcripts, its owner rules (`src/box_rules.rs:8`), the owner's answers to its
+  permission prompts, and its declared files
   (`src/fleet/declared.rs:81`);
 - the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:187`);
 - the repo's one row of `repos.json`, and nothing else of the settings.
 
 The last three bullets name things today's whole-skein send leaves behind: its allow-list has no
-rules and no memory history (`src/volume/send.rs:30`), and only transcripts travel from a box's
+rules and no memory history (`src/volume/send.rs:32`), and only transcripts travel from a box's
 state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:120`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:898`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:896`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 
@@ -154,7 +160,7 @@ what had arrived (`src/bin/skein-server/repomove.rs:1028`); the repo stays archi
 
 `skein migrate receive` restores a whole skein into an **empty** directory, a unit at a time, each
 staged, checked by hash and moved into place, with a receipt so a rerun continues
-(`src/volume/receive.rs:480`). An import reuses that unit loop and its receipt, and differs in
+(`src/volume/receive.rs:488`). An import reuses that unit loop and its receipt, and differs in
 where things land:
 
 - each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
@@ -163,12 +169,12 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - an import that fails once it has begun takes back the units it placed, its stages and its
-  receipt (`src/volume/repo.rs:619`), so the next move of the repo is taken. Only a rerun of the
+  receipt (`src/volume/repo.rs:717`), so the next move of the repo is taken. Only a rerun of the
   same file keeps them: a file cut short, or the Holds switch turned off while it ran, by file. The
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:864`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:869`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:620`), asked only when two
@@ -177,7 +183,7 @@ where things land:
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
 (`src/fleet/paths.rs:109`), and the fleet root is `/boxes` on every install **[U]**: it is read from
 the environment (`src/util.rs:104`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
-another directory cannot promise it (`src/volume/receive.rs:527`).
+another directory cannot promise it (`src/volume/receive.rs:538`).
 
 **Architecture.** When the target's architecture differs, build output and caches are left out at
 the source, and the dialog says so before you press. By file the source cannot know the target, so
@@ -219,7 +225,7 @@ That last case is the one an order cannot close, and it is your decision, never 
 over is never automatic (DECISIONS.md, H, 2026-11-23).
 
 As built (SKEIN-1749): asking the target is not built, even for a move that went to a paired
-machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:224`)
+machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:225`)
 is always the confirm-in-words case and takes the repo's name given
 again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
 the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
@@ -259,7 +265,7 @@ files every current repo already has.
 |---|---|---|
 | Target refuses (room, switch, same repo) | the reason, in the dialog | nothing has stopped |
 | Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs:907`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
-| A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:979`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
+| A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs:1073`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
 | Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1017`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |

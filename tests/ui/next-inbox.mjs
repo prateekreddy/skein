@@ -7,7 +7,7 @@
 //
 // One placed box, `alpha-main` of repo `alpha`, with a Claude conversation record where the
 // transcript route reads it (`<home>/boxes/<box>/claude-projects/…`). The box asked a question ten
-// minutes ago (`asks::requests_dir`) and a package seven minutes ago (`substrate::requests_dir`),
+// minutes ago (`asks::requests_dir`) and a package seven minutes ago (`substrate::substrate_dir`),
 // and had a question answered earlier today (the host's record under `<home>/asks/<box>/`). Its
 // record holds three messages before the question and two after it, which must not be shown: the
 // second is the person's next prompt, a turn of its own, so the box has moved on from the question

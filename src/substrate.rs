@@ -224,18 +224,6 @@ pub fn substrate_dir() -> String {
     format!("{}/.skein/substrate", crate::fleet::fleet_root())
 }
 
-/// The root of the package drop-boxes boxes filed in before the outbox. skein reads none of them,
-/// and no box started now is given one; what one left behind goes with its box ([`box_requests_dir`]).
-pub(crate) fn requests_dir() -> String {
-    format!("{}/requests", substrate_dir())
-}
-
-/// One box's old package drop-box, spelled once so what sweeps it when the box departs
-/// (`fleet::forget_departed_box`, SKEIN-736) cannot drift from the layout.
-pub(crate) fn box_requests_dir(box_name: &str) -> String {
-    format!("{}/{box_name}", requests_dir())
-}
-
 /// The record of what this fleet's owner has approved — on the **host**, beside `repos.json`.
 ///
 /// Not in the fleet root with the queue, and the difference is the entire point of recording. The

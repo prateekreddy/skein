@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 
 const HELPER: &str = include_str!("../src/plugin/bin/skein-port");
 
-/// Where the launcher puts every box's port drop-box (`ports::box_requests_dir`).
+/// Where the launcher puts every box's port drop-box (`fleet::binds`).
 const QUEUE: &str = "fleet/.skein/ports/requests";
 
 /// A fleet whose boxes each have the port drop-box the launcher makes for every box.

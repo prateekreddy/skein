@@ -22,9 +22,3 @@
 pub fn claims_dir() -> String {
     format!("{}/.skein/claims", crate::util::fleet_root())
 }
-
-/// One box's claims, spelled once so what removes them with the box is what the launcher binds
-/// (`fleet::disk`'s `box_side_state`).
-pub(crate) fn box_requests_dir(box_name: &str) -> String {
-    format!("{}/requests/{box_name}", claims_dir())
-}
