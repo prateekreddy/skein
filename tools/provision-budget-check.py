@@ -16,15 +16,12 @@ WHAT IS READ, from where it is written. `PROVISION_BUDGET` and `SETUP_WAIT_MARGI
 deliberately conservative (some are alternatives on one path): being generous costs a start that
 takes longer to fail, being tight costs the bug above.
 
-  * `timeout <n> …` and `_skein_bounded <n> …`: the number, written or named. A name is resolved
+  * `timeout <n> …`: the number, written or named. A name is resolved
     from a plain `name=<n>` assignment in the script; `timeout "$sync_budget" bash …` names one
     because the same number is handed to the script it bounds.
   * `timeout -k <n> <bound>`: the kill-after is time the script may ALSO spend, so it is added.
   * `command -v timeout` asks whether the tool exists and bounds nothing: the one exemption.
-  * `-lt <n>` on a line that names `waited`: the wait before apt is tried at all.
-  * The shared package install (`src/package-install.sh`, carried between marker lines) is read the
-    way it runs: `_skein_bounded`'s own body is `timeout "$@"` and is not read again, and a function
-    the script defines and never calls bounds nothing it does.
+  * `-lt <n>` on a line that names `waited`: a wait counted in a loop.
 
 A bound this cannot read is a REFUSAL (exit 2), not a zero: a silently unread bound is a bound that
 is not checked, which is the whole failure this exists to end. So is a kit with no bound at all.
@@ -73,30 +70,16 @@ def bounds_in(script):
         if eq and name and re.fullmatch(r"\w+", name) and re.fullmatch(r"\d+", value.strip()):
             known[name] = int(value.strip())
 
-    def called(function, at):
-        return any(
-            not other.strip().startswith("#") and other != at and function in other.split()
-            for other in lines
-        )
-
-    allows, skipping = 0, False
+    allows = 0
     for line in lines:
         if line.strip().startswith("#"):
             continue
-        if skipping:
-            skipping = line != "}"
-            continue
-        if line.endswith("() {"):
-            function = line[: -len("() {")]
-            if re.fullmatch(r"\w+", function) and (function == "_skein_bounded" or not called(function, line)):
-                skipping = True
-                continue
         words = line.split()
         i = 0
         while i < len(words):
             word, previous = words[i], words[i - 1] if i else None
             i += 1
-            if word not in ("timeout", "_skein_bounded"):
+            if word != "timeout":
                 continue
             if previous == "-v":
                 continue

@@ -784,8 +784,8 @@ fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
 }
 
 /// `src/package-install.sh`: the one package install, which every caller that installs anything
-/// runs — the fleet's substrate at each launch, this request, and the startup kit and
-/// `bootstrap.sh` as byte-for-byte copies.
+/// runs — the fleet's substrate at each launch, this request, and `bootstrap.sh` as a byte-for-byte
+/// copy.
 pub(crate) const PACKAGE_INSTALL_SH: &str = include_str!("package-install.sh");
 
 /// Its two functions again, refusing: what [`as_this_machine_allows`] puts after them.

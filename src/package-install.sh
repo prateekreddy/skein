@@ -1,12 +1,11 @@
 # skein's one package install. Every place skein installs a package runs these two functions:
 # the fleet sandbox's substrate at each launch and an approved package request
-# (src/fleet/substrate.rs, src/substrate.rs), a box's startup kit (src/kit/skein-startup.sh) and
-# bootstrap.sh.
+# (src/fleet/substrate.rs, src/substrate.rs), and bootstrap.sh.
 #
-# The Rust callers embed this file with include_str! and put their own lines after it. The two
-# shell callers run before any skein binary exists, so they carry it byte for byte between the
+# The Rust callers embed this file with include_str! and put their own lines after it. bootstrap.sh
+# runs before any skein binary exists, so it carries it byte for byte between the
 # `>>> package-install.sh` and `<<< package-install.sh` marker lines instead.
-# Edit this file, then paste it into both: `tests/platform_gates.rs` fails when one differs.
+# Edit this file, then paste it there: `tests/platform_gates.rs` fails when the two differ.
 #
 # They used to be five copies, and they had drifted: two lock waits, three install timeouts,
 # a retry in one, a log kept, deleted or thrown away, and npm run as root in all but one.
@@ -62,8 +61,7 @@ skein_apt_install() {
 # The numbers are set by the tightest deadline around them, not by the slowest mirror: at worst
 # 120 waiting + 120 + 180 + 5 + 180 = 605s of apt, and the fleet's launch runs npm after it inside
 # one 900s `sbx exec`, so npm has 240 of what is left. Longer bounds here are a deadline that fires
-# on the caller's side instead, where it says nothing about apt. `tools/provision-budget-check.py`
-# reads them out of the startup kit's copy.
+# on the caller's side instead, where it says nothing about apt.
 
 # `timeout SECS COMMAND...` where the image has `timeout`, and the command unbounded where it does
 # not. coreutils is essential on Debian, so that is rare, but bootstrap.sh runs on whatever image
@@ -108,7 +106,6 @@ _skein_bounded() {
 # resolves a script through its links to where it really is, so a link to a link is enough.
 # `--globalconfig` keeps the live prefix's npmrc, which npm would otherwise look for under the new
 # prefix. Two installs at once each have their own prefix, and the last rename wins.
-# No dollar-brace expansions, to keep to the brace-free style of the kit that carries a copy.
 skein_npm_install() {
   _skein_log=$1
   shift

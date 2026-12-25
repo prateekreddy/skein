@@ -138,7 +138,7 @@ bootstrap.sh`). Left out, and what happens in the VM instead:
 - `sudo tar`, `rm` and `chown` (`src/fleet/resize.rs`): sbx's resize, which the VM has no use for.
 - `sbx exec … sudo sh -c` (`src/fleet/unowned.rs`), `sudo iptables` (`src/health/sandbox.rs`):
   commands printed for a person on the host, not run by skein.
-- `src/kit/skein-startup.sh` and `src/sudo-shim.sh`: they run inside a box, where sudo cannot work.
+- `src/sudo-shim.sh`: it runs inside a box, where sudo cannot work.
 
 The Docker socket used to be the way around all of this: `agent` was in `docker`, and a daemon
 running as root is root to anything that can reach its socket. Docker is rootless now (below), so

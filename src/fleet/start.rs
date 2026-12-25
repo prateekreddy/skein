@@ -209,14 +209,12 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
 
 /// How long provisioning gets, and it is **derived from what the script itself allows**.
 ///
-/// `skein-startup.sh` bounds every network step of its own, and those bounds add up: it waits up to
-/// 240s for the agent image's background `apt update` to finish rather than racing it, then allows
-/// 120s to install, 120s to update, and 120s to install again. Six hundred seconds, worst case.
-///
-/// The caller used to give it three hundred. So a box that started while apt was busy spent four
-/// minutes waiting by design, was killed at five, and the start failed — reported as "the restart
-/// never really completes", on a fleet whose agent was current and whose script was working
-/// perfectly. A deadline shorter than the callee's own budget turns its answer into silence.
+/// `skein-startup.sh` bounds every network step of its own, and this has to be longer than those
+/// bounds added up. It was once shorter: the script waited up to 240s for apt and allowed itself 600
+/// in all, and was given 300. So a box that started while apt was busy was killed at five minutes,
+/// and the start failed — reported as "the restart never really completes", on a fleet whose agent
+/// was current and whose script was working perfectly. A deadline shorter than the callee's own
+/// budget turns its answer into silence.
 ///
 /// The codebase already had the rule and applied it one layer down: the agent client asked for
 /// `timeout + 5s` because "a socket deadline that fired first would turn its answer into silence".
@@ -229,8 +227,8 @@ pub(crate) const PROVISION_BUDGET: Duration = Duration::from_secs(900);
 /// The direction is the whole point. This wait opens BEFORE provisioning is invoked — `start_box`
 /// starts the session, reads the anchor, records the placement, and only then provisions — so a wait
 /// equal to the provisioning budget closes while provisioning is still legitimately running. It was
-/// 600s against a script that allows itself 840, which is a start killed by its own watcher on a
-/// fleet where everything works.
+/// 600s against a script that then allowed itself 840, which is a start killed by its own watcher on
+/// a fleet where everything works.
 ///
 /// Lives here rather than in `runtime` because what it waits FOR lives here: `/tmp/skein-startup.ready`
 /// is written by the last line of `KIT_STARTUP_SH`, and its bound is derived from the budget above.
@@ -329,8 +327,7 @@ pub fn provision_script(name: &Name, store: &str) -> String {
 ///
 /// Re-running it is safe by the kit's own construction, checked line by line rather than taken on
 /// trust: the branch checkout is guarded by a marker in the clone's git directory and happens
-/// once; the apt pass fires only for a missing `jq` or `tmux`; the store entries are linked only
-/// where nothing is there yet; the settings merge adds a default only where
+/// once; the store entries are linked only where nothing is there yet; the settings merge adds a default only where
 /// neither file sets one and rewrites the file only when the result differs; the exclude lines are
 /// added only when absent.
 ///
