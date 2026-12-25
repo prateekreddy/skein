@@ -113,15 +113,11 @@ export function rulesLists(read, repo = "") {
     };
   });
   past.sort((a, b) => (a.goneAt < b.goneAt ? 1 : a.goneAt > b.goneAt ? -1 : 0));
+  // Each with the texts skein says the rules it is about have (`before`), which are the ones an
+  // accept is held to and the ones the Inbox shows, not the ones in the box's own list.
   const asks = (read && Array.isArray(read.proposals) ? read.proposals : [])
     .filter(p => p && p.state === "waiting" && typeof p.id === "string" && p.id)
-    .map(p => {
-      const ids = Array.isArray(p.ids) ? p.ids : [];
-      // The rules it is about as they read now; one the list no longer holds is left out rather
-      // than drawn as an empty rule, as the Inbox does.
-      const before = ids.map(id => byId.get(id)).filter(Boolean).map(e => e.text);
-      return { id: p.id, reason: String(p.reason || ""), at: String(p.at || ""), item: { rule: { ...p, before } } };
-    });
+    .map(p => ({ id: p.id, reason: String(p.reason || ""), at: String(p.at || ""), item: { rule: p } }));
   return { active, past, asks };
 }
 

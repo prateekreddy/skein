@@ -25,8 +25,9 @@ the click, and get a real token for a repository of its choosing.
 
 **Enforced at.** `outbox::copy_box`, which copies each envelope once into skein's own record;
 `decided_over`, which `substrate`, `gitgate` and `asks` each have, and which lets the host's answer
-win over the box's file; and `substrate::decide` and `gitgate::decide`, which act on the request as
-it was shown.
+win over the box's file; `substrate::decide` and `gitgate::decide`, which act on the request as it
+was shown; and `box_rules::change_box_rules`, which carries out a rule ask from skein's copy and
+refuses an accept when the box's own record says something else.
 
 ## History
 

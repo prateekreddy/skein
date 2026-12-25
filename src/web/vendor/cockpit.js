@@ -3774,8 +3774,8 @@ function inboxAnswers(item, record) {
   }
   if (item.source === "rule") {
     if (!item.rule || !item.id || !item.box) return none;
-    // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
-    // rewrites, so the id names exactly what the panel showed.
+    // The ask's id is all either answer sends: skein answers its own copy of the ask, which is what
+    // the panel showed, and refuses an accept when the box's record says something else by then.
     const send = action => answer({ action });
     const notes = inboxRuleNotes(inboxRule(item));
     return { ...none, choices: [
@@ -5994,15 +5994,11 @@ function rulesLists(read, repo = "") {
     };
   });
   past.sort((a, b) => (a.goneAt < b.goneAt ? 1 : a.goneAt > b.goneAt ? -1 : 0));
+  // Each with the texts skein says the rules it is about have (`before`), which are the ones an
+  // accept is held to and the ones the Inbox shows, not the ones in the box's own list.
   const asks = (read && Array.isArray(read.proposals) ? read.proposals : [])
     .filter(p => p && p.state === "waiting" && typeof p.id === "string" && p.id)
-    .map(p => {
-      const ids = Array.isArray(p.ids) ? p.ids : [];
-      // The rules it is about as they read now; one the list no longer holds is left out rather
-      // than drawn as an empty rule, as the Inbox does.
-      const before = ids.map(id => byId.get(id)).filter(Boolean).map(e => e.text);
-      return { id: p.id, reason: String(p.reason || ""), at: String(p.at || ""), item: { rule: { ...p, before } } };
-    });
+    .map(p => ({ id: p.id, reason: String(p.reason || ""), at: String(p.at || ""), item: { rule: p } }));
   return { active, past, asks };
 }
 

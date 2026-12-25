@@ -385,10 +385,9 @@ Why each kind is where it is:
 * **A rule ask cannot be withdrawn.** skein refuses the withdrawal in the `withdraw` queue: "a rule
   ask cannot be taken back" (`box_rules::judge`). The ask is a `propose` record in the box's own
   log too, and nothing in that log takes one back: only the owner's accept or decline ends it, in
-  `box_rules::fold` and in the keeper's copy of it. The Rules tab folds that log
-  (`box_rules::read_box_rules`), and the keeper lists the ask after every compaction as not yet
-  answered. A withdrawal skein took would clear the Inbox's card while both of those went on
-  showing the ask as waiting.
+  `box_rules::fold` and in the keeper's copy of it. The keeper folds that log
+  and lists the ask after every compaction as not yet answered. A withdrawal skein took would clear
+  the Inbox's card and the Rules tab's while the keeper went on showing the ask as waiting.
 * **A rule ask's answers are mail and wake nothing.** The agent does not wait on one:
   `remember_rule` and `change_rule` return at once, saying the rule stands as it is until the owner
   accepts. `skein_requests` does not list rule asks, so mail is the one path that tells the agent

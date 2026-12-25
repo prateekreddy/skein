@@ -667,7 +667,7 @@ function filedAsk(r: RuleRecord, now: Rules): string {
 
 /**
  * File one ask the box just made. Not filed (outside a box, or the outbox cannot be written): the
- * ask is still in the box's log, the Rules tab still shows it, and the next start files it.
+ * ask is still in the box's log, and the next start files it, which is when the owner sees it.
  */
 async function fileAsk($: Engine, r: RuleRecord, now: Rules): Promise<void> {
   const dir = await askDir($)
