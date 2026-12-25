@@ -57,13 +57,14 @@ function loadView() {
 }
 
 // Go to a place. Every view change goes through here so the rail, the strip and the view agree.
-function go(place, box) {
+// `asked` when the person chose this box (`showBox`), rather than the page coming to it.
+function go(place, box, asked = false) {
   NX.place = place;
   if (place === "box") NX.box = box;
   if (place === "repo" && box) NX.repo = box;
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
-  if (place === "box") showTerm(box);
+  if (place === "box") showTerm(box, asked);
   if (place === "settings") showSetting(); else settingsLeft();
   if (place === "setup") openFirstRun();
   renderTabs();

@@ -50,6 +50,8 @@
 // - SKEIN-1994, against next.css before the fix, the page and the server rebuilt: "a long list of
 //   rules scrolls to its last rule…" (the list shrank to the pane and clipped its rows) and "a long
 //   listing and a long file each scroll to their end" (the listing grew past the pane, unscrollable).
+// - SKEIN-2084, against the page before it: "an ended terminal says how to open it again, and stays
+//   ended until it is asked", at the line the ended terminal says.
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -1096,6 +1098,44 @@ await check("a box that is not up says beside Restart and beside Stop why they a
   rowOver = null;
   await page.evaluate(() => loadBoxes());
   await page.locator("#boxsetbtn").click();
+});
+
+// SKEIN-2084: an ended terminal is opened again by the person, by each way there is, and by nothing
+// else. The stand-in session is `cat`, so ^D ends it as an agent that exits, or a stopped box, does.
+await check("an ended terminal says how to open it again, and stays ended until it is asked", async () => {
+  const kinds = { agent: "Agent", shell: "Shell" };
+  const live = kind => page.evaluate(([k, n]) => { const s = (k === "shell" ? shells : terms).get(n); return !!s && !s.dead && s.ws.readyState === 1; }, [kind, BOX]);
+  const opened = () => sockets.length;
+  for (const kind of ["agent", "shell"]) {
+    const marker = kind === "agent" ? AGENT_READY : SHELL_READY;
+    const end = async () => {
+      if (!(await until(async () => (await live(kind)) && (await screenOf(kind, BOX)).includes(marker)))) throw new Error(`${kind}: no live terminal to end: ${JSON.stringify(await screenOf(kind, BOX))}`);
+      await page.locator("#place-box .thost.on .xterm").click();
+      await page.keyboard.press("Control+d");
+      const want = `This terminal has ended. Press Enter, or click ${kinds[kind]}, to open it again; that starts the box if it is not running.`;
+      if (!(await until(async () => (await screenOf(kind, BOX)).replace(/\n/g, "").includes(want)))) throw new Error(`${kind}: the ended terminal says ${JSON.stringify(await screenOf(kind, BOX))}`);
+    };
+    const reopens = async (how, act) => {
+      await end();
+      const before = opened();
+      await act();
+      if (!(await until(async () => opened() === before + 1 && (await live(kind))))) throw new Error(`${kind}: ${how} opened ${opened() - before} terminals, live: ${await live(kind)}`);
+      if ((await screenOf(kind, BOX)).includes("has ended")) throw new Error(`${kind}: ${how} kept the ended terminal`);
+    };
+    await tab(kind).click();
+    await end();
+    const before = opened();
+    // What the page does by itself: a new board, and coming back to the box without choosing it.
+    await page.evaluate(n => { go("inbox"); go("box", n); return loadBoxes(); }, BOX);
+    await page.waitForTimeout(1000);
+    if (opened() !== before) throw new Error(`${kind}: ${opened() - before} terminals were opened with nobody asking`);
+    await page.locator("#place-box .thost.on .xterm").click();
+    await page.keyboard.press("Enter");
+    if (!(await until(async () => opened() === before + 1 && (await live(kind))))) throw new Error(`${kind}: Enter opened ${opened() - before} terminals`);
+    await reopens("its tab", () => tab(kind).click());
+    await reopens("the box's row in the list", () => page.locator(`#railbody [data-box="${BOX}"]`).first().click());
+    await reopens("the box's tab in the strip", () => page.locator(`#tabs [data-tab="${BOX}"]`).first().click());
+  }
 });
 
 await check("the page raised no errors", () => {

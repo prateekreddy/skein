@@ -104,6 +104,11 @@ export function termSays(after, next, tries, retryAt, now, page) {
   return null;
 }
 
+// The one line an ended terminal ends with: what opens it again, and that this starts the box.
+export function termEndedLine(kind) {
+  return `This terminal has ended. Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to open it again; that starts the box if it is not running.`;
+}
+
 // What a pane refused for the page's origin says. `page.host` is what to put in
 // `SKEIN_ALLOWED_ORIGINS`: the host, with the port when the page's address has one. Try again rather than tries of its own, since
 // the setting is read when skein-server starts and the page cannot see that happen.

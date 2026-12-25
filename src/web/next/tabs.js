@@ -50,7 +50,7 @@ tabsEl.addEventListener("click", e => {
   const x = e.target.closest("[data-close]");
   if (x) { e.stopPropagation(); closeBox(x.dataset.close); return; }
   const t = e.target.closest("[data-tab]");
-  if (t) { go("box", t.dataset.tab); return; }
+  if (t) { go("box", t.dataset.tab, true); return; }
   if (e.target.closest("#tabadd") || e.target.closest("#tabmore")) openPalette();
 });
 // Step through the tabs, or jump to the nth (past the end is the last, so ⌥9 is always the last).
