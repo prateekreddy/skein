@@ -3,7 +3,8 @@
 # skein-fleet: the host side of skein. It installs, starts, stops, resizes, updates, rolls back and
 # uninstalls the fleet VM that skein runs in, and nothing else: skein itself runs inside the VM.
 #
-#   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet
+#   skein-fleet install [--release-url URL]   fetch a release, set the host up, create the fleet,
+#                                             and wait for the cockpit
 #   skein-fleet create                        write the service that runs the fleet, and start it
 #   skein-fleet start | stop | status
 #   skein-fleet wait [--timeout S] [--quiet S]   wait for the cockpit, saying what the VM is doing
@@ -16,6 +17,7 @@
 #   skein-fleet migrate --back [--sandbox NAME]   move the fleet back to that sbx sandbox
 #   skein-fleet run                           what the service runs: boot the VM in the foreground
 #   skein-fleet halt                          what the service runs to stop: power off, and wait
+#   skein-fleet service                       write the service that runs the fleet, and no more
 #   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
 #
 # Every command prints each command it runs, prefixed with `+`, before running it, so what it does
@@ -36,6 +38,7 @@
 #   ~/Library/LaunchAgents/dev.skein.fleet.plist        macOS: a launch agent, started at login
 #   /usr/local/libexec/skein-vmmjail, /etc/apparmor.d/skein-vmmjail   Linux, as root: the VMM jail
 #   /usr/local/libexec/skein-passt, /etc/apparmor.d/skein-passt       Ubuntu, as root: see below
+#   /etc/systemd/system/user@<uid>.service.d/zz-skein-fleet.conf   Linux, as root: see stop_time
 
 set -eu
 
@@ -76,10 +79,14 @@ state="$data/state"
 manifest="$data/installed"
 link="$HOME/.local/bin/skein-fleet"
 share="$HOME/.skein"
+url=http://127.0.0.1:7878
 libexec=/usr/local/libexec
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
 plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
 label=dev.skein.fleet
+maclog="$HOME/Library/Logs/skein-fleet.log"
+lingering=/var/lib/systemd/linger
+managers=/etc/systemd/system
 
 say() { printf 'skein-fleet: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -128,8 +135,8 @@ sha256_check() {
 }
 
 # What the install made outside its own directories, one line each (`file PATH`, `dir PATH`,
-# `apparmor PROFILE`, `package NAME`, `userdir PATH`), so uninstall takes away exactly those and
-# nothing that was there before.
+# `apparmor PROFILE`, `package NAME`, `linger USER`, `userdir PATH`), so uninstall takes away
+# exactly those and nothing that was there before.
 record() {
     touch "$manifest"
     grep -qxF "$*" "$manifest" || printf '%s\n' "$*" >> "$manifest"
@@ -181,6 +188,7 @@ apparmor() { [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null 2>&
 host_setup() {
     rel=$1
     [ "$os" = Linux ] || return 0
+    stop_time
     say "installing the VMM jail as root"
     mkdirs dir "$libexec"
     run sudo install -m 0755 "$rel/skein-vmmjail" "$libexec/skein-vmmjail"
@@ -205,6 +213,39 @@ host_setup() {
     else
         command -v passt >/dev/null 2>&1 \
             || die "passt is the VM's network, and there is none on the PATH; install it with your package manager"
+    fi
+}
+
+# Give the person's user manager, which runs the fleet's service, the time the service's stop takes.
+# Debian's and Ubuntu's systemd kill a user manager 5 s after a logout or a shutdown has told it to
+# stop, with everything it runs (user@.service.d/timeout.conf), and a guest needs longer than that to
+# power off. For this person's manager alone, and named to be read after that file.
+stop_time() {
+    dir="$managers/user@$(id -u).service.d"
+    [ ! -f "$dir/zz-skein-fleet.conf" ] || return 0
+    say "a logout or a shutdown waits up to 2 minutes for the VM to power off"
+    mkdirs dir "$dir"
+    printf '%s\n' '# Written by skein-fleet: time for the fleet VM to power off (skein-fleet, stop_time).' \
+        '[Service]' 'TimeoutStopSec=120' > "$data/stop-time"
+    run sudo install -m 0644 "$data/stop-time" "$dir/zz-skein-fleet.conf"
+    rm -f "$data/stop-time"
+    record "file $dir/zz-skein-fleet.conf"
+    run sudo systemctl daemon-reload
+}
+
+# Have the person's user manager, and the fleet with it, start when this computer does and go on
+# after they log out (systemd's lingering): boxes work for hours with nobody at the machine. It is
+# left as it is when it is on already, and turned off by the uninstall when it was not.
+linger() {
+    [ "$os" = Linux ] || return 0
+    me=$(id -un)
+    [ ! -e "$lingering/$me" ] || return 0
+    if run sudo loginctl enable-linger "$me"; then
+        record "linger $me"
+        say "the fleet starts when this computer does, and goes on when you log out"
+    else
+        say "the fleet will stop when you log out, and start when you log in. To have it start with"
+        say "this computer and go on when you log out, run: sudo loginctl enable-linger $me"
     fi
 }
 
@@ -248,16 +289,24 @@ sign() {
 # ## Releases
 
 # Fetch the release at $1 for this machine, check it against the release's SHA256SUMS, and unpack
-# it under releases/. Prints the release's directory.
+# it under releases/. Prints the release's directory. It is unpacked beside the releases, on their
+# file system, and gets its name in one rename once it is whole, so a directory with a release's name
+# is a whole release. Called in a subshell, which the traps are for.
 fetch() {
     base=$1
     name="skein-fleet-$(echo "$os" | tr '[:upper:]' '[:lower:]')-$arch.tar.gz"
-    tmp=$(mktemp -d)
+    mkdirs userdir "$releases"
+    # What a fetch that was killed left.
+    rm -rf "$releases"/.fetch.*
+    tmp=$(mktemp -d "$releases/.fetch.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     run curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
     run curl -fSL --progress-bar -o "$tmp/$name" "$base/$name"
     grep "  $name\$" "$tmp/SHA256SUMS" > "$tmp/want" || die "$base/SHA256SUMS has no line for $name"
     (cd "$tmp" && run sha256_check want) >&2 || die "$name does not match its checksum in $base/SHA256SUMS"
-    mkdirs userdir "$releases"
     run mkdir "$tmp/x"
     run tar -xzf "$tmp/$name" -C "$tmp/x"
     v=$(cat "$tmp/x/VERSION")
@@ -266,9 +315,10 @@ fetch() {
         say "release $v is already here"
     else
         if [ "$os" = Darwin ]; then sign "$tmp/x/skein-krun" >&2; fi
+        # Written out before it is named, so that a power cut cannot leave a name with less behind it.
+        run sync
         run mv "$tmp/x" "$releases/$v"
     fi
-    rm -rf "$tmp"
     echo "$releases/$v"
 }
 
@@ -279,46 +329,61 @@ use_release() {
     run ln -sfn "$current/skein-fleet" "$link"
 }
 
+# Take away the releases that are neither the one in use nor the one a rollback goes back to.
+prune() {
+    for d in "$releases"/*; do
+        [ -d "$d" ] || continue
+        if [ "$d" != "$(readlink "$current")" ] && [ "$d" != "$(readlink "$previous")" ]; then
+            run rm -rf "$d"
+        fi
+    done
+}
+
 # ## The service
 
+# The whole VM is in the Linux service's own cgroup (Delegate, `run --service`), so systemd runs
+# ExecStop with the VM still there, and ends whatever is left of it with the service. In a scope of
+# its own the VM was killed at a logout or a shutdown while ExecStop was asking its guest to power
+# off: systemd stops units with no order between them at once.
 write_service() {
     if [ "$os" = Linux ]; then
         # The wants directory too: `enable` makes it, and `disable` leaves it behind empty.
         mkdirs userdir "$(dirname "$unit")/default.target.wants"
         cat > "$unit" <<EOF
-# skein's fleet VM, written by \`skein-fleet create\`. Started with the person's user manager (at
-# login; at boot too after \`loginctl enable-linger\`).
+# skein's fleet VM, written by \`skein-fleet service\`. Started with the person's user manager: at
+# boot when it lingers (\`loginctl enable-linger\`, which the install turns on), at login otherwise.
 [Unit]
 Description=skein's fleet VM
 
 [Service]
-ExecStart=$link run
+ExecStart=$link run --service
 ExecStop=$link halt
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=90
+Delegate=yes
 
 [Install]
 WantedBy=default.target
 EOF
         say "wrote $unit"
         run systemctl --user daemon-reload
-        run systemctl --user enable skein-fleet.service
     else
         mkdirs userdir "$(dirname "$plist")"
         mkdirs userdir "$HOME/Library/Logs"
         cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- skein's fleet VM, written by skein-fleet create. Started at login; started again if it fails. -->
+<!-- skein's fleet VM, written by skein-fleet service. Started at login; started again if it fails. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array><string>$link</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/skein-fleet.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/skein-fleet.log</string>
+  <key>ExitTimeOut</key><integer>90</integer>
+  <key>StandardOutPath</key><string>$maclog</string>
+  <key>StandardErrorPath</key><string>$maclog</string>
 </dict>
 </plist>
 EOF
@@ -335,6 +400,7 @@ cmd_create() {
     fi
     mkdirs userdir "$state"
     write_service
+    if [ "$os" = Linux ]; then service_enable; fi
     cmd_start
 }
 
@@ -373,6 +439,8 @@ fi
 cmd_stop() {
     if [ "$os" = Linux ]; then
         run systemctl --user stop skein-fleet.service
+        # A VM started by hand (`skein-fleet run`) is not the service's.
+        if [ -n "$(vm_state)" ]; then cmd_halt; fi
     else
         cmd_halt || true
         run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -387,14 +455,7 @@ cmd_status() {
         run launchctl print "gui/$(id -u)/$label" || true
     fi
     run "$current/skein-krun" status --sockets "$state/sockets"
-    # Since the VM's service last started, on Linux; the whole log on macOS, whose launch agent
-    # writes it afresh at each start.
-    since=0
-    if [ "$os" = Linux ]; then
-        t=$(systemctl --user show skein-fleet.service -p ActiveEnterTimestamp --value 2>/dev/null || true)
-        since=$(date -d "$t" +%s 2>/dev/null || echo 0)
-    fi
-    verdict=$(fleet_lines "$since" | install_verdict)
+    verdict=$(this_start | install_verdict)
     if [ -n "$verdict" ]; then
         say "the VM's first install said:"
         printf '%s\n' "$verdict" | sed 's/^/    /' >&2
@@ -402,9 +463,7 @@ cmd_status() {
 }
 
 # The VM's console, and the lines skein-krun and the network helper write, since $1 (seconds since
-# the epoch): the console is the VMM's stdout, which the journal files under the scope the VMM runs
-# in rather than under skein-fleet.service, so it is found by the name it is written under, not by
-# the unit (journalctl -u skein-fleet shows none of it). On macOS, the launch agent's log.
+# the epoch), found by the names they are written under. On macOS, the launch agent's whole log.
 #
 # The VM writes most of it, so its colours and control characters are taken out: it is printed on
 # the person's terminal.
@@ -413,9 +472,27 @@ fleet_lines() {
         journalctl --user --no-pager -o cat --since "@$1" \
             -t skein-fleet -t passt -t passt.avx2 -t skein-passt 2>/dev/null || true
     else
-        cat "$HOME/Library/Logs/skein-fleet.log" 2>/dev/null || true
+        cat "$maclog" 2>/dev/null || true
     fi | LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[A-Za-z]//g" | LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
+
+# The same lines, since the VM's service last started, so that what an earlier start said is not
+# taken for this one's; none when it has not started. launchd adds to the log it finds, so on
+# macOS `run` marks where each start begins.
+this_start() {
+    if [ "$os" = Linux ]; then
+        # In UTC, because `date` cannot read every zone's abbreviation back.
+        t=$(TZ=UTC LC_ALL=C systemctl --user show skein-fleet.service -p ActiveEnterTimestamp --value 2>/dev/null || true)
+        [ -n "$t" ] || return 0
+        fleet_lines "$(date -d "$t" +%s)"
+    else
+        fleet_lines 0 | awk -v mark="skein-fleet: $start_mark" '
+            index($0, mark) == 1 { n = 0; on = 1 }
+            on { line[++n] = $0 }
+            END { for (i = 1; i <= n; i++) print line[i] }'
+    fi
+}
+start_mark="the VM's service starts, "
 
 cmd_log() {
     n=200
@@ -472,7 +549,7 @@ watch_vm() {
             return 0
         fi
         now=$(date +%s)
-        log=$(fleet_lines "$start")
+        log=$(this_start)
         n=$(printf '%s\n' "$log" | wc -l)
         if [ "$n" != "$seen" ]; then seen=$n heard=$now; fi
         last=$(printf '%s\n' "$log" | sed '/^[[:space:]]*$/d' | tail -n 1 | cut -c1-160)
@@ -514,7 +591,7 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
 # accepts a connection on the host's side whether or not anything in the guest listens, and then
 # closes it, so a connection alone says nothing; curl reports that as code 000.
 cockpit_answers() {
-    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:7878/ || true)
+    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
     [ "${code:-000}" != 000 ]
 }
 
@@ -532,16 +609,36 @@ cmd_wait() {
     done
     [ -e "$current" ] || die "skein-fleet is not installed; run skein-fleet install"
     began=$(date +%s)
-    watch_vm cockpit_answers "the cockpit to answer on http://127.0.0.1:7878" "$limit" "$quiet"
+    watch_vm cockpit_answers "the cockpit to answer on $url" "$limit" "$quiet"
     say "the cockpit answered HTTP $code after $(($(date +%s) - began)) s"
+    cockpit_link
 }
 
-# What the service runs: the VM, in the foreground, with the settings.
+# The link that signs a browser in, once a cockpit answers: for the person at a terminal, and not for
+# a log, which would keep the token. The VM can write the token's file, so a link there is not
+# followed and what is no token is not shown.
+cockpit_link() {
+    file="$share/private/api-token" token=''
+    if [ -t 2 ] && [ -f "$file" ] && [ ! -L "$file" ] && [ ! -L "$share/private" ]; then
+        token=$(head -c 200 "$file" | LC_ALL=C sed -n '1s/^\([0-9a-f]\{64\}\)$/\1/p')
+    fi
+    if [ -n "$token" ]; then
+        say "open the cockpit with this link. It signs your browser in, so keep it to yourself:"
+        say "    $url/?t=$token"
+    else
+        say "the cockpit is at $url, and the token it asks for is in $file"
+    fi
+}
+
+# What the service runs: the VM, in the foreground, with the settings. `--service`, which the
+# systemd unit gives, puts the VM in the unit's own cgroup; by hand it gets one of its own.
 cmd_run() {
     load_settings
+    [ "$os" = Linux ] || say "$start_mark$(date)"
     passt_check
     if [ "$os" = Linux ]; then
-        set -- --jail "$libexec/skein-vmmjail" --passt "$(passt_path)"
+        if [ "${1:-}" = --service ]; then set -- --delegated; else set --; fi
+        set -- "$@" --jail "$libexec/skein-vmmjail" --passt "$(passt_path)"
     else
         set -- --jail "$current/skein-vmmjail" --gvproxy "$current/gvproxy"
     fi
@@ -560,21 +657,10 @@ cmd_run() {
         --volume-size "$SKEIN_FLEET_DISK_GIB" --cmdline-append "$cmdline" "$@"
 }
 
-# What the service runs to stop the VM: ask the guest to power off, and wait until the VM has gone,
-# so a start after it never finds the volumes still in use.
+# What the service runs to stop the VM: ask the guest to power off, once it has booted far enough to
+# be asked, and return when the VM has gone. A VM still there after 60 s is ended.
 cmd_halt() {
-    "$current/skein-krun" status --sockets "$state/sockets" >/dev/null 2>&1 || return 0
-    run "$current/skein-krun" stop --sockets "$state/sockets"
-    n=0
-    while "$current/skein-krun" status --sockets "$state/sockets" >/dev/null 2>&1; do
-        n=$((n + 1))
-        if [ "$n" -ge 60 ]; then
-            say "the VM has not powered off in 60 s; ending it"
-            run "$current/skein-krun" stop --force --sockets "$state/sockets" || true
-            return 0
-        fi
-        sleep 1
-    done
+    run "$current/skein-krun" stop --wait 60 --sockets "$state/sockets"
 }
 
 # ## The actions
@@ -593,13 +679,21 @@ cmd_install() {
     host_setup "$rel"
     [ -f "$settings" ] || write_settings
     use_release "$rel"
+    linger
     cmd_create
     case ":$PATH:" in
         *":$(dirname "$link"):"*) ;;
         *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
     esac
-    say "installed. The VM builds skein on its first boot, which takes minutes; the cockpit is then at"
-    say "http://127.0.0.1:7878. \`skein-fleet wait\` waits for it and says what the VM is doing."
+    say "installed. The VM has $SKEIN_FLEET_CPUS CPUs and $SKEIN_FLEET_MEMORY_MIB MiB of memory, and its disks grow to $SKEIN_FLEET_DISK_GIB GiB each. To change that:"
+    say "    skein-fleet resize --cpus N --memory MIB --disk GIB"
+    if [ "$os" = Darwin ]; then
+        say "the fleet runs while you are logged in to this Mac: it starts when you log in, and stops"
+        say "when you log out. skein has no way to keep it running after that."
+    fi
+    say "the VM builds skein on its first boot, which takes minutes. Ctrl-C ends only this wait, and"
+    say "\`skein-fleet wait\` goes on with it."
+    cmd_wait
 }
 
 cmd_resize() {
@@ -644,7 +738,10 @@ cmd_update() {
     host_setup "$rel"
     run ln -sfn "$old" "$previous"
     use_release "$rel"
+    # The new release's own skein-fleet writes the service it is run by.
+    run sh "$current/skein-fleet" service
     cmd_start
+    prune
     say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
 }
 
@@ -657,6 +754,7 @@ cmd_rollback() {
     host_setup "$back"
     run ln -sfn "$old" "$previous"
     use_release "$back"
+    run sh "$current/skein-fleet" service
     cmd_start
     say "rolled back from $(basename "$old") to $(basename "$back")"
 }
@@ -677,6 +775,7 @@ cmd_uninstall() {
             run systemctl --user daemon-reload
             run systemctl --user reset-failed skein-fleet.service 2>/dev/null || true
         fi
+        if [ -n "$(vm_state)" ]; then cmd_halt; fi
     else
         cmd_halt || true
         run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -690,11 +789,14 @@ cmd_uninstall() {
             apparmor)
                 run sudo apparmor_parser -R "$path" </dev/null 2>/dev/null || true
                 run sudo rm -f "$path" </dev/null ;;
-            file) run sudo rm -f "$path" </dev/null ;;
+            file)
+                run sudo rm -f "$path" </dev/null
+                case $path in "$managers"/*) run sudo systemctl daemon-reload </dev/null ;; esac ;;
             package) run sudo apt-get purge -y -qq "$path" </dev/null ;;
+            linger) run sudo loginctl disable-linger "$path" </dev/null || true ;;
         esac
     done
-    run rm -f "$link" "$manifest" "$HOME/Library/Logs/skein-fleet.log"
+    run rm -f "$link" "$manifest" "$maclog"
     run rm -rf "$releases" "$current" "$previous"
     if [ -n "$delete_data" ]; then
         run rm -rf "$state" "$config"
@@ -895,6 +997,7 @@ cmd=${1:-}
 case $cmd in
     install) cmd_install "$@" ;;
     create) cmd_create ;;
+    service) write_service ;;
     start) cmd_start ;;
     stop) cmd_stop ;;
     status) cmd_status ;;
@@ -905,8 +1008,8 @@ case $cmd in
     rollback) cmd_rollback ;;
     uninstall) cmd_uninstall "$@" ;;
     migrate) cmd_migrate "$@" ;;
-    run) cmd_run ;;
+    run) cmd_run "$@" ;;
     halt) cmd_halt ;;
     sign) sign "$1" ;;
-    *) sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

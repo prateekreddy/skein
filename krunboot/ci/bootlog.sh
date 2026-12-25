@@ -7,7 +7,7 @@
 #                 skein-cockpit, which writes to it), skein-krun, passt, and the user manager
 #   console.txt   `skein-fleet log`: the VM's console and its helpers' lines alone
 #   status.txt    `skein-fleet status`: the service, and what the VMM says of its guest
-#   units.txt     every user unit and its state, and skein-fleet's and the VMM scope's status
+#   units.txt     every user unit and its state, and skein-fleet's status, the VMM's processes in it
 #   kernel.txt    the host kernel's AppArmor denials and KVM lines
 #
 # Then krunboot/ci/scrub.py takes credentials out of all of it. Each part is kept whatever the
@@ -22,7 +22,7 @@ journalctl --user --no-pager -o short-precise > "$out/journal.txt" 2>&1 || true
 {
     systemctl --user list-units --all --no-pager
     echo
-    systemctl --user status --no-pager skein-fleet.service 'run-*.scope'
+    systemctl --user status --no-pager skein-fleet.service
 } > "$out/units.txt" 2>&1 || true
 sudo journalctl -b -k --no-pager 2>/dev/null | grep -E 'DENIED|kvm' | tail -n 400 > "$out/kernel.txt" || true
 python3 "$(dirname "$0")/scrub.py" "$out"

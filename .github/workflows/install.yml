@@ -22,8 +22,13 @@ name: install
 #              does from its source; then has that cockpit make a box and start a container from
 #              its shell, and asks Health whether both are under agent's one skein.slice ceiling
 #              (krunboot/ci/one-ceiling.py, SKEIN-2020);
-#           3. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
-#           4. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
+#           3. follows the link the install gives a person, which must sign a browser in;
+#           4. resizes the fleet (a stop, a larger disk, a start) and waits for the cockpit again;
+#           5. stops the person's user manager, as a logout or a shutdown does, and the guest must
+#              have powered itself off; starts it, as a boot does, and the cockpit answers; stops the
+#              fleet while its VM boots, and no VM is left; and kills passt, and the fleet comes
+#              back with a network (SKEIN-2078);
+#           6. uninstalls with --delete-data, snapshots again, and fails on any difference: files,
 #              links, unit files, units, AppArmor profiles or packages.
 #
 # Not a gate of `tools/gates.sh`: it needs root and a hypervisor. Besides the host side and the
@@ -103,7 +108,7 @@ jobs:
         run: |
           shellcheck krunboot/install/install.sh krunboot/install/release.sh krunboot/install/skein-fleet \
             image/mkosi.extra/usr/lib/skein/skein-cockpit image/mkosi.extra/usr/lib/skein/skein-grow \
-            krunboot/ci/sbx-stub krunboot/ci/bootlog.sh
+            krunboot/ci/sbx-stub krunboot/ci/bootlog.sh krunboot/ci/logged-in.sh
       - uses: actions/download-artifact@v8
         with:
           name: fleet-release-linux
@@ -119,11 +124,12 @@ jobs:
       - run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / "$HOME"
-      # What a person's machine has before they install: a user manager, and /dev/kvm they can open.
+      # What a person's machine has before they install: a user manager that goes when they do
+      # (krunboot/ci/logged-in.sh), and /dev/kvm they can open.
       - name: the machine, as a person's is
         run: |
-          sudo loginctl enable-linger "$(id -un)"
           uid=$(id -u)
+          krunboot/ci/logged-in.sh
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
@@ -148,6 +154,55 @@ jobs:
           ~/.local/bin/skein-fleet resize --disk 65
           ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
           journalctl --user --no-pager -o cat | grep -E 'skein-grow: grew skein-boxes to 65 GiB'
+      - name: the link a person at a terminal gets signs a browser in
+        run: |
+          script -qec "$HOME/.local/bin/skein-fleet wait --timeout 60" /dev/null </dev/null \
+            | grep -oE 'http:[^ ]*[?]t=[0-9a-f]+' > "$RUNNER_TEMP/link"
+          bare=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7878/api/boxes)
+          curl -s -o /dev/null -c "$RUNNER_TEMP/jar" "$(cat "$RUNNER_TEMP/link")"
+          signed=$(grep -c HttpOnly "$RUNNER_TEMP/jar" || true)
+          rm -f "$RUNNER_TEMP/link" "$RUNNER_TEMP/jar"
+          echo "without the link: HTTP $bare; sessions the link gave: $signed"
+          test "$bare" = 401
+          test "$signed" = 1
+      # Everything of the person's is stopped at once, which is what a logout or a shutdown is to the
+      # fleet. The guest has to have been asked, and to have powered itself off.
+      - name: a logout or a shutdown powers the guest off, and a boot starts the fleet
+        run: |
+          test -e "/var/lib/systemd/linger/$(id -un)"
+          uid=$(id -u) since=$(date +%s)
+          sudo systemctl stop "user@$uid.service"
+          echo "the user manager took $(($(date +%s) - since)) s to stop"
+          journalctl --user --no-pager -o cat --since "@$since" > "$RUNNER_TEMP/logout.txt"
+          tail -n 40 "$RUNNER_TEMP/logout.txt"
+          grep -q "skein-ready: the host says 'poweroff'" "$RUNNER_TEMP/logout.txt"
+          grep -q 'poweroff.target' "$RUNNER_TEMP/logout.txt"
+          if pgrep -af '^/skein-krun vmm'; then exit 1; fi
+          sudo systemctl start "user@$uid.service"
+          ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
+      - name: a stop while the VM boots leaves no VM
+        run: |
+          ~/.local/bin/skein-fleet stop
+          ~/.local/bin/skein-fleet start
+          krun=~/.local/share/skein-fleet/current/skein-krun
+          sockets=~/.local/share/skein-fleet/state/sockets
+          for _ in $(seq 100); do "$krun" status --sockets "$sockets" 2>/dev/null && break; sleep 0.1; done
+          "$krun" status --sockets "$sockets" | grep -q state=booting
+          ~/.local/bin/skein-fleet stop
+          if pgrep -af '^/skein-krun vmm'; then exit 1; fi
+          ~/.local/bin/skein-fleet start
+          ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
+      - name: a VM whose passt has ended is started again with one
+        run: |
+          pkill -KILL -x skein-passt
+          for _ in $(seq 100); do
+            n=$(systemctl --user show skein-fleet.service -p NRestarts --value)
+            [ "$n" -ge 1 ] && break
+            sleep 1
+          done
+          test "$n" -ge 1
+          ~/.local/bin/skein-fleet wait --timeout 600 --quiet 300
+          ~/.local/bin/skein-fleet log -n 100000 | grep 'the network helper has ended'
       # Before the uninstall, which takes the service and the VMM's state away. Kept whatever
       # happened, a cancel included: a boot that stalled is the case it is for.
       - name: what the boot left, with no credential in it
@@ -156,9 +211,12 @@ jobs:
       - name: uninstall
         if: ${{ !cancelled() }}
         run: ~/.local/bin/skein-fleet uninstall --delete-data
+      # The uninstall turned the lingering off, so the user manager goes, as it does for a person
+      # who is not logged in; the snapshot asks one.
       - name: nothing is left
         if: ${{ !cancelled() }}
         run: |
+          krunboot/ci/logged-in.sh
           python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/after.json"
           python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
       - if: failure()
@@ -212,8 +270,8 @@ jobs:
             > "$RUNNER_TEMP/http.log" 2>&1 &
           for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo loginctl enable-linger "$(id -un)"
           uid=$(id -u)
+          krunboot/ci/logged-in.sh
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
@@ -237,8 +295,16 @@ jobs:
             memory) echo "SKEIN_FLEET_MEMORY_MIB=768" >> "$GITHUB_ENV" ;;
             disk) echo "SKEIN_FLEET_DISK_GIB=2" >> "$GITHUB_ENV" ;;
           esac
+      # It waits for the cockpit, so with a fault that stops the first install it fails, and says why.
       - name: the curl line
-        run: curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh
+        run: |
+          set -o pipefail
+          rc=0
+          curl -fsSL "$RELEASE_URL/install.sh" | SKEIN_FLEET_SOURCE_REF="$GITHUB_REF_NAME" sh 2>&1 \
+            | tee "$RUNNER_TEMP/install.txt" || rc=$?
+          if [ "${{ matrix.fault }}" = silent-git ]; then exit "$rc"; fi
+          test "$rc" != 0
+          grep -q "the VM's first install has stopped" "$RUNNER_TEMP/install.txt"
       - name: the first install goes on through the silent remote
         if: matrix.fault == 'silent-git'
         run: |
@@ -340,8 +406,8 @@ jobs:
             > "$RUNNER_TEMP/http.log" 2>&1 &
           for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo loginctl enable-linger "$(id -un)"
           uid=$(id -u)
+          krunboot/ci/logged-in.sh
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"

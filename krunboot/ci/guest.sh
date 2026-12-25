@@ -161,6 +161,19 @@ PY
 speed share "$C"
 speed data /boxes
 
+# ---- the clock --------------------------------------------------------------------------------------
+# An hour behind, as it is after the host has slept an hour: skein-ready asks the host the time every
+# 10 s and puts it right.
+real=$(date +%s)
+date -s "@$((real - 3600))" >/dev/null
+i=0
+while [ "$(date +%s)" -lt $((real - 60)) ] && [ "$i" -lt 40 ]; do
+  i=$((i + 1))
+  sleep 1
+done
+check clock.txt "a clock an hour behind is the host's again within 40 s" \
+  sh -c "echo it is \$((\$(date +%s) - $real)) s from where it was; [ \$(date +%s) -ge $real ] && [ \$(date +%s) -le $((real + 60)) ]"
+
 # ---- something for the second boot to find on the root ------------------------------------------
 check persist.txt "apt-get installs hello" sh -c 'apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q hello'
 check persist.txt "a file can be written to /etc" sh -c "cp $C/port-token /etc/skein-ci-boot1"

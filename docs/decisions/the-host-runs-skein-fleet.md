@@ -5,7 +5,8 @@
 `curl -fsSL <release>/install.sh | sh`, and it does seven things, each a command the person can run
 or do by hand: `create`, `start`, `stop`, `resize`, `update`, `rollback` and `uninstall`. Every
 command it runs is printed, prefixed with `+`, before it runs. On Linux the fleet is a systemd user
-service; on macOS a launch agent that starts at login, with `skein-krun` signed ad hoc and only the
+service, which starts with the computer and goes on after a logout; on macOS a launch agent that
+starts at login and ends at logout, with `skein-krun` signed ad hoc and only the
 `com.apple.security.hypervisor` entitlement. skein itself is not on the host: the VM's first boot
 builds it with `bootstrap.sh`, as the sandbox's did. This reverses the part of
 [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) that says "no skein binary or
@@ -34,6 +35,25 @@ answers recorded in own-the-vm.md §12.
   install writes: 2 vCPUs, 4 GiB, 64 GiB a volume, and on Ubuntu installing
   passt with skein's AppArmor profile (krunboot/apparmor/skein-passt says why Ubuntu's own profile
   is not used). A different answer is a change to one line.
+
+- *The fleet goes on without the person* (SKEIN-2078). Boxes work for hours, often on a machine
+  nobody is logged in to, and a user service ends with the person's last session. So the install
+  turns on systemd's lingering for them, with `sudo loginctl enable-linger` printed like every other
+  command, and the uninstall turns it off if the install turned it on. Where that is refused, the
+  install says that the fleet stops at a logout and gives the command. A launch agent has no such
+  setting, so on a Mac the install says that the fleet stops at a logout.
+
+- *A stop is the guest's to finish* (SKEIN-2078). When a user manager stops, systemd stops its units
+  at once unless one is ordered after another, so a VM in a scope of its own was killed while the
+  service's `ExecStop` was still asking its guest to power off. The VM is in the service's own cgroup
+  instead (`Delegate=yes`, `skein-krun up --delegated`), which systemd ends after `ExecStop`, and which
+  leaves no VM behind when the service dies. Debian's and Ubuntu's systemd also kill a whole user
+  manager 5 s into its stop (`user@.service.d/timeout.conf`), so the install gives this person's
+  manager 120 s, in a drop-in of its own.
+
+- *A release has its name only once it is whole* (SKEIN-2078). It is unpacked beside the others and
+  renamed. An update has the new release write the service it is run by, and keeps two releases: the
+  one in use and the one `rollback` goes back to.
 
 - *A move from sbx is one command, and moves only the boxes* (SKEIN-2021). `skein-fleet migrate`
   runs `skein migrate send --stop` inside the sbx sandbox (its boxes stop once idle and their
@@ -76,7 +96,8 @@ answers recorded in own-the-vm.md §12.
 
 - `.github/workflows/install.yml`, job `linux`: a fresh ubuntu-24.04 runner goes from the curl line
   (a release built from the commit and served on 127.0.0.1) to the cockpit answering on
-  127.0.0.1:7878, through a resize, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
+  127.0.0.1:7878, through a resize, a stop of the person's whole user manager, a stop during a boot
+  and the loss of passt, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
   fails on any file, link, unit, AppArmor profile or package left behind or taken away.
 - `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, moved by
   `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read

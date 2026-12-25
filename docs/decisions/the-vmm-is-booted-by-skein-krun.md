@@ -15,7 +15,9 @@ The VM gets:
 - **resources:** a fixed number of vCPUs and a fixed memory size, with virtio-balloon free-page
   reporting so memory the guest frees goes back to the host;
 - **ports:** each forwarded port from host loopback only;
-- **control:** two unix sockets in the jail's 0700 socket directory, and nothing on TCP.
+- **control:** two unix sockets in the jail's 0700 socket directory, and nothing on TCP;
+- **clock:** the host's. The guest asks for it every 10 s on its ready connection, and sets its own
+  when that is more than a second off.
 
 **Date.** 2026-12-21 (SKEIN-1999).
 
@@ -61,6 +63,16 @@ of (his answers are in its §12); this record is how it was built.
   every option tried and nothing denied. The same binary at a root-owned path under
   `krunboot/apparmor/skein-passt`, which grants a user namespace and nothing else, answered at
   once. passt still confines itself.
+- *One VM on the volumes, by the kernel's locks* (SKEIN-2078). libkrun 2.0.0 and its disk library take
+  no lock, and two kernels writing one ext4 destroy it. `up` takes a lock beside the volumes before it
+  changes anything and hands it to the jail, and on Linux the VMM locks each volume itself, since
+  the jail lets no descriptor of its caller's through. Both go when their holder ends, however it
+  ends, so no stale one has to be cleared.
+- *A VM that has lost its network helper is started again.* passt takes one connection and libkrun
+  makes one, so a new helper cannot be given to a running VM.
+- *The clock from the host, not a time server.* A guest's clock stands still while the host sleeps.
+  A time server is asked again only after minutes, needs a package and a network that lets it
+  through; the host is a line away on a connection that is there already.
 - *ACPI on x86_64.* Debian's kernel has `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES` off, so without ACPI
   tables it finds none of libkrun's devices.
 
@@ -68,6 +80,7 @@ of (his answers are in its §12); this record is how it was built.
 
 - Starting libkrun anywhere but in `skein-krun vmm` inside the jail.
 - TSI, or a TCP control endpoint.
+- A VMM that opens a volume it has not locked.
 - Opening a volume as anything but raw: a guest can write any bytes to it.
 - A share with cache timeouts above 0 while #888 is open.
 

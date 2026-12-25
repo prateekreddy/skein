@@ -3,7 +3,7 @@
 //! ```text
 //! skein-krun up --release DIR --state DIR --share DIR [options]   start the fleet VM, and wait
 //! skein-krun status --sockets DIR                                  ask a running VM how it is
-//! skein-krun stop --sockets DIR [--force]                          power it off (or end it now)
+//! skein-krun stop --sockets DIR [--wait SECONDS | --force]         power it off (or end it now)
 //! skein-krun handoff ...                                           a move's folder in the share
 //! skein-krun vmm ...                                               the VMM itself; `up` starts it
 //! ```
@@ -29,9 +29,10 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   skein-krun up --release DIR --state DIR --share DIR [--sockets DIR] [--cpus N] [--memory MIB]
                 [--volume-size GIB] [--port N]... [--cmdline-append STR] [--jail PATH]
-                [--seccomp enforce|log] [--passt PATH] [--gvproxy PATH] [--no-scope]
+                [--seccomp enforce|log] [--passt PATH] [--gvproxy PATH]
+                [--no-scope | --delegated]
   skein-krun status --sockets DIR
-  skein-krun stop --sockets DIR [--force]";
+  skein-krun stop --sockets DIR [--wait SECONDS | --force]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
