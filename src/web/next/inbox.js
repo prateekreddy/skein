@@ -512,8 +512,11 @@ function ibSelect(key, open) {
   IB.sel = key;
   IB.open = !!open;
   IB.said = "";
+  // A focus on a row goes with the selection, so Enter opens the box of the item shown.
+  const onRow = !!document.activeElement?.closest?.("#inboxlist .qrow");
   renderInbox();
   const on = ibList.querySelector(".qrow.on");
+  if (on && onRow) on.focus({ preventScroll: true });
   if (on) on.scrollIntoView({ block: "nearest" });
 }
 
@@ -555,10 +558,12 @@ ibDetail.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
-  const inField = t.tagName === "INPUT" || keyIsTyped(e);
+  const inField = keyIsFields(e);
+  const row = t.closest?.("#inboxlist .qrow");
+  const onControl = !row && !!t.closest?.("button, a[href], summary, [role=button]");
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
+  const action = inboxKeyFor(e, { inField, onControl, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);
@@ -573,7 +578,9 @@ document.addEventListener("keydown", e => {
     const field = document.getElementById("inboxreply");
     if (field) { if (ibNarrow()) { IB.open = true; renderInbox(); } document.getElementById("inboxreply")?.focus(); }
   } else if (action === "open-box") {
-    if (item && item.box) openBox(item.box);
+    // On a row the focus was moved to, that row's box, whichever item is selected.
+    const of = row ? items.find(i => i.key === row.dataset.item) : item;
+    if (of && of.box) openBox(of.box);
   } else if (action.startsWith("answer-")) {
     ibAct(item, Number(action.slice(7)) - 1);
   }

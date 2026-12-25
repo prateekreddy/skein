@@ -3974,8 +3974,10 @@ function inboxSteps(view, max = 160) {
   }).filter(s => s.text);
 }
 
-// The Inbox's keys, as an action, or null. `ctx` is `{ inField, dialogOpen, open }`: inside a text
-// field only Escape is the Inbox's; `open` is whether an item is open as a panel over the list.
+// The Inbox's keys, as an action, or null. `ctx` is `{ inField, onControl, dialogOpen, open }`:
+// inside a field only Escape is the Inbox's; on a focused control, a button or a link that is not a
+// request's row, Enter is the control's own press; `open` is whether an item is open as a panel over
+// the list. A digit held down answers once: its repeats are not a choice about the next item.
 //
 //   j / ↓  next item        k / ↑  previous       1…9  that answer
 //   r      reply field      ↵      open the box   esc  close the panel
@@ -3986,8 +3988,8 @@ function inboxKeyFor(e, ctx = {}) {
   if (e.key === "j" || e.key === "ArrowDown") return "next";
   if (e.key === "k" || e.key === "ArrowUp") return "previous";
   if (e.key === "r") return "reply";
-  if (e.key === "Enter") return "open-box";
-  if (/^[1-9]$/.test(e.key)) return `answer-${e.key}`;
+  if (e.key === "Enter") return ctx.onControl ? null : "open-box";
+  if (/^[1-9]$/.test(e.key)) return e.repeat ? null : `answer-${e.key}`;
   return null;
 }
 
@@ -4246,7 +4248,7 @@ const NEXT_INBOX_KEYS = [
   [["k", "↑"], "move the selection"],
   [["1", "…", "9"], "give the selected item that answer"],
   [["r"], "reply in your own words"],
-  [["↵"], "open the box it came from"],
+  [["↵"], "open the box it came from, or press the button that has the focus"],
   [["esc"], "leave the reply field, or close the open item"],
 ];
 

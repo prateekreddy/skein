@@ -366,6 +366,12 @@ test("the keys, and stepping the selection", () => {
   assert.equal(k("Escape", {}), null);
   assert.equal(k("j", {}, { metaKey: true }), null);
   assert.equal(k("j", { dialogOpen: true }), null);
+  // Fails on: Enter taken from a focused button, or a digit held down answering each item in turn.
+  assert.equal(k("Enter"), "open-box");
+  assert.equal(k("Enter", { onControl: true }), null);
+  assert.equal(k("2", { onControl: true }), "answer-2");
+  assert.equal(k("2", {}, { repeat: true }), null);
+  assert.equal(k("j", {}, { repeat: true }), "next");
   const items = [{ key: "a" }, { key: "b" }];
   assert.equal(inboxStep(items, "a", 1), "b");
   assert.equal(inboxStep(items, "b", 1), "b");

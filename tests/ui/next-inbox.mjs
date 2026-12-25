@@ -669,6 +669,63 @@ await check("the accepted rule ask is listed under Answered today, with the rule
 });
 await page.unroute("**/api/queue/*", ruleAnswered);
 
+console.log("\nkeys on what has the focus, and on a request that went away");
+// SKEIN-2072. Permission prompts of two boxes, as the queue names them; `openBox` is watched rather
+// than run, since the second box is not in this fixture.
+const OF_B = { ...READ, name: "alpha-two", id: "toolu_03", ref: "k3bxx", headline: "/etc/hosts", waiting_secs: 10,
+  permission: { ...READ.permission, input: { file_path: "/etc/hosts" } } };
+const OF_C = { ...READ, id: "toolu_04", ref: "k4cxx", headline: "/etc/passwd", waiting_secs: 5,
+  permission: { ...READ.permission, input: { file_path: "/etc/passwd" } } };
+await page.route("**/api/queue/*", promptAnswered);
+await page.evaluate(() => { window.__openBox = openBox; window.__opened = []; openBox = n => { window.__opened.push(n); }; });
+const opened = () => page.evaluate(() => window.__opened.splice(0));
+const showQueue = async (list, sel) => {
+  fakeQueue = list;
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(list.map(r => r.headline))))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (sel !== undefined) await page.locator("#inboxlist .qrow").nth(sel).click();
+};
+const asks = () => detail.locator(".idask").innerText().catch(() => "");
+// What would make this fail: the Inbox's Enter taken from the button that has the focus, which
+// opened the box and sent nothing.
+await check("Enter on a focused answer presses that answer, and opens no box", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await until(async () => (await detail.locator(".opt").count()) === 3);
+  const before = answers.length;
+  await detail.locator(".opt", { hasText: "Deny" }).focus();
+  await page.keyboard.press("Enter");
+  if (!(await until(() => answers.length === before + 1))) throw new Error(`nothing was sent; it opened ${JSON.stringify(await opened())}`);
+  if (answers[before].path !== `/api/queue/${PUSH.ref}` || answers[before].body.decision !== "deny") throw new Error(`sent ${JSON.stringify(answers[before])}`);
+  const boxes = await opened();
+  if (boxes.length) throw new Error(`it opened ${JSON.stringify(boxes)}`);
+});
+await check("Enter on a rail button goes where that button goes", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await page.locator("#nav-fleet").focus();
+  await page.keyboard.press("Enter");
+  if (!(await until(() => page.evaluate(() => NX.place === "fleet")))) throw new Error(`the page is at ${await page.evaluate(() => NX.place)}, and opened ${JSON.stringify(await opened())}`);
+  await page.evaluate(() => go("inbox"));
+});
+// What would make this fail: Enter on a row opening the selected item's box and not the row's, or
+// the focus left on the first row while `j` moves the selection from it.
+await check("Enter with nothing focused opens the selected item's box, and on a row that row's", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Enter");
+  if (JSON.stringify(await opened()) !== JSON.stringify([BOX])) throw new Error("with nothing focused it did not open the selected item's box");
+  await page.locator("#inboxlist .qrow").nth(1).focus();
+  await page.keyboard.press("Enter");
+  const row = await opened();
+  if (JSON.stringify(row) !== JSON.stringify(["alpha-two"])) throw new Error(`on the second row it opened ${JSON.stringify(row)}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  const stepped = await opened();
+  if (JSON.stringify(stepped) !== JSON.stringify(["alpha-two"])) throw new Error(`after j it opened ${JSON.stringify(stepped)}`);
+});
+await page.evaluate(() => { openBox = window.__openBox; });
+await page.unroute("**/api/queue/*", promptAnswered);
+
 console.log("\nwrite access nothing can serve");
 // SKEIN-1706. `alpha` lives only on this machine (`source` is a path), so the REAL server refuses
 // any write access for its box by identity (`gitgate::grant_identity`: "belongs to no GitHub

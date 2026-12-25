@@ -400,6 +400,17 @@ await check("changing the base branch saves it alone", async () => {
   if (settingPosts.length !== 1) throw new Error(`one Enter saved ${settingPosts.length} times: ${JSON.stringify(settingPosts)}`);
   if (await page.locator("#rprestart").count()) throw new Error("a base branch change offered restarts, which it never reaches");
 });
+// SKEIN-2072. Fails on: a page key taken from a focused `<select>`, where a letter picks an option.
+await check("a letter typed on a menu that has the focus is the menu's, and opens nothing", async () => {
+  await page.locator("#rpsync").focus();
+  await page.keyboard.press("n");
+  if (await visible("#pal.open")) throw new Error("n on a focused menu opened New box");
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("n with nothing focused does not open New box, so the check above could not fail");
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#pal.open"))))) throw new Error("the palette stayed open");
+});
 await check("changing the kinds saves them alone and offers a restart for each running box still on the old caches", async () => {
   await page.locator('#repopage [data-kind="node"]').click();
   const kindsPost = () => settingPosts.find(b => b && "kinds" in b);

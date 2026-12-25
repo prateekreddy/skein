@@ -386,3 +386,5 @@ window.addEventListener("keydown", e => {
 }, true);
 // Whether a keydown is text for a field: the one it landed in, or the one taken away under it.
 function keyIsTyped(e) { return rdTakesText(e.target) || rdFieldKeys.has(e); }
+// Whether a keydown is some field's own: text being typed, or a letter that picks in a `<select>`.
+function keyIsFields(e) { return ["INPUT", "SELECT"].includes(e.target.tagName) || keyIsTyped(e); }
