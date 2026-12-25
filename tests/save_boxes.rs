@@ -310,6 +310,63 @@ fn a_save_that_loses_one_box_still_saves_the_rest_and_names_the_one_it_lost() {
     );
 }
 
+/// A `tar` that writes what the real one writes, then exits `code` as the real one does for it.
+fn tar_that_exits(root: &Path, code: i32) {
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v tar"])
+        .output()
+        .expect("find tar");
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+    assert!(!real.is_empty(), "there is no tar here");
+    common::write_executable(
+        root.join("bin").join("tar"),
+        format!(
+            "#!/bin/sh\n{} \"$@\" || exit $?\n\
+             echo 'tar: ./tree/work.txt: file changed as we read it' >&2\nexit {code}\n",
+            shell_quote(&real)
+        ),
+    );
+}
+
+/// **A file that changes while the box is copied does not lose the save, and a copy that failed
+/// leaves nothing behind.** `tar` exits 1 for the first, with the archive whole, and 2 for the
+/// second, with what it had written still at the archive's path.
+///
+/// What would make it fail: 1 taken for a failure, when the working box is reported not saved; 1
+/// taken for nothing at all, when the person is not told; or a failed copy's archive left there.
+#[test]
+fn a_file_that_changes_meanwhile_is_a_warning_and_a_failed_copy_leaves_no_archive() {
+    let _env = env_lock();
+    let (root, _log, _stood_in) = stage("changing", &["web-main"]);
+    let archives = |root: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(root.join("skein/boxes/web-main"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "tar"))
+            .collect()
+    };
+
+    tar_that_exits(&root, 2);
+    let failed = skein::fleet::save_boxes(&[]).expect("the save reports per box");
+    let left = archives(&root);
+    tar_that_exits(&root, 1);
+    let changed = skein::fleet::save_boxes(&[]).expect("the save reports per box");
+    unstage();
+
+    assert!(!failed[0].error.is_empty(), "{failed:?}");
+    assert!(failed[0].error.contains("file changed"), "{failed:?}");
+    assert_eq!(
+        left,
+        Vec::<PathBuf>::new(),
+        "a failed save left its archive"
+    );
+    assert_eq!(changed[0].error, "", "a changing file lost the save");
+    assert!(changed[0].warning.contains("changed while"), "{changed:?}");
+    assert!(members(&changed[0].archive).contains("./tree/work.txt"));
+}
+
 /// **A fleet root that cannot be listed refuses**, because a save that skipped what it could not
 /// see would hand somebody a report that looks complete.
 ///

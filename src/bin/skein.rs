@@ -2315,6 +2315,9 @@ fn cmd_save(names: &[String]) -> Result<(), String> {
                     "{DIM}  put it back, inside the fleet sandbox:{RESET} {}",
                     one.restore
                 );
+                if !one.warning.is_empty() {
+                    println!("  {}", one.warning);
+                }
             }
             // Not styled as a note. This line is the reason the report is per box.
             false => println!("{BOLD}{}{RESET}  NOT SAVED — {}", one.name, one.error),

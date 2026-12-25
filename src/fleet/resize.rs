@@ -28,14 +28,51 @@ pub(super) fn box_archive(name: &Name, run: &str) -> String {
 /// happen to a tmux socket whose server is about to die. `anchor.pid` does need one: it names a
 /// process in a VM that will not exist, and restoring it would leave a box claiming an anchor that
 /// was never there.
-fn archive_box(fleet: &Place, name: &Name, run: &str) -> Result<String, String> {
+///
+/// **A copy that failed leaves no archive.** What `tar` wrote before it stopped can be the size of
+/// the box, and it is no copy of it. Removed by a command of its own, so a copy that ran out of its
+/// time is covered too.
+///
+/// Answers the archive, and what the person should know of a copy that was made.
+fn archive_box(fleet: &Place, name: &Name, run: &str) -> Result<(String, String), String> {
     let archive = box_archive(name, run);
-    let mb = fleet
+    let said = fleet
         .exec(&archive_script(name, &archive), Duration::from_secs(1800))
-        .map_err(|e| format!("could not copy {name} out of the sandbox: {e}"))?;
-    eprintln!("skein: {name} copied out ({} MiB)", mb.trim());
-    Ok(archive)
+        .map_err(|e| {
+            let left = fleet
+                .exec(
+                    &format!("sudo rm -f {}", sh_quote(&archive)),
+                    Duration::from_secs(60),
+                )
+                .err()
+                .map(|why| {
+                    format!(
+                        " What was copied before that is no save, and could not be removed: \
+                         {archive} ({})",
+                        why.trim()
+                    )
+                })
+                .unwrap_or_default();
+            format!("could not copy {name} out of the sandbox: {e}{left}")
+        })?;
+    let (changed, mb): (Vec<&str>, Vec<&str>) = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .partition(|l| *l == CHANGED_MEANWHILE);
+    eprintln!("skein: {name} copied out ({} MiB)", mb.join(" "));
+    let warning = match changed.is_empty() {
+        true => String::new(),
+        false => format!(
+            "some of {name}'s files changed while they were being copied, so the copy may hold \
+             those part way through the change; everything else is in it as it was"
+        ),
+    };
+    Ok((archive, warning))
 }
+
+/// What [`archive_script`] prints when `tar` said that a file changed, or went, as it was read.
+const CHANGED_MEANWHILE: &str = "SKEIN_CHANGED_MEANWHILE";
 
 /// The shell [`archive_box`] runs. Its own function so what the sandbox is asked to do is testable
 /// without one — the exclusions here are the difference between a box that comes back and a box that
@@ -56,6 +93,10 @@ fn archive_box(fleet: &Place, name: &Name, run: &str) -> Result<String, String> 
 /// files nobody was told about, and a box restored short of its own contents is a worse outcome
 /// than a resize that refused to start.
 ///
+/// **`tar`'s 1 is a warning and its 2 is a failure.** It exits 1 when a file changed or went as it
+/// was read, which in a box that is working is ordinary, and the archive is whole. `sudo` exits 1
+/// too, when it refuses, and has then written nothing: the `chown` after it is what fails.
+///
 /// The archive is handed back to the invoking user afterwards, so the rest of the run — `du` here,
 /// and the host reading it later — does not need root to touch what root has just written.
 pub(super) fn archive_script(name: &Name, archive: &str) -> String {
@@ -69,7 +110,8 @@ pub(super) fn archive_script(name: &Name, archive: &str) -> String {
         // `rm -f` unlinks the link rather than following it, so the create always writes a fresh
         // regular file.
         "set -e; mkdir -p {state}; sudo rm -f {archive}; \
-         sudo tar -C {root} --exclude=./anchor.pid --warning=no-file-ignored -cf {archive} . ; \
+         rc=0; sudo tar -C {root} --exclude=./anchor.pid --warning=no-file-ignored -cf {archive} . || rc=$?; \
+         case $rc in 0) ;; 1) echo {CHANGED_MEANWHILE} ;; *) exit $rc ;; esac; \
          sudo chown \"$(id -u):$(id -g)\" {archive}; \
          du -sm {archive} | cut -f1",
         state = sh_quote(
@@ -144,6 +186,8 @@ pub struct SavedBox {
     pub restore: String,
     /// Why this box was not copied out — empty when it was.
     pub error: String,
+    /// What to know of a copy that was made — empty when there is nothing.
+    pub warning: String,
 }
 
 /// Copy every box's work out of the sandbox and onto the host. **Its own act, and nothing else.**
@@ -235,17 +279,19 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
     Ok(wanted
         .iter()
         .map(|name| match archive_box(&fleet, name, &run) {
-            Ok(archive) => SavedBox {
+            Ok((archive, warning)) => SavedBox {
                 name: name.to_string(),
                 restore: restore_script(name, &archive),
                 archive,
                 error: String::new(),
+                warning,
             },
             Err(why) => SavedBox {
                 name: name.to_string(),
                 archive: String::new(),
                 restore: String::new(),
                 error: why,
+                warning: String::new(),
             },
         })
         .collect())
