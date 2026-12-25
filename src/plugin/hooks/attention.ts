@@ -99,6 +99,22 @@ export const SILENT_MS = 2 * HEARTBEAT_MS
 
 type Change = (was: SkeinAttention) => SkeinAttention | null
 
+// **One at a time: every change of what the session holds, and every write of the file**
+// (SKEIN-2070). Each reads what is held, waits on the engine, and stores or writes what it made of
+// it, and the engine raises events while another is still being handled. Side by side, the slower
+// put back the state the faster had moved on from: a heartbeat wrote `waiting` over the `working`
+// of a turn that had just begun, and a usage measure stored it again, which with the turn's facts
+// beside it is what lets skein restart a box unattended. In turn, each starts from what the one
+// before it left. Nothing in here may call anything else that takes a turn: it would wait on itself.
+let last: Promise<void> = Promise.resolve()
+
+function inTurn(work: () => Promise<void>): Promise<void> {
+  const done = last.then(work)
+  last = done.catch(() => undefined)
+
+  return done
+}
+
 // Its parts of the events several features watch, which `register.tsx` hooks once and calls before
 // or after `next`, in the order written there.
 
@@ -149,9 +165,11 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     watchers: [],
     workflows: 0,
   }
-  await update($, attention, () => started)
-  arm($, 'session.start', '', Date.parse(now))
-  await write($, started, now)
+  await inTurn(async () => {
+    await update($, attention, () => started)
+    arm($, 'session.start', '', Date.parse(now))
+    await write($, started, now)
+  })
 }
 
 // Starts this environment's heartbeat, in place of any it had. `by` is the event that did, and
@@ -166,10 +184,11 @@ function arm($: EngineInterface, by: string, why: SkeinAttentionHeart['why'], no
 }
 
 async function beat($: EngineInterface): Promise<void> {
-  const now = await $.clock.now()
-  tickedAt = now
-  const held = await read($, attention)
-  if (held !== null) await write($, held, new Date(now).toISOString())
+  tickedAt = await $.clock.now()
+  await inTurn(async () => {
+    const held = await read($, attention)
+    if (held !== null) await write($, held, await stamp($))
+  })
 }
 
 // The heartbeat, kept: every event of the session ends here. With a state held and no heartbeat in
@@ -193,12 +212,11 @@ async function keep($: EngineInterface, by: string): Promise<void> {
   if (bound !== '' && bound !== was.session) {
     await change($, held => (held.session === bound ? null : { ...held, session: bound }))
   }
-  const held = (await read($, attention)) ?? was
   const now = await $.clock.now()
   const why = heartbeat === null ? 'unarmed' : now - tickedAt > SILENT_MS ? 'silent' : ''
   if (why === '') return
   arm($, by, why, now)
-  await write($, held, new Date(now).toISOString())
+  await beat($)
 }
 
 /**
@@ -245,8 +263,7 @@ export async function onToolCall($: EngineInterface, e: ToolCallInput, origin?: 
 
 /** A turn of the main loop ended, and why. */
 export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): Promise<void> {
-  await keep($, 'turn.complete')
-  if (e.agentId !== undefined) return
+  if (e.agentId !== undefined) return keep($, 'turn.complete')
   const state: SkeinAttentionState =
     e.reason === 'answer'
       ? 'waiting'
@@ -255,7 +272,9 @@ export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): 
         : e.reason === 'refusal'
           ? 'refused'
           : 'error'
+  // Before `keep`, which waits on the engine first: a turn that began meanwhile would be put back.
   await change($, was => moved(was, state, { stop: e.reason, asking: '', agent: '', detail: '', asked: null }))
+  await keep($, 'turn.complete')
 }
 
 /**
@@ -417,22 +436,26 @@ function moved(
 
 // Applies `fn` to what this session holds and writes the file when it changed anything. Nothing
 // is held outside a box, or before `session.start` found one, and then nothing is written.
-async function change($: EngineInterface, fn: Change): Promise<void> {
-  const held = await read($, attention)
-  if (held === null) return
-  const next = fn(held)
-  if (next === null) return
-  const now = await stamp($)
-  const stamped: SkeinAttention = { ...next, at: next.at === '' ? now : next.at }
-  await update($, attention, () => stamped)
-  await write($, stamped, now)
+function change($: EngineInterface, fn: Change): Promise<void> {
+  return inTurn(async () => {
+    const held = await read($, attention)
+    if (held === null) return
+    const next = fn(held)
+    if (next === null) return
+    const now = await stamp($)
+    const stamped: SkeinAttention = { ...next, at: next.at === '' ? now : next.at }
+    await update($, attention, () => stamped)
+    await write($, stamped, now)
+  })
 }
 
 // Keeps what `fn` gives without writing the file: for what the session knows and the cockpit
 // need not, yet.
-async function remember($: EngineInterface, fn: (was: SkeinAttention) => SkeinAttention): Promise<void> {
-  const held = await read($, attention)
-  if (held !== null) await update($, attention, () => fn(held))
+function remember($: EngineInterface, fn: (was: SkeinAttention) => SkeinAttention): Promise<void> {
+  return inTurn(async () => {
+    const held = await read($, attention)
+    if (held !== null) await update($, attention, () => fn(held))
+  })
 }
 
 async function stamp($: EngineInterface): Promise<string> {
@@ -441,6 +464,7 @@ async function stamp($: EngineInterface): Promise<string> {
 
 // The file as the cockpit reads it (`signals::engine_signal`). A write that fails is dropped: the
 // cockpit falls back to its own reading for a box whose file is missing or old, which is the point.
+// Called in turn only (`inTurn`), with what was held as the turn began.
 async function write($: EngineInterface, held: SkeinAttention, seen: string): Promise<void> {
   const body = {
     box: held.box,
