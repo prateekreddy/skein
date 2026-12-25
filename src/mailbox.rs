@@ -130,10 +130,8 @@ pub struct Message {
 
 /// The request an inbox answer names, and what became of it (SKEIN-1517).
 ///
-/// `queue` is `package`, `write`, `disk`, `question`, `restart`, `measure` or
-/// `more-time`, and `state` is one of
-/// [`STATES`] for that
-/// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
+/// `queue` is the name of a kind's [`Queue`] and `state` one of its [`Queue::states`]. `why` is the
+/// reason a package was denied or did not install. For a question, `said` is
 /// the owner's answer. `question` is what the request asked, as the answer quotes it
 /// ([`one_line_cut`]): a question's words, and for the owner's decision on a package, write or disk
 /// request what it asked for (`substrate::asked_for`, `gitgate::asked_for`, `diskask::asked_for`),
@@ -164,109 +162,16 @@ pub struct Answers {
 /// The version of [`Answers`] skein writes.
 pub const ANSWERS_SCHEMA: u32 = 1;
 
-/// Every state an answer can carry, by queue. A closed set: the box's tools match on these words.
-pub const STATES: &[(&str, &[&str])] = &[
-    // A package request, filed in the box's outbox (`crate::substrate`, SKEIN-1517 slice 7):
-    // `granted` and then `installed` or `not-installed`, or `denied`; `withdrawn` or `superseded`
-    // when the box ended it while it waited.
-    (
-        "package",
-        &[
-            "received",
-            "granted",
-            "denied",
-            "installed",
-            "not-installed",
-            "withdrawn",
-            "superseded",
-            "refused",
-        ],
-    ),
-    // A write request, filed in the box's outbox (`crate::gitgate`, SKEIN-1517 slice 8): `granted`
-    // and later `revoked`, or `denied`; `withdrawn` or `superseded` when the box ended it while it
-    // waited. A granted one the box withdraws is `revoked`, with `by` naming the withdrawal: it
-    // gave the grant back.
-    (
-        "write",
-        &[
-            "received",
-            "granted",
-            "denied",
-            "revoked",
-            "withdrawn",
-            "superseded",
-            "refused",
-        ],
-    ),
-    // A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
-    // slice 6): `superseded` when a new ask replaced it while it waited, one at a time, and
-    // `covered` when its allowance was raised some other way than its button (SKEIN-1516).
-    (
-        "disk",
-        &[
-            "received",
-            "approved",
-            "denied",
-            "covered",
-            "withdrawn",
-            "superseded",
-            "refused",
-        ],
-    ),
-    (
-        "question",
-        &[
-            "received",
-            "answered",
-            "dismissed",
-            "refused",
-            "withdrawn",
-            "superseded",
-        ],
-    ),
-    // A permission prompt the plugin filed in the box's outbox (`crate::permask`, SKEIN-1517
-    // slice 5): `granted` for the owner's allow, once or always, and `withdrawn` when the box
-    // settled it first, in the terminal or by the call ending. The agent's own question dialog is
-    // filed the same way and reads `answered` once the owner answered it (SKEIN-1369).
-    (
-        "permission",
-        &[
-            "received",
-            "granted",
-            "denied",
-            "answered",
-            "withdrawn",
-            "refused",
-        ],
-    ),
-    // A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
-    // when the owner accepted it and `denied` when they declined it.
-    ("rule", &["received", "approved", "denied", "refused"]),
-    // A box's ask to be restarted onto a rollout once its turn ends (`fleet::self_asks`,
-    // SKEIN-1517 slice 7): `granted` once skein restarted it, one waiting at a time.
-    (
-        "restart",
-        &["received", "granted", "withdrawn", "superseded", "refused"],
-    ),
-    // A box's ask to have its disk measured at skein's next look (`fleet::self_asks`): `granted`
-    // once a walk that began after it is in the box's signal file. It cannot be taken back.
-    ("measure", &["received", "granted", "refused"]),
-    // A box's ask for more time before a restart it has notice of (`fleet::self_asks`, SKEIN-1428):
-    // `granted` once the restart is moved. It cannot be taken back.
-    ("more-time", &["received", "granted", "refused"]),
-    // An envelope in a box's outbox that skein refused before it could tell what it asked
-    // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
-    ("envelope", &["refused"]),
-    // A box's withdrawal of one of its requests that came too late, or named nothing it can take
-    // back (SKEIN-1517). One that worked has no answer of its own: the request it took back reads
-    // `withdrawn`.
-    ("withdraw", &["refused"]),
-];
-
-fn state_is_known(queue: &str, state: &str) -> bool {
-    STATES
-        .iter()
-        .any(|(q, states)| *q == queue && states.contains(&state))
+/// One queue: what a box's answers to one kind of request are told under. Each kind's module has its
+/// own, `crate::request::KINDS` lists them, and two more there are for what is no kind's.
+pub struct Queue {
+    /// The queue's name, which is the envelope's `kind`.
+    pub name: &'static str,
+    /// Every state an answer in it can carry. A closed set: the box's tools match on these words.
+    pub states: &'static [&'static str],
+    /// The sentence an answer in it is shown to a person in, made from its fields alone, so the
+    /// pass that keeps an inbox ([`write_answer`]) writes the same words the decision did.
+    pub sentence: fn(&Answers) -> String,
 }
 
 /// Where skein puts a message for one box: under its state directory, which is bound **read-only**
@@ -471,7 +376,7 @@ pub fn load_shown_mailbox() -> Vec<ShownMessage> {
 /// (SKEIN-1142).
 ///
 /// `queue` is `package`, `write` or `disk`, `id` is the request's own id, `state` is one of that
-/// queue's [`STATES`], and `why` is the reason a package was denied or did not install. The box
+/// queue's [`Queue::states`], and `why` is the reason a package was denied or did not install. The box
 /// reads the [`Answers`] fields; the body says the same in the owner's approved words for a person
 /// to read, `<queue> request <id>, <outcome>`, where the outcome is the state, `not installed:
 /// <why>` or `denied: <why>`. The box's `mailbox.sh` shows the body as `• [answer] from you: …`.
@@ -483,7 +388,7 @@ pub fn load_shown_mailbox() -> Vec<ShownMessage> {
 /// reason of more than one line, because the box's inbox shows an answer as one line.
 pub fn send_answer(
     box_name: &str,
-    queue: &str,
+    queue: &Queue,
     id: &str,
     state: &str,
     why: Option<&str>,
@@ -492,17 +397,14 @@ pub fn send_answer(
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
     }
-    if queue == "question" || !state_is_known(queue, state) {
-        return Err(format!("unusable state {state:?} for a {queue} request"));
-    }
     if why.is_some_and(|w| w.is_empty() || w.contains('\n') || w.contains('\r')) {
         return Err(format!("unusable reason {why:?}"));
     }
     let answers = Answers {
         why: why.map(str::to_string),
-        ..answers_to(queue, id, state)
+        ..answers_to(queue.name, id, state)
     };
-    send_fields(box_name, &answers, when)
+    send_fields(box_name, queue, &answers, when)
 }
 
 /// [`send_answer`] for an answer whose fields are made whole by its kind: the owner's decision on
@@ -510,15 +412,9 @@ pub fn send_answer(
 /// (SKEIN-1566), as that kind's `recorded_answers` makes it again, so the pass that keeps an inbox
 /// finds the same answer there and tells it no second time. Refuses what [`send_answer`] refuses,
 /// and a quote of more than one line.
-pub fn send_fields(box_name: &str, a: &Answers, when: &str) -> Result<(), String> {
+pub fn send_fields(box_name: &str, queue: &Queue, a: &Answers, when: &str) -> Result<(), String> {
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
-    }
-    if a.queue == "question" || !state_is_known(&a.queue, &a.state) {
-        return Err(format!(
-            "unusable state {:?} for a {} request",
-            a.state, a.queue
-        ));
     }
     let one_line = |w: &String| !w.is_empty() && !w.contains('\n') && !w.contains('\r');
     if a.why.as_ref().is_some_and(|w| !one_line(w)) {
@@ -527,7 +423,7 @@ pub fn send_fields(box_name: &str, a: &Answers, when: &str) -> Result<(), String
     if a.question.as_ref().is_some_and(|q| !one_line(q)) {
         return Err(format!("unusable quote {:?}", a.question));
     }
-    write_answer(box_name, a, &stamp_of(when)).map(|_| ())
+    write_answer(box_name, queue, a, &stamp_of(when)).map(|_| ())
 }
 
 /// The owner's answer to one of a box's questions (`crate::asks`), into that box's inbox and no
@@ -552,6 +448,7 @@ pub fn send_fields(box_name: &str, a: &Answers, when: &str) -> Result<(), String
 /// and a label of more than one line.
 pub fn send_question_answer(
     box_name: &str,
+    queue: &Queue,
     id: &str,
     question: &str,
     label: Option<&str>,
@@ -567,7 +464,7 @@ pub fn send_question_answer(
     let answers = Answers {
         schema: ANSWERS_SCHEMA,
         request: id.to_string(),
-        queue: "question".to_string(),
+        queue: queue.name.to_string(),
         state: if label.is_some() {
             "answered"
         } else {
@@ -580,225 +477,28 @@ pub fn send_question_answer(
         late: late && label.is_some(),
         by: None,
     };
-    write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
+    write_answer(box_name, queue, &answers, &stamp_of(when)).map(|_| ())
 }
 
-/// The sentence an answer is shown to a person in, made from its fields alone, so the pass that
-/// keeps an inbox ([`write_answer`]) writes the same words the decision did:
-///
-/// * `<queue> request <id>, <state>`, with `: <why>` after it when there is a reason, and
-///   `not-installed` said as `not installed`;
-/// * `question <id> "<question>", answered "<answer>"`, the same with `answered late, ` and
-///   [`LATE`], or `question <id> "<question>" was dismissed without an answer`, the question
-///   written as a JSON string so a `"` in the box's words cannot end the quote;
-/// * the owner's decision on a package, write or disk request with what it asked quoted the same
-///   way after its id, `<queue> request <id> "<asked>", <outcome>`, and `answered late, ` and
-///   [`LATE`] before the outcome when it came late (SKEIN-1566).
-pub fn answer_body(a: &Answers) -> String {
-    let id = &a.request;
-    let late = |what: String| match a.late {
+/// What an answer came to, as the end of its sentence, after [`LATE`] when it came late
+/// (SKEIN-1566).
+pub fn when_late(a: &Answers, what: String) -> String {
+    match a.late {
         true => format!("answered late, {LATE}: {what}"),
         false => what,
-    };
-    if a.queue == "question" {
-        let quoted = serde_json::to_string(a.question.as_deref().unwrap_or(""))
-            .unwrap_or_else(|_| "\"\"".into());
-        return match (a.state.as_str(), a.said.as_deref()) {
-            ("received", _) => format!("question {id} {quoted}, received: it waits for the owner"),
-            ("refused", _) => format!(
-                "question {id}, refused: {}",
-                a.why.as_deref().unwrap_or("no reason given")
-            ),
-            ("withdrawn", _) => {
-                format!(
-                    "question {id} {quoted}, withdrawn: you took it back before the owner answered"
-                )
-            }
-            ("superseded", _) => format!(
-                "question {id} {quoted}, superseded by {}: the owner is asked that one instead",
-                a.by.as_deref().unwrap_or("a newer question")
-            ),
-            ("answered", Some(l)) if a.late => {
-                format!("question {id} {quoted}, {}", late(format!("\"{l}\"")))
-            }
-            ("answered", Some(l)) => format!("question {id} {quoted}, answered \"{l}\""),
-            _ => format!("question {id} {quoted} was dismissed without an answer"),
-        };
     }
-    if a.queue == "permission" {
-        return match a.state.as_str() {
-            "received" => format!(
-                "permission prompt {id}, received: the owner can answer it from the Inbox while the \
-                 dialog stays open"
-            ),
-            "granted" => format!("permission prompt {id}, allowed by the owner from the Inbox"),
-            "denied" => format!("permission prompt {id}, denied by the owner from the Inbox"),
-            "answered" => format!("question dialog {id}, answered by the owner from the Inbox"),
-            "withdrawn" => format!(
-                "permission prompt {id}, withdrawn: it was settled here before the owner answered it"
-            ),
-            _ => format!(
-                "permission prompt {id}, refused: {}",
-                a.why.as_deref().unwrap_or("no reason given")
-            ),
-        };
-    }
-    if a.queue == "rule" {
-        return match a.state.as_str() {
-            "received" => {
-                format!("rule ask {id}, received: it waits for the owner in the Rules tab")
-            }
-            "approved" => format!("rule ask {id}, accepted by the owner"),
-            "denied" => format!("rule ask {id}, declined by the owner"),
-            _ => format!(
-                "rule ask {id}, refused: {}",
-                a.why.as_deref().unwrap_or("no reason given")
-            ),
-        };
-    }
-    if a.queue == "write" {
-        match a.state.as_str() {
-            "received" => {
-                return format!(
-                "write request {id}, received: it waits for the owner in the Inbox; nothing can \
-                     be pushed to that repository until it is granted"
-            )
-            }
-            "withdrawn" => {
-                return format!(
-                    "write request {id}, withdrawn: you took it back before the owner answered, so \
-                     the owner is not asked"
-                )
-            }
-            "superseded" => {
-                return format!(
-                    "write request {id}, superseded by {}: the owner is asked that one instead",
-                    a.by.as_deref().unwrap_or("a newer request")
-                )
-            }
-            "refused" => {
-                return format!(
-                    "write request {id}, refused: {}",
-                    a.why.as_deref().unwrap_or("no reason given")
-                )
-            }
-            // The box's own withdrawal gave the grant back (`gitgate::revoke_as`).
-            "revoked" if a.by.is_some() => {
-                return format!(
-                    "write request {id}, revoked by {}: your withdrawal gave its grant back",
-                    a.by.as_deref().unwrap_or_default()
-                )
-            }
-            // `granted`, `denied` and the owner's `revoked` in the words every request is answered
-            // in.
-            _ => {}
-        }
-    }
-    if a.queue == "package" {
-        match a.state.as_str() {
-            "received" => {
-                return format!(
-                    "package request {id}, received: it waits for the owner in the Inbox"
-                )
-            }
-            "withdrawn" => {
-                return format!(
-                    "package request {id}, withdrawn: you took it back before the owner answered"
-                )
-            }
-            "superseded" => {
-                return format!(
-                    "package request {id}, superseded by {}: the owner is asked that one instead",
-                    a.by.as_deref().unwrap_or("a newer request")
-                )
-            }
-            "refused" => {
-                return format!(
-                    "package request {id}, refused: {}",
-                    a.why.as_deref().unwrap_or("no reason given")
-                )
-            }
-            // `granted`, `denied`, `installed` and `not installed` in the words every request is
-            // answered in.
-            _ => {}
-        }
-    }
-    if a.queue == "disk" {
-        match a.state.as_str() {
-            "received" => {
-                return format!("disk request {id}, received: it waits for the owner in the Inbox")
-            }
-            "withdrawn" => {
-                return format!(
-                    "disk request {id}, withdrawn: you took it back before the owner answered"
-                )
-            }
-            "superseded" => {
-                return format!(
-                    "disk request {id}, superseded by {}: the owner is asked that one instead",
-                    a.by.as_deref().unwrap_or("a newer ask")
-                )
-            }
-            "refused" => {
-                return format!(
-                    "disk request {id}, refused: {}",
-                    a.why.as_deref().unwrap_or("no reason given")
-                )
-            }
-            // `approved` and `denied` in the words every other request is answered in.
-            _ => {}
-        }
-    }
-    if a.queue == "restart" {
-        return match a.state.as_str() {
-            "received" => format!(
-                "restart request {id}, received: skein restarts this box onto the rolled-out \
-                 versions once its turn ends and nothing runs in it"
-            ),
-            "granted" => format!(
-                "restart request {id}, granted: skein restarted this box onto the rolled-out \
-                 versions while it was idle"
-            ),
-            "withdrawn" => {
-                format!("restart request {id}, withdrawn: you took it back before skein restarted this box")
-            }
-            "superseded" => format!(
-                "restart request {id}, superseded by {}: skein restarts this box for that one instead",
-                a.by.as_deref().unwrap_or("a newer request")
-            ),
-            _ => format!(
-                "restart request {id}, refused: {}",
-                a.why.as_deref().unwrap_or("no reason given")
-            ),
-        };
-    }
-    if a.queue == "more-time" {
-        return match a.state.as_str() {
-            "received" => format!("request {id} for more time before the restart, received"),
-            "granted" => {
-                format!("request {id} for more time before the restart, granted: it is moved")
-            }
-            _ => format!(
-                "request {id} for more time before the restart, refused: {}",
-                a.why.as_deref().unwrap_or("no reason given")
-            ),
-        };
-    }
-    if a.queue == "measure" {
-        return match a.state.as_str() {
-            "received" => format!(
-                "measure request {id}, received: skein measures this box's disk at its next look"
-            ),
-            "granted" => format!(
-                "measure request {id}, granted: this box's disk was measured again, and \
-                 disk.measured_at in skein_resources says when"
-            ),
-            _ => format!(
-                "measure request {id}, refused: {}",
-                a.why.as_deref().unwrap_or("no reason given")
-            ),
-        };
-    }
+}
+
+/// An answer's reason, or that it gives none.
+pub fn reason(a: &Answers) -> &str {
+    a.why.as_deref().unwrap_or("no reason given")
+}
+
+/// The words an answer is told in where its kind has none of its own: `<queue> request <id>,
+/// <state>`, with `: <why>` after it when there is a reason, and `not-installed` said as `not
+/// installed`. What was asked is quoted after the id when the answer quotes it, as a JSON string so
+/// a `"` in the box's words cannot end the quote.
+pub fn plain_sentence(a: &Answers) -> String {
     let outcome = match (a.state.as_str(), a.why.as_deref()) {
         ("not-installed", Some(w)) => format!("not installed: {w}"),
         ("not-installed", None) => "not installed".to_string(),
@@ -815,7 +515,12 @@ pub fn answer_body(a: &Answers) -> String {
             )
         })
         .unwrap_or_default();
-    format!("{} request {id}{asked}, {}", a.queue, late(outcome))
+    format!(
+        "{} request {}{asked}, {}",
+        a.queue,
+        a.request,
+        when_late(a, outcome)
+    )
 }
 
 /// What a late answer says came before it (SKEIN-1566): the turn or the session that asked has
@@ -832,7 +537,7 @@ pub(crate) fn told(m: &serde_json::Value) -> String {
         .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
     let body = m["body"].as_str().unwrap_or_default().to_string();
     assert_eq!(
-        answer_body(&fields),
+        crate::request::sentence(&fields),
         body,
         "the fields say something else: {m}"
     );
@@ -963,11 +668,11 @@ fn same_answer(had: &Answers, a: &Answers) -> bool {
         }
 }
 
-pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, String> {
+pub fn write_answer(box_name: &str, queue: &Queue, a: &Answers, ts: &str) -> Result<bool, String> {
     let mut had = Name::new(box_name)
         .map(|name| answers_in(&name))
         .unwrap_or_default();
-    write_answer_among(&mut had, box_name, a, ts)
+    write_answer_among(&mut had, box_name, queue, a, ts)
 }
 
 /// Every answer in one box's inbox, with its file.
@@ -989,6 +694,7 @@ pub(crate) fn answers_in(box_name: &Name) -> Vec<(PathBuf, Message)> {
 pub(crate) fn write_answer_among(
     had: &mut Vec<(PathBuf, Message)>,
     box_name: &str,
+    queue: &Queue,
     a: &Answers,
     ts: &str,
 ) -> Result<bool, String> {
@@ -996,7 +702,7 @@ pub(crate) fn write_answer_among(
         return Err(format!("unusable box name {box_name:?}"));
     }
     let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
-    if !state_is_known(&a.queue, &a.state) {
+    if a.queue != queue.name || !queue.states.contains(&a.state.as_str()) {
         return Err(format!(
             "unusable state {:?} for a {} request",
             a.state, a.queue
@@ -1034,7 +740,7 @@ pub(crate) fn write_answer_among(
             to: box_name.into(),
             kind: "answer".into(),
             branch: String::new(),
-            body: answer_body(a),
+            body: (queue.sentence)(a),
             ts: ts.into(),
             seen_by: vec![],
             arrived: String::new(),
@@ -1180,7 +886,15 @@ mod tests {
         std::fs::remove_dir_all(crate::state::boxes::root(&home)).unwrap();
         for to in ["broadcast", "", "../other"] {
             assert!(
-                super::send_answer(to, "write", "20260924-1-1", "granted", None, "").is_err(),
+                super::send_answer(
+                    to,
+                    &crate::gitgate::QUEUE,
+                    "20260924-1-1",
+                    "granted",
+                    None,
+                    ""
+                )
+                .is_err(),
                 "an answer to {to:?} was accepted"
             );
         }
@@ -1941,7 +1655,7 @@ mod tests {
         let answer = |queue: &str, id: &str, state: &str, by: Option<&str>| {
             let a = answers(queue, id, state, by);
             let m = serde_json::json!({"from": "skein", "to": "boxB", "kind": "answer",
-                "body": answer_body(&a), "ts": "2026-12-15T10:00:00Z", "answers": a});
+                "body": crate::request::sentence(&a), "ts": "2026-12-15T10:00:00Z", "answers": a});
             fs::write(
                 inbox.join(format!("answer.{queue}.{id}.{state}.json")),
                 m.to_string(),
@@ -2021,7 +1735,7 @@ mod tests {
         for (q, id, st, by) in told {
             let a = answers(q, id, st, by);
             assert!(
-                said.contains(&answer_body(&a)),
+                said.contains(&crate::request::sentence(&a)),
                 "{q} {id} {st} was not mail: {said}"
             );
         }
@@ -2788,13 +2502,19 @@ mod tests {
             ..q4
         };
         assert_eq!(
-            write_answer("web-main", &asked, "2026-12-02T10:00:00Z"),
+            write_answer(
+                "web-main",
+                &crate::asks::QUEUE,
+                &asked,
+                "2026-12-02T10:00:00Z"
+            ),
             Ok(false),
             "an answer that quoted no question was told again"
         );
         assert_eq!(
             write_answer(
                 "web-main",
+                &crate::gitgate::QUEUE,
                 &a("write", "w1", "granted"),
                 "2026-12-02T10:00:00Z"
             ),
@@ -2807,6 +2527,7 @@ mod tests {
         assert_eq!(
             write_answer(
                 "web-main",
+                &crate::gitgate::QUEUE,
                 &a("write", "w1", "denied"),
                 "2026-12-02T10:00:00Z"
             ),

@@ -56,7 +56,7 @@ fn write_request(home: &Scratch, id: &str) {
 /// of the same request is taken.**
 ///
 /// **What would make it fail**: the reply route not holding an answer to its kind's floor
-/// (`reply::floor`), or reading the surface from anything but the credential; a deny from chat
+/// (`request::floor`), or reading the surface from anything but the credential; a deny from chat
 /// refused along with the approval.
 #[test]
 fn chat_cannot_approve_write_access_and_its_deny_is_taken() {

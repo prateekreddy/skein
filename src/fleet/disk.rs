@@ -2559,6 +2559,7 @@ mod tests {
             std::fs::write(&talk, "{}").unwrap();
             crate::mailbox::write_answer(
                 &name,
+                &crate::box_rules::QUEUE,
                 &crate::mailbox::answers_to("rule", "p-1", "denied"),
                 "2026-12-10T12:00:00Z",
             )

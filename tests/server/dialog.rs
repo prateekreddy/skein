@@ -120,9 +120,9 @@ fn row_of(addr: &str, id: &str) -> serde_json::Value {
 /// the question and the label chosen. The row says the question in a sentence a chat can send.
 ///
 /// **What would make it fail**, one per assertion, in order: the gate letting an unauthenticated
-/// call through to the reply route; `reply::floor` letting chat allow a permission row, or
+/// call through to the reply route; `request::floor` letting chat allow a permission row, or
 /// `permask::check_answers` letting a question be allowed (the dialog would be answered with
-/// nothing); an answer naming a question the box did not ask taken; `reply::floor` holding a
+/// nothing); an answer naming a question the box did not ask taken; `request::floor` holding a
 /// question's answer to the cockpit (the phone could not answer it); the answers not carried to the
 /// file the plugin reads; `util::write_once` not refusing a second answer.
 #[test]
@@ -197,7 +197,7 @@ fn a_question_dialog_is_answered_with_words_by_its_ref_and_never_allowed() {
     );
     assert_eq!(code, 409, "a second answer was not refused: {raw}");
     assert!(
-        raw.contains("answered \"Postgres\""),
+        super::movestream::why_of(&raw).contains("answered \"Postgres\""),
         "the second answer was not told what the first said: {raw}"
     );
     let still: serde_json::Value =

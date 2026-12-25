@@ -17,94 +17,14 @@ pub(super) async fn api_fleet_limits() -> Answer<serde_json::Value> {
 }
 
 /// What boxes have asked the fleet to install.
-pub(super) async fn api_substrate() -> Result<Json<Vec<skein::substrate::Request>>, Died> {
+pub(super) async fn api_substrate() -> Answer<Vec<skein::substrate::Request>> {
     // Blocking: it execs into the sandbox to read the queue.
     blocking(skein::substrate::fleet_requests).await.map(Json)
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct DecideReq {
-    approve: bool,
-    /// Whether an approval is also recorded, so a rebuilt sandbox reinstalls it unprompted.
-    /// Defaults to true — the cockpit sends `false` only when its owner unticks it.
-    #[serde(default = "yes")]
-    remember: bool,
-    /// **What the page actually showed.** The decision is made on these, not on a re-read.
-    ///
-    /// The queue lives in the sandbox and every box can write it, so between the render that
-    /// produced the card and the click on it — seconds to minutes — the box that filed the request
-    /// can change what it says. Re-reading by id at click time approves whatever it says *then*.
-    /// Echoing the rendered fields back means the thing approved is the thing seen.
-    #[serde(rename = "box", default)]
-    box_name: String,
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    packages: Vec<String>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-/// Approve or deny one card: the request it was drawn from, and every other box's request for the
-/// same packages that still waits (`substrate::merged_cards`).
-///
-/// The decision is recorded synchronously and the install is *not* awaited: apt on a cold index is
-/// minutes, and a cockpit button that hangs for minutes is one its owner clicks again. The request's
-/// own state is the progress — `approved` while it runs, then `installed` or `failed` — and the
-/// panel polls it like everything else on the board.
-pub(super) async fn decide_package(id: String, r: DecideReq) -> Response {
-    let decided = {
-        let id = id.clone();
-        tokio::task::spawn_blocking(move || {
-            let rendered = skein::substrate::Request {
-                id,
-                box_name: r.box_name,
-                kind: r.kind,
-                packages: r.packages,
-                state: "pending".into(),
-                ..Default::default()
-            };
-            skein::substrate::fleet_decide(&rendered, r.approve, r.remember)
-        })
-        .await
-    };
-    match decided {
-        Ok(Ok(reqs)) => {
-            skein::queue::forget_decisions();
-            if r.approve {
-                // Detached deliberately: nothing here reads the result, because the record is
-                // where the result goes and that is what the cockpit is already watching.
-                // By box as well as id: an id is chosen by the box that filed it, so another box can
-                // file the same one, and only the pair names this decision (ISO-7). One after the
-                // other, for every box the card named: two package installs at once would wait on
-                // each other's lock, and the second is quick once the first has run.
-                let asked: Vec<(String, String)> = reqs
-                    .iter()
-                    .map(|q| (q.box_name.clone(), q.id.clone()))
-                    .collect();
-                tokio::task::spawn_blocking(move || {
-                    for (asker, id) in asked {
-                        let _ = skein::substrate::fleet_install(&asker, &id);
-                    }
-                });
-            }
-            let _ = id;
-            Json(reqs.into_iter().next()).into_response()
-        }
-        Ok(Err(e)) => {
-            // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
-            skein::queue::forget_decisions();
-            (StatusCode::BAD_REQUEST, e).into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
 /// The fleet's shared Playwright browsers: each entry's size, the boxes that link it, and whether
 /// requests are waiting for room (SKEIN-1341).
-pub(super) async fn api_browsers() -> Result<Json<skein::fleet::browsers::StoreView>, Died> {
+pub(super) async fn api_browsers() -> Answer<skein::fleet::browsers::StoreView> {
     // Blocking: it walks the store and reads the queue in the sandbox.
     blocking(|| skein::fleet::browsers::store_view(&skein::place::fleet_sandbox()))
         .await
@@ -117,7 +37,7 @@ pub(super) async fn api_browsers() -> Result<Json<skein::fleet::browsers::StoreV
 /// different moments and cost different amounts: the gauge strip polls every 30 seconds and must
 /// stay cheap, while this measures a rate over half a second and is only wanted when something looks
 /// wrong. Folding it in would have put that half-second into every poll.
-pub(super) async fn api_fleet_load() -> Result<Json<Vec<skein::fleet::BoxLoad>>, Died> {
+pub(super) async fn api_fleet_load() -> Answer<Vec<skein::fleet::BoxLoad>> {
     blocking(skein::fleet::box_loads).await.map(Json)
 }
 

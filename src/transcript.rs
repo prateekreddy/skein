@@ -99,7 +99,7 @@ pub(crate) fn tool_summary(block: &serde_json::Value) -> String {
     }
 }
 
-/// Whose words a `user` record holds.
+/// Whose words a record of the user's side holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Whose {
     /// The person's, or not told apart from theirs.
@@ -124,8 +124,23 @@ const HARNESS_TAGS: [&str; 6] = [
 const KEPT_HEADING: &str =
     "skein: what this box must not forget, read again as the conversation was compacted.";
 
-/// **Whose words a `user` record holds**, for every reader of one: Claude Code gives that type to
-/// what the person typed and to what it, a plugin or another agent says to the agent.
+/// What Claude Code delivered to a turn already running: the `attachment` of kind `queued_command`,
+/// which holds the words in `prompt` and the marks a `user` record has at its top. It is the only
+/// record of what the person typed mid-turn and the turn took in; what the turn ended without
+/// taking in, or was interrupted before it took, is a `user` record of its own instead.
+fn queued(v: &serde_json::Value) -> Option<&serde_json::Value> {
+    let a = v.get("attachment")?;
+    (a.get("type")?.as_str()? == "queued_command").then_some(a)
+}
+
+/// Whether `v` is a [`queued`] record that `seen` already holds: a compaction writes the part of
+/// the conversation it keeps into the record again, with every such attachment as it was.
+fn read_again(v: &serde_json::Value, seen: &mut HashSet<String>) -> bool {
+    queued(v).is_some_and(|a| !seen.insert(a.to_string()))
+}
+
+/// **Whose words a `user` or a [`queued`] record holds**, for every reader of one: Claude Code gives
+/// either to what the person typed and to what it, a plugin or another agent says to the agent.
 ///
 /// The record's own marks decide, the person's first: `origin.kind` and `promptSource`, then
 /// `isMeta` and `isCompactSummary`. Only a record with no mark is judged by its text, and only by
@@ -135,10 +150,12 @@ const KEPT_HEADING: &str =
 /// `/compact` and `! ls` as typed, and "[Request interrupted by user]", are the person's: the first
 /// two are what they typed, and the third is what they did.
 fn whose(v: &serde_json::Value, text: &str) -> Whose {
-    let is = |key: &str| v.get(key).and_then(|b| b.as_bool()) == Some(true);
-    let origin = |key: &str| v.get("origin").and_then(|o| o.get(key));
+    let marks = queued(v).unwrap_or(v);
+    let is = |key: &str| [v, marks].map(|m| m.get(key)).contains(&Some(&true.into()));
+    let origin = |key: &str| marks.get("origin").and_then(|o| o.get(key));
     let kind = origin("kind").and_then(|k| k.as_str());
-    let source = v.get("promptSource").and_then(|s| s.as_str());
+    let source = marks.get("promptSource").and_then(|s| s.as_str());
+    let mode = marks.get("commandMode").and_then(|m| m.as_str());
     if kind == Some("human")
         || matches!(source, Some("typed" | "queued" | "suggestion_accepted"))
         // A plugin's control that the person pressed, which sends its words as theirs.
@@ -151,7 +168,11 @@ fn whose(v: &serde_json::Value, text: &str) -> Whose {
         Some(_) => false,
         // A subagent is given its words by the agent that started it.
         None => {
-            is("isMeta") || is("isCompactSummary") || is("isSidechain") || source == Some("system")
+            is("isMeta")
+                || is("isCompactSummary")
+                || is("isSidechain")
+                || source == Some("system")
+                || mode == Some("task-notification")
         }
     };
     let unmarked = kind.is_none() && source.is_none();
@@ -172,6 +193,22 @@ fn harness_wrote(v: &serde_json::Value, text: &str) -> bool {
         || loaded()
 }
 
+/// What a notice that something in the background finished says, `text` being the whole of one: its
+/// `<summary>`, a sentence, with what Claude Code escaped in it put back. `None` for any other text.
+fn notice_summary(text: &str) -> Option<String> {
+    let inside = text
+        .trim()
+        .strip_prefix("<task-notification>")?
+        .strip_suffix("</task-notification>")?;
+    let (_, from) = inside.split_once("<summary>")?;
+    let (summary, _) = from.split_once("</summary>")?;
+    let said = summary
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    Some(said).filter(|s| !s.trim().is_empty())
+}
+
 /// Whether a record carries a tool's result.
 fn results(v: &serde_json::Value) -> bool {
     let content = v.get("message").and_then(|m| m.get("content"));
@@ -183,14 +220,21 @@ fn results(v: &serde_json::Value) -> bool {
 }
 
 /// One line of a runtime's JSONL record as a readable message, with its text whole — unclipped,
-/// because search reads it — or `None` for a line that is not the conversation.
+/// because search reads it — or `None` for a line that is not the conversation. A notice from the
+/// harness reads as its [`notice_summary`].
+///
+/// Of what a running turn was given ([`queued`]), only the person's words are the conversation.
 fn parse_line(v: &serde_json::Value, at: u64) -> Option<TranscriptMsg> {
     let role = match v.get("type").and_then(|t| t.as_str()) {
         Some(r @ ("user" | "assistant")) => r,
-        // every other line type is bookkeeping (mode, last-prompt, file-history-*, attachment…)
+        Some("attachment") if queued(v).is_some() => "user",
+        // every other line type is bookkeeping (mode, last-prompt, file-history-*…)
         _ => return None,
     };
-    let content = v.get("message").and_then(|m| m.get("content"));
+    let content = match queued(v) {
+        Some(a) => a.get("prompt"),
+        None => v.get("message").and_then(|m| m.get("content")),
+    };
     let mut text = String::new();
     let mut tools = Vec::new();
     match content {
@@ -219,9 +263,13 @@ fn parse_line(v: &serde_json::Value, at: u64) -> Option<TranscriptMsg> {
         return None;
     }
     let role = match role == "user" && whose(v, &text) == Whose::Harness {
+        true if queued(v).is_some() => return None,
         true => "harness",
         false => role,
     };
+    if role == "harness" {
+        text = notice_summary(&text).unwrap_or(text);
+    }
     Some(TranscriptMsg {
         role: role.to_string(),
         ts: v
@@ -254,6 +302,7 @@ pub(crate) fn parse_transcript_jsonl(body: &str) -> Vec<TranscriptMsg> {
 /// the ones around it, so a window opened at an older message still holds that message.
 fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptMsg> {
     let mut out: Vec<TranscriptMsg> = Vec::new();
+    let mut seen = HashSet::new();
     let mut at = base;
     for line in body.split_inclusive(|b| *b == b'\n') {
         let here = at;
@@ -261,7 +310,7 @@ fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptM
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue; // a half-written last line, or a shape we don't read
         };
-        if let Some(mut msg) = parse_line(&v, here) {
+        if let Some(mut msg) = parse_line(&v, here).filter(|_| !read_again(&v, &mut seen)) {
             msg.text = clip(&msg.text, TRANSCRIPT_MAX_TEXT);
             out.push(msg);
         }
@@ -636,13 +685,14 @@ pub fn read_transcript_before(
         };
         let mut earlier = Vec::new();
         let mut later = false;
+        let mut seen = HashSet::new();
         let mut at = from + start as u64;
         for line in buf[start..].split_inclusive(|b| *b == b'\n') {
             let here = at;
             at += line.len() as u64;
             let Some(msg) = serde_json::from_slice::<serde_json::Value>(line)
                 .ok()
-                .and_then(|v| parse_line(&v, here))
+                .and_then(|v| parse_line(&v, here).filter(|_| !read_again(&v, &mut seen)))
                 .filter(|m| !m.sidechain)
             else {
                 continue;
@@ -1011,13 +1061,13 @@ struct Needle {
 impl Needle {
     fn new(query: &str) -> Needle {
         let lower: String = query.chars().flat_map(char::to_lowercase).collect();
-        // A JSON writer escapes `"`, `\` and control characters, so a query holding one is not in
-        // the line as typed; without one, an ASCII query is in the line's bytes exactly when it is
+        // A JSON writer escapes `"`, `\` and control characters, and Claude Code `&`, `<` and `>` in a
+        // notice, so a query holding one is not in the line as typed; without one, an ASCII query is in the line's bytes exactly when it is
         // in the message, give or take case.
         let plain = query.is_ascii()
             && !query
                 .chars()
-                .any(|c| c == '"' || c == '\\' || c.is_control());
+                .any(|c| matches!(c, '"' | '\\' | '&' | '<' | '>') || c.is_control());
         Needle {
             chars: lower.chars().collect(),
             raw: plain.then(|| query.to_ascii_lowercase().into_bytes()),
@@ -1075,6 +1125,7 @@ fn search_record(
     let session = session_of(path);
     let mut reader = std::io::BufReader::with_capacity(256 * 1024, file.take(meta.len()));
     let mut found = std::collections::VecDeque::new();
+    let mut seen = HashSet::new();
     let mut total = 0;
     let mut offset = 0u64;
     let mut line = Vec::new();
@@ -1124,6 +1175,9 @@ fn search_record(
         let Some((from, to)) = needle.find(&msg.text) else {
             continue;
         };
+        if read_again(&v, &mut seen) {
+            continue;
+        }
         total += 1;
         if keep == 0 {
             continue;
@@ -1924,6 +1978,156 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         // The plugin writes the heading in a language of its own.
         assert!(include_str!("plugin/hooks/keeper.ts").contains(&format!("'{KEPT_HEADING}'")));
+    }
+
+    /// A `queued_command` record as Claude Code writes one, with made-up words: `a` over the marks
+    /// of what a person typed.
+    fn taken_in(ts: &str, prompt: serde_json::Value, a: serde_json::Value) -> String {
+        let mut attachment = serde_json::json!({"type": "queued_command", "prompt": prompt,
+            "source_uuid": ts, "commandMode": "prompt", "origin": {"kind": "human"}, "timestamp": ts});
+        for (k, v) in a.as_object().unwrap() {
+            attachment[k] = v.clone();
+        }
+        serde_json::json!({"type": "attachment", "timestamp": ts, "isSidechain": false,
+            "attachment": attachment, "rendered": [{"content": "<system-reminder>\nas the agent read it"}]})
+        .to_string()
+    }
+
+    /// **What the person typed while a turn ran is in the conversation once, where the turn took it
+    /// in**, in the tab, in "what led up to this" and in search (SKEIN-2108), though a compaction
+    /// wrote it into the record again. What else such a record can hold is not told as theirs.
+    ///
+    /// What would make it fail: `queued_command` not read; one written again shown again, by any of
+    /// the three; the two times the person typed the same words taken for one; or `whose` not
+    /// reading the marks where such a record has them.
+    #[test]
+    fn what_was_typed_while_a_turn_ran_is_the_persons_words_once() {
+        use serde_json::json;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let typed = taken_in("2026-10-02T09:00:02Z", "check the hinges".into(), json!({}));
+        let blocks = json!([{"type": "text", "text": "like this hinge"}, {"type": "image"}]);
+        let lines = [
+            user("2026-10-02T09:00:00Z", "paint the door"),
+            claude("2026-10-02T09:00:01Z", "painting"),
+            typed.clone(),
+            taken_in("2026-10-02T09:00:03Z", blocks, json!({"origin": null})),
+            taken_in(
+                "2026-10-02T09:00:04Z",
+                "<agent-message from=\"a1\">\na hinge squeaks\n</agent-message>".into(),
+                json!({"origin": {"kind": "peer"}, "isMeta": true}),
+            ),
+            taken_in(
+                "2026-10-02T09:00:05Z",
+                "the hinge plugin speaks".into(),
+                json!({"origin": {"kind": "plugin", "name": "p"}}),
+            ),
+            taken_in(
+                "2026-10-02T09:00:06Z",
+                "a hinge was oiled".into(),
+                json!({"origin": null, "commandMode": "task-notification"}),
+            ),
+            claude("2026-10-02T09:00:07Z", "done"),
+            typed,
+            taken_in("2026-10-02T09:00:08Z", "check the hinges".into(), json!({})),
+        ];
+        fs::write(slug.join("session.jsonl"), lines.join("\n") + "\n").unwrap();
+        stamp(&slug.join("session.jsonl"), 60);
+        let want = [
+            ("user", "paint the door"),
+            ("assistant", "painting"),
+            ("user", "check the hinges"),
+            ("user", "like this hinge"),
+            ("assistant", "done"),
+            ("user", "check the hinges"),
+        ];
+        let said = |v: &TranscriptView| -> Vec<(String, String)> {
+            v.messages
+                .iter()
+                .map(|m| (m.role.clone(), m.text.clone()))
+                .collect()
+        };
+        let want: Vec<(String, String)> = want.map(|(r, t)| (r.into(), t.into())).into();
+        assert_eq!(
+            said(&read_transcript("web-main", 1 << 20).unwrap()),
+            want,
+            "the tab"
+        );
+        let name = crate::util::Name::new("web-main").unwrap();
+        let ask = chrono::DateTime::parse_from_rfc3339("2026-10-02T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let led = read_transcript_before(&name, ask, 20).unwrap();
+        assert_eq!(said(&led), want, "what led up to it");
+        let hits = search_transcript(&name, "hinge", Who::Both, false)
+            .unwrap()
+            .hits;
+        let hits: Vec<(&str, &str)> = hits
+            .iter()
+            .map(|h| (h.role.as_str(), h.ts.as_str()))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                ("user", "2026-10-02T09:00:08Z"),
+                ("user", "2026-10-02T09:00:03Z"),
+                ("user", "2026-10-02T09:00:02Z"),
+            ],
+            "search"
+        );
+    }
+
+    /// **A notice reads as its summary sentence** (SKEIN-2108), as it was before Claude Code escaped
+    /// it, in the tab and to search. The person's own words that look like one are left as typed,
+    /// and so is a notice with no summary.
+    ///
+    /// What would make it fail: the notice's markup shown; the summary left escaped, or a search for
+    /// what it shows skipping its line; a `<summary>` in the agent's result taken for the notice's;
+    /// or what a person pasted cut down to its summary.
+    #[test]
+    fn a_notice_reads_as_its_summary_sentence() {
+        use serde_json::json;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let notice = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n\
+                      <summary>Agent \"sand &amp; varnish\" finished</summary>\n\
+                      <result><summary>all smooth</summary></result>\n</task-notification>";
+        let bare = "<task-notification>\n<task-id>a1</task-id>\n</task-notification>";
+        let line = |ts: &str, kind: &str, text: &str| {
+            json!({"type": "user", "timestamp": ts, "origin": {"kind": kind},
+                "message": {"role": "user", "content": text}})
+            .to_string()
+        };
+        let lines = [
+            line("2026-10-02T09:00:00Z", "task-notification", notice),
+            line("2026-10-02T09:00:01Z", "human", notice),
+            line("2026-10-02T09:00:02Z", "task-notification", bare),
+        ];
+        fs::write(slug.join("session.jsonl"), lines.join("\n") + "\n").unwrap();
+        stamp(&slug.join("session.jsonl"), 60);
+        let view = read_transcript("web-main", 1 << 20).unwrap();
+        let said: Vec<(&str, &str)> = view
+            .messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.text.as_str()))
+            .collect();
+        let sentence = "Agent \"sand & varnish\" finished";
+        assert_eq!(
+            said,
+            [("harness", sentence), ("user", notice), ("harness", bare)]
+        );
+        let name = crate::util::Name::new("web-main").unwrap();
+        let found = search_transcript(&name, "sand & varnish", Who::Both, false).unwrap();
+        assert_eq!(found.hits.len(), 1, "{:?}", found.hits);
+        assert_eq!(found.hits[0].role, "harness");
     }
 
     /// **A turn the harness began is not the box moving on** (SKEIN-2104): its own subagent

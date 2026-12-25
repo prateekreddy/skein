@@ -30,6 +30,47 @@ use serde::{Deserialize, Serialize};
 /// The kind of the envelope a disk ask is filed as (`crate::outbox`).
 pub const KIND: &str = "disk";
 
+/// A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
+/// slice 6): `superseded` when a new ask replaced it while it waited, one at a time, and
+/// `covered` when its allowance was raised some other way than its button (SKEIN-1516).
+pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
+    name: KIND,
+    states: &[
+        "received",
+        "approved",
+        "denied",
+        "covered",
+        "withdrawn",
+        "superseded",
+        "refused",
+    ],
+    sentence,
+};
+
+fn sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::{plain_sentence, reason};
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => {
+            format!("disk request {id}, received: it waits for the owner in the Inbox")
+        }
+        "withdrawn" => {
+            format!("disk request {id}, withdrawn: you took it back before the owner answered")
+        }
+        "superseded" => {
+            format!(
+                "disk request {id}, superseded by {}: the owner is asked that one instead",
+                a.by.as_deref().unwrap_or("a newer ask")
+            )
+        }
+        "refused" => {
+            format!("disk request {id}, refused: {}", reason(a))
+        }
+        // `approved` and `denied` in the words every other request is answered in.
+        _ => plain_sentence(a),
+    }
+}
+
 /// The most a reason may be, in bytes. The owner reads it on one row of the decision inbox; the
 /// tool refuses a longer one, and one a box wrote round the tool is refused.
 pub const MAX_WHY: usize = 300;
@@ -260,19 +301,6 @@ fn waiting(box_name: &Name) -> Option<Ask> {
         .max_by(|a, b| a.asked.cmp(&b.asked).then(a.id.cmp(&b.id)))
 }
 
-/// Whether this module judges `env`: a disk ask, or a withdrawal of one skein holds.
-pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
-    match env.kind.as_str() {
-        KIND => true,
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(box_name, t))
-            .is_some_and(|k| k == KIND),
-        _ => false,
-    }
-}
-
 /// **The judge of a disk envelope, or of a withdrawal of one** (SKEIN-1517, slice 6), under the
 /// box's copy lock.
 ///
@@ -290,11 +318,11 @@ pub fn judge(
         queue: KIND.into(),
         why: format!("unusable box name {box_name:?}"),
     })?;
-    if env.kind == "withdraw" {
+    if env.kind == crate::outbox::WITHDRAW {
         let target = env.withdraws.as_deref().unwrap_or_default();
         let refused = |why: String| {
             Err(Refusal {
-                queue: "withdraw".into(),
+                queue: crate::outbox::WITHDRAW.into(),
                 why,
             })
         };
@@ -437,11 +465,7 @@ pub fn copy_every_box() {
 
 fn copy_box(name: &Name) -> Result<usize, String> {
     let n = name.as_str();
-    crate::outbox::copy_box(name, |env| match reads(n, env) {
-        true => judge(n, env),
-        false => Ok(crate::outbox::Take::NotMine),
-    })
-    .map(|p| p.copied)
+    crate::outbox::copy_kind(name, KIND, |env| judge(n, env)).map(|p| p.copied)
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -588,6 +612,7 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
         }
         if let Err(e) = crate::mailbox::send_fields(
             name.as_str(),
+            &QUEUE,
             &told(&current, state, record.late),
             &record.decided,
         ) {
@@ -662,6 +687,7 @@ fn cover_locked(name: &Name, id: &str) -> Result<Option<String>, String> {
         }
         if let Err(e) = crate::mailbox::send_fields(
             name.as_str(),
+            &QUEUE,
             &told(&current, "covered", record.late),
             &record.decided,
         ) {
@@ -979,7 +1005,7 @@ mod tests {
                 "a box's own {claimed:?} was believed"
             );
             let now = crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap());
-            // The inbox's own filter (`queue::disk_decisions`).
+            // The inbox's own filter (`request::waiting::disks`).
             assert!(
                 open_above(&ask, now),
                 "a box that says {claimed:?} left the inbox"

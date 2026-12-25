@@ -10,7 +10,7 @@ use axum::http::request::Parts;
 
 pub(super) type Answer<T> = Result<Json<T>, Refused>;
 
-/// What the handlers that are still to be moved call the refusal [`blocking`] gives.
+/// What `pairing.rs` calls the refusal [`blocking`] gives.
 pub(super) type Died = Refused;
 
 /// Why nothing was done.

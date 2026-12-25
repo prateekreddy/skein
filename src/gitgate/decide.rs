@@ -115,6 +115,62 @@ pub fn token_reason_file(box_name: &crate::util::Name, slug: &str) -> String {
 /// The kind of the envelope a write request is filed as (`crate::outbox`).
 pub const KIND: &str = "write";
 
+/// A write request, filed in the box's outbox (`crate::gitgate`, SKEIN-1517 slice 8): `granted`
+/// and later `revoked`, or `denied`; `withdrawn` or `superseded` when the box ended it while it
+/// waited. A granted one the box withdraws is `revoked`, with `by` naming the withdrawal: it
+/// gave the grant back.
+pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
+    name: KIND,
+    states: &[
+        "received",
+        "granted",
+        "denied",
+        "revoked",
+        "withdrawn",
+        "superseded",
+        "refused",
+    ],
+    sentence,
+};
+
+fn sentence(a: &crate::mailbox::Answers) -> String {
+    use crate::mailbox::{plain_sentence, reason};
+    let id = &a.request;
+    match a.state.as_str() {
+        "received" => {
+            format!(
+                "write request {id}, received: it waits for the owner in the Inbox; nothing can \
+                 be pushed to that repository until it is granted"
+            )
+        }
+        "withdrawn" => {
+            format!(
+                "write request {id}, withdrawn: you took it back before the owner answered, so \
+                 the owner is not asked"
+            )
+        }
+        "superseded" => {
+            format!(
+                "write request {id}, superseded by {}: the owner is asked that one instead",
+                a.by.as_deref().unwrap_or("a newer request")
+            )
+        }
+        "refused" => {
+            format!("write request {id}, refused: {}", reason(a))
+        }
+        // The box's own withdrawal gave the grant back (`gitgate::revoke_as`).
+        "revoked" if a.by.is_some() => {
+            format!(
+                "write request {id}, revoked by {}: your withdrawal gave its grant back",
+                a.by.as_deref().unwrap_or_default()
+            )
+        }
+        // `granted`, `denied` and the owner's `revoked` in the words every request is answered
+        // in.
+        _ => plain_sentence(a),
+    }
+}
+
 /// What a `write` envelope's body holds: the repository, `owner/name`, and the box's reason.
 #[derive(Deserialize)]
 struct Body {
@@ -165,19 +221,6 @@ fn copied_requests(box_name: &str) -> Vec<Request> {
         .collect()
 }
 
-/// Whether this module judges `env`: a write request, or a withdrawal of one skein holds.
-pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
-    match env.kind.as_str() {
-        KIND => true,
-        "withdraw" => env
-            .withdraws
-            .as_deref()
-            .and_then(|t| crate::outbox::kind_of(box_name, t))
-            .is_some_and(|k| k == KIND),
-        _ => false,
-    }
-}
-
 /// **The judge of a write envelope, or of a withdrawal of one** (SKEIN-1517, slice 8), under the
 /// box's copy lock.
 ///
@@ -198,11 +241,11 @@ pub fn judge(
     env: &crate::outbox::Envelope,
 ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
     use crate::outbox::{Refusal, Take};
-    if env.kind == "withdraw" {
+    if env.kind == crate::outbox::WITHDRAW {
         let target = env.withdraws.as_deref().unwrap_or_default();
         let refused = |why: String| {
             Err(Refusal {
-                queue: "withdraw".into(),
+                queue: crate::outbox::WITHDRAW.into(),
                 why,
             })
         };
@@ -309,11 +352,7 @@ pub fn copy_every_box() {
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
     let n = name.as_str();
-    crate::outbox::copy_box(name, |env| match reads(n, env) {
-        true => judge(n, env),
-        false => Ok(crate::outbox::Take::NotMine),
-    })
-    .map(|p| p.copied)
+    crate::outbox::copy_kind(name, KIND, |env| judge(n, env)).map(|p| p.copied)
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -684,9 +723,12 @@ fn decide_locked(
         // The answer the box can believe (SKEIN-1142): one answer in its own read-only inbox,
         // after the record above and never instead of it. Best-effort, because the decision is
         // made and recorded either way; a lost one is put back from the record by `crate::inbox`.
-        if let Err(e) =
-            crate::mailbox::send_fields(&current.box_name, &told(&done, state, None), &done.decided)
-        {
+        if let Err(e) = crate::mailbox::send_fields(
+            &current.box_name,
+            &QUEUE,
+            &told(&done, state, None),
+            &done.decided,
+        ) {
             eprintln!(
                 "skein: the answer to write request {} did not reach {}'s inbox: {e}",
                 current.id, current.box_name
@@ -823,7 +865,7 @@ fn close_locked(name: &crate::util::Name, id: &str) -> Result<Option<String>, St
         }
         // Best effort, as in [`decide`]: `crate::inbox` puts a lost one back from the record.
         if let Err(e) =
-            crate::mailbox::send_fields(name, &told(&done, "refused", None), &done.decided)
+            crate::mailbox::send_fields(name, &QUEUE, &told(&done, "refused", None), &done.decided)
         {
             eprintln!("skein: the answer to write request {id} did not reach {name}'s inbox: {e}");
         }
@@ -2077,7 +2119,7 @@ mod tests {
             ("refused", Some(why))
         );
         assert_eq!(
-            crate::mailbox::answer_body(&told),
+            crate::request::sentence(&told),
             format!("write request w-0000aaa1, refused: {why}")
         );
         let copy = crate::outbox::copied("notes-main").pop().unwrap();

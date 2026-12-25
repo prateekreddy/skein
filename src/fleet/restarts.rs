@@ -393,7 +393,7 @@ mod tests {
                 .find(|(i, _, _)| i == id)
                 .map(|_| "refused".to_string())
                 .or_else(|| {
-                    self_asks::recorded_answers(&web)
+                    self_asks::recorded_answers(&web, self_asks::MORE_TIME)
                         .into_iter()
                         .find(|(a, _)| a.request == id)
                         .map(|(a, _)| a.state)

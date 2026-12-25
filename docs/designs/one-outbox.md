@@ -426,7 +426,7 @@ Why each kind is where it is:
   (`substrate::install_granted`, SKEIN-1894), so `installed` or `not-installed` always follows; a
   wake for `granted` would wake the agent twice for one ask, the first time to nothing it can use.
   Slice 7 added `received`, `withdrawn`, `superseded` and `refused` to the `package` queue
-  (`mailbox::STATES`, `substrate::judge`), and the two rules above place them as for a disk ask
+  (`substrate::QUEUE`, `substrate::judge`), and the two rules above place them as for a disk ask
   (SKEIN-1925). The first three tell the agent only what it did, so `owner_for_me`'s general state
   clause leaves them to the level, with no clause of the package queue's own. `refused` is mail
   that wakes (`toldRefusal`'s `package` arm): skein refuses one whose body it cannot read, whose
@@ -642,7 +642,7 @@ its agent to `skein_ask_person` (test
 `a_box_with_no_outbox_is_refused_a_write_request_and_told_why`). Tests `a_box_withdraws_a_write_it_filed_by_mistake_and_the_card_disappears`
 and `a_box_gives_back_its_write_grant_by_withdrawing_it` (`src/gitgate/decide.rs`),
 `an_envelope_saying_granted_does_not_stop_a_real_ask` (`tests/git_write_request.rs`), which the
-sabotage fails, and the bwrap rows above. With writes read, every kind in `outbox::KINDS` has its
+sabotage fails, and the bwrap rows above. With writes read, every kind in `request::KINDS` has its
 judge, so the copy's "not read yet" refusal is reached by no envelope.
 
 **Slice 9. The old drop-boxes go.** Slices 5 to 8 each carried what a box started before them

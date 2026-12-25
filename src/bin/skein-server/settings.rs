@@ -146,47 +146,11 @@ pub(super) struct DiskReq {
     limit: Option<String>,
 }
 
-/// Approve or deny one box's ask for a bigger disk allowance, from its row in the decision inbox
-/// (`skein::diskask`, SKEIN-1425). Approve is [`api_set_box_disk`]'s own setting, so it is live
-/// the same way. Reached through `POST /api/queue/:ref` (`reply.rs`), which names the box.
-pub(super) async fn decide_disk(name: String, r: DiskAskReq) -> Response {
-    let rendered = skein::diskask::Ask {
-        id: r.id,
-        box_name: name,
-        mb: r.mb,
-        ..Default::default()
-    };
-    match tokio::task::spawn_blocking(move || skein::diskask::decide(&rendered, r.approve)).await {
-        Ok(Ok(done)) => {
-            skein::queue::forget_decisions();
-            Json(done).into_response()
-        }
-        Ok(Err(e)) => {
-            // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
-            skein::queue::forget_decisions();
-            (StatusCode::BAD_REQUEST, e).into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
 /// Every box's disk ask with the host's answer over it, waiting or decided (`diskask::fleet_asks`):
 /// the Inbox lists the decided ones under "Answered today", as it does the other kinds
 /// (SKEIN-1634). A box keeps one ask, so a decision is listed until the box asks again.
-pub(super) async fn api_disk_asks() -> Result<Json<Vec<skein::diskask::Ask>>, Died> {
+pub(super) async fn api_disk_asks() -> Answer<Vec<skein::diskask::Ask>> {
     blocking(skein::diskask::fleet_asks).await.map(Json)
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct DiskAskReq {
-    /// **What the row showed**, echoed back: the box can rewrite its ask between the render and
-    /// the press, and what is approved must be what was seen.
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    mb: u64,
-    #[serde(default)]
-    approve: bool,
 }
 
 #[derive(serde::Deserialize)]

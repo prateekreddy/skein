@@ -241,11 +241,12 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
                     Some(r) => super::decide::told(&r, "revoked", by.map(str::to_string)),
                     None => crate::mailbox::Answers {
                         by: by.map(str::to_string),
-                        ..crate::mailbox::answers_to("write", &id, "revoked")
+                        ..crate::mailbox::answers_to(super::decide::KIND, &id, "revoked")
                     },
                 };
                 if let Err(e) = crate::mailbox::write_answer(
                     box_name,
+                    &super::decide::QUEUE,
                     &answer,
                     &crate::mailbox::stamp_of(&when),
                 ) {

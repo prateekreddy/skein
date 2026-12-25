@@ -25,9 +25,11 @@ use std::time::{Duration, Instant};
 
 const NO_CLAUDE: &str = "the pinned Claude Code is not on this machine";
 const BOX: &str = "my_app-main";
+/// A pipe in the tree: the turn that reads it runs until it is written to.
+const GO: &str = "go";
 
-/// The API, as far as the CLI asks it here. The first turn sends a subagent on an errand; every
-/// other answer is a line of text. Each answer has an id of its own, and the same use of tokens.
+/// The API, as far as the CLI asks it here. A first turn sends a subagent on an errand, or reads
+/// [`GO`]; every other answer is a line of text. Each answer has an id of its own, and the same use of tokens.
 struct StandIn {
     url: String,
 }
@@ -81,6 +83,10 @@ impl StandIn {
             let call = json!({ "type": "tool_use", "id": "toolu_1", "name": "Agent",
                 "input": errand });
             (vec![text("Sending one."), call], "tool_use")
+        } else if said.contains("read the pipe") && !said.contains("tool_use") {
+            let call = json!({ "type": "tool_use", "id": "toolu_1", "name": "Bash",
+                "input": { "command": format!("cat {GO}"), "description": "read it" } });
+            (vec![text("Reading it."), call], "tool_use")
         } else {
             (vec![text("The stand-in answers.")], "end_turn")
         };
@@ -262,6 +268,13 @@ impl Screen {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// Type `words` at the prompt, and Enter once they are shown there.
+    fn say(&self, words: &str) {
+        self.tmux(&["send-keys", "-l", words]);
+        self.until(&[words]);
+        self.tmux(&["send-keys", "Enter"]);
+    }
+
     /// The screen, once it holds one of `any`.
     fn until(&self, any: &[&str]) -> String {
         let deadline = Instant::now() + Duration::from_secs(40);
@@ -391,12 +404,12 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
         ],
         "{view:?}"
     );
-    let noticed = |m: &skein::transcript::TranscriptMsg| m.text.starts_with("<task-notification>");
+    let noticed = "Agent \"an errand\" finished";
     assert!(
         view.messages
             .iter()
-            .any(|m| noticed(m) && m.role == "harness"),
-        "the subagent's end, told as the CLI's words: {view:?}"
+            .any(|m| m.text == noticed && m.role == "harness"),
+        "the subagent's end, told as the CLI's words and in a sentence: {view:?}"
     );
     assert!(
         view.messages.iter().any(|m| !m.tools.is_empty()),
@@ -471,6 +484,101 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
         let made_up: Vec<&String> = hand.difference(&real).collect();
         assert!(made_up.is_empty(), "{}: {made_up:?}", at.display());
     }
+}
+
+/// **What the person types while a turn runs is in what the CLI keeps, once, and skein shows it as
+/// theirs**: taken in by the turn beside a tool's result, it comes before the answer to it. A
+/// message from the person that began a turn stands as before.
+///
+/// What would make it fail: the CLI keeping it as another kind of record, or skein not reading that
+/// kind (SKEIN-2108).
+#[test]
+fn what_is_typed_while_a_turn_runs_reads_as_the_persons_once() {
+    use std::os::unix::fs::OpenOptionsExt;
+    if !pinned_claude() || !common::have("tmux") {
+        return skip("the pinned Claude Code or tmux is not on this machine");
+    }
+    let home = Home::new("claude-files-typed");
+    home.sign_in(&login(3_600_000));
+    let tree = home.tree();
+    let quiet = &mut |said: &str| panic!("{said}");
+    let held = Held::open_path(&home.at("")).unwrap();
+    let claude = Held::open_path(&home.at(".claude")).unwrap();
+    say_onboarding(BOX, &held, &claude, quiet);
+    say_trust(BOX, &held, &tree.display().to_string(), quiet);
+    let pipe = tree.join(GO);
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+
+    let screen = home.open(&tree);
+    screen.until(&[READY]);
+    screen.say("read the pipe");
+    screen.until(&["Reading it."]);
+    screen.say("and check the hinges");
+    let kept = home.at(".claude/projects");
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let wait = |what: &str| {
+        assert!(
+            Instant::now() < deadline,
+            "{what}:\n{}",
+            screen.until(&[""])
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // Whether a whole line of what is kept so far passes `is`: the CLI may be writing another.
+    let holds = |is: &dyn Fn(&Value) -> bool| {
+        jsonl_under(&kept).iter().any(|at| {
+            let text = std::fs::read_to_string(at).unwrap();
+            let mut lines = text.lines().filter_map(|l| serde_json::from_str(l).ok());
+            lines.any(|r| is(&r))
+        })
+    };
+    while !holds(&|r| r["operation"] == "enqueue" && r["content"] == "and check the hinges") {
+        wait("never queued");
+    }
+    // With no reader yet there is nothing to open, so this waits for the call to be running.
+    let mut go = loop {
+        let mut open = std::fs::OpenOptions::new();
+        match open.write(true).custom_flags(libc::O_NONBLOCK).open(&pipe) {
+            Ok(go) => break go,
+            Err(_) => wait("never read"),
+        }
+    };
+    go.write_all(b"gone\n").unwrap();
+    drop(go);
+    // Kept a moment after it is shown.
+    while !holds(&|r| r["message"]["content"][0]["text"] == "The stand-in answers.") {
+        wait("never answered");
+    }
+    drop(screen);
+
+    let _env = env_lock();
+    let mut pins = env_pins();
+    let skein_home = home.root.join("skein");
+    pins.set("SKEIN_HOME", &skein_home)
+        .set("SKEIN_FLEET_ROOT", home.root.join("boxes"));
+    let projects = skein::state::boxes::projects(&skein_home, BOX);
+    std::fs::create_dir_all(projects.parent().unwrap()).unwrap();
+    std::fs::rename(&kept, &projects).unwrap();
+    let place = json!({ "sandbox": "test-fleet", "ns_pid": 1, "home": "/", "tree": tree });
+    skein::place::record_place(BOX, &serde_json::from_value(place).unwrap()).unwrap();
+    let view = skein::transcript::read_transcript(BOX, 1 << 20).unwrap();
+    let said: Vec<(&str, &str)> = view
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.text.as_str()))
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("user", "read the pipe"),
+            ("assistant", "Reading it."),
+            ("user", "and check the hinges"),
+            ("assistant", "The stand-in answers."),
+        ],
+        "{view:?}"
+    );
 }
 
 fn jsonl_under(dir: &Path) -> Vec<PathBuf> {
