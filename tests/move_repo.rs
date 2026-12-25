@@ -607,6 +607,42 @@ fn another_format_and_the_other_kind_of_bundle_are_refused() {
     assert!(!into.exists(), "the whole restore wrote into its target");
 }
 
+/// **A bundle that says something of its repo or of a box that this skein does not know is refused,
+/// naming it**, with nothing imported (SKEIN-2103); one whose unknown field says nothing is taken.
+///
+/// What fails it: the manifest read into the types with no look at what they left out, or the look
+/// not reaching the repo's row or a box's note.
+#[test]
+fn a_bundle_saying_what_this_skein_does_not_know_is_refused() {
+    let Some(fx) = fixture("unknown") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let file = fx.base.join("out/newer.bundle");
+    for (at, named) in [
+        ("/repo", "says later of its repo"),
+        ("/repo/row", "says row.later of its repo"),
+        ("/repo/told/web-one", "says told.web-one.later of its repo"),
+    ] {
+        let edit = |m: &mut serde_json::Value| {
+            m.pointer_mut(at).unwrap()["later"] = "kept".into();
+        };
+        fs::write(&file, with_manifest(&raw, edit)).unwrap();
+        let out = fx.receive_from(&file);
+        assert!(!out.status.success(), "{at}: it was imported");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains(named) && said.contains("Update the older of the two machines"),
+            "{at}: {said}"
+        );
+        assert!(!fx.to.join("repos/web").exists(), "{at}");
+    }
+    let edit = |m: &mut serde_json::Value| m["repo"]["row"]["later"] = false.into();
+    fs::write(&file, with_manifest(&raw, edit)).unwrap();
+    let out = fx.receive_from(&file);
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// **A cut file places its whole units and no row; the complete file then finishes the import
 /// from the receipt.**
 ///

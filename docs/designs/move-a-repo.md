@@ -243,8 +243,9 @@ file" for a move by file, whose path is too long for it (SKEIN-1778).
 
 No old format is read (no backwards compatibility, as long as current boxes and repos can move to
 the new version). Both machines run the same skein: they update themselves, and an import of a
-bundle from another revision of the format is refused with "update the older machine first". The
-first import of a repo made before this change needs nothing extra, because the packing reads the
+bundle from another revision of the format is refused with "update the older machine first".
+So is one whose manifest says something of the repo or its boxes that the importing skein does not
+know, naming it, since it would otherwise be lost (SKEIN-2103). The first import of a repo made before this change needs nothing extra, because the packing reads the
 files every current repo already has.
 
 ## Which primitives it composes
