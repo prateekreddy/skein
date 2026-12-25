@@ -448,12 +448,12 @@ pub(super) fn disk_verdict(
             .join(", ");
         fixes.push(match named.is_empty() {
             true => "stop a box you are not using with Stop, in Settings on its page (the rail \
-                     shows which boxes are running), or clear its build output — one filesystem \
-                     serves every box"
+                     shows which boxes are running), or ask its agent to clear its build output — one \
+                     filesystem serves every box"
                 .to_string(),
             false => format!(
                 "the largest boxes are {named} — Stop, in Settings on a box's page, keeps its \
-                 checkout, branch and conversation, or clear its build output in place"
+                 checkout, branch and conversation, or ask its agent to clear its build output"
             ),
         });
         costs.push(
@@ -545,6 +545,36 @@ mod tests {
         // No Available from `df`: total less used, 5G here.
         assert_eq!(nearly_full(&at(115 * 1024, 0)).map(|f| f.avail), Some(5120));
         assert_eq!(nearly_full(&crate::fleet::FleetResources::default()), None);
+    }
+
+    /// **A full disk's advice to clear a box's build output says who can**: its own agent, which is
+    /// told what it may clean. No page and no command of skein's does it.
+    ///
+    /// What would make it fail: either wording, with a box to name or without, telling the person to
+    /// clear it themselves.
+    #[test]
+    fn clearing_build_output_is_asked_of_the_boxs_agent() {
+        let full = crate::fleet::FleetResources {
+            disk_total: 100 * 1024,
+            disk_used: 99 * 1024,
+            disk_avail: 1024,
+            ..Default::default()
+        };
+        for boxes in [vec![], vec![("web-main".to_string(), 40 * 1024)]] {
+            let fix = disk_verdict(
+                &full,
+                |_| boxes.clone(),
+                || Ok(Vec::new()),
+                no_orphans,
+                no_stale,
+                14,
+            )
+            .fix;
+            assert!(
+                fix.contains("ask its agent to clear its build output"),
+                "{boxes:?}: {fix}"
+            );
+        }
     }
 
     /// The build sweeps, answering "nothing", for the tests that are about something else.
