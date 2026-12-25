@@ -490,9 +490,12 @@ enum At {
 impl Machines {
     /// The command a stopped laptop left packing.
     fn kill_the_rest(&self) {
-        for (pid, _) in common::processes_under(self.from_home.path()) {
-            // SAFETY: a process of this test's own scratch directory.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        for (pid, argv) in common::processes_under(self.from_home.path()) {
+            // mac-studio's skein names the laptop's fleet root too.
+            if argv.contains("send-repo") {
+                // SAFETY: a process of this test's own scratch directory.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
         }
     }
 
