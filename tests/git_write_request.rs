@@ -1208,7 +1208,7 @@ impl Pushes {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_SSH", &self.ssh)
-            .env("GIT_SSH_VARIANT", "simple")
+            .env("GIT_SSH_VARIANT", "ssh")
             .env_remove("GIT_SSH_COMMAND")
             .env("SKEIN_GIT_TOKENS", &self.b.tokens)
             .env("SKEIN_GITHUB_REACH_URL", "http://127.0.0.1:1/")
@@ -1241,6 +1241,11 @@ impl Pushes {
     fn each_asks(&self, cases: &[(&Path, &[&str], &str)]) {
         let mut wrong = String::new();
         for (dir, args, want) in cases {
+            // Each has something to push. With nothing to push the other side is gone at once, and
+            // git, writing it a push option, is now and then ended by the closed pipe.
+            let heads = self.b.root.join("pushed.git/refs/heads");
+            fs::remove_dir_all(&heads).unwrap();
+            fs::create_dir(&heads).unwrap();
             let (asked, went, ok, said) = self.run(dir, args);
             let repo = want.split(' ').next().unwrap();
             // An `ssh://` URL hands the other side its path with the slash in front.
@@ -1432,6 +1437,124 @@ fn a_push_asks_for_the_repository_git_pushes_to() {
     let (asked, went, ok, said) = p.run(&two, &held);
     assert!(asked.is_empty() && ok, "asked {asked:?}: {said}");
     assert_eq!(went, ["acme/held"], "{said}");
+}
+
+/// **A push that only says what it would do asks for nothing** (SKEIN-2103): git runs it as it was
+/// given, and the other side keeps what it had. Git reads an option of a push wherever it stands,
+/// so the option is found after the remote, in a word it shares, and shortened.
+///
+/// What makes it fail: the dry run asked for like a push; an option after the remote not read; a
+/// push option's own value, or a word after `--`, or a dry run taken back, read as a dry run.
+#[test]
+fn a_dry_run_push_files_no_ask() {
+    let p = Pushes::new("dryrun");
+    let here = p.repo("here", "main", &["origin", "fork"]);
+    let mut wrong = String::new();
+    for args in [
+        &["push", "--dry-run"][..],
+        &["push", "-n", "fork"],
+        &["push", "origin", "HEAD", "--dry-run"],
+        &["push", "origin", "-fnv", "HEAD"],
+        &["push", "--dry", "-o", "x", "origin"],
+        &["push", "-no", "x", "origin"],
+        &["push", "--no-dry-run", "-n", "origin"],
+    ] {
+        // How it exits is git's: one with a push option is now and then ended by the pipe the other
+        // side closed first.
+        let (asked, went, _, said) = p.run(&here, args);
+        let ran = fs::read_to_string(&p.ran).unwrap_or_default();
+        if !asked.is_empty() || went.len() != 1 || ran.trim_end() != args.join(" ") {
+            wrong +=
+                &format!("\ngit {args:?}: asked {asked:?}, tried {went:?}, ran {ran:?}: {said}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    let kept = fs::read_dir(p.b.root.join("pushed.git/refs/heads"))
+        .unwrap()
+        .count();
+    assert_eq!(kept, 0, "a dry run pushed");
+
+    let to_fork = "acme/main-fork pushing main";
+    p.each_asks(&[
+        (&here, &["push", "-o", "-n", "fork"], to_fork),
+        (&here, &["push", "-on", "fork"], to_fork),
+        (
+            &here,
+            &["push", "--dry-run", "--no-dry-run", "fork"],
+            to_fork,
+        ),
+        (&here, &["push", "--", "fork", "HEAD"], to_fork),
+        (&here, &["push", "fork", "HEAD", "-o", "origin"], to_fork),
+    ]);
+}
+
+/// **A push by an alias, or to GitHub's ssh on port 443, asks like any other** (SKEIN-2103), and an
+/// everyday command is still git run once and nothing before it.
+///
+/// What makes it fail: the alias not read, or read without the options before it, only one deep, or
+/// without the words given after it; `ssh.github.com` not known for GitHub, or the port in an
+/// address read as the owner; git's configuration read for a command of its own.
+#[test]
+fn a_push_by_alias_or_over_port_443_asks_too() {
+    let p = Pushes::new("alias");
+    let here = p.repo("here", "main", &["origin", "fork"]);
+    let there = p.repo("over there", "topic", &["origin", "fork"]);
+    for (name, is) in [
+        ("p", "push"),
+        ("pf", "push --quiet fork"),
+        ("deep", "pf HEAD"),
+        ("try", "push --dry-run"),
+        ("st", "status"),
+        ("shell", "!true push origin"),
+    ] {
+        p.git(&here, &["config", &format!("alias.{name}"), is]);
+    }
+    p.git(&there, &["config", "alias.away", "push fork"]);
+    let at = there.to_str().unwrap();
+    let to_origin = "acme/main-origin pushing main";
+    let to_fork = "acme/main-fork pushing main";
+    p.each_asks(&[
+        (&here, &["p"], to_origin),
+        (&here, &["p", "fork", "HEAD"], to_fork),
+        (&here, &["pf"], to_fork),
+        (&here, &["deep"], to_fork),
+        (&here, &["-C", at, "away"], "acme/topic-fork pushing topic"),
+        (&here, &["-c", "alias.now=push fork", "now"], to_fork),
+        (
+            &here,
+            &["push", "ssh://git@ssh.github.com:443/acme/late.git", "HEAD"],
+            "acme/late pushing main",
+        ),
+        (
+            &here,
+            &["push", "ssh://git@github.com:22/acme/port.git", "HEAD"],
+            "acme/port pushing main",
+        ),
+        (
+            &here,
+            &["push", "git@ssh.github.com:acme/scp.git", "HEAD"],
+            "acme/scp pushing main",
+        ),
+    ]);
+
+    let mut wrong = String::new();
+    for (args, before) in [
+        (&["status"][..], 0),
+        (&["log", "-1"], 0),
+        (&["-C", at, "commit", "--dry-run"], 0),
+        (&["try"], 1),
+        (&["st"], 1),
+        (&["shell"], 1),
+        (&["nothing-of-this-name"], 1),
+    ] {
+        let (asked, _, _, said) = p.run(&here, args);
+        let ran = fs::read_to_string(&p.ran).unwrap_or_default();
+        let ran: Vec<&str> = ran.lines().collect();
+        if !asked.is_empty() || ran.len() != before + 1 || ran[before] != args.join(" ") {
+            wrong += &format!("\ngit {args:?}: asked {asked:?}, ran {ran:?}: {said}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// **A command that only names `push` is git's, run once as it was given, and files no ask**

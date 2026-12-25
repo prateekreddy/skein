@@ -607,6 +607,42 @@ fn another_format_and_the_other_kind_of_bundle_are_refused() {
     assert!(!into.exists(), "the whole restore wrote into its target");
 }
 
+/// **A bundle that says something of its repo or of a box that this skein does not know is refused,
+/// naming it**, with nothing imported (SKEIN-2103); one whose unknown field says nothing is taken.
+///
+/// What fails it: the manifest read into the types with no look at what they left out, or the look
+/// not reaching the repo's row or a box's note.
+#[test]
+fn a_bundle_saying_what_this_skein_does_not_know_is_refused() {
+    let Some(fx) = fixture("unknown") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let file = fx.base.join("out/newer.bundle");
+    for (at, named) in [
+        ("/repo", "says later of its repo"),
+        ("/repo/row", "says row.later of its repo"),
+        ("/repo/told/web-one", "says told.web-one.later of its repo"),
+    ] {
+        let edit = |m: &mut serde_json::Value| {
+            m.pointer_mut(at).unwrap()["later"] = "kept".into();
+        };
+        fs::write(&file, with_manifest(&raw, edit)).unwrap();
+        let out = fx.receive_from(&file);
+        assert!(!out.status.success(), "{at}: it was imported");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains(named) && said.contains("Update the older of the two machines"),
+            "{at}: {said}"
+        );
+        assert!(!fx.to.join("repos/web").exists(), "{at}");
+    }
+    let edit = |m: &mut serde_json::Value| m["repo"]["row"]["later"] = false.into();
+    fs::write(&file, with_manifest(&raw, edit)).unwrap();
+    let out = fx.receive_from(&file);
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// **A cut file places its whole units and no row; the complete file then finishes the import
 /// from the receipt.**
 ///
@@ -1043,12 +1079,21 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
     write(&state.join("tracking-minted"), "theirs");
     write(&fx.from.join("first-tasks/web-two"), "read the notes");
     write(&fx.from.join("gitgate/web-one/r-1.json"), "{}\n");
+    let given = serde_json::json!([
+        { "box": "web-one", "repo": "acme/lib", "granted": "", "expires": "" },
+        { "box": "web-api-two", "repo": "acme/theirs", "granted": "", "expires": "" },
+    ]);
+    write(&fx.from.join("git-grants.json"), &given.to_string());
+    write(&state.join("resize-1.tar"), "a copy\n");
 
     let sent = fx.send();
+    assert!(!sent.contains("acme/theirs"), "{sent}");
     for (path, why) in [
         ("home/boxes/web-one/git-tokens", "they never travel"),
         ("home/gitgate/web-one", "it can ask again there"),
         ("home/places/web-one.json", "its next start writes it"),
+        ("write access: web-one to acme/lib", "can ask again there"),
+        ("home/boxes/web-one/resize-1.tar", "fleet was rebuilt"),
     ] {
         assert!(sent.contains(path) && sent.contains(why), "{path}: {sent}");
     }
@@ -1085,7 +1130,12 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
         has("first-tasks/web-two").as_deref(),
         Some("read the notes")
     );
-    for stays in ["boxes/web-one/tracking-minted", "gitgate/web-one"] {
+    for stays in [
+        "boxes/web-one/tracking-minted",
+        "gitgate/web-one",
+        "git-grants.json",
+        "boxes/web-one/resize-1.tar",
+    ] {
         assert!(!fx.to.join(stays).exists(), "{stays} travelled");
     }
 }

@@ -101,7 +101,9 @@ pub(super) struct Manifest {
     pub source_home: String,
 }
 
-/// What a one-repo bundle says about the repo it holds, beyond its units.
+/// What a one-repo bundle says about the repo it holds, beyond its units. An import refuses one that
+/// says something here it does not know (`repo::said_and_not_known`), so a field added later is
+/// never dropped by an older skein without a word.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub(super) struct RepoNote {
     /// The repo's row of `repos.json` on the machine it left, exactly as it stood.
@@ -128,8 +130,7 @@ pub(super) struct RepoNote {
     /// registers the repo (`docs/designs/move-a-repo.md` §6).
     #[serde(default)]
     pub heads: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    /// Of each box, what is told rather than packed (`state::belongs`, `Moves::Told`). A machine
-    /// whose skein does not know this leaves it out.
+    /// Of each box, what is told rather than packed (`state::belongs`, `Moves::Told`).
     #[serde(default)]
     pub told: std::collections::BTreeMap<String, BoxNote>,
 }

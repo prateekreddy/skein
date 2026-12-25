@@ -47,6 +47,7 @@ const BOXES = [
   box("docs-intro", "waiting", { tier: 1, headline: "The model refused this turn." }),
   box("infra-dns", "not-reporting", { tier: 4, headline: "Checking the zone file", engine_seen: ago(47 * MIN) }),
   box("infra-backup", "not-reporting", { tier: 4, engine_seen: ago(20 * MIN) }),
+  box("infra-old", "ended", { tier: 4, headline: "Its session has ended: open the box's terminal to start it again.", engine_seen: ago(5 * MIN) }),
   box("mobile-login", "working", { task: "Moving the login screen to the new form", working_since: ago(12 * MIN) }),
   box("mobile-push", "working", { headline: "Reading the push notification code", working_since: ago(3 * MIN) }),
   box("data-export", "working", { headline: "Writing the export query" }),
@@ -120,10 +121,10 @@ console.log("\nthe groups");
 await check("four groups in order, each box in one of them, and both counts on the rail", async () => {
   await until(async () => (await page.locator("#inboxworking .brow").count()) === 3);
   const heads = (await page.locator("#inboxlist .igroup .ibhead").allInnerTexts()).map(t => t.replace(/\s+/g, " ").toLowerCase());
-  same(heads, ["needs you 3", "finished, waiting for you 3", "silent 1", "working now 3"], "the groups");
+  same(heads, ["needs you 3", "finished, waiting for you 3", "silent 2", "working now 3"], "the groups");
   same(await page.locator("#inboxneeds .qrow .from").allInnerTexts(), ["api-billing · api", "data-export · data", "mobile-login · mobile"], "needs you");
   same(await inGroup("inboxfinished"), ["api-limits", "web-checkout", "docs-intro"], "finished");
-  same(await inGroup("inboxsilent"), ["infra-dns"], "silent");
+  same(await inGroup("inboxsilent"), ["infra-dns", "infra-old"], "silent");
   same(await inGroup("inboxworking"), ["web-search", "infra-backup", "mobile-push"], "working");
   same([await page.locator("#inboxcount").innerText(), await page.locator("#inboxdone").innerText()], ["3", "3"], "the rail's counts");
   same(await page.locator("#inboxsub").innerText(), "3 need you · 3 finished", "the headline");
@@ -146,7 +147,7 @@ await check("a finished box shows two lines of its last words, a silent one how 
 // nothing marked, a working box marked, or a mark still there once its item was opened.
 await check("what came since the last visit is marked new until it is opened", async () => {
   const marked = () => page.locator("#inboxlist [data-item]:has(.inew)").evaluateAll(els => els.map(e => e.dataset.item));
-  const want = ["permission/api-billing/toolu_1", "question/data-export/q-1", "package/mobile-login/p-1", "turn/web-checkout", "turn/docs-intro", "turn/infra-dns"];
+  const want = ["permission/api-billing/toolu_1", "question/data-export/q-1", "package/mobile-login/p-1", "turn/web-checkout", "turn/docs-intro", "turn/infra-dns", "turn/infra-old"];
   if (!(await until(async () => (await marked()).length === want.length))) throw new Error(`marked: ${JSON.stringify(await marked())}`);
   same(await marked(), want, "marked new");
   await row("web-checkout").click();
@@ -278,6 +279,15 @@ await check("with only finished boxes the Inbox says nothing needs you, and how 
   const calm = await page.locator(".icalm").innerText();
   if (!calm.includes("Nothing needs you right now.") || !calm.includes("2 boxes have finished and wait for your next word.")) throw new Error(calm);
   same([await page.locator("#inboxsub").innerText(), await page.title()], ["2 finished", "skein"], "the headline and the title");
+});
+
+// SKEIN-2103. What would make this fail: a box whose session ended opening without how to start it
+// again, or with the same words a second time as what it was doing.
+await check("a box whose session has ended opens with what starts it again, said once", async () => {
+  await row("infra-old").click();
+  same(await ask(), "infra-old has gone silent", "the item");
+  const said = await detail.innerText();
+  if (said.split("Its session has ended: open the box's terminal to start it again.").length !== 2) throw new Error(said);
 });
 
 console.log("\nStop");

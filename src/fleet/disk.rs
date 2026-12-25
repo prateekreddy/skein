@@ -664,6 +664,9 @@ pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
             _ => {}
         }
     }
+    // Nor put aside in the Inbox before it has finished once. One that cannot be forgotten hides at
+    // most one finish, which is no reason to make no box.
+    let _ = crate::seen::forget(name);
     crate::state::declared::mark_made(&skein_home(), name)
 }
 
@@ -693,7 +696,8 @@ pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
 /// now is a new box on its way, and its records are its own, so they are left alone.
 ///
 /// **And its write grants**, out of the one file every box's are in. A file that cannot be read is
-/// said with the rest and left as it is.
+/// said with the rest and left as it is. **And that its owner put its finish aside in the Inbox**
+/// (SKEIN-2103), which would hide a later box of the name that finished without a message.
 pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
     let Some(checked) = Name::new(name) else {
         return Err(format!("unusable box name {name:?}"));
@@ -730,6 +734,13 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
         Err(why) => trouble.push(format!(
             "its write grants in {} could not be removed: {why}",
             grants.display()
+        )),
+    }
+    match crate::seen::forget(name) {
+        Ok(false) => {}
+        Ok(true) => gone.push("its place among the finished boxes put aside".into()),
+        Err(why) => trouble.push(format!(
+            "that it was put aside in the Inbox could not be forgotten: {why}"
         )),
     }
     if !start_in_progress(name) {
@@ -2435,6 +2446,42 @@ mod tests {
         forget_departed_box("web-main").expect("a box that is gone is answerable");
         let other = vec!["web-other".to_string()];
         assert_eq!(holds(&both), (other.clone(), other));
+    }
+
+    /// **A box put aside in the Inbox is forgotten when it goes, and when one is made under its
+    /// name**, and no other box is (SKEIN-2103).
+    ///
+    /// What would make it fail: [`forget_departed_box`] or [`begin_new_box`] leaving it, so that a
+    /// new box of the name whose first turn ends without a message is hidden; or every box's taken.
+    #[test]
+    fn a_departed_box_is_no_longer_put_aside_in_the_inbox() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let aside = || {
+            let of = |name| crate::seen::Finish {
+                name,
+                finish: "",
+                working: false,
+            };
+            let mut hidden: Vec<String> = crate::seen::aside(&[of("web-main"), of("web-other")])
+                .into_iter()
+                .collect();
+            hidden.sort();
+            hidden
+        };
+        for forget in [
+            (|| forget_departed_box("web-main").map(|_| ())) as fn() -> Result<(), String>,
+            || begin_new_box(&Name::new("web-main").unwrap()),
+        ] {
+            for name in ["web-main", "web-other"] {
+                crate::seen::put_aside(name, "").unwrap();
+            }
+            assert_eq!(aside(), ["web-main", "web-other"]);
+            forget().unwrap();
+            assert_eq!(aside(), ["web-other"]);
+        }
     }
 
     /// **A grants file that cannot be read is said by the destroy and left as it is**, and what else

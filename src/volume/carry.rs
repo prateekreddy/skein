@@ -70,7 +70,8 @@ pub struct MovePlan {
     pub free: Option<Part>,
     /// What never travels.
     pub never_sent: String,
-    /// What is not moved, with Docker's volumes named as `migrate send` names them.
+    /// What is not moved: Docker's volumes, named as `migrate send` names them, and what
+    /// [`super::repo::stays_here`] finds.
     pub not_moved: String,
 }
 
@@ -185,7 +186,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
     let boxes_total: u64 = boxes.iter().map(|b| b.bytes).sum();
     let total = boxes_total + shared + memories;
 
-    let not_moved = match docker_names() {
+    let mut not_moved = match docker_names() {
         Ok((volumes, _)) if volumes.is_empty() => {
             "Docker containers and volumes of its boxes stay on this machine. Docker here reports \
              no volumes."
@@ -202,6 +203,20 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
             plain(&why)
         ),
     };
+    let keys: Vec<String> = boxes.iter().map(|b| b.key.clone()).collect();
+    let here = super::repo::stays_here(&repo, &keys);
+    if !here.grants.is_empty() {
+        not_moved.push_str(&format!(
+            " Write access you gave its boxes stays too, and a box can ask for it again there: {}.",
+            super::send::listed(&here.grants)
+        ));
+    }
+    if !here.copies.is_empty() {
+        not_moved.push_str(&format!(
+            " So do the copies of its boxes saved when this fleet was rebuilt: {}.",
+            super::send::listed(&here.copies)
+        ));
+    }
     Ok(MovePlan {
         id: id.to_string(),
         boxes,
@@ -380,6 +395,7 @@ mod tests {
         );
 
         let plan = move_plan("acme").expect("a plan");
+        assert!(!plan.not_moved.contains("Write access"), "{plan:?}");
         assert_eq!(plan.shared.bytes, 3000);
         assert_eq!(plan.memories.bytes, 300);
         assert_eq!(plan.caches.bytes, 5000);
@@ -388,6 +404,62 @@ mod tests {
         assert!(plan.boxes.is_empty());
         assert!(plan.not_moved.starts_with("Docker containers and volumes"));
         assert!(plan.never_sent.contains("tokens and logins"));
+    }
+
+    /// **The plan names the write access and the saved copies that stay** (SKEIN-2103): of this
+    /// repo's boxes, and as given to every box of it; not another repo's, nor one that has ended.
+    ///
+    /// Broken by: [`super::super::repo::stays_here`] not asked, or not kept to this repo and to what
+    /// is live.
+    #[test]
+    fn the_plan_names_the_write_access_and_copies_that_stay() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (home, fleet) = (dir.join("home"), dir.join("fleet"));
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        fs::create_dir_all(&home).unwrap();
+        let repo = |id: &str| Repo {
+            id: id.into(),
+            source: format!("https://github.com/org/{id}.git"),
+            store: crate::state::home::repo_store(&home, id)
+                .join("data")
+                .to_string_lossy()
+                .into_owned(),
+            ..Default::default()
+        };
+        save_repos(&[repo("acme"), repo("other")]).unwrap();
+        for (name, id) in [("acme-one", "acme"), ("other-one", "other")] {
+            write(&fleet.join(name).join("tree/f"), 1);
+            let of = crate::state::declared::of_box(&home, name).join("repo");
+            fs::create_dir_all(of.parent().unwrap()).unwrap();
+            fs::write(of, id).unwrap();
+            write(&crate::state::boxes::archive(&home, name, "resize-1"), 9);
+        }
+        fs::write(
+            crate::state::access::grants_path(&home),
+            r#"[{"box":"acme-one","repo":"org/lib","granted":"","expires":""},
+                {"box":"acme-one","repo":"org/ended","granted":"","expires":"2020-01-01T00:00:00Z"},
+                {"box":"other-one","repo":"org/theirs","granted":"","expires":""}]"#,
+        )
+        .unwrap();
+        fs::write(
+            crate::state::access::pair_grants_path(&home),
+            r#"[{"from":"org/acme","repo":"org/docs","granted":""},
+                {"from":"org/other","repo":"org/theirs","granted":""}]"#,
+        )
+        .unwrap();
+        let said = move_plan("acme").expect("a plan").not_moved;
+        assert!(
+            said.contains("there: acme-one to org/lib, every box of org/acme to org/docs."),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("rebuilt: home/boxes/acme-one/resize-1.tar."),
+            "{said}"
+        );
     }
 
     /// **The moves folder keeps a file exactly while its move is under way** (SKEIN-1806): the

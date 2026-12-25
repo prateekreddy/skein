@@ -688,6 +688,38 @@ fn an_update_writes_the_service_again_and_keeps_two_releases() {
     );
 }
 
+/// **An update or a rollback of a VM that is stopped is done in full where something else has the
+/// cockpit's port** (SKEIN-2103): it says so, and then that the VM was not started, and why.
+///
+/// What would make it fail: the start asked for before the old releases are taken away and the
+/// update is said, as it ends the command.
+#[test]
+fn an_update_beside_another_cockpit_is_done_before_the_start_is_refused() {
+    let r = Rig::installed("taken", "1");
+    r.serve("2");
+    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
+    let (out, said) = r.run(&update);
+    assert!(out.status.success(), "{said}");
+    let (_, said) = r.run(&["stop"]);
+    assert!(!r.top.join("active").exists(), "{said}");
+    r.sandbox("running");
+
+    r.serve("3");
+    let refused = "skein-fleet: the VM was not started: the sbx sandbox skein-fleet has";
+    for (args, done, now) in [
+        (&update[..], "updated from 2 to 3", "3"),
+        (&["rollback"], "rolled back from 3 to 2", "2"),
+    ] {
+        let (out, said) = r.run(args);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let told = said.find(done).unwrap_or_else(|| panic!("{said}"));
+        assert!(said[told..].contains(refused), "{said}");
+        assert_eq!(r.releases(), ["2", "3"], "{said}");
+        assert!(r.unit().contains(&format!("release {now}, written by")));
+        assert!(!r.top.join("active").exists(), "{said}");
+    }
+}
+
 /// **An install ends with a cockpit that answers and a link that signs in, and says the VM's size
 /// and what changes it.** A token's file that is a link, or holds something else, is not shown.
 ///
@@ -828,4 +860,73 @@ fn an_earlier_starts_failure_is_not_this_ones() {
     // The whole of it is still there to read.
     let (out, _) = r.run(&["log"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("a full disk"));
+}
+
+/// **On macOS the log is kept to a size while the VM runs**, by its oldest lines, with the start it
+/// is of still marked and a short log as it was (SKEIN-2103). The VM here writes 17 MiB as launchd
+/// has it do, and waits for the log to be cut.
+///
+/// What would make it fail: nothing cutting it, or only at a start; the newest lines taken; the mark
+/// lost, or the file replaced, so that what the VM writes next is not in it.
+#[test]
+fn a_macs_log_is_kept_to_a_size_while_the_vm_runs() {
+    let r = Rig::new("maclogsize");
+    r.script(
+        "bin/uname",
+        "case $1 in -m) echo arm64 ;; *) echo Darwin ;; esac",
+    );
+    r.script("bin/sleep", "exec /bin/sleep 0.1");
+    let log = r.top.join("home/Library/Logs/skein-fleet.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    r.script(
+        "krun",
+        &format!(
+            "[ \"$1\" = up ] || exit 0\n\
+             /bin/sleep 1; wc -c < {log} > {t}/short\n\
+             echo oldest; yes 'a line of the console' | head -c 17825792; echo; echo newest\n\
+             for i in $(seq 100); do [ $(wc -c < {log}) -gt 16777216 ] || break; /bin/sleep 0.1; done\n\
+             /bin/sleep 0.5; echo after",
+            log = log.display(),
+            t = r.top.display()
+        ),
+    );
+    let to = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .unwrap();
+    let ran = Command::new("sh")
+        .arg(r.data().join("current/skein-fleet"))
+        .arg("run")
+        .env("HOME", r.top.join("home"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                r.top.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .stdout(to.try_clone().unwrap())
+        .stderr(to)
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    let short = fs::read_to_string(r.top.join("short")).unwrap();
+    assert_ne!(short.trim(), "0", "a short log was cut");
+    let kept = fs::read_to_string(&log).unwrap();
+    assert!(
+        kept.len() < 9 << 20 && kept.len() > 7 << 20,
+        "{} bytes",
+        kept.len()
+    );
+    assert!(
+        kept.starts_with("skein-fleet: the VM's service starts, "),
+        "{:?}",
+        &kept[..200]
+    );
+    assert!(!kept.contains("oldest"));
+    assert!(kept.ends_with("newest\nafter\n"));
 }

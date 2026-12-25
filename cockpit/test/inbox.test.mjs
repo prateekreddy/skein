@@ -759,6 +759,24 @@ test("a box that stopped reporting is silent, unless a heavy job of its is queue
   ]);
 });
 
+// SKEIN-2103. What would make it fail: a box whose session ended in no group, or said to be
+// finished or silent without how it ended; or one whose heavy job still runs called silent.
+test("a box whose session has ended is silent, and says so, unless a heavy job of its is queued or running", async () => {
+  const over = "prompt_input_exit. Its session has ended: open the box's terminal to start it again.";
+  const boxes = [
+    { name: "box-a", state: "ended", task: "building", headline: over, engine_seen: "2026-12-25T11:50:00Z" },
+    { name: "box-b", state: "ended", headline: "" },
+    { name: "box-c", state: "ended", headline: over },
+  ];
+  const g = await grouped([], boxes, { jobs: { jobs: [{ box: "box-c", state: "granted", short: "cargo build" }] } });
+  assert.deepEqual(g.silent.map(i => [i.box, i.text, i.note, i.secs]), [
+    ["box-a", over, over, 600],
+    ["box-b", "Its session has ended: open the box's terminal to start it again.", "Its session has ended: open the box's terminal to start it again.", null],
+  ]);
+  assert.deepEqual(g.finished, []);
+  assert.deepEqual(g.working.map(i => [i.box, i.text]), [["box-c", "Running cargo build"]]);
+});
+
 // What would make it fail: an item about a box with no field, a message taking the place of an
 // answer an ask takes in the owner's words, a field on an item with no box, one shown before its
 // request is read, or a message that does not say which finish it answers.

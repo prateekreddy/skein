@@ -11,7 +11,7 @@
 //!    with the machine's status, read that moment, so the status a send acts on is never older
 //!    than the call that carried it. When the machine port's 10 s look keeps a status per peer
 //!    (build item 4), a status already older than 30 s can refuse here before anything is asked.
-//! 2. **Send.** The files are read out of the box's checkout and compared by path, size and time
+//! 2. **Send.** The files are read out of the box's checkout and compared by path, size, time and mode
 //!    ([`crate::volume::jobfiles`]); only what the other machine lacks crosses, as a tar, with the
 //!    job and the whole list, so it deletes what is gone.
 //! 3. **Once.** A send that ends without an answer is asked about by the job's id, and the job runs

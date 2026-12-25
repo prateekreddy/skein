@@ -813,7 +813,16 @@ pub(super) fn left_out_text(left: &LeftOut) -> String {
     line("Credentials, which never travel", &left.credentials);
     line("Tool caches, which are rebuilt", &left.tool_caches);
     line("Build output, as you asked", &left.build_output);
-    line("Left on purpose", &left.on_purpose);
+    // Every reason, each with its own list already cut short.
+    if !left.on_purpose.is_empty() {
+        let (n, all) = (left.on_purpose.len(), left.on_purpose.join(", "));
+        text.push_str(&format!("  Left on purpose ({n}): {all}\n"));
+    }
+    let mut line = |label: &str, items: &[String]| {
+        if !items.is_empty() {
+            text.push_str(&format!("  {label} ({}): {}\n", items.len(), listed(items)));
+        }
+    };
     line(
         "Not on the list of skein state that travels",
         &left.not_on_allow_list,

@@ -247,8 +247,67 @@ fn plan_repo_units(
         left.on_purpose
             .push(format!("{} ({why})", super::send::listed(&paths)));
     }
+    let here = stays_here(repo, boxes);
+    if !here.grants.is_empty() {
+        left.on_purpose.push(format!(
+            "write access: {} (given on this machine: a box can ask again there)",
+            super::send::listed(&here.grants)
+        ));
+    }
+    if !here.copies.is_empty() {
+        left.on_purpose.push(format!(
+            "{} (copies saved when this fleet was rebuilt)",
+            super::send::listed(&here.copies)
+        ));
+    }
     units.retain(|unit| !unit.roots.is_empty());
     units
+}
+
+/// What of a repo stays on this machine and is in no row of `state::belongs`, being in one file with
+/// every box's or under no fixed name.
+pub(super) struct StaysHere {
+    /// The write access given to its boxes: which to which repository.
+    pub grants: Vec<String>,
+    /// The copies of its boxes a fleet's rebuild saved ([`crate::state::boxes::archive`]), as a
+    /// bundle would name them.
+    pub copies: Vec<String>,
+}
+
+pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
+    let mut grants = Vec::new();
+    match crate::gitgate::grants_on_record() {
+        Some(all) => {
+            let now = chrono::Utc::now();
+            let live = |g: &&crate::gitgate::Grant| boxes.contains(&g.box_name) && g.is_live(now);
+            for g in all.iter().filter(live) {
+                grants.push(format!("{} to {}", g.box_name, plain(&g.repo)));
+            }
+        }
+        None => grants.push("what each box was given, which could not be read".into()),
+    }
+    if let Some(slug) = crate::gitgate::repo_slug(repo) {
+        if crate::gitgate::pair_grants_unread().is_some() {
+            grants.push("what every box of it was given, which could not be read".into());
+        }
+        for pair in crate::gitgate::pair_grants() {
+            if crate::gitgate::pair_covers(&pair, &slug, &pair.repo) {
+                grants.push(format!("every box of {slug} to {}", plain(&pair.repo)));
+            }
+        }
+    }
+    let mut copies = Vec::new();
+    for key in boxes {
+        for name in
+            sorted_names(&crate::state::boxes::of_box(&skein_home(), key)).unwrap_or_default()
+        {
+            let name = name.to_string_lossy();
+            if name.ends_with(".tar") {
+                copies.push(plain(&format!("home/boxes/{key}/{name}")));
+            }
+        }
+    }
+    StaysHere { grants, copies }
 }
 
 /// What the manifest says of box `key` ([`BoxNote`]), for the import to write in that machine's
@@ -448,6 +507,42 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         closing.units.len(),
         left_out_text(&closing.left_out),
     ))
+}
+
+/// **What the manifest `payload` says of its repo and boxes that `note`, read from it, does not
+/// hold** (SKEIN-2103), by its place in the manifest: a field another skein writes and this one has
+/// no place for. `None` when there is none. One that says nothing (empty, `false`, `null`) is no
+/// loss.
+fn said_and_not_known(payload: &[u8], note: &RepoNote) -> Option<String> {
+    use serde_json::Value;
+    fn compare(said: &Value, held: &Value, at: &str, missing: &mut Vec<String>) {
+        let Value::Object(fields) = said else {
+            return;
+        };
+        for (name, value) in fields {
+            let at = match at {
+                "" => plain(name),
+                at => format!("{at}.{}", plain(name)),
+            };
+            let nothing = match value {
+                Value::Null | Value::Bool(false) => true,
+                Value::String(s) => s.is_empty(),
+                Value::Array(a) => a.is_empty(),
+                Value::Object(o) => o.is_empty(),
+                _ => false,
+            };
+            match held.get(name) {
+                _ if nothing => {}
+                Some(held) => compare(value, held, &at, missing),
+                None => missing.push(at),
+            }
+        }
+    }
+    let said: Value = serde_json::from_slice(payload).ok()?;
+    let mut missing = Vec::new();
+    let held = serde_json::to_value(note).ok()?;
+    compare(&said["repo"], &held, "", &mut missing);
+    (!missing.is_empty()).then(|| super::send::listed(&missing))
 }
 
 /// Where an import lands each unit: on the disk it belongs to, and nowhere a unit of another repo
@@ -911,6 +1006,13 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
              is restored into an empty home, not imported into a running one."
         ));
     };
+    if let Some(why) = said_and_not_known(&payload, &note) {
+        return Err(format!(
+            "{file} says {why} of its repo, which this skein does not know, so nothing was \
+             imported: it would have been lost. Update the older of the two machines, then pack \
+             the repo again."
+        ));
+    }
     let id = note.row.id.clone();
     if !valid_name(&id) {
         return Err(format!(

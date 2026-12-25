@@ -569,6 +569,22 @@ this_start() {
 }
 start_mark="the VM's service starts, "
 
+# macOS: journald keeps Linux's log to a size, and nothing keeps this one to any. launchd holds it
+# open to append, so it is cut where it is and not put aside: past $log_most bytes, to its newest
+# half, after the line that marks the last start (`this_start`). A line written in the moment of the
+# cut is lost.
+log_most=16777216
+log_cut() {
+    [ -f "$maclog" ] || return 0
+    [ "$(wc -c < "$maclog")" -gt "$log_most" ] || return 0
+    {
+        LC_ALL=C grep -a "^skein-fleet: $start_mark" "$maclog" | tail -n 1
+        tail -c "$((log_most / 2))" "$maclog" | LC_ALL=C sed 1d
+    } > "$data/log.new" || return 0
+    cat "$data/log.new" > "$maclog"
+    rm -f "$data/log.new"
+}
+
 cmd_log() {
     n=200
     while [ $# -gt 0 ]; do
@@ -711,7 +727,11 @@ cockpit_link() {
 # systemd unit gives, puts the VM in the unit's own cgroup; by hand it gets one of its own.
 cmd_run() {
     load_settings
-    [ "$os" = Linux ] || say "$start_mark$(date)"
+    if [ "$os" != Linux ]; then
+        say "$start_mark$(date)"
+        # Now, and each minute for as long as the VM runs: `exec` below makes it this process.
+        ( while log_cut; kill -0 $$; do sleep 60; done ) > /dev/null 2>&1 &
+    fi
     passt_check
     if [ "$os" = Linux ]; then
         if [ "${1:-}" = --service ]; then set -- --delegated; else set --; fi
@@ -817,9 +837,10 @@ cmd_update() {
     use_release "$rel"
     # The new release's own skein-fleet writes the service it is run by.
     run sh "$current/skein-fleet" service
-    cmd_start
     prune
+    # Last: the update is done whether or not the VM can be started now (`port_refused`).
     say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
+    cmd_start
 }
 
 cmd_rollback() {
@@ -832,8 +853,8 @@ cmd_rollback() {
     run ln -sfn "$old" "$previous"
     use_release "$back"
     run sh "$current/skein-fleet" service
-    cmd_start
     say "rolled back from $(basename "$old") to $(basename "$back")"
+    cmd_start
 }
 
 cmd_uninstall() {

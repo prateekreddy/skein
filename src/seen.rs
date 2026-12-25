@@ -17,7 +17,7 @@
 //! is kept here **for the finish it was about**, named by the time the box's own last message was
 //! written: its next finish is another one and is listed. A box skein restarts while it is idle
 //! says nothing new, so it stays aside. What is kept of a box also goes as soon as it is seen
-//! working, for a turn that ends without a message.
+//! working, for a turn that ends without a message, and with the box ([`forget`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -69,6 +69,19 @@ pub fn put_aside(name: &str, finish: &str) -> Result<(), String> {
     crate::state::locks::update_json(&path(), |seen: &mut Seen| {
         seen.aside.insert(name.to_string(), finish.to_string());
         Ok(())
+    })
+}
+
+/// Box `name` is gone, or is being made anew: what was put aside of an earlier one says nothing of a
+/// later one of its name. Answers whether anything was. A file that cannot be read puts no box aside
+/// ([`aside`]) and is replaced at the next visit, so it is left.
+pub fn forget(name: &str) -> Result<bool, String> {
+    let kept = crate::util::read_json_or_why::<Seen>(&path());
+    if !matches!(kept, Ok(Some(seen)) if seen.aside.contains_key(name)) {
+        return Ok(false);
+    }
+    crate::state::locks::update_json(&path(), |seen: &mut Seen| {
+        Ok(seen.aside.remove(name).is_some())
     })
 }
 
