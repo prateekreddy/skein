@@ -270,6 +270,32 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
     );
 }
 
+/// **A daemon that is down when the server starts is started where a unit runs it**, with no command
+/// line ever seen: it is started by name. And a start that comes to nothing is said, since
+/// `systemctl` answers before the daemon has come up.
+///
+/// What would make it fail: a daemon never seen left alone whatever runs it, or an accepted start
+/// taken for a daemon that runs.
+#[test]
+fn a_daemon_never_seen_is_started_where_a_unit_runs_it_and_one_that_stays_down_is_said() {
+    let (mut watch, seen) = watching(vec![None, None, None, None, Some(7)], None);
+    watch.by_unit = true;
+    assert_eq!(watch.look(), Verdict::Restarted);
+    assert_eq!(seen.lock().unwrap().spawned, vec![Vec::<String>::new()]);
+    assert_eq!(watch.failed, "", "the start has had no time to come up");
+    watch.look();
+    assert!(
+        watch.failed.contains("is not running"),
+        "a daemon that never came up was not said: {:?}",
+        watch.failed
+    );
+    assert_eq!(watch.look(), Verdict::Alive);
+    assert_eq!(
+        watch.failed, "",
+        "it is running, and is still said to have failed"
+    );
+}
+
 /// **Whoever reads the watchdog's state does not wait for its sleep, and a second pass does.** The
 /// health report, the Inbox and the board all read it, and the sleep is up to five minutes.
 ///
@@ -300,12 +326,12 @@ fn the_state_is_read_while_a_pass_sleeps_and_a_second_pass_waits_for_it() {
         kin: Box::new(|_| Vec::new()),
         shield: Box::new(|_| true),
     })));
-    assert_eq!(dog.look(), Ok(Verdict::Alive));
+    assert_eq!(dog.look(false), Ok(Verdict::Alive));
     *running.lock().unwrap() = None;
 
     let pass = |dog: &Arc<Watchdog>| {
         let dog = dog.clone();
-        std::thread::spawn(move || dog.look())
+        std::thread::spawn(move || dog.look(false))
     };
     let first = pass(&dog);
     sleeping.recv().unwrap();

@@ -154,6 +154,11 @@ pub struct Watch {
     pub failed: String,
     /// Whether it is gone and the wait before starting it again is running.
     pub waiting: bool,
+    /// Whether [`USER_UNIT`] is what runs the daemon here, so that it can be started by name when no
+    /// command line was ever seen.
+    pub by_unit: bool,
+    /// Whether this started it and has not seen it running since.
+    unproven: bool,
     backoff: Duration,
     complained: bool,
 }
@@ -170,6 +175,8 @@ impl Watch {
             note: "watching".into(),
             failed: String::new(),
             waiting: false,
+            by_unit: false,
+            unproven: false,
             backoff: GRACE,
             complained: false,
         }
@@ -216,6 +223,7 @@ impl Watch {
             }
             self.note = "watching".into();
             self.failed.clear();
+            self.unproven = false;
             self.backoff = GRACE;
             self.complained = false;
             // Every pass, not once. A restarted daemon is a new pid, and a shield that does not
@@ -226,7 +234,7 @@ impl Watch {
             return Step::Done(Verdict::Alive);
         }
 
-        if self.argv.is_none() {
+        if self.argv.is_none() && !self.by_unit {
             // Nothing to bring back. Said once, because a line every five seconds is noise and the
             // condition does not change on its own.
             if !self.complained {
@@ -244,6 +252,11 @@ impl Watch {
         // a worse failure than none — and a `PPID 1` says nothing about whether such a thing exists.
         self.note = "gone, and waiting for something else to start it".into();
         self.waiting = true;
+        // A start that was accepted is not a daemon that runs: one that exits at once, or a unit
+        // whose start fails after `systemctl` has answered, is told by its absence here.
+        if self.unproven {
+            self.failed = "it was started, and is not running".into();
+        }
         Step::Wait(self.backoff)
     }
 
@@ -251,9 +264,11 @@ impl Watch {
     fn finish(&mut self) -> Verdict {
         self.waiting = false;
         let argv = self.argv.clone().unwrap_or_default();
+        let unproven = self.unproven;
         if (self.world.find)().is_some() {
             self.note = "something else restarted it".into();
             self.failed.clear();
+            self.unproven = false;
             return Verdict::Recovered;
         }
 
@@ -266,9 +281,13 @@ impl Watch {
         }
 
         self.restarts += 1;
+        self.unproven = true;
         self.last_restart = (self.world.now)();
         self.note = "restarted by skein".into();
-        self.failed.clear();
+        // The one before it did not come up, so this one is not believed until it is seen.
+        if !unproven {
+            self.failed.clear();
+        }
         let said = format!(
             "skein: dockerd was gone; restarted it ({} so far)",
             self.restarts
@@ -314,14 +333,15 @@ impl Watchdog {
         }
     }
 
-    /// One pass. `Err` is a state another pass panicked over.
-    pub fn look(&self) -> Result<Verdict, String> {
+    /// One pass, `by_unit` as [`Watch::by_unit`] says. `Err` is a state another pass panicked over.
+    pub fn look(&self, by_unit: bool) -> Result<Verdict, String> {
         // It guards no state, so a pass that panicked leaves nothing wrong behind it here.
         let _one = self.pass.lock().unwrap_or_else(|e| e.into_inner());
         let poisoned = || "the docker watchdog's state is poisoned".to_string();
         let (how_long, sleep) = {
             let mut held = self.watch.lock().map_err(|_| poisoned())?;
             let watch = held.get_or_insert_with(Watch::real);
+            watch.by_unit = by_unit;
             match watch.begin() {
                 Step::Done(verdict) => return Ok(verdict),
                 Step::Wait(how_long) => (how_long, watch.world.sleep.clone()),
@@ -364,19 +384,20 @@ pub fn snapshot() -> serde_json::Value {
 /// One look at the daemon, as a pass: what `skein-server`'s watchdog thread runs every [`POLL`]
 /// and records on the reconciler registry beside its reason for running by itself (SKEIN-1523).
 /// Gone and brought back, or back by itself, is a gap closed; gone with the restart failed is a
-/// failure. Gone with no command line ever seen is nothing to keep, as on a fleet with no Docker.
+/// failure. Gone with no command line ever seen is nothing to keep, as on a fleet with no Docker,
+/// unless `by_unit`: there the daemon is [`USER_UNIT`], which is started by name.
 ///
 /// A stumble is reported and the next look runs: a watchdog that dies of one bad pass is no
 /// watchdog, which is the same reasoning the daemon's own restart is built on.
 ///
 /// **`ours` false, and it does not look**: the daemon it would shield, and start again when it is
 /// gone, is this machine's and not the caller's to keep. A server a test started says so. Handed in
-/// rather than asked for, so this module keeps its empty depends-on row.
-pub fn look_once(ours: bool) -> Result<Vec<String>, String> {
+/// rather than asked for, as `by_unit` is, so this module keeps its empty depends-on row.
+pub fn look_once(ours: bool, by_unit: bool) -> Result<Vec<String>, String> {
     if !ours {
         return Ok(Vec::new());
     }
-    match WATCH.look()? {
+    match WATCH.look(by_unit)? {
         Verdict::Alive | Verdict::Unknown => Ok(Vec::new()),
         Verdict::Restarted => Ok(vec!["dockerd was gone, and was started again".into()]),
         Verdict::Recovered => Ok(vec!["dockerd was gone, and came back by itself".into()]),
@@ -501,12 +522,18 @@ pub fn shield(pid: u32, score: i32, proc: &str) -> bool {
 ///
 /// `sudo` only when skein is not already root — dockerd needs root, and asking for it when it is
 /// already held would fail on a sandbox with no sudo rather than work.
+///
+/// No `argv` is a daemon never seen that a unit runs: only the unit can start it, so its manager is
+/// asked whatever it says of the unit, and a manager that cannot be reached is the error.
 fn start_detached(argv: &[String]) -> Result<(), String> {
     let root = effective_uid() == Some(0);
     // Rootless (SKEIN-2016, SKEIN-2017): the daemon is a unit of this user's own manager, so the
     // manager starts it, with no `sudo`, rather than a second copy beside the unit it would fight.
-    if !root && user_manager_runs_docker() {
+    if !root && (argv.is_empty() || user_manager_runs_docker()) {
         return user_systemctl(&["start", "--no-block", USER_UNIT]);
+    }
+    if argv.is_empty() {
+        return Err("no command line to start it with was ever seen".into());
     }
     let (program, rest): (&str, Vec<&str>) = match root {
         true => (

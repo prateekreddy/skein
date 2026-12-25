@@ -222,14 +222,14 @@ pub(crate) fn repairs_from(
     if let Some(e) = docker_failed {
         faults.push((
             format!(
-                "The fleet's Docker daemon stopped, and skein tried to start it again with the \
-                 command line it last ran with, but that failed: {}. No box can run a container \
-                 until the daemon is back.",
+                "The fleet's Docker daemon is not running, and skein tried to start it, but that \
+                 failed: {}. No box can run a container until the daemon is back.",
                 e.trim_end_matches('.')
             ),
             "skein tries again by itself, waiting longer each time up to five minutes, and this \
              clears the moment the daemon is running; if it keeps failing, the reason above is \
-             what to fix (skein starts it with `sudo -n` unless it is already root)"
+             what to fix (skein starts it with `sudo -n` unless it is already root, or as the \
+             user's own `docker.service` where that is what runs it)"
                 .to_string(),
             "no box can run a container while the daemon is down, so builds and tests that use \
              Docker fail in every box"
@@ -340,7 +340,7 @@ mod tests {
         );
         assert!(
             check.detail.starts_with(
-                "The fleet's Docker daemon stopped, and skein tried to start it again"
+                "The fleet's Docker daemon is not running, and skein tried to start it"
             ) && check
                 .detail
                 .contains("but that failed: sudo: a password is required."),
