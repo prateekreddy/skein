@@ -79,7 +79,7 @@ fn no_health_fault_tells_the_person_to_run_a_skein_command() {
     let half = crate::board::BoxView {
         state: "idle".into(),
         failure: Some("the kit could not be installed".into()),
-        start: Some(crate::fleet::StartStep::Provision.view(true)),
+        start: Some(crate::fleet::start_step("provision").unwrap().view(true)),
         ..row("half")
     };
     faults.push(("starts", starts_health(&unfinished_of(&[half]))));

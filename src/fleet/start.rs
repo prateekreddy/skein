@@ -3,6 +3,11 @@
 
 use super::*;
 
+pub(crate) mod steps;
+
+pub use steps::{start_step, StartStep};
+use steps::{Kind, Start};
+
 /// Drop what the *previous* session said about this box, as a new one starts.
 ///
 /// Turn state is a claim about a session — "working", "waiting", "ended" — and it is written into
@@ -432,216 +437,45 @@ pub fn start_box(
     agent_command: &str,
     purpose: crate::place::Purpose,
 ) -> Result<Vec<String>, String> {
-    start_box_after(name, repo, branch, agent_command, purpose, None)
-}
-
-/// The session a restart's stop was to end, for the start that follows it.
-pub(crate) struct Before {
-    /// The box's record from before the stop.
-    pub record: PlaceRecord,
-    /// Why the stop failed, when it did.
-    pub stop_failed: Option<String>,
-}
-
-impl Before {
-    /// Whether the session at this anchor is the one that was there before the stop. A record from
-    /// before anchors were stamped has only its pid to go by.
-    fn is(&self, ns_pid: u32, generation: &str, ns_start: u64) -> bool {
-        let was = &self.record;
-        let stamped = !was.generation.is_empty() && was.ns_start != 0;
-        was.ns_pid == ns_pid
-            && (!stamped || (was.generation == generation && was.ns_start == ns_start))
+    Start {
+        branch,
+        agent_command,
+        purpose,
+        ..Start::of(Kind::Asked, name, Some(repo), &mut say_on_stderr)
     }
-
-    /// What a restart that finds that session still running fails with.
-    pub(crate) fn still_running(&self, name: &str) -> String {
-        format!(
-            "{name} could not be stopped, so it is still running as it was: {}",
-            self.stop_failed.as_deref().unwrap_or(
-                "the stop reported no error, and the session it was to end is still there"
-            )
-        )
-    }
+    .run()
 }
 
-/// [`start_box`] for a restart, `before` being what its stop was to end. A start keeps a session
-/// it finds running, which for a restart is success only when that is another session: the one from
-/// before the stop is a box that was not restarted, and this fails saying so (SKEIN-2059), with
-/// the box's record left as it was.
-pub(crate) fn start_box_after(
+/// [`start_box`] for a restart: `stop` ends the box's session, and is run only once what can refuse
+/// the start has been asked, so a box that is running is not stopped for something that could be
+/// known before. `before` is the box's record from before it.
+///
+/// A start keeps a session it finds running, which for a restart is success only when that is
+/// another session: the one from before the stop is a box that was not restarted, and this fails
+/// saying so (SKEIN-2059), with the box's record left as it was.
+pub(crate) fn start_box_again(
     name: &Name,
     repo: &Repo,
     branch: &str,
-    agent_command: &str,
-    purpose: crate::place::Purpose,
-    before: Option<&Before>,
+    before: Option<PlaceRecord>,
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
-    // First, so a fenced fleet writes nothing to a volume that is not its own.
-    let home = skein_home();
-    crate::fence::ensure_may_start(&home)?;
-    // Before the box runs here, and it may have run on another fleet since it last did.
-    if let Err(why) = crate::reports::take_counts(&home, &repo.id, name) {
-        eprintln!("skein: some of {name}'s turns may be counted twice: {why}");
+    Start {
+        branch,
+        // A restart is not a repurpose. A box with no record yet, whose first start failed before
+        // it was placed, is a manual one, which is what `skein start` would make of it.
+        purpose: before.as_ref().map(|r| r.purpose).unwrap_or_default(),
+        before,
+        stop: Some(stop),
+        ..Start::of(Kind::Restart, name, Some(repo), &mut say_on_stderr)
     }
-    // Whatever happened, the sweep's picture is now older than the act. On success there is a box
-    // that was not there; on failure there may be a half-started one — and the caller is a person
-    // who just pressed a button and is looking at the row.
-    // On the board from this moment, as starting: a box being created has no placement until late
-    // in the start, and until this it had no row at all for the minutes the clone takes (SKEIN-1580).
-    let starting = Starting::begin(name);
-    // What it settles is `BoxLifecycle::Start`'s declaration, the box's liveness and its disk: a
-    // tree that was not there is there now.
-    let out = performing(crate::operation::BoxLifecycle::Start, || {
-        start_box_inner(
-            name,
-            repo,
-            branch,
-            agent_command,
-            purpose,
-            &starting,
-            crate::repos::fetch_mirror,
-            before,
-        )
-    });
-    // Kept, because the person who needs it is not looking at this terminal. Creating a box from the
-    // cockpit runs `skein start` in a PTY; when it fails, that terminal closes, the browser
-    // reconnects, and the fresh one has none of the output. What it said instead was "its last start
-    // failed, and the error came from that run rather than from this terminal" — an admission that
-    // the answer existed and had been thrown away.
-    match &out {
-        Ok(_) => forget_start_failure(name),
-        // Not a failed start: the box runs as it did, and once its session ends by itself the row
-        // would read as failed for this (SKEIN-2062). Whoever asked for the restart is told.
-        Err(why) if before.is_some_and(|b| b.still_running(name) == *why) => {}
-        Err(why) => {
-            remember_start_failure(name, why);
-            // After the reason, which clears any older step: a failure refused before the first
-            // step (a bad name, a repurpose, an uncovered box) has no step, and says so by having
-            // none rather than by inheriting the last start's.
-            if let Some(step) = starting.step.get() {
-                remember_failed_step(name, step);
-            }
-        }
-    }
-    out
-}
-
-/// **The steps a start goes through**, in order: what the board shows while a box is being
-/// started, and what a failed start names as the place it stopped (SKEIN-1595).
-///
-/// Coarse on purpose. [`start_box_inner`] does about sixteen things, and a person watching a create
-/// needs to know which of a handful of phases it is in and, when it stops, which one stopped and
-/// what to do; the transcript still has every line. `Fleet` is one more than the plan's list
-/// (mirror, clone, credentials, launch, provision, ready): bringing the sandbox into line and
-/// checking it can see the store are the first minute of every start and the commonest failure,
-/// and filing them under `Mirror` would name a step that had not begun.
-///
-/// A start refused before `Fleet` — an invalid name, a repurpose, an uncovered box — has no step:
-/// its reason is the whole answer and already says what to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum StartStep {
-    Fleet,
-    Mirror,
-    Clone,
-    Credentials,
-    Launch,
-    Provision,
-    Ready,
-}
-
-impl StartStep {
-    /// Every step, in the order a start takes them.
-    pub const ALL: [StartStep; 7] = [
-        StartStep::Fleet,
-        StartStep::Mirror,
-        StartStep::Clone,
-        StartStep::Credentials,
-        StartStep::Launch,
-        StartStep::Provision,
-        StartStep::Ready,
-    ];
-
-    /// The step's name on the wire and in the start record.
-    pub fn key(self) -> &'static str {
-        match self {
-            StartStep::Fleet => "fleet",
-            StartStep::Mirror => "mirror",
-            StartStep::Clone => "clone",
-            StartStep::Credentials => "credentials",
-            StartStep::Launch => "launch",
-            StartStep::Provision => "provision",
-            StartStep::Ready => "ready",
-        }
-    }
-
-    fn parse(key: &str) -> Option<StartStep> {
-        StartStep::ALL.into_iter().find(|s| s.key() == key)
-    }
-
-    /// What the start is doing during this step, for a person watching it.
-    pub fn doing(self) -> &'static str {
-        match self {
-            StartStep::Fleet => {
-                "Bringing the fleet sandbox into line and checking it can see the repo's store"
-            }
-            StartStep::Mirror => "Refreshing the repo's mirror",
-            StartStep::Clone => "Cloning the repo into the box",
-            StartStep::Credentials => "Giving the box its credentials",
-            StartStep::Launch => "Starting the box's session and its isolation",
-            StartStep::Provision => "Installing the kit, hooks and approved packages",
-            StartStep::Ready => "Setting the box's git identity and finding its conversation",
-        }
-    }
-
-    /// What to do when a start stopped in this step. The reason beside it says what went wrong;
-    /// this says where that leaves the box, which the reason alone does not.
-    pub fn what_to_do(self) -> &'static str {
-        match self {
-            StartStep::Fleet => {
-                "Nothing was made for this box. The reason says whether the fleet sandbox would not \
-                 come up or cannot see the store; fix that, then start it again."
-            }
-            StartStep::Mirror => {
-                "Nothing was made for this box: the fleet sandbox did not answer. Start it again; \
-                 if it repeats, the sandbox itself is not answering, which nothing on this box \
-                 changes."
-            }
-            StartStep::Clone => {
-                "The clone did not finish. Check that the branch exists and the repo can be reached, \
-                 then start it again."
-            }
-            StartStep::Credentials | StartStep::Ready => {
-                "The box's checkout is there. Start it again: the checkout is kept."
-            }
-            StartStep::Launch => {
-                "The box's checkout is there, and its session did not come up. Start it again: the \
-                 checkout is kept."
-            }
-            StartStep::Provision => {
-                "The box's session came up without its kit or hooks. Start it again to provision it \
-                 again; the checkout is kept."
-            }
-        }
-    }
-
-    /// This step as a row carries it. `failed` adds what to do.
-    pub fn view(self, failed: bool) -> StartView {
-        StartView {
-            step: self.key().to_string(),
-            doing: self.doing().to_string(),
-            number: StartStep::ALL.iter().position(|s| *s == self).unwrap_or(0) + 1,
-            of: StartStep::ALL.len(),
-            now: None,
-            what_to_do: failed.then(|| self.what_to_do().to_string()),
-        }
-    }
+    .run()
 }
 
 /// **Where a start is, or where it stopped**, as the board row carries it ([`StartStep::view`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartView {
-    /// [`StartStep::key`]: `fleet` | `mirror` | `clone` | `credentials` | `launch` | `provision` |
-    /// `ready`.
+    /// [`StartStep::key`].
     pub step: String,
     /// What the start does in this step, in words.
     pub doing: String,
@@ -670,21 +504,30 @@ pub struct StartView {
 ///
 /// It also says which [`StartStep`] the start is on, rewritten as each one begins, so the board can
 /// show it and a start killed mid-way still says where it was.
-struct Starting {
+pub(super) struct Starting {
     path: Option<std::path::PathBuf>,
     /// The step under way; read back by [`start_box`] when the start fails.
-    step: std::cell::Cell<Option<StartStep>>,
+    step: std::cell::Cell<Option<&'static StartStep>>,
     /// What the step is doing this moment ([`StartView::now`]), cleared as each step begins.
     now: std::cell::RefCell<Option<String>>,
+    /// Whether nobody is told of its steps: a start the board has no row for ([`Kind::Reopened`],
+    /// whose terminal is one a person is typing into, and [`Kind::Visiting`]).
+    quiet: bool,
 }
 
 impl Starting {
-    fn begin(name: &str) -> Starting {
-        let mut starting = Starting {
+    fn unrecorded() -> Starting {
+        Starting {
             path: None,
             step: std::cell::Cell::new(None),
             now: std::cell::RefCell::new(None),
-        };
+            quiet: true,
+        }
+    }
+
+    fn begin(name: &str) -> Starting {
+        let mut starting = Starting::unrecorded();
+        starting.quiet = false;
         // One already under way keeps the record: taken over, it would be removed when this second
         // start is refused, and the box would read as failed while the first goes on.
         if start_in_progress(name) {
@@ -703,7 +546,7 @@ impl Starting {
             return false;
         };
         let body = crate::state::starts::Starting {
-            step: self.step.get().map(|step| step.key().to_string()),
+            step: self.step.get().map(|step| step.key.to_string()),
             now: self.now.borrow().clone(),
             ..crate::state::starts::Starting::here()
         }
@@ -714,8 +557,11 @@ impl Starting {
 
     /// The start has reached `step`: on the record for the board, and said on the start's own
     /// output, which is the act's transcript when the cockpit started it.
-    fn reached(&self, name: &str, step: StartStep) {
+    fn reached(&self, name: &str, step: &'static StartStep) {
         self.step.set(Some(step));
+        if self.quiet {
+            return;
+        }
         *self.now.borrow_mut() = None;
         let view = step.view(false);
         eprintln!(
@@ -732,6 +578,9 @@ impl Starting {
     /// Within the step under way, the start is now doing `words` (SKEIN-409): on the record, so the
     /// board's row names it, and on the start's own output, which is the create act's transcript.
     fn doing_now(&self, name: &str, words: &str) {
+        if self.quiet {
+            return;
+        }
         *self.now.borrow_mut() = Some(words.to_string());
         eprintln!("skein: {name}:   {words}");
         if let Some(path) = &self.path {
@@ -796,8 +645,8 @@ pub fn start_failed_at(name: &str) -> Option<chrono::DateTime<Utc>> {
 /// placement was written after it, and only a start or a relaunch that brought the box up writes
 /// one ([`crate::place::place_recorded_at`]).
 ///
-/// The second line, not the first. Every path that brings a box up forgets the failure itself
-/// ([`forget_start_failure`]); this is for the one that is added later and does not. Without it a
+/// The second line, not the first. A start that brings its box up forgets the failure itself
+/// ([`forget_start_failure`]); this is for one that placed it and was killed. Without it a
 /// box relaunched after a failed start, then stopped on purpose, read **failed** with a reason from
 /// a start that the relaunch had long since answered (seen on the live fleet, 2026-12-15).
 ///
@@ -839,10 +688,10 @@ pub fn boxes_with_start_records() -> Vec<String> {
 }
 
 /// The step a start record says it is on, whether or not its process still lives.
-fn recorded_step(name: &str) -> Option<StartStep> {
+fn recorded_step(name: &str) -> Option<&'static StartStep> {
     let text = std::fs::read_to_string(starting_path(name)?).ok()?;
     let record = crate::state::starts::Starting::parse(&text)?;
-    StartStep::parse(record.step.as_deref()?)
+    start_step(record.step.as_deref()?)
 }
 
 /// Where a start running now is. `None` when no start is running, and while one is still in the
@@ -872,7 +721,7 @@ pub fn failed_start_step(name: &str) -> Option<StartView> {
 }
 
 /// The step [`failed_start_step`] reports, as the step itself.
-pub fn last_failed_step(name: &str) -> Option<StartStep> {
+pub fn last_failed_step(name: &str) -> Option<&'static StartStep> {
     if start_in_progress(name) {
         return None;
     }
@@ -881,7 +730,7 @@ pub fn last_failed_step(name: &str) -> Option<StartStep> {
         last_start_failure(name)?;
         std::fs::read_to_string(failed_step_path(name)?)
             .ok()
-            .and_then(|s| StartStep::parse(s.trim()))
+            .and_then(|s| start_step(s.trim()))
     } else if starting_path(name).is_some_and(|p| answered_since(name, &p)) {
         None
     } else {
@@ -895,13 +744,13 @@ fn failed_step_path(name: &str) -> Option<std::path::PathBuf> {
     valid_name(name).then(|| crate::state::starts::step(&skein_home(), name))
 }
 
-fn remember_failed_step(name: &str, step: StartStep) {
+fn remember_failed_step(name: &str, step: &StartStep) {
     let Some(path) = failed_step_path(name) else {
         return;
     };
     let Some(dir) = path.parent() else { return };
     if std::fs::create_dir_all(dir).is_ok() {
-        let _ = crate::util::write_atomic(&path, dir, step.key().as_bytes());
+        let _ = crate::util::write_atomic(&path, dir, step.key.as_bytes());
     }
 }
 
@@ -1005,11 +854,9 @@ pub fn remember_start_failure(name: &str, why: &str) {
 /// Drop the record once the box starts. A stale reason on a working box is worse than none: it
 /// would explain a failure that is over.
 ///
-/// **Every path that brings a box up calls this when it succeeds** (SKEIN-1916): [`start_box`],
-/// which `sandbox::restart_box`, `start_arrived_repo` and the update pane's restart all go
-/// through, the relaunch in [`ensure_box_session_telling`], and `start_visiting_box`. The relaunch
-/// did not, and a box it brought up kept the morning's failure until it was stopped, when the row
-/// read **failed** again. [`answered_since`] is what catches the next path that forgets.
+/// **Every start calls this when it succeeds** (SKEIN-1916, `Start::run`), a relaunch included: a
+/// box one brought up kept the morning's failure until it was stopped, when the row read **failed**
+/// again.
 ///
 /// A failure after the box came up outlives that, and [`super::say_stopped`] forgets it: it is
 /// about the session the stop ended.
@@ -1026,7 +873,7 @@ pub(super) fn forget_start_failure(name: &str) {
 ///
 /// **A runaway guard, not a display budget** — see that function for why the difference decides
 /// the number. Set where nothing skein composes can reach it: the longest of those is
-/// `start_box_inner`'s store-visibility refusal, past 600 characters before a single variable is
+/// `steps::store_not_seen`'s refusal, past 600 characters before a single variable is
 /// substituted into it, plus `sandbox::launch_never_ran`'s arm that carries the server's entire
 /// `$PATH`. That leaves better than 3,000 characters of `$PATH` before this is felt at all.
 const START_FAILURE_CAP: usize = 4000;
@@ -1090,7 +937,7 @@ fn what_to_look_at(why: &str) -> &'static str {
 
 /// **A box may be restarted, and it may not be repurposed.**
 ///
-/// Everything in [`start_box_inner`] ADOPTS what it finds: a checkout already there is kept, a live
+/// Every step of a start ADOPTS what it finds: a checkout already there is kept, a live
 /// session is kept, and the placement record is rewritten. That is exactly right for a restart —
 /// which is what `skein start` on an existing box means, and how a box survives a sandbox rebuild.
 /// It is exactly wrong across a change of purpose, and the direction that matters is not the
@@ -1121,391 +968,6 @@ pub(super) fn refuse_a_repurpose(name: &str, purpose: crate::place::Purpose) -> 
         held.purpose.spelled(),
         purpose.spelled(),
     ))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn start_box_inner(
-    name: &Name,
-    repo: &Repo,
-    branch: &str,
-    agent_command: &str,
-    purpose: crate::place::Purpose,
-    starting: &Starting,
-    fetch: fn(&Repo) -> Result<(), String>,
-    before: Option<&Before>,
-) -> Result<Vec<String>, String> {
-    refuse_a_repurpose(name, purpose)?;
-    // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
-    // already knows about its NAME, so the refusal costs nothing and leaves nothing half-made.
-    refuse_if_uncovered(name)?;
-    // And on the repo it is started from, read as the registry has it now (SKEIN-1657).
-    crate::repos::refuse_if_archived(&repo.id, name)?;
-    // The repo this box is started from, frozen the first time it is started (rebuild 0.3). A box
-    // the create route admitted already has it; one made with `skein start` alone, or made before
-    // the record existed, gets the answer it is starting under — the prefix rule's — so a repo with
-    // a longer matching id registered later cannot take it over.
-    //
-    // Only when the prefix rule's answer IS the repo being started, because the record is what
-    // `repos::repo_for_box` reads first (SKEIN-1649) and so decides the box's cover. A box whose
-    // name matches no repo was just let through `refuse_if_uncovered` as UNCOVERED, by somebody's
-    // `--uncovered`; recording the repo it was handed here would turn it into a covered box of
-    // that repo behind the check that was asked, and make the refusal and the box disagree.
-    //
-    // A name with no record and no box is a box `skein start` is making, so it begins with nothing
-    // an earlier box of the name was given, as an admitted one does.
-    if super::names::recorded_repo(name).is_none() && super::names::name_taken(name) == Ok(false) {
-        super::disk::begin_new_box(name)?;
-    }
-    if super::names::recorded_repo(name).is_none()
-        && repo_for_box(name).is_some_and(|by_name| by_name.id == repo.id)
-    {
-        super::names::record_repo(name, &repo.id)?;
-    }
-    starting.reached(name, StartStep::Fleet);
-    let sandbox = fleet_sandbox();
-    // The mirror's refresh starts NOW and is waited for at the mirror step (SKEIN-407): it is a
-    // host-side `git fetch` that runs for as long as it goes on moving, and bringing the fleet into line is sandbox
-    // crossings of its own minute or more, and the two share nothing. See [`MirrorRefresh`].
-    let refresh = MirrorRefresh::begin(repo, fetch);
-    // The fleet first: this refreshes the launcher, the in-sandbox agent and the docker config
-    // before anything starts a box under them. On a sandbox that is asleep or busy it is where the
-    // first minute goes, and it used to go there in silence.
-    eprintln!("skein: bringing {sandbox} into line with this build…");
-    ensure_fleet_steps(&sandbox, &|words| starting.doing_now(name, words))?;
-    // There were two calls here that copied a repo's gitignored files — `.env`, a `CLAUDE.md` some
-    // repos take their direction from — out of the user's checkout and into the store. They went
-    // with local-path repos: a repo is a remote now, no checkout is reachable from inside the fleet,
-    // and the pair had already been reduced to printing a warning that the files had not arrived.
-    // The box's own half, which put those files in its checkout, is gone too (SKEIN-1619): such a
-    // file goes in the repo's `~/shared` and the agent copies it into its checkout.
-
-    // The store is a HOST path used verbatim inside the sandbox, so this is the one precondition
-    // worth paying a round-trip for: unreachable, every later step still "succeeds" and the box
-    // comes up with no hooks and no probe — the failure this whole path is least able to see.
-    let fleet = sandbox_itself(&sandbox);
-    let probe = format!("test -d {} && echo ok", sh_quote(&repo.store));
-    if fleet
-        .exec(&probe, Duration::from_secs(20))
-        .ok()
-        .as_deref()
-        .map(str::trim)
-        != Some("ok")
-    {
-        // **The way out is [`fleet_lifecycle_refusal`]'s, not a third one written here**
-        // (SKEIN-707). This used to say "`skein resize <memory>` … It carries every existing box
-        // across", and both halves had stopped being true: `skein resize` refuses through that
-        // function before it reaches any work (SKEIN-679), and the phases that carried boxes back
-        // are deleted. A person met the same wall as the cockpit's rebuild and the CLI's resize,
-        // from a third direction, and was handed the one instruction of the three that could not be
-        // followed — ending in a reassurance, above a line steering them off the act that works.
-        //
-        // So this states the diagnosis, which is its own, and delegates the remedy to the sentence
-        // the other two surfaces already print. What makes that the remedy rather than a generic
-        // rebuild is [`fleet_mounts`]: the create line is rendered from *this* installation's
-        // mounts, and this repo's store is in them the moment it is registered.
-        //
-        // The "Do NOT `sbx rm`" line is gone with it, and had to be: the refusal now hands over
-        // that exact command as step one, with what it costs in boxes and the save to take first.
-        // Two sentences about the same command, one forbidding and one instructing, is worse than
-        // either alone.
-        let cannot_see = format!(
-            "the fleet {} cannot see {}, so box {name} would come up with no store.",
-            crate::place::Way::here().machine,
-            repo.store
-        );
-        // Where a directory can be shown to the machine as it is, that is the fix, and nothing is
-        // made again.
-        if let Some(show) = crate::place::Way::here().show_dir {
-            return Err(format!("{cannot_see}\n{}.", show(&repo.store)));
-        }
-        let how = fleet_lifecycle_refusal("rebuild", true);
-        return Err(format!(
-            "{cannot_see}\n\
-             Host paths are mounted when the sandbox is created, and this repo was registered after \
-             that — a repo whose store is under the workspace lands on a path that is already \
-             mounted, one pointed somewhere else does not.\n\
-             The create line below is rendered from this installation's mounts and so includes \
-             {store}, which is what makes remaking the sandbox the fix rather than a coincidence.\
-             \n\n{how}",
-            store = repo.store,
-        ));
-    }
-
-    // A launch that dies partway leaves a checkout, and sometimes a live session, behind. Carry on
-    // from there rather than demand the box be destroyed: cloning is the only step here that is not
-    // idempotent, and it is also the only one whose work a repeat would throw away.
-    starting.reached(name, StartStep::Mirror);
-    let (has_tree, mut has_session) = box_progress(&fleet, name)?;
-    if has_session && crate::place::place_recorded_at(name).is_none() {
-        eprintln!(
-            "skein: {name} has a session an earlier start left before it was recorded, so nothing \
-             can enter it; it is being ended and {name} started again"
-        );
-        end_unrecorded_session(&fleet, name)?;
-        has_session = false;
-    }
-    // The refresh begun before the fleet step, finished here, and only then the base read off the
-    // mirror it refreshed — both inside [`base_after_refresh`], so nothing between them can read a
-    // mirror still being written.
-    let base = base_after_refresh(refresh, name, repo, starting, !has_tree)?;
-    let source = clone_source(repo);
-    // Every repo needs this now, not only an adopted one: the clone comes from the mirror, so
-    // `git clone` sets `origin` to a path on the volume, and a box that pushed there would push
-    // into skein's own mirror instead of the repo it came from.
-    let upstream = crate::repos::repo_origin_url(repo).unwrap_or_default();
-    starting.reached(name, StartStep::Clone);
-    // `base` is there exactly when the box has no checkout yet, so this is the old `has_tree` test.
-    if let Some(base) = base {
-        // The box's disk project before anything is written in it, so the clone is charged to the
-        // box as it lands (SKEIN-1521).
-        if let Some(why) = adopt_disk(name) {
-            eprintln!("skein: {why}");
-        }
-        fleet.exec(
-            &confined_clone(
-                name,
-                &source,
-                &clone_script(name, &source, &base, branch, &upstream),
-            ),
-            Duration::from_secs(600),
-        )?;
-    } else {
-        eprintln!("skein: {name} already has a checkout; keeping it");
-        // Every box cloned before origin was re-pointed still pushes at the host, and they are not
-        // going to be re-cloned to fix it. Guarded on origin still *being* what it cloned from, so a box
-        // whose remote someone set deliberately keeps it.
-        if !upstream.is_empty() {
-            for did in repair_origin(name, &source, &upstream) {
-                eprintln!("skein: {did}");
-            }
-        }
-    }
-    // Before the session, not after: git and `gh` in the box read the placed file on every call
-    // (SKEIN-1332), so a token placed afterwards would leave the box's first turn — the one most
-    // likely to push — with only the read credential until it lands. Failures are reported and
-    // not fatal: a box that cannot push its own repo yet is recoverable, a box that will not start
-    // is not.
-    starting.reached(name, StartStep::Credentials);
-    // The route the launcher is about to be given, first, so the tokens placed for it are the kind
-    // that work on it (SKEIN-2024): placeholders only for a box about to run behind the broker. A
-    // box whose session is kept keeps the route its launcher left.
-    let home = crate::config::skein_home();
-    let expected_broker = match has_session {
-        true => None,
-        false => {
-            let spec = super::spec::gh_broker(name);
-            if let Err(why) = crate::ghbroker::expect_route(&home, name.as_str(), &spec) {
-                eprintln!("skein: {name}: could not record its GitHub route ({why})");
-            }
-            Some(crate::ghbroker::routed(&home, name.as_str()))
-        }
-    };
-    for problem in tokens_placed(name) {
-        eprintln!("{}", no_write_token_yet(name, &problem));
-    }
-
-    // Before the session, for the reason the token is: the keeper reads `$SKEIN_STATE/rules.jsonl`
-    // when its first session starts, and a box made after a repo-wide rule, or one for every box,
-    // was set has none of them there until something copies them in (SKEIN-1645). Not fatal: a box
-    // missing a rule is still worth starting, and a read of its rules catches it up again — but only a read
-    // somebody makes, the box's Rules tab, so the sentence names it.
-    if let Err(why) = crate::box_rules::catch_up(name) {
-        eprintln!("{}", rules_not_caught_up(name, &why));
-    }
-
-    starting.reached(name, StartStep::Launch);
-    let mut launched: Option<String> = None;
-    let mut born: Option<BornAs> = None;
-    let mut started_by_another: Option<PlaceRecord> = None;
-    if has_session {
-        eprintln!("skein: {name} already has a live session; keeping it");
-    } else {
-        forget_turn_state(name);
-        // Two minutes' budget, and the same silence problem as the provisioning below: the launcher
-        // covers the mounts, makes the cgroup and starts tmux before it reports, so there is nothing
-        // to see until it is done.
-        eprintln!("skein: starting {name}'s session and its isolation…");
-        let spec = BoxSpec::for_box(name, &mut say_on_stderr);
-        match fleet.exec(
-            &spec.render(name, "skein-shell", agent_command),
-            Duration::from_secs(120),
-        ) {
-            Ok(out) => {
-                // Before the anchor is even read: what the start has to say is about the box someone
-                // is starting right now, and the next step is a clone-and-provision that takes
-                // minutes.
-                spec.tell_notice(name, &mut say_on_stderr);
-                born = Some(spec.born(name));
-                launched = Some(out);
-                // The launcher's answer, against what the tokens were placed for: one that could not
-                // give the box the broker's key or CA routes it direct, and its placeholders are
-                // placed again as tokens now rather than at the next refresh.
-                if let Some(expected) = expected_broker {
-                    if !crate::ghbroker::settle_route(&home, name.as_str(), expected) {
-                        for problem in tokens_placed(name) {
-                            eprintln!("{}", no_write_token_yet(name, &problem));
-                        }
-                    }
-                }
-            }
-            // Another start brought the box up since this one looked. If it is the box this start
-            // would have made, that is what was asked for (SKEIN-2059), and the rest goes on as it
-            // does over a session that was already there.
-            Err(why) if why.contains(super::boxstart::ALREADY_RUNNING) => {
-                // On whatever launcher: asked first, since the one below takes only a current box.
-                if let Some(before) = before {
-                    if matches!(
-                        session_reach(&fleet, name, &before.record),
-                        Ok(Reach::Current)
-                    ) {
-                        return Err(before.still_running(name));
-                    }
-                }
-                started_by_another = up_as_a_start_leaves_it(&fleet, name);
-                if started_by_another.is_none() {
-                    return Err(why);
-                }
-                eprintln!("skein: {name} was started by another start meanwhile; keeping it");
-            }
-            Err(why) => return Err(why),
-        }
-    }
-
-    // Two different questions, and reading the anchor unconditionally answered the wrong one on the
-    // adoption branch: there, no launcher ran, so "the launcher reports it" reached nothing and the
-    // only file left to read was the box's own — which the box writes.
-    let (ns_pid, generation, ns_start) = match (&launched, &started_by_another) {
-        (Some(out), _) => {
-            let pid = anchor_from_launch(out)?;
-            let (generation, start) = stamp_anchor(&sandbox, name, pid)?;
-            (pid, generation, start)
-        }
-        (None, Some(record)) => (record.ns_pid, record.generation.clone(), record.ns_start),
-        // A restart whose stop failed, over a session the box's record does not address: the one
-        // it could not end.
-        (None, None) => adopt_anchor(&sandbox, name).map_err(|why| match before {
-            Some(before) if before.stop_failed.is_some() => before.still_running(name),
-            _ => why,
-        })?,
-    };
-    if let Some(before) = before.filter(|_| launched.is_none()) {
-        if before.is(ns_pid, &generation, ns_start) {
-            return Err(before.still_running(name));
-        }
-    }
-    // Empty on the adoption branch, and correctly so: nothing launched, so nothing reported which
-    // cover this namespace has, and the copy of `box-session.sh` on disk answers a different
-    // question. The record of the start that made the box has that answer, and stands (below).
-    let launcher = launched
-        .as_deref()
-        .map(launcher_from_launch)
-        .unwrap_or_default();
-    // The launcher's result, read where it left it; empty on the adoption branch for the same
-    // reason, since the file there is a previous launch's answer.
-    let ceiling = launched
-        .as_ref()
-        .map(|_| ceiling_said(name))
-        .unwrap_or_default();
-    // The kit the box last finished provisioning with, until the provision below finishes
-    // (SKEIN-1923): a restart keeps its last record's, a first start has none.
-    let kit_before = crate::place::shared_record(name).and_then(|r| r.kit);
-    // Only for a session this start launched. One it kept, found running or brought up by another
-    // start meanwhile, is the box its record names (`adopt_anchor` refuses any other), and that
-    // record says which launcher and spec the box was started with, which this start would write as
-    // unknown (SKEIN-2061).
-    if launched.is_some() {
-        record_place(
-            name,
-            &PlaceRecord {
-                sandbox: sandbox.clone(),
-                ns_pid,
-                home: sandbox_home(&fleet)?,
-                tree: format!("{}/tree", box_root(name)),
-                sock: box_sock(name),
-                generation,
-                ns_start,
-                launcher,
-                ceiling,
-                scoped: born.as_ref().map(|_| true),
-                exposure: born
-                    .as_ref()
-                    .map(|b| b.spec.exposure().spelled().to_string()),
-                signals: launched.as_ref().and_then(|_| signals_said(name)),
-                versions: born.as_ref().map(|b| b.spec.versions.clone()),
-                born,
-                // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
-                // run ([`record_provisioned_kit`], SKEIN-1923).
-                kit: kit_before,
-                // Threaded from the caller rather than defaulted, because this is the one place in
-                // the tree where the answer is *decided* rather than copied: everything else that
-                // builds a record is a fixture. The guard at the top of this function is what stops it
-                // being decided a second, different way for a name that already has one.
-                purpose,
-                telemetry: None,
-                walls: None,
-            },
-        )?;
-    }
-
-    // The launch spec is how the provisioning script learns the box's runtime, and its branch when
-    // it was started on one; an empty branch is a box made on the base, which the kit leaves where
-    // the clone put it. The legacy path writes it while building the `sbx create` line; this path had no
-    // equivalent. A spec already there is kept.
-    starting.reached(name, StartStep::Provision);
-    if launch_spec(name).is_none() {
-        write_launch_spec_for_agent(name, branch, &agent_for_box(name))?;
-    }
-
-    provision_box(name, &repo.store, &mut say_on_stderr, &|words| {
-        starting.doing_now(name, words)
-    })?;
-    record_provisioned_kit(name, ns_pid, ns_start, &mut say_on_stderr);
-    starting.reached(name, StartStep::Ready);
-    // The rest of this start still needs the placement, for the identity script below.
-    let boxed = place_of(name).ok_or_else(|| {
-        format!("box {name} was not placed, so this start stopped: it needs starting again")
-    })?;
-
-    // Every start, not just a migration's. `migrate_box` used to be the only caller, and its call
-    // sits *after* `start_box` — so a migration that failed here left the conversation under the old
-    // sandbox's slug with nothing that would ever move it, and the retry (`skein start`, because the
-    // placement already exists and `migrate` now refuses the box) started the agent on an empty
-    // transcript. Measured on lattice-feat-design-codex-claude: the work restored, the conversation
-    // did not. It is idempotent — a box that already has a conversation at its own slug keeps it —
-    // so the honest place for it is wherever a box comes up, not on one path through that.
-
-    // Same reasoning, same moment: a private HOME starts with no committer, and the box finds out
-    // when it tries to commit rather than when it was built.
-    let (who, email) = box_identity(name);
-    let unread = crate::gitgate::box_identity_unread(name);
-    let no_committer = match unread && (who.is_empty() || email.is_empty()) {
-        true => Some(format!(
-            "note: skein cannot read your GitHub identities, so {name} commits as whoever its last \
-             start set, and as nobody if this is its first. Restart it once they can be read"
-        )),
-        false => no_committer_note(name, &who, &email),
-    };
-    let script = identity_script(&who, &email);
-    if !script.is_empty() {
-        if let Err(e) = boxed.exec(&script, Duration::from_secs(30)) {
-            eprintln!("{}", identity_not_set(name, &e));
-        }
-    }
-
-    match realign_transcript(name) {
-        Ok(0) => {}
-        Ok(n) => eprintln!("skein: pointed {n} transcript file(s) at {name}'s working directory"),
-        Err(e) => eprintln!("{}", conversation_not_found(name, &e)),
-    }
-
-    // A box that started without a ceiling started *successfully*, so nothing else would ever say
-    // so — and it is the one condition under which one box's runaway build can kill the others.
-    // Handed back rather than printed (SKEIN-1937): through the server, a start's stderr is the
-    // server's log, which the person who restarted the box never reads.
-    Ok(for_the_person(name)
-        .into_iter()
-        .chain(no_committer)
-        .collect())
 }
 
 /// Place a box's tokens as it starts, answering what the start says about them: a repository nobody
@@ -1586,7 +1048,7 @@ fn unmountable_path(mount: &str) -> String {
 /// `config` read-only into the box (`repos::guard_master_copy`, SKEIN-1674) — on this thread and
 /// before the fetch, the order it always had, with its refusal handed back at the mirror step.
 ///
-/// [`start_box_inner`] used to run this after `ensure_fleet_steps`, so a start paid for both in
+/// A start used to run this after `ensure_fleet_steps`, so a start paid for both in
 /// sequence though they share nothing: the fetch is a host-side `git` into the volume, the fleet
 /// step is crossings into the sandbox. Begun before the fleet step, a start now costs the longer
 /// of the two.
@@ -1597,7 +1059,7 @@ fn unmountable_path(mount: &str) -> String {
 /// A start that fails before the mirror step drops this unjoined, and the fetch finishes on its
 /// own: it is the same `git fetch` a later start would run, into the same mirror, and making a
 /// failed start wait for it to say why it failed would cost the person for nothing.
-enum MirrorRefresh {
+pub(super) enum MirrorRefresh {
     Running(std::thread::JoinHandle<Result<(), Unrefreshed>>),
     /// No thread could be made. That is not a reason to refuse a start: the refresh then runs at
     /// the mirror step, as it did before it was a thread.
@@ -1606,7 +1068,7 @@ enum MirrorRefresh {
 }
 
 /// Why a refresh did not happen: one that stops the start, and one that is said and survived.
-enum Unrefreshed {
+pub(super) enum Unrefreshed {
     Refused(String),
     Stale(String),
 }
@@ -1658,27 +1120,6 @@ fn refresh_mirror(repo: &Repo, fetch: fn(&Repo) -> Result<(), String>) -> Result
             .map_err(Unrefreshed::Refused)?;
     }
     fetch(repo).map_err(Unrefreshed::Stale)
-}
-
-/// **Wait for the mirror's refresh, and only then read the base branch off it** (SKEIN-407).
-///
-/// One function so the order is not two lines a later edit can swap: [`base_branch`] asks the
-/// mirror for the remote's default and for the configured base, and asked while the refresh is
-/// still writing it, it answers from before the fetch — a configured base made since the last
-/// start reads as absent, and the box is cloned onto the remote's default instead, silently. The
-/// clone after it reads the same mirror, which this has also waited for.
-///
-/// `None` when `cloning` is false: a box keeping its checkout clones nothing and has no use for a
-/// base, and asking would only repeat what the clone source says about a missing mirror.
-fn base_after_refresh(
-    refresh: MirrorRefresh,
-    name: &str,
-    repo: &Repo,
-    starting: &Starting,
-    cloning: bool,
-) -> Result<Option<String>, String> {
-    refresh.wait(name, starting)?;
-    Ok(cloning.then(|| base_branch(repo)))
 }
 
 fn mirror_not_refreshed(name: &str, why: &str) -> String {
@@ -1848,15 +1289,15 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
 
 /// What [`absent_box_reason`] says about the last start of a box with no placement.
 ///
-/// **Never a failure from a start that placed the box** (SKEIN-1919). A start that stopped at
-/// [`StartStep::Provision`] or later had written the box's placement first, and that failure's
+/// **Never a failure from a start that placed the box** (SKEIN-1919). A start that stopped with its
+/// box up ([`StartStep::box_is_up`]) had written the box's placement first, and that failure's
 /// reason says so: "{name} IS running — its session and namespace came up". With no placement now,
 /// the box was removed after that start, and quoting its reason under "does not exist" told a person
 /// both that the box is absent and that it is running, in one block. The step is the evidence, not
 /// the words: it is what the start recorded about how far it got.
 fn absent_start_line(name: &str) -> String {
     match last_start_failure(name) {
-        Some(_) if last_failed_step(name).is_some_and(|step| step >= StartStep::Provision) => {
+        Some(_) if last_failed_step(name).is_some_and(StartStep::box_is_up) => {
             format!(
                 "Its last start brought it up and failed after, and {name} has been removed since: \
                  that start's failure no longer describes it."
@@ -1982,123 +1423,22 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     if has_session {
         return Ok(()); // raced with someone else's restart between the checks above
     }
-    // From here on this starts the box, so what refuses `start_box` on a fenced fleet refuses this
-    // (SKEIN-2073): work done after a move's backup was written is not in it. A box that is up was
-    // answered above, and opens whatever the fence says.
+    // From here on this starts the box, which a fenced fleet refuses (SKEIN-2073): work done after a
+    // move's backup was written is not in it. A box that is up was answered above, whatever the
+    // fence says.
     may_start()?;
     if !has_tree {
         return start_without_checkout(name, &record, tell);
     }
-    // The launcher first, and this is not belt-and-braces. A sandbox keeps whichever copy of
-    // `box-session.sh` was installed when it was last provisioned, so a fleet that predates the
-    // running skein starts its boxes with an older launcher — and the failure is total rather than
-    // partial, because a launcher that cannot parse what this skein passes it exits before tmux and
-    // leaves the anchor pid naming a process from the last boot. What anyone sees then is
-    // `nsenter: cannot open /proc/<pid>/ns/user` on every reconnect, forever, since nothing on this
-    // path ever replaced the copy that could not start. [`heal_fleet`] does this at server start
-    // too; here it also covers a sandbox that was asleep then and is being woken now.
-    // The same wall `start_box` puts up, on the path that does not go through it. This is where a
-    // box whose repository was removed since it started comes back — an attach, a heal, a sandbox
-    // that cycled — and re-launching it here would rebuild the uncovered namespace without anybody
-    // having asked for one.
-    refuse_if_uncovered(name)?;
-    // And an archived repo's box stays stopped however it is reached (SKEIN-1657).
-    if let Some(repo) = repo_for_box(name) {
-        crate::repos::refuse_if_archived(&repo.id, name)?;
+    let repo = repo_for_box(name);
+    Start {
+        purpose: record.purpose,
+        sandbox: record.sandbox.clone(),
+        found: Some((has_tree, has_session)),
+        ..Start::of(Kind::Reopened, name, repo.as_ref(), tell)
     }
-    if let Err(e) = install_launcher(&record.sandbox) {
-        tell(&launcher_not_refreshed(&record.sandbox, name, &e));
-    }
-    // Before the session, while nothing in the box writes: a box made before its volume kept
-    // projects, or moved to a new volume, is put in its own project here (SKEIN-1521).
-    if let Some(why) = adopt_disk(name) {
-        tell(&why);
-    }
-    // As `start_box` does before its launch: the session these describe is gone.
-    forget_turn_state(name);
-    // From the launch to the record, settled however it ends (SKEIN-1893). The sweep becomes wrong
-    // in the other direction the moment the launcher runs: a stale "dead" answer would send the
-    // very next caller through this again, and a step after the launch that fails — the anchor
-    // unread, the stamp refused, the record unwritten — leaves a new server the sweep has not
-    // seen. A bare invalidate after the record was skipped on every one of those `?`s.
-    let (ns_pid, ns_start) = performing(
-        crate::operation::BoxLifecycle::Relaunch,
-        || -> Result<(u32, u64), String> {
-            let spec = BoxSpec::for_box(name, tell);
-            let out = fleet.exec(
-                &spec.render(name, "skein-shell", "exec bash -l"),
-                Duration::from_secs(120),
-            )?;
-            spec.tell_notice(name, tell);
-            // The anchor is a new process, so the old record addresses nothing. Re-record before
-            // anyone tries to enter the namespace — that is the whole point of doing this here.
-            let ns_pid = anchor_from_launch(&out)?;
-            let (generation, ns_start) = stamp_anchor(&record.sandbox, name, ns_pid)?;
-            record_place(
-                name,
-                &PlaceRecord {
-                    ns_pid,
-                    generation,
-                    ns_start,
-                    // A new namespace, made by the launcher `install_launcher` just refreshed above —
-                    // so the record's old cover is as dead as its old pid, and carrying it over would
-                    // leave a just-restarted box still asking to be restarted.
-                    launcher: launcher_from_launch(&out),
-                    ceiling: ceiling_said(name),
-                    scoped: Some(true),
-                    exposure: Some(spec.exposure().spelled().to_string()),
-                    signals: signals_said(name),
-                    versions: Some(spec.versions.clone()),
-                    born: Some(spec.born(name)),
-                    // Kept only for a box started before `born` was.
-                    telemetry: None,
-                    walls: None,
-                    // The kit it last finished provisioning with, until the provision below
-                    // finishes (SKEIN-1923); a box with no repository is not provisioned, so it
-                    // keeps that one (SKEIN-1327).
-                    ..record.clone()
-                },
-            )
-            .map(|()| (ns_pid, ns_start))
-        },
-    )?;
-    // What was observed is that the tmux server was gone, not *why*. A cycled sandbox is the common
-    // cause and the one this exists for, but it is not the only one — a killed server or an OOM'd
-    // box reach here identically — and asserting it sends anyone debugging to look for a restart
-    // that never happened. The tree, the private HOME and the ceiling are all intact either way.
-    // Up, and recorded: any failed start before this is answered (SKEIN-1916). Here rather than
-    // after the provision below, which can fail with the box running, and whose failure is not a
-    // start's: the old reason is false either way.
-    forget_start_failure(name);
-    tell(&format!(
-        "{name} had no live session, so it was restarted (its work is untouched)"
-    ));
-    // The launcher above wrote a new start id, and nothing but the kit answers one (SKEIN-1220).
-    // A box with no registered repository has no store to provision from — it can only be here
-    // because someone allowed it uncovered — so it keeps what its last provisioning wrote, and says
-    // so rather than reading as provisioned.
-    match repo_for_box(name) {
-        // Its steps are not passed on: a relaunch has no start record to put them on, and `tell`
-        // is a terminal a person is typing into.
-        //
-        // **A failure here is kept, as `start_box` keeps one** (SKEIN-1922). Said only to the
-        // terminal that set it off, it left a box running with no kit and nothing on its row to say
-        // so. Written after the placement above, so `answered_since` believes it; the board reads
-        // it on a running box because its step is `Provision`.
-        Some(repo) => {
-            if let Err(why) = provision_box(name, &repo.store, tell, &|_| {}) {
-                remember_start_failure(name, &why);
-                remember_failed_step(name, StartStep::Provision);
-                return Err(why);
-            }
-            record_provisioned_kit(name, ns_pid, ns_start, tell);
-        }
-        None => tell(&format!(
-            "{name} belongs to no registered repository, so its kit was not run for this start; \
-             it keeps the settings and hooks its last provisioning gave it"
-        )),
-    }
-    Ok(())
+    .run()
+    .map(drop)
 }
 
 /// **The one hold on starting a box**, until the answer is dropped (SKEIN-2059): taken by a restart
@@ -2544,7 +1884,7 @@ mod tests {
     /// **A restart is not a collision, and a repurpose is** — the guard, asserted in BOTH
     /// directions because only one of them is the interesting half.
     ///
-    /// `start_box_inner` adopts whatever it finds, which is how a restart keeps its checkout and
+    /// A start adopts whatever it finds, which is how a restart keeps its checkout and
     /// how a box survives a sandbox rebuild. So a guard here is one step away from breaking every
     /// restart in the fleet, and a test that only checked the refusal would not notice: it would
     /// pass just as happily if `refuse_a_repurpose` refused everything.
@@ -2741,9 +2081,9 @@ mod tests {
 
         // A second start of a box whose start is running leaves that one's record as it is.
         let first = Starting::begin("web-main");
-        first.reached("web-main", StartStep::Clone);
+        first.reached("web-main", start_step("clone").unwrap());
         let second = Starting::begin("web-main");
-        second.reached("web-main", StartStep::Fleet);
+        second.reached("web-main", start_step("fleet").unwrap());
         drop(second);
         remember_start_failure("web-main", "the checkout is already there");
         assert_eq!(
@@ -2773,7 +2113,7 @@ mod tests {
             None,
             "a step before the first one"
         );
-        started.reached("web-main", StartStep::Clone);
+        started.reached("web-main", start_step("clone").unwrap());
         let now = start_step_now("web-main").expect("the step under way is not on the record");
         assert_eq!((now.step.as_str(), now.number, now.of), ("clone", 3, 7));
         assert_eq!(now.what_to_do, None, "a running start is told what to do");
@@ -2893,8 +2233,8 @@ mod tests {
     /// The stale answer is asserted first, since a test whose mirror already had `develop` would
     /// pass whatever the order.
     ///
-    /// **What would make this fail**: [`base_after_refresh`] reading the base before it waits for
-    /// the refresh. Watched, by swapping its two lines: *"the base was read off a mirror its
+    /// **What would make this fail**: [`Start::base`] reading the base before it waits for the
+    /// refresh. Watched, by swapping its two lines: *"the base was read off a mirror its
     /// refresh was still writing"*.
     #[test]
     fn a_base_branch_is_read_from_the_mirror_only_after_its_refresh_lands() {
@@ -2937,12 +2277,15 @@ mod tests {
             "the mirror already knew `develop`, so nothing below could tell an early read"
         );
 
-        let starting = Starting::begin("web-main");
-        let refresh = MirrorRefresh::begin(&repo, a_late_fetch);
-        let base = base_after_refresh(refresh, "web-main", &repo, &starting, true);
+        let name = Name::new("web-main").unwrap();
+        let mut tell = say_on_stderr;
+        let mut start = Start {
+            refresh: Some(MirrorRefresh::begin(&repo, a_late_fetch)),
+            ..Start::of(Kind::Asked, &name, Some(&repo), &mut tell)
+        };
         assert_eq!(
-            base,
-            Ok(Some("develop".to_string())),
+            start.base(&repo),
+            Ok("develop".to_string()),
             "the base was read off a mirror its refresh was still writing"
         );
     }
@@ -2956,7 +2299,7 @@ mod tests {
     }
 
     /// **The mirror refresh and the fleet step overlap, so a start costs the longer of the two
-    /// rather than their sum** (SKEIN-407), driven through [`start_box_inner`] against a crossing
+    /// rather than their sum** (SKEIN-407), driven through a whole start against a crossing
     /// that does nothing.
     ///
     /// The fetch stood in for here does not finish until the fleet step has crossed into the
@@ -2964,7 +2307,7 @@ mod tests {
     /// the fleet step, on a thread of its own, and is not waited for until after it.
     ///
     /// **What would make this fail**: [`MirrorRefresh::begin`] running the fetch where it is called
-    /// instead of on a thread; `start_box_inner` beginning the refresh after `ensure_fleet_steps`,
+    /// instead of on a thread; the fleet step beginning the refresh after `ensure_fleet_steps`,
     /// or waiting for it before.
     #[test]
     fn the_mirror_refresh_and_the_fleet_step_overlap() {
@@ -3020,16 +2363,12 @@ mod tests {
         }));
         OVERLAPPED.store(false, Ordering::SeqCst);
         let name = crate::util::Name::new("thing-x").unwrap();
-        let _ = start_box_inner(
-            &name,
-            &repo,
-            "feat/x",
-            "exec bash -l",
-            crate::place::Purpose::Manual,
-            &Starting::begin(&name),
-            a_fetch_that_waits_for_the_fleet_step,
-            None,
-        );
+        let _ = Start {
+            branch: "feat/x",
+            fetch: a_fetch_that_waits_for_the_fleet_step,
+            ..Start::of(Kind::Asked, &name, Some(&repo), &mut say_on_stderr)
+        }
+        .run();
         assert!(
             FLEET_STEPS.load(Ordering::SeqCst) > 0,
             "the fleet step never crossed, so this proves nothing about the refresh beside it"
@@ -3785,7 +3124,7 @@ mod tests {
 
     /// **The third surface of the same wall points at the same way through** (SKEIN-707).
     ///
-    /// A box whose repo's store the sandbox cannot see is refused by [`start_box_inner`], and the
+    /// A box whose repo's store the sandbox cannot see is refused by its start, and the
     /// way out it gives is [`fleet_lifecycle_refusal`]'s, the one the cockpit's rebuild and the
     /// CLI's resize print, and no other. Driven through [`start_box`] against a crossing that does
     /// nothing and answers the store's probe with no: the refusal must end with that message, and
@@ -3944,7 +3283,7 @@ mod tests {
         }));
 
         let starting = Starting::begin(&name);
-        starting.reached(&name, StartStep::Provision);
+        starting.reached(&name, start_step("provision").unwrap());
         let row = watch_the_row(
             "web-main",
             "provision",
@@ -3972,7 +3311,7 @@ mod tests {
     /// and stalls in it, and the start's other crossings do nothing.
     ///
     /// What would make this fail: [`ensure_fleet_steps`] or [`ensure_substrate`] not passing the
-    /// script's steps on, `start_box_inner` calling plain [`ensure_fleet`], or the streaming in
+    /// script's steps on, the fleet step calling plain [`ensure_fleet`], or the streaming in
     /// [`Place::exec_steps`] going (the same sabotage as the provisioning test above fails this).
     #[test]
     fn a_stalled_fleet_step_is_named_on_the_row_while_it_stalls() {
@@ -4040,7 +3379,7 @@ mod tests {
     /// start's commands and does nothing: the start fails at the launch, which is after the point
     /// the record has to be written by.
     ///
-    /// What would make this fail: dropping the `catch_up` call from [`start_box_inner`], or moving
+    /// What would make this fail: dropping the `catch_up` call from the credentials step, or moving
     /// it after the launch.
     #[test]
     fn a_box_made_after_a_repo_wide_rule_starts_with_it_in_its_owner_record() {
@@ -4119,8 +3458,8 @@ mod tests {
         )
         .expect_err("the launcher said nothing, so the start cannot have worked");
         assert_eq!(
-            last_failed_step("thing-x"),
-            Some(StartStep::Launch),
+            last_failed_step("thing-x").map(|s| s.key),
+            Some("launch"),
             "the start did not get as far as the launch, so this proves nothing about it"
         );
         let held = at_launch.lock().unwrap().clone();
@@ -4198,7 +3537,7 @@ mod tests {
         let why = "fleet agent: command exited -15\n       gone-box IS running — its session and \
                    namespace came up — but it has no hooks or kit";
         remember_start_failure("gone-box", why);
-        remember_failed_step("gone-box", StartStep::Provision);
+        remember_failed_step("gone-box", start_step("provision").unwrap());
         let said = absent_box_reason("gone-box").expect("an absent box is refused");
         assert!(
             said.contains("does not exist") && !said.contains("IS running"),
@@ -4208,7 +3547,7 @@ mod tests {
 
         // A create that failed before it placed the box keeps its reason: that is the answer.
         remember_start_failure("new-box", "clone: fatal: Remote branch feat/x not found");
-        remember_failed_step("new-box", StartStep::Clone);
+        remember_failed_step("new-box", start_step("clone").unwrap());
         let said = absent_box_reason("new-box").expect("an absent box is refused");
         assert!(
             said.contains("Its last start failed: clone: fatal: Remote branch feat/x not found"),
@@ -4305,8 +3644,8 @@ mod tests {
             "opening the box did not start it: {why}"
         );
         assert_eq!(
-            last_failed_step(&name),
-            Some(StartStep::Fleet),
+            last_failed_step(&name).map(|s| s.key),
+            Some("fleet"),
             "the start's step was not kept for the board: {why}"
         );
         assert!(

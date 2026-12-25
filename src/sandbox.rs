@@ -752,8 +752,8 @@ fn destroy_box_inner(
     // Nothing in the fleet is touched: with no placement there is no checkout skein can address as
     // this box's, and a start that got past its clone left one that the next start of the name
     // carries on from — said to the person, since it is disk they may want back.
-    let left = crate::fleet::last_failed_step(name)
-        .is_some_and(|step| step >= crate::fleet::StartStep::Clone);
+    let left =
+        crate::fleet::last_failed_step(name).is_some_and(crate::fleet::StartStep::checkout_is_left);
     if crate::fleet::forget_failed_start(name)? {
         let kept = left.then(|| {
             format!(
@@ -1235,25 +1235,20 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 /// running in the background included. Its tree, its private home and its conversation are on disk
 /// and are kept.
 ///
-/// What is checked first, before anything is stopped: that the box has a repository to start
-/// from. A restart that stopped a box it then could not start would leave somebody with
-/// less than they pressed the button on. And that there is a box: a name with nothing of one here, a box
-/// deleted since its page was drawn, is refused rather than made (SKEIN-2065).
+/// Everything that can refuse the start is asked before anything is stopped: that the box has a
+/// repository to start from, and what the start itself asks before its stop
+/// ([`crate::fleet::StartStep`]). A restart that stopped a box it then could not start would leave
+/// somebody with less than they pressed the button on. And that there is a box: a name with nothing
+/// of one here, a box deleted since its page was drawn, is refused rather than made (SKEIN-2065).
 ///
 /// The stop itself is best-effort, deliberately: a box whose session is already gone must still be
 /// startable, and refusing would leave the case people most want this for — a half-dead box — with
-/// nothing to press. The start is not: when it fails, the error says the box was stopped, because
-/// that is what the person now has.
-///
-/// The purpose is the placement record's own, because a restart is not a repurpose: started again
-/// as a manual box, a review box would be refused by `start_box` — after it had been stopped. A
-/// box with no record yet (its first start failed before it was placed) is a manual one, which is
-/// what `skein start` would make of it.
+/// nothing to press. The start is not: when it fails, the error says whether the box was stopped,
+/// because that is what the person now has.
 ///
 /// **Its failures are kept for the board and the terminal that asks later, whoever pressed it**
-/// (SKEIN-1932): a refusal before the start, here, and the start's own through
-/// [`crate::fleet::start_box`], which keeps its reason and the step it stopped at and drops both
-/// when it succeeds. Here rather than in each caller because the callers are a terminal, the
+/// (SKEIN-1932): a refusal before the start, here, and the start's own, which keeps its reason and
+/// the step it stopped at and drops both when it succeeds. Here rather than in each caller because the callers are a terminal, the
 /// cockpit's route and the update pane, and only the terminal's once kept them.
 ///
 /// Answers the branch the box was started on and what the start handed back for the person
@@ -1310,40 +1305,13 @@ fn restart_box_held(
             "there is no box called {name}, so there is nothing to restart. It may have been deleted"
         ));
     }
-    let record = shared_record(name);
-    let purpose = record.as_ref().map(|r| r.purpose).unwrap_or_default();
     let (repo, branch) = start_target(name, branch).inspect_err(|why| {
         crate::fleet::remember_start_failure(name, why);
     })?;
-    let stop_failed = stop_box(name, why).err();
-    if let Some(why) = &stop_failed {
-        eprintln!("skein: {name} did not stop cleanly ({why}); starting it anyway");
-    }
-    // The start keeps a session it finds, so it is told which one a restart must not find.
-    let before = record.map(|record| crate::fleet::Before {
-        record,
-        stop_failed: stop_failed.clone(),
-    });
-    let warnings = crate::fleet::start_box_after(
-        name,
-        &repo,
-        &branch,
-        "exec bash -l",
-        purpose,
-        before.as_ref(),
-    )
-    .map_err(|why| match &stop_failed {
-        _ if before
-            .as_ref()
-            .is_some_and(|b| b.still_running(name) == why) =>
-        {
-            why
-        }
-        None => format!("{name} was stopped, and starting it again failed: {why}"),
-        Some(stop) => {
-            format!("{name} did not stop cleanly ({stop}), and starting it again failed: {why}")
-        }
-    })?;
+    let warnings =
+        crate::fleet::start_box_again(name, &repo, &branch, shared_record(name), &|| {
+            stop_box(name, why)
+        })?;
     Ok(Restarted { branch, warnings })
 }
 
@@ -2292,7 +2260,7 @@ mod tests {
 
     /// **`fleet::start_box` itself refuses a box of an archived repo before it crosses into the
     /// sandbox** (SKEIN-1657), for a caller that did not come through `start_target`. What would
-    /// make this fail: `start_box_inner` not asking `repos::refuse_if_archived` (the start goes on
+    /// make this fail: a start not asking `repos::refuse_if_archived` (the start goes on
     /// to the fleet step, whose commands are what `seen` holds).
     #[test]
     fn starting_a_box_of_an_archived_repo_is_refused_before_the_fleet_is_touched() {
@@ -2424,7 +2392,7 @@ mod tests {
         );
         let step = crate::fleet::last_failed_step("thing-x").expect("the failure names no step");
         assert!(
-            step >= crate::fleet::StartStep::Clone,
+            step.checkout_is_left(),
             "the start stopped before its clone ({step:?}), so the warning is not being tested"
         );
 
@@ -2488,6 +2456,8 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
+        // Past the fleet step, which is before the stop.
+        crate::testutil::plant_claude_rollout();
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(
             &[
@@ -2496,7 +2466,7 @@ mod tests {
                 crate::testutil::crossings::INSTALL,
                 crate::testutil::crossings::START,
             ],
-            ":",
+            "cat >/dev/null; echo ok",
         );
         let why = restart_box(
             &crate::util::Name::new("thing-x").unwrap(),
@@ -2535,6 +2505,8 @@ mod tests {
         unstoppable: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, no agent session can be made.
         agentless: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// While set, the fleet cannot see the repo's store.
+        storeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         _crossing: crate::place::seam::Installed,
         _env: crate::testutil::EnvPins,
         _home: TempDir,
@@ -2580,6 +2552,8 @@ mod tests {
         let stuck = unstoppable.clone();
         let agentless = Arc::new(AtomicBool::new(false));
         let no_agent = agentless.clone();
+        let storeless = Arc::new(AtomicBool::new(false));
+        let no_store = storeless.clone();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
             // First, since a crossing into the box also names its anchor's `/proc/<pid>/stat`.
@@ -2626,7 +2600,10 @@ mod tests {
             } else if all.contains("printf %s \"$HOME\"") {
                 "printf %s /home/agent".into()
             } else if all.contains("test -d ") {
-                "echo ok".into()
+                match no_store.load(Ordering::SeqCst) {
+                    true => "echo no".into(),
+                    false => "echo ok".into(),
+                }
             } else {
                 return crate::place::seam::nothing(
                     argv,
@@ -2651,6 +2628,7 @@ mod tests {
             unseen,
             unstoppable,
             agentless,
+            storeless,
             _crossing: crossing,
             _env: env,
             _home: home,
@@ -3011,7 +2989,7 @@ mod tests {
     /// launched nothing, so what the record says the box was started with is still so, whichever
     /// launcher that was.
     ///
-    /// What would make it fail: `start_box_inner` writing the record over for a session it kept
+    /// What would make it fail: a start writing the record over for a session it kept
     /// (its launcher and spec go empty, and a current box reads as out of date).
     #[test]
     fn a_start_of_a_running_box_keeps_what_its_record_says_it_was_started_with() {
@@ -3041,7 +3019,7 @@ mod tests {
     /// the box is on, and leaves no failure on the board. A box up on an older launcher is not
     /// what was asked for, so that start fails as the launcher said.
     ///
-    /// What would make it fail: `start_box_inner` handing the launcher's refusal on whatever the
+    /// What would make it fail: a start handing the launcher's refusal on whatever the
     /// box is (the first start fails); recording the box over again (its launcher goes empty, which
     /// reads as out of date); or taking any running box for the one it would have made (the second
     /// start succeeds).
@@ -3091,7 +3069,7 @@ mod tests {
     /// after the stop sees the session or is refused by the launcher over it, and whatever launcher
     /// the box is on. When what is running is another start's session, the box was restarted.
     ///
-    /// What would make it fail: `start_box_inner` not comparing the session it keeps with the one
+    /// What would make it fail: a start not comparing the session it keeps with the one
     /// from before the stop, where it sees one, or where the launcher refused it (a restart that
     /// restarted nothing answers success, or says only that the box is already running); or
     /// handing on why the session has no address, which is what a start says of it; or
@@ -3157,6 +3135,96 @@ mod tests {
         });
         restart().expect("another start's session is running, so the box was restarted");
         assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
+    }
+
+    /// **A running box is not stopped for a restart that could not start it again** (SKEIN-2105):
+    /// what a start asks of the fleet before it touches the box, here whether the repo's store can be
+    /// seen, is asked first. The box runs on, on its record, with no failed start on its row for when
+    /// its session ends by itself; one that is not running keeps the failure.
+    ///
+    /// What would make it fail: the fleet step not run before the stop, the answer saying the box was
+    /// stopped, or the failure kept for a box that is up.
+    #[test]
+    fn a_restart_that_cannot_start_the_box_again_leaves_it_running() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _g = env_lock();
+        for up in [true, false] {
+            let stops = std::sync::Arc::new(AtomicUsize::new(0));
+            let counted = stops.clone();
+            let fleet = one_box(up, move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            crate::fleet::settle(crate::operation::BoxLifecycle::Start);
+            fleet.storeless.store(true, Ordering::SeqCst);
+            let before = serde_json::to_value(shared_record("thing-x")).unwrap();
+            let why = restart_box(&fleet.name, None, crate::reports::StopReason::Restart)
+                .map(|r| r.branch)
+                .expect_err("the store cannot be seen");
+            assert!(
+                why.starts_with("thing-x was not restarted, and nothing in it was stopped: ")
+                    && why.contains("cannot see"),
+                "{why}"
+            );
+            assert_eq!(stops.load(Ordering::SeqCst), 0, "the box was stopped");
+            assert_eq!(
+                serde_json::to_value(shared_record("thing-x")).unwrap(),
+                before
+            );
+            let kept = crate::fleet::last_failed_step("thing-x").map(|s| s.key);
+            assert_eq!(kept, (!up).then_some("fleet"), "with the box up: {up}");
+        }
+    }
+
+    /// **A step added in the one list is a step of every way of starting a box** (SKEIN-2105), but
+    /// for those its record leaves out. The four ways are the four functions a box is started
+    /// through, run whole.
+    ///
+    /// What would make it fail: a way of starting that does not walk the list (it runs no made-up
+    /// step), one walking it as another kind, or `not_for` not read (the last step runs for a visiting
+    /// box).
+    #[test]
+    fn a_step_added_in_one_place_is_run_by_every_way_of_starting() {
+        use crate::fleet::steps::{in_place::with_one_more, Kind, Left};
+        static RAN: std::sync::Mutex<Vec<Kind>> = std::sync::Mutex::new(Vec::new());
+        const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
+        let made_up = |not_for| crate::fleet::StartStep {
+            key: "made-up",
+            doing: "Doing what a test made up",
+            what_to_do: "Nothing.",
+            left: Left::Box,
+            before_stop: false,
+            not_for,
+            run: |start| {
+                RAN.lock().unwrap().push(start.kind);
+                Ok(())
+            },
+        };
+        let start_each = || {
+            RAN.lock().unwrap().clear();
+            let fleet = one_box(false, || {});
+            bring_box_up(&fleet.name, None).expect("a start");
+            restart_box(&fleet.name, None, WHY)
+                .map(drop)
+                .expect("a restart");
+            stop_box(&fleet.name, WHY).expect("a stop");
+            crate::fleet::ensure_box_session(&fleet.name).expect("a terminal's");
+            stop_box(&fleet.name, WHY).expect("a stop");
+            let v =
+                crate::repos::visiting::ensure(&fleet._home, "f1ee7abc", "m3-max", "web", "web-a")
+                    .unwrap();
+            crate::fleet::start_visiting_box(&v).expect("another machine's job's");
+            assert_eq!(fleet.launched_by.lock().unwrap().len(), 4);
+            RAN.lock().unwrap().clone()
+        };
+        let _g = env_lock();
+        assert_eq!(
+            with_one_more(made_up(&[]), start_each),
+            [Kind::Asked, Kind::Restart, Kind::Reopened, Kind::Visiting]
+        );
+        assert_eq!(
+            with_one_more(made_up(&[(Kind::Visiting, "a test says so")]), start_each),
+            [Kind::Asked, Kind::Restart, Kind::Reopened]
+        );
     }
 
     #[test]

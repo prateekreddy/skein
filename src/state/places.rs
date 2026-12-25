@@ -157,7 +157,7 @@ pub struct PlaceRecord {
     /// about any of it; a constructor taking every field would have been the same nineteen edits
     /// under another name, and one taking only the purpose would leave the other nine fields
     /// positional. So the fixtures now end at `..Default::default()` and the next field added here
-    /// costs them nothing — while the ONE site that actually decides, `fleet::start_box_inner`,
+    /// costs them nothing — while the ONE site that actually decides, `fleet::start_box`,
     /// names the variant out loud precisely so a new purpose cannot arrive there by default.
     #[serde(default, deserialize_with = "purpose_or_manual")]
     pub purpose: Purpose,
@@ -317,7 +317,7 @@ impl Purpose {
     ///
     /// Separate from the serde name on purpose, though they agree today: what lands on disk is a
     /// wire format and must not drift, while what a refusal says is prose and may be improved. The
-    /// caller that needs it is `fleet::start_box_inner`'s collision guard, which has to name both
+    /// caller that needs it is `fleet::start_box`'s collision guard, which has to name both
     /// what is already there and what was asked for — "already a manual box, and this would start
     /// it as a visiting one" is a sentence somebody can act on; two enum variants printed with
     /// `{:?}` is not.
