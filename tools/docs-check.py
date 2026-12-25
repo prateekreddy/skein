@@ -93,7 +93,7 @@ def unlisted(files, index):
 
 def self_check():
     """Each rule finds its own planted fault and nothing else."""
-    text = ("[a](b.md) [x](gone.md) [w](https://x.y/z.md)\n`docs/b.md` `docs/no.md` `~/.x/y.md`\n"
+    text = ("[a](b.md) [x](gone.md) [w](https://example.com/z.md)\n`docs/b.md` `docs/no.md` `~/.x/y.md`\n"
             "`a_test_that_is_here` `a_test_that_is_not`\n```\nskein start\nskein fly\n```\n"
             "`tools/gates.sh run fmt` `tools/gates.sh run nope` `skein ls <x>`")
     bad, _ = missing({"docs/a.md": text}, ["docs/a.md", "docs/b.md"], {"a_test_that_is_here"},

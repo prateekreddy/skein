@@ -2,7 +2,7 @@
 
 A record here is a question about this project that has been **settled**, written down where every
 contributor, every reviewer and every agent working in a checkout can read it, and where a test or a
-a file and symbol can prove it wrong. Before building something, read the records it touches; before
+file and symbol can prove it wrong. Before building something, read the records it touches; before
 reopening one, read why it was closed.
 
 These used to live in agent memory, which only the boxes of one person could read and no review
