@@ -141,7 +141,7 @@ const res = { cpus: 12, mem_total: 32768, workload_max: 24576, disk_total: 100 *
 // word's. Fails on: a group's place in FLEET_STATE_ORDER moved or dropped with `done`, a word's group
 // or tone changed, or a word's rail dot changed.
 test("the words a box's writers say group, colour and sort as they did", () => {
-  const words = ["stale", "idle", "ended", "live", "compacting", "working", "waiting", "needs-input", "error"];
+  const words = ["stale", "unknown", "idle", "ended", "live", "compacting", "working", "waiting", "needs-input", "error"];
   const rows = fleetRows(words.map(w => ({ name: w, state: w })), [], null, { groupOf, labelOf });
   assert.deepEqual(rows.map(r => [r.name, r.group, r.tone]), [
     ["error", "error", "attn"],
@@ -152,10 +152,11 @@ test("the words a box's writers say group, colour and sort as they did", () => {
     ["working", "working", "work"],
     ["ended", "ended", ""],
     ["idle", "idle", ""],
+    ["unknown", "unknown", ""],
     ["stale", "stale", "stop"],
   ]);
   assert.deepEqual([...words, "not-reporting"].map(w => [w, railDot(w, groupOf)]), [
-    ["stale", "stop"], ["idle", "done"], ["ended", "done"], ["live", "work"], ["compacting", "work"],
+    ["stale", "stop"], ["unknown", "quiet"], ["idle", "done"], ["ended", "done"], ["live", "work"], ["compacting", "work"],
     ["working", "work"], ["waiting", "done"], ["needs-input", "wait"], ["error", "attn"], ["not-reporting", "quiet"],
   ]);
 });

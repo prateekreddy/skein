@@ -973,7 +973,8 @@ fn a_folder_given_up_on_is_removed_at_once_but_not_while_a_file_of_it_arrives() 
 ///
 /// Planted and watched to fail it, one at a time: the handler without its `give_first_task` call
 /// (the kept task), `first_task_fits` without its length check (the refusal), and
-/// `give_first_task` keeping nothing when the task is empty (the stale task forgotten).
+/// `give_first_task` keeping nothing when the task is empty (the stale task forgotten). And an
+/// unknown `agent` dropped for the repo's own (the box is made).
 #[test]
 fn a_first_box_can_be_given_a_first_task_and_one_too_long_makes_no_box() {
     let home = token_home("firsttask");
@@ -1012,6 +1013,25 @@ fn a_first_box_can_be_given_a_first_task_and_one_too_long_makes_no_box() {
             .as_deref(),
         Some(typed),
         "the first task was not kept, as typed, for the box's first prompt"
+    );
+
+    // An agent skein does not have is refused by name, not swapped for the repo's (SKEIN-2097).
+    let body = serde_json::json!({ "repo": "notes", "agent": "nope" }).to_string();
+    let (code, why) = http_post(&addr, "/api/boxes/notes-nope/create", json, body.as_bytes());
+    assert_eq!(
+        code, 400,
+        "a box was made with an agent skein does not have: {why}"
+    );
+    assert!(
+        why.contains("unsupported runtime")
+            && why.contains("nope")
+            && why.contains("No box was made"),
+        "{why}"
+    );
+    let (code, _) = http_get(&addr, "/api/acts/create-notes-nope");
+    assert_eq!(
+        code, 404,
+        "a create was begun for an agent skein does not have"
     );
 
     let long = "x".repeat(skein::sandbox::FIRST_TASK_MAX_CHARS + 1);

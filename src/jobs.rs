@@ -2154,8 +2154,12 @@ pub fn tick(
     // Each request file of a job that ended a while ago, and each that names no active job and
     // has sat untouched as long: the box's own file, removed by skein because the box need never
     // look at it again.
+    //
+    // One skein could not read as a request goes by the same two rules (SKEIN-2097): it names no
+    // job it could start, and a job that is active keeps its file until it ends.
     for (name, mine) in &requests.boxes {
-        for id in mine.keys() {
+        let unread = requests.unread.iter().filter(|(b, _)| b == name);
+        for id in mine.keys().chain(unread.map(|(_, id)| id)) {
             let job = queue
                 .jobs
                 .iter()
@@ -2353,6 +2357,7 @@ pub async fn watch_jobs(
     // Said at once rather than kept to the change-only line below: the stall and its end are two
     // different lines, and each is said once by `pulse::timed` itself.
     let mut say = |line: String| eprintln!("{line}");
+    let mut pauses = Vec::new();
     loop {
         tick_every.tick().await;
         began();
@@ -2374,9 +2379,13 @@ pub async fn watch_jobs(
             (rates, machine, r.map(|q| (remote::to_send(&q), q)))
         });
         let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
+        let kept = pulse::PULSE.keep_at(
+            &crate::state::home::pauses(&crate::config::skein_home()),
+            &mut pauses,
+        );
         let said = match ran {
-            Ok((kept, read, r)) => {
-                rates = kept;
+            Ok((read_rates, read, r)) => {
+                rates = read_rates;
                 machine = read;
                 match r {
                     Ok((sending, queue)) => {
@@ -2385,7 +2394,10 @@ pub async fn watch_jobs(
                             moved();
                             last_queue = Some(queue);
                         }
-                        String::new()
+                        match kept {
+                            Ok(()) => String::new(),
+                            Err(e) => format!("skein: the sandbox's pauses were not kept: {e}"),
+                        }
                     }
                     Err(e) => format!("skein: the heavy-work queue: {e}"),
                 }
@@ -3217,7 +3229,18 @@ mod tests {
                 .set_modified(then)
                 .unwrap();
         }
+        // The same two, of files that are no request (SKEIN-2097).
+        for (id, ago) in [("j-newtorn", 0), ("j-torn", 3600)] {
+            let path = f.places.requests.join("alpha").join(format!("{id}.json"));
+            std::fs::write(&path, r#"{"id": "j-to"#).unwrap();
+            let then = std::time::SystemTime::now() - Duration::from_secs(ago);
+            let file = std::fs::File::open(&path).unwrap();
+            file.set_modified(then).unwrap();
+        }
         f.tick(0, machine(8), &[]);
+        let new = f.places.requests.join("alpha/j-newtorn.json");
+        assert!(new.exists(), "one that may be being written was removed");
+        std::fs::remove_file(new).unwrap();
         assert_eq!(
             there(),
             ["j-new.json", "j-over.json", "j-runs.json"],

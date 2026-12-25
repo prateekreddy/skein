@@ -620,7 +620,9 @@ function ibRestart(item, name) {
   IB.said = "";
   const plan = ibRestartPlan(name);
   if (!plan || !plan.can) {
-    IB.said = { key: item.key, open: name, text: `${name} is not running, so there is nothing to restart. Open it to start it: a start hands it the fleet's login too.` };
+    IB.said = { key: item.key, open: name, text: boxNamed(name)?.state === "unknown"
+      ? `skein cannot tell whether ${name} is running, so it was not restarted.`
+      : `${name} is not running, so there is nothing to restart. Open it to start it: a start hands it the fleet's login too.` };
     renderInbox();
     return;
   }

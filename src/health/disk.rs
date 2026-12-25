@@ -279,8 +279,8 @@ pub struct DiskDemand {
     /// the line with nothing for any box to free — and so is a fleet sitting exactly on it.
     /// Nothing is asked of anybody then; who is still told is [`crate::announce`]'s question.
     pub over_by: u64,
-    /// Every running box holding disk, largest first: [`biggest_first`]'s order, less the boxes
-    /// that are stopped. An ask goes to a box's agent, and a stopped box has none to read it; the
+    /// Every box holding disk that is not known to be stopped, largest first: [`biggest_first`]'s
+    /// order, less the boxes that are. An ask goes to a box's agent, and a stopped box has none to read it; the
     /// disk's health row names the largest boxes to the person, stopped or not.
     pub boxes: Vec<(String, u64)>,
 }
@@ -291,18 +291,23 @@ pub struct DiskDemand {
 /// a thirty-second gate, so one tick's verdict and its demand are the same
 /// reading rather than two.
 pub(crate) fn disk_demand() -> DiskDemand {
-    let up = crate::fleet::fleet_liveness();
-    let mut boxes = biggest_first();
-    // An empty map is a fleet whose boxes could not be read, not one with none running.
-    if !up.is_empty() {
-        boxes.retain(|(name, _)| up.get(name) == Some(&true));
-    }
+    let boxes = not_stopped(biggest_first(), &crate::fleet::fleet_liveness());
     DiskDemand {
         over_by: crate::fleet::fleet_resources()
             .map(|r| over_by(&r))
             .unwrap_or(0),
         boxes,
     }
+}
+
+/// `boxes` less those `up`, the fleet's sweep, says are stopped. One missing from it is a box the
+/// sweep could not tell about, whose agent may be there to read an ask.
+fn not_stopped(
+    mut boxes: Vec<(String, u64)>,
+    up: &std::collections::HashMap<String, bool>,
+) -> Vec<(String, u64)> {
+    boxes.retain(|(name, _)| up.get(name) != Some(&false));
+    boxes
 }
 
 /// How far the boxes' filesystem is above the line, in MiB.
@@ -519,6 +524,19 @@ const FREE_A_BOXS_DISK: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A box the sweep could not tell about is still asked for disk** (SKEIN-2095). What would make
+    /// it fail: only the boxes the sweep calls running kept.
+    #[test]
+    fn a_box_skein_cannot_tell_about_is_still_asked_for_disk() {
+        let boxes = ["up", "cannot-tell", "stopped"].map(|n| (n.to_string(), 1));
+        let up = [("up".to_string(), true), ("stopped".to_string(), false)].into();
+        let names: Vec<String> = not_stopped(boxes.into(), &up)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, ["up", "cannot-tell"]);
+    }
 
     /// The verdict over sweeps made now.
     fn disk_verdict(

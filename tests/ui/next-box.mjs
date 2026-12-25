@@ -1223,8 +1223,8 @@ await check("a box that is not up says beside Restart and beside Stop why they a
   if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
   await page.locator("#bsstop").waitFor();
   const cases = [
-    ["unknown", "skein cannot see it running, so there is nothing to restart. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.",
-      "skein cannot see it running, so there is nothing to stop. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all."],
+    ["unknown", "skein cannot tell whether it is running, so Restart is held back. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.",
+      "skein cannot tell whether it is running, so Stop is held back. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all."],
     ["stale", "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left.",
       "It is not running, so there is nothing to stop. Opening its Agent or Shell tab starts it again, as it was left."],
     ["starting", "It is still starting, so there is nothing to restart yet. Restart comes back once it is up.",

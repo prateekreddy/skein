@@ -53,7 +53,23 @@ pub(super) async fn api_create_box(
     // base. Admitting records the repo and refuses a key a box already has — which is what replaces
     // one box per branch.
     let mut branch = body.branch.trim().to_string();
-    let mut agent = body.agent.filter(|a| skein::runtime::valid_runtime(a));
+    let mut agent = body.agent.filter(|a| !a.is_empty());
+    // One skein does not have is refused, not made with the repo's own (SKEIN-2097). `again` reads
+    // the box's record instead.
+    if let Some(unknown) = agent
+        .as_deref()
+        .filter(|a| !body.again && !skein::runtime::valid_runtime(a))
+    {
+        let why = format!(
+            "{}. No box was made.",
+            skein::runtime::runtime_refusal(unknown)
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": why })),
+        )
+            .into_response();
+    }
     // Refused before the box is admitted, so a task that cannot be given makes no box.
     if let Err(why) = skein::sandbox::first_task_fits(&body.task) {
         return (
@@ -217,6 +233,7 @@ pub(super) struct CreateBox {
     /// A branch to start on; absent or empty is the repo's base branch.
     #[serde(default)]
     branch: String,
+    /// The agent it runs; absent or empty is the repo's own.
     #[serde(default)]
     agent: Option<String>,
     /// What the box's agent starts on, in the owner's words: its first prompt (SKEIN-1675).

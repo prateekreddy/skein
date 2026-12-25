@@ -2,15 +2,17 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 
-test("a state this page has never heard of is a box that is not talking", () => {
+test("a state this page has never heard of is a box it cannot tell about, not a stopped one", () => {
   assert.equal(groupOf("error"), "error");
   assert.equal(groupOf("needs-decision"), "attn");
   assert.equal(groupOf("compacting"), "working");
-  // The fallback is the last group, `stale`, and it is deliberate: an unknown state must not vanish
-  // from a board that groups by state.
-  assert.equal(groupOf("something-new"), "stale");
-  assert.equal(groupOf(""), "stale");
-  assert.equal(groupOf(undefined), "stale");
+  // The fallback is the last group, and it is deliberate: such a state must not vanish from a board
+  // that groups by state, nor read as a stopped box (SKEIN-2095).
+  assert.equal(groupOf("something-new"), "unknown");
+  assert.equal(groupOf(""), "unknown");
+  assert.equal(groupOf(undefined), "unknown");
+  assert.equal(groupOf("unknown"), "unknown");
+  assert.equal(groupOf("stale"), "stale");
 });
 
 test("the words a person reads are not the words the wire uses", () => {

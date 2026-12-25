@@ -34,7 +34,7 @@
 //! one, and a box that finds one wrong asks, as it asks about any rule the owner set.
 
 use crate::place::located;
-use crate::sbx::{box_liveness, Liveness};
+use crate::sbx::{not_up, NotUp};
 use crate::util::Name;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -575,12 +575,18 @@ fn try_read_owner(name: &Name) -> Result<Vec<Record>, String> {
 
 /// The box's own record, read inside it, or why it could not be.
 fn read_own(name: &Name) -> Result<(Vec<Record>, String, bool), String> {
-    if box_liveness(name) != Some(Liveness::Running) {
-        return Err(
+    match not_up(name) {
+        None => {}
+        Some(NotUp::NotRunning) => return Err(
             "this box is not running, and the rules it set itself are read from inside it — start \
              it to see them"
                 .into(),
-        );
+        ),
+        Some(NotUp::CannotTell) => return Err(
+            "skein could not tell whether this box is running, and the rules it set itself are \
+             read from inside it"
+                .into(),
+        ),
     }
     let raw = located(name)?.exec(RULES_SCRIPT, Duration::from_secs(15))?;
     parse_own(&raw)
