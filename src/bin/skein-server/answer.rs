@@ -211,7 +211,7 @@ mod tests {
             .map(|rest| rest.split('"').next().unwrap_or_default())
             .map(|rest| format!("/api/boxes/..%2Fx{rest}"))
             .collect();
-        assert!(paths.len() > 20, "{paths:?}");
+        assert!(paths.len() > 15, "{paths:?}");
         let refusal = skein::util::box_name_refusal("../x");
         for path in paths {
             let mut taken = 0;

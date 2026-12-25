@@ -11,6 +11,7 @@
 
 use super::*;
 use serde_json::{json, Value};
+use skein::config::skein_home;
 use skein::fleet::Exposure;
 use skein::util::Name;
 
@@ -203,7 +204,7 @@ static SETTINGS: &[Setting] = &[
         label: "GitHub through the broker",
         when: NEXT_START,
         row: |name| {
-            let on = skein::ghbroker::on_for(&skein::config::skein_home(), name);
+            let on = skein::ghbroker::on_for(&skein_home(), name);
             Some(switch(
                 on,
                 match on {
@@ -217,8 +218,9 @@ static SETTINGS: &[Setting] = &[
             ))
         },
         write: Some(|name, value| {
-            let home = skein::config::skein_home();
-            turned(value, |on| skein::ghbroker::set_for(&home, name, on))
+            turned(value, |on| {
+                skein::ghbroker::set_for(&skein_home(), name, on)
+            })
         }),
     },
     Setting {
@@ -326,13 +328,12 @@ mod tests {
         label: "Nap",
         when: "After lunch.",
         row: |name| {
-            let on = skein::state::declared::is_on(&skein::config::skein_home(), name, "nap");
+            let on = skein::state::declared::is_on(&skein_home(), name, "nap");
             Some(switch(on, "A made-up setting."))
         },
         write: Some(|name, value| {
-            let home = skein::config::skein_home();
             turned(value, |on| {
-                skein::state::declared::turn(&home, name, "nap", on)
+                skein::state::declared::turn(&skein_home(), name, "nap", on)
             })
         }),
     };
@@ -348,7 +349,9 @@ mod tests {
             .set("GIT_CONFIG_SYSTEM", "/dev/null");
         let repos =
             json!([{ "id": "web", "source": "https://github.com/acme/web.git", "store": "" }]);
-        std::fs::write(home.join("repos.json"), repos.to_string()).unwrap();
+        std::fs::write(skein::state::home::repos(&home), repos.to_string()).unwrap();
+        // The list is kept for a second, so another test's could be answered here.
+        skein::repos::reread_repos();
         (home, env)
     }
 
@@ -399,7 +402,7 @@ mod tests {
             sets("web-main", "nap", json!(true)).0,
             StatusCode::NO_CONTENT
         );
-        let kept = home.join("declared/web-main/nap");
+        let kept = skein::state::declared::of_box(&home, "web-main").join("nap");
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "1");
         assert_eq!(rows("web-main")["nap"], row(true));
         assert_eq!(rows("web-other")["nap"], row(false));
@@ -427,12 +430,12 @@ mod tests {
             ("privileged", "privileged", skein::fleet::box_is_privileged),
             ("uncovered", "uncovered", skein::fleet::uncovered_is_allowed),
             ("gh_broker", "gh-broker", |name| {
-                skein::ghbroker::on_for(&skein::config::skein_home(), name)
+                skein::ghbroker::on_for(&skein_home(), name)
             }),
         ];
         // It matches no repo, so Start uncovered has a row whatever it holds.
         let name = Name::new("adrift-main").unwrap();
-        let declared = home.join("declared/adrift-main");
+        let declared = skein::state::declared::of_box(&home, "adrift-main");
         std::fs::create_dir_all(&declared).unwrap();
         for (key, file, reads) in walls {
             let file = declared.join(file);
@@ -820,7 +823,7 @@ mod tests {
             .set("GIT_CONFIG_SYSTEM", "/dev/null")
             .set("GIT_CONFIG_NOSYSTEM", "1");
         let name = skein::util::Name::new("web-main").unwrap();
-        let own = skein::state::boxes::of_box(&skein::config::skein_home(), name.as_str());
+        let own = skein::state::boxes::of_box(&skein_home(), name.as_str());
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("disk"), "999g\n").unwrap();
         std::fs::write(own.join("privileged"), "1\n").unwrap();
