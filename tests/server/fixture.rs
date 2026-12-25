@@ -666,15 +666,21 @@ pub(super) fn http_get_unauthenticated(addr: &str, path: &str) -> (u16, String) 
     send(addr, &format!("GET {path} (no token)"), raw.as_bytes())
 }
 
-/// One GET that reads for at most `patience` — for a stream, which never closes.
-pub(super) fn http_get_for(addr: &str, path: &str, patience: Duration) -> (u16, String) {
+/// One GET of a stream, which never closes: read until a whole event named `last` has come, or for
+/// at most `patience`.
+pub(super) fn http_get_until(
+    addr: &str,
+    path: &str,
+    last: &str,
+    patience: Duration,
+) -> (u16, String) {
     let raw =
         format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\r\n");
-    let mut last = None;
+    let mut failed = None;
     for attempt in 1..=TRIES {
-        match stream_once(addr, raw.as_bytes(), patience) {
+        match stream_once(addr, raw.as_bytes(), last, patience) {
             Ok(got) => return got,
-            Err(e) => last = Some(e),
+            Err(e) => failed = Some(e),
         }
         if attempt < TRIES {
             std::thread::sleep(BACKOFF * attempt);
@@ -682,20 +688,27 @@ pub(super) fn http_get_for(addr: &str, path: &str, patience: Duration) -> (u16, 
     }
     panic!(
         "GET {path} (stream) to {addr} failed {TRIES} times; last error: {}",
-        last.unwrap()
+        failed.unwrap()
     );
 }
 
 /// One attempt at a stream read. `Err` only when the connection died before a single byte arrived
 /// — the retryable shape. Once bytes are in hand they are returned whatever ends the read, because
 /// partial evidence in an assertion message beats a retry that throws it away.
-fn stream_once(addr: &str, raw: &[u8], patience: Duration) -> std::io::Result<(u16, String)> {
+fn stream_once(
+    addr: &str,
+    raw: &[u8],
+    last: &str,
+    patience: Duration,
+) -> std::io::Result<(u16, String)> {
+    let event = format!("event: {last}\n");
+    let until = Instant::now() + patience;
     let mut s = TcpStream::connect(addr)?;
     s.set_read_timeout(Some(patience))?;
     s.write_all(raw)?;
     // **Bounded, not read-to-end.** A stream does not end, and a producer that keeps sending keeps
     // `read_to_end` reading — which is a test that hangs rather than one that fails. Enough bytes
-    // for the headers and the opening event is the whole question here.
+    // for the headers and the events up to the one asked for is the whole question here.
     let mut buf = vec![0u8; 64 * 1024];
     let mut got = 0;
     while got < buf.len() {
@@ -703,9 +716,9 @@ fn stream_once(addr: &str, raw: &[u8], patience: Duration) -> std::io::Result<(u
             Ok(0) => break,
             Ok(n) => {
                 got += n;
-                // The opening event has arrived; anything after it is the next tick, and waiting for
-                // one is waiting for the fleet to change.
-                if String::from_utf8_lossy(&buf[..got]).contains("\n\n") {
+                let text = String::from_utf8_lossy(&buf[..got]);
+                let whole = |at: usize| text[at..].contains("\n\n");
+                if text.find(&event).is_some_and(whole) || Instant::now() > until {
                     break;
                 }
             }
