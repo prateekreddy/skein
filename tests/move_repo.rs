@@ -1043,12 +1043,21 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
     write(&state.join("tracking-minted"), "theirs");
     write(&fx.from.join("first-tasks/web-two"), "read the notes");
     write(&fx.from.join("gitgate/web-one/r-1.json"), "{}\n");
+    let given = serde_json::json!([
+        { "box": "web-one", "repo": "acme/lib", "granted": "", "expires": "" },
+        { "box": "web-api-two", "repo": "acme/theirs", "granted": "", "expires": "" },
+    ]);
+    write(&fx.from.join("git-grants.json"), &given.to_string());
+    write(&state.join("resize-1.tar"), "a copy\n");
 
     let sent = fx.send();
+    assert!(!sent.contains("acme/theirs"), "{sent}");
     for (path, why) in [
         ("home/boxes/web-one/git-tokens", "they never travel"),
         ("home/gitgate/web-one", "it can ask again there"),
         ("home/places/web-one.json", "its next start writes it"),
+        ("write access: web-one to acme/lib", "can ask again there"),
+        ("home/boxes/web-one/resize-1.tar", "fleet was rebuilt"),
     ] {
         assert!(sent.contains(path) && sent.contains(why), "{path}: {sent}");
     }
@@ -1085,7 +1094,12 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
         has("first-tasks/web-two").as_deref(),
         Some("read the notes")
     );
-    for stays in ["boxes/web-one/tracking-minted", "gitgate/web-one"] {
+    for stays in [
+        "boxes/web-one/tracking-minted",
+        "gitgate/web-one",
+        "git-grants.json",
+        "boxes/web-one/resize-1.tar",
+    ] {
         assert!(!fx.to.join(stays).exists(), "{stays} travelled");
     }
 }

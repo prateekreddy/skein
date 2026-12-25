@@ -247,8 +247,67 @@ fn plan_repo_units(
         left.on_purpose
             .push(format!("{} ({why})", super::send::listed(&paths)));
     }
+    let here = stays_here(repo, boxes);
+    if !here.grants.is_empty() {
+        left.on_purpose.push(format!(
+            "write access: {} (given on this machine: a box can ask again there)",
+            super::send::listed(&here.grants)
+        ));
+    }
+    if !here.copies.is_empty() {
+        left.on_purpose.push(format!(
+            "{} (copies saved when this fleet was rebuilt)",
+            super::send::listed(&here.copies)
+        ));
+    }
     units.retain(|unit| !unit.roots.is_empty());
     units
+}
+
+/// What of a repo stays on this machine and is in no row of `state::belongs`, being in one file with
+/// every box's or under no fixed name.
+pub(super) struct StaysHere {
+    /// The write access given to its boxes: which to which repository.
+    pub grants: Vec<String>,
+    /// The copies of its boxes a fleet's rebuild saved ([`crate::state::boxes::archive`]), as a
+    /// bundle would name them.
+    pub copies: Vec<String>,
+}
+
+pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
+    let mut grants = Vec::new();
+    match crate::gitgate::grants_on_record() {
+        Some(all) => {
+            let now = chrono::Utc::now();
+            let live = |g: &&crate::gitgate::Grant| boxes.contains(&g.box_name) && g.is_live(now);
+            for g in all.iter().filter(live) {
+                grants.push(format!("{} to {}", g.box_name, plain(&g.repo)));
+            }
+        }
+        None => grants.push("what each box was given, which could not be read".into()),
+    }
+    if let Some(slug) = crate::gitgate::repo_slug(repo) {
+        if crate::gitgate::pair_grants_unread().is_some() {
+            grants.push("what every box of it was given, which could not be read".into());
+        }
+        for pair in crate::gitgate::pair_grants() {
+            if crate::gitgate::pair_covers(&pair, &slug, &pair.repo) {
+                grants.push(format!("every box of {slug} to {}", plain(&pair.repo)));
+            }
+        }
+    }
+    let mut copies = Vec::new();
+    for key in boxes {
+        for name in
+            sorted_names(&crate::state::boxes::of_box(&skein_home(), key)).unwrap_or_default()
+        {
+            let name = name.to_string_lossy();
+            if name.ends_with(".tar") {
+                copies.push(plain(&format!("home/boxes/{key}/{name}")));
+            }
+        }
+    }
+    StaysHere { grants, copies }
 }
 
 /// What the manifest says of box `key` ([`BoxNote`]), for the import to write in that machine's

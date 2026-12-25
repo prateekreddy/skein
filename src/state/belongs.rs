@@ -5,7 +5,8 @@
 //! (`repos::moved`) read it, so a path added here is in each of them, and one added to `state` and
 //! not here fails this module's test.
 //!
-//! What every box has in one file, such as its write grants in `git-grants.json`, is not here.
+//! What every box has in one file, such as its write grants in `git-grants.json`, is not here. A
+//! repo's move says those and the saved copies of its boxes stay (`volume::repo::stays_here`).
 
 use std::path::{Path, PathBuf};
 
