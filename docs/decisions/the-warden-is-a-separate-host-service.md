@@ -417,9 +417,8 @@ of §8.2 lost in a rendering decision.
    secret under the cover, which means following the volume root; delivery §3 4c mounts that volume
    *into* the fleet, where skein runs. The record therefore lives beside the volume rather than on
    it: `warden/src/lib.rs` `audit_home()` derives `$SKEIN_WARDEN_AUDIT | ~/.skein-warden` — a
-   sibling of the volume, so it stays outside wherever the volume is pointed — and a log or an
-   outcome left under the volume by an earlier warden is **moved out** at start
-   (`warden/src/audit.rs` `adopt_left_behind`). The outcomes travel with the log rather than the
+   sibling of the volume, so it stays outside wherever the volume is pointed. The
+   outcomes travel with the log rather than the
    secret, and not only for tidiness: an outcome the audited thing can write is an answer the warden
    would then serve as its own. `$SKEIN_WARDEN_HOME` still keeps both halves in one directory, since
    that override is a test or a development run saying where everything goes.

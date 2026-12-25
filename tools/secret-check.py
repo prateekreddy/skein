@@ -207,9 +207,7 @@ PLACEMENT = {
     ("src/warden_client.rs", "secret"): WARDEN_HOME + " — skein only READS it, from the warden's "
     "home on the volume",
     ("warden/src/secret.rs", "secret"): WARDEN_HOME + " — the warden's pairing secret, in the "
-    "warden's own home; the warden is its only minter and mover",
-    ("warden/src/secret.rs", ".skein/warden/secret"): "the warden's OLD location under the host "
-    "`$HOME`, named so the warden can adopt what an older install left there",
+    "warden's own home; the warden is its only minter",
     ("src/state/home.rs", "secret"): WARDEN_HOME + " — `state::home::warden_secret`, the one "
     "place the path is spelled; skein only READS it",
     ("src/ghbroker/book.rs", "tokens"): "the GitHub broker's copy of each token a box holds a "

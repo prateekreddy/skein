@@ -253,17 +253,8 @@ pub struct Warden {
 ///
 /// **skein only reads.** One minter — the warden, which owns the directory — because two would each
 /// write a different value and the mismatch would look exactly like an intruder, which is the
-/// loudest possible failure for the most boring possible cause. The old fixed default is kept only
-/// as a read-side courtesy for upgrade skew: a warden started before the home followed the volume
-/// still holds the bytes at `~/.skein/warden/secret`, and moving that file is the warden's job
-/// (`warden/src/secret.rs`, `adopt_left_behind`), never this reader's.
+/// loudest possible failure for the most boring possible cause.
 fn secret() -> String {
-    secret_under(std::env::var_os("HOME"))
-}
-
-/// [`secret`] with the host's home handed in rather than read from `$HOME`, so a test can name one
-/// without moving `$HOME` under every other test in the process (SKEIN-1868).
-fn secret_under(host_home: Option<std::ffi::OsString>) -> String {
     let read = |home: &std::path::Path| {
         std::fs::read_to_string(home.join("secret"))
             .ok()
@@ -273,16 +264,12 @@ fn secret_under(host_home: Option<std::ffi::OsString>) -> String {
     if let Some(overridden) = std::env::var_os("SKEIN_WARDEN_HOME").filter(|s| !s.is_empty()) {
         return read(std::path::Path::new(&overridden)).unwrap_or_default();
     }
-    let host_home = host_home.unwrap_or_else(|| ".".into());
+    let host_home = std::env::var_os("HOME").unwrap_or_else(|| ".".into());
     let volume = std::env::var_os("SKEIN_HOME")
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(&host_home).join(".skein"));
-    read(&crate::state::home::warden(&volume)).unwrap_or_else(|| {
-        // The skew courtesy: nothing at the derived home yet, so answer a warden that read the
-        // old default at ITS start. On a default install the two paths are the same file.
-        read(&std::path::PathBuf::from(&host_home).join(".skein/warden")).unwrap_or_default()
-    })
+    read(&crate::state::home::warden(&volume)).unwrap_or_default()
 }
 
 /// What the observation endpoint reports.
@@ -955,40 +942,6 @@ mod tests {
         // And empty is unset, the same reading `skein_home()` gives `$SKEIN_HOME`.
         env.set("SKEIN_WARDEN_HOME", "");
         assert_eq!(secret(), "under-the-cover");
-    }
-
-    /// While the derived home is empty, a warden still holding the old default's bytes is answered.
-    ///
-    /// Read-only, deliberately: the warden owns the move (`warden/src/secret.rs`,
-    /// `adopt_left_behind`), and this courtesy exists for the window between upgrading skein and
-    /// restarting a long-running warden. The moment the derived home has a secret, it wins.
-    #[test]
-    fn a_warden_still_on_the_old_default_is_answered_until_the_derived_home_fills() {
-        let _g = crate::testutil::env_lock();
-        let host_home = crate::testutil::tempdir();
-        let volume = crate::testutil::tempdir();
-        // Bound after both directories, so the pins go back before either is removed. The host's
-        // home is handed to `secret_under` rather than pinned in `$HOME`, which would move every
-        // `~` of the tests running beside this one that do not take the lock (SKEIN-1868).
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &*volume).unset("SKEIN_WARDEN_HOME");
-        let secret = || secret_under(Some(host_home.as_os_str().to_owned()));
-
-        std::fs::create_dir_all(host_home.join(".skein/warden")).unwrap();
-        std::fs::write(host_home.join(".skein/warden/secret"), "old-pairing\n").unwrap();
-        assert_eq!(secret(), "old-pairing", "the skew window was not answered");
-        assert!(
-            host_home.join(".skein/warden/secret").exists(),
-            "the reader moved the file — writing is the warden's alone"
-        );
-
-        std::fs::create_dir_all(crate::state::home::warden(&volume)).unwrap();
-        std::fs::write(crate::state::home::warden_secret(&volume), "moved-in\n").unwrap();
-        assert_eq!(
-            secret(),
-            "moved-in",
-            "the derived home did not win once it had a secret"
-        );
     }
 
     /// A warden that is not there says what to do about it.

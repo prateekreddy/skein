@@ -45,62 +45,6 @@ pub struct Entry {
 /// check of a word nothing sets any more.
 pub const THE_WARDEN: &str = "warden";
 
-/// Move a record left under the volume to the host-side home the warden keeps now (SKEIN-218).
-///
-/// The audit log lived under [`crate::home()`] — which follows the volume root, for the secret's
-/// sake — until delivery 4c made that volume something skein reads and writes from inside the
-/// fleet, and an audit log the audited thing can rewrite is not a record.
-///
-/// So the move is part of the fix, not a courtesy. It runs only for a fully derived pair of homes:
-/// under either override the operator has said where these go, and moving somebody's production
-/// record into a scratch directory is how a test deletes real history.
-///
-/// `rename` first, then a copy-and-remove for the `EXDEV` case — a volume on another disk is the
-/// common reason for a non-default `$SKEIN_HOME`, and the point is that nothing stays behind.
-pub fn adopt_left_behind(volume_home: &Path, record: &Path) {
-    for key in ["SKEIN_WARDEN_HOME", "SKEIN_WARDEN_AUDIT"] {
-        if std::env::var_os(key).is_some_and(|s| !s.is_empty()) {
-            return;
-        }
-    }
-    if volume_home == record {
-        return;
-    }
-    if std::fs::create_dir_all(record).is_err() {
-        return; // The log reports its own failure to open, loudly, at the first append.
-    }
-    move_file(
-        &volume_home.join("audit.jsonl"),
-        &record.join("audit.jsonl"),
-    );
-}
-
-/// One file, if it is there and nothing is at the destination.
-fn move_file(old: &Path, new: &Path) {
-    if !old.exists() || new.exists() {
-        return;
-    }
-    let moved = std::fs::rename(old, new).or_else(|_| {
-        std::fs::copy(old, new)
-            .and_then(|_| std::fs::remove_file(old))
-            .map(|_| ())
-    });
-    match moved {
-        Ok(()) => eprintln!(
-            "skein-warden: moved {} to {} — the record lives beside the volume now, not on it \
-             (docs/decisions/the-volume-is-the-only-thing-that-persists.md §5: skein cannot audit itself)",
-            old.display(),
-            new.display()
-        ),
-        Err(e) => eprintln!(
-            "skein-warden: could not move {} to {} ({e}) — it is on the volume, which skein can \
-             write, so delete it once you have kept what you want from it",
-            old.display(),
-            new.display()
-        ),
-    }
-}
-
 /// The host-side log.
 pub struct Log {
     path: PathBuf,
@@ -220,53 +164,5 @@ mod tests {
         // Both are in the log. Neither is deleted to make room for the other — an audit log that
         // resolved a disagreement would be hiding the one thing worth reading.
         assert_eq!(entries.len(), 2);
-    }
-
-    /// A record left on the volume is moved off it (SKEIN-218).
-    #[test]
-    fn a_record_left_on_the_volume_does_not_stay_there() {
-        let _g = crate::env_lock();
-        let keep: Vec<_> = ["SKEIN_WARDEN_HOME", "SKEIN_WARDEN_AUDIT"]
-            .iter()
-            .map(|k| (*k, std::env::var_os(k)))
-            .collect();
-        for (k, _) in &keep {
-            std::env::remove_var(k);
-        }
-
-        let volume = scratch("volume-warden");
-        let record = scratch("host-record");
-        std::fs::create_dir_all(&volume).unwrap();
-        std::fs::write(volume.join("audit.jsonl"), "{\"what\":\"approved\"}\n").unwrap();
-
-        adopt_left_behind(&volume, &record);
-
-        assert!(
-            !volume.join("audit.jsonl").exists(),
-            "the log is still on the volume, where the audited thing can rewrite it"
-        );
-        assert_eq!(
-            std::fs::read_to_string(record.join("audit.jsonl")).unwrap(),
-            "{\"what\":\"approved\"}\n",
-            "the history did not travel"
-        );
-
-        // An overridden home is the operator saying where these live; nothing is moved out of it.
-        let over = scratch("overridden");
-        std::fs::create_dir_all(&over).unwrap();
-        std::fs::write(over.join("audit.jsonl"), "kept\n").unwrap();
-        std::env::set_var("SKEIN_WARDEN_HOME", over.display().to_string());
-        adopt_left_behind(&over, &record);
-        assert!(
-            over.join("audit.jsonl").exists(),
-            "a test's or a developer's own directory was emptied into the host record"
-        );
-
-        for (k, v) in keep {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
     }
 }
