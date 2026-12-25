@@ -157,8 +157,8 @@ def handed_over(port: int):
 def bind_address() -> str:
     """Loopback in an LXC (Incus) container, the wildcard everywhere else. See the module note.
 
-    Read from what LXC shows the container itself, as bootstrap.sh and `place::is_lxc_container`
-    read it: systemd's `run/systemd/container` says `lxc`, or LXC's own `dev/.lxc` exists.
+    Read from what LXC shows the container itself, as bootstrap.sh and `place::Way::is` read it:
+    systemd's `run/systemd/container` says `lxc`, or LXC's own `dev/.lxc` exists.
     `$SKEIN_LXC_PROBE_ROOT` is the test seam, as in bootstrap.sh.
     """
     root = os.environ.get("SKEIN_LXC_PROBE_ROOT", "") or "/"

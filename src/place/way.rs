@@ -19,6 +19,8 @@ pub struct Size {
     /// `memory`, read; `None` when it is not a size.
     pub memory_mib: Option<u64>,
     pub disk_gib: Option<u64>,
+    /// `memory` is the build's own, which any save of any setting writes, and nobody chose it.
+    pub memory_unchosen: bool,
 }
 
 /// What a person is told when a box or skein cannot reach GitHub.
@@ -50,6 +52,25 @@ pub struct SizePage {
     pub sized_by: &'static str,
 }
 
+/// The secret a way's host keeps for skein's server.
+pub struct HostSecret {
+    /// The host command that sets it.
+    pub set: fn(fleet: &str) -> String,
+    /// What takes it away again.
+    pub lost: &'static str,
+}
+
+/// How the machine is made again, with everything in it lost.
+pub struct Remake {
+    /// The host command that destroys it, up to the name.
+    pub destroy: &'static str,
+    /// What the host calls it.
+    pub name: fn(fleet: &str) -> String,
+    /// Where the steps that make it again are, or `None` where skein writes both lines itself, in
+    /// the forms `crate::warden_client::Act` prints.
+    pub steps: Option<&'static str>,
+}
+
 /// One way to run a fleet. `fleet` in the functions below is skein's name for it
 /// ([`fleet_sandbox`]), which is also sbx's name for the sandbox; Incus's container is named by
 /// [`incus_container`], and there is one VM, which has no name.
@@ -58,9 +79,17 @@ pub struct Way {
     pub key: &'static str,
     /// What it is called in a sentence.
     pub machine: &'static str,
+    /// Whether the machine whose files are under `root` runs this way.
+    pub is: fn(root: &std::path::Path) -> bool,
     /// The host command that changes its size with every box's work kept, or `None` where the size
     /// is fixed when it is made.
     pub resize: Option<fn(&Size) -> String>,
+    /// What `resize` does to what is running, as a sentence with no full stop.
+    pub resized: &'static str,
+    /// Where the disk's size is when it is no part of `resize`, as a sentence.
+    pub disk_apart: Option<&'static str>,
+    /// How it is made again, or `None` where nothing needs that.
+    pub remake: Option<Remake>,
     /// The host command that runs `command`, a shell command line, inside it as the fleet's user, or
     /// `None` where the host has no way in.
     pub exec: Option<fn(fleet: &str, command: &str) -> String>,
@@ -73,8 +102,12 @@ pub struct Way {
     pub show_dir: Option<fn(dir: &str) -> String>,
     /// What GitHub being out of reach means, and what to do about it.
     pub github_blocked: fn(fleet: &str) -> Blocked,
-    /// The host command that sets the `$GH_TOKEN` skein's server gets, where there is one.
-    pub set_gh_token: Option<fn(fleet: &str) -> String>,
+    /// The `$GH_TOKEN` skein's server gets from the host, where there is one.
+    pub gh_token: Option<HostSecret>,
+    /// Why its wall to the host is weaker than a VM's, where it is.
+    pub weaker_wall: Option<&'static str>,
+    /// The host's network bridge it is on, whose traffic the host's own firewall can drop.
+    pub bridge: Option<&'static str>,
     pub size_page: SizePage,
 }
 
@@ -82,7 +115,15 @@ pub struct Way {
 pub static SBX: Way = Way {
     key: "sbx",
     machine: "sandbox",
+    is: |_| true,
     resize: None,
+    resized: "",
+    disk_apart: None,
+    remake: Some(Remake {
+        destroy: "sbx rm -f",
+        name: |fleet| fleet.into(),
+        steps: None,
+    }),
     exec: Some(|fleet, command| format!("sbx exec {fleet} {command}")),
     restart: |fleet| {
         format!("sbx stop {fleet} && sbx run -d --name {fleet} --kit \"$HOME/.skein/fleet-kit\"")
@@ -105,7 +146,12 @@ pub static SBX: Way = Way {
             ),
         },
     },
-    set_gh_token: Some(|fleet| format!("sbx secret set github --sandbox {fleet}")),
+    gh_token: Some(HostSecret {
+        set: |fleet| format!("sbx secret set github --sandbox {fleet}"),
+        lost: "`sbx rm` deletes a sandbox-scoped secret along with the sandbox",
+    }),
+    weaker_wall: None,
+    bridge: None,
     size_page: SizePage {
         title: "The next sandbox",
         sub: "What the sandbox is made with. The one running now keeps its size until it is made \
@@ -130,7 +176,19 @@ pub static SBX: Way = Way {
 pub static INCUS: Way = Way {
     key: "incus",
     machine: "Incus container",
+    is: is_lxc_container,
     resize: Some(incus_resize),
+    resized: "Incus resizes a running container",
+    disk_apart: Some(
+        "The disk is the storage pool's, not a limit on the container, so it is not in that line.",
+    ),
+    remake: Some(Remake {
+        destroy: "incus delete --force",
+        name: |_| incus_container(),
+        steps: Some(
+            "the steps in README.md, under \"Linux without virtualisation: an Incus container\"",
+        ),
+    }),
     // Through `su -`, which gives it `agent`'s groups, as the README's own lines do.
     exec: Some(|_, command| {
         format!(
@@ -155,7 +213,12 @@ pub static INCUS: Way = Way {
               \"Linux without virtualisation\")"
             .into(),
     },
-    set_gh_token: None,
+    gh_token: None,
+    weaker_wall: Some(
+        "this fleet is a system container sharing the host's kernel, a weaker wall than a VM: a \
+         kernel flaw would let a box out onto the host. Run skein on a dedicated VM or machine",
+    ),
+    bridge: Some("incusbr0"),
     size_page: SizePage {
         title: "The container's size",
         sub: "What the line below gives the Incus container on the host.",
@@ -176,7 +239,15 @@ pub static INCUS: Way = Way {
 pub static OWN_VM: Way = Way {
     key: "vm",
     machine: "VM",
+    // The program its image starts the cockpit with, which only that image has.
+    is: |root| root.join("usr/lib/skein/skein-cockpit").is_file(),
     resize: Some(vm_resize),
+    resized: "the VM stops, takes the new size and starts again, with every box's work kept. What \
+              is running in the boxes ends with the stop",
+    disk_apart: None,
+    // What would take the VM away is an uninstall, and its size, its release and its programs all
+    // change without one.
+    remake: None,
     exec: None,
     restart: |_| "skein-fleet stop && skein-fleet start".into(),
     status: "skein-fleet status",
@@ -195,7 +266,9 @@ pub static OWN_VM: Way = Way {
               VM's network said"
                 .into(),
     },
-    set_gh_token: None,
+    gh_token: None,
+    weaker_wall: None,
+    bridge: None,
     size_page: SizePage {
         title: "The VM's size",
         sub: "What the line below gives the VM on the host.",
@@ -213,8 +286,21 @@ pub static OWN_VM: Way = Way {
     },
 };
 
-/// Every way there is.
-pub static WAYS: [&Way; 3] = [&SBX, &INCUS, &OWN_VM];
+/// Every way there is, in the order they are tried. The container is before the VM, whose image is
+/// also published as a tree for an Incus container. An sbx sandbox leaves no mark of its own, so it
+/// is last, and what everything else is taken for.
+pub static WAYS: [&Way; 3] = [&INCUS, &OWN_VM, &SBX];
+
+/// Whether the machine under `root` is an LXC system container, from what LXC shows the container
+/// itself: systemd writes the container manager's name, `lxc` for Incus and LXC, to
+/// `run/systemd/container`, and LXC makes `dev/.lxc` whether or not systemd runs. `bootstrap.sh` and
+/// `src/server-doorway.py` read the same two.
+fn is_lxc_container(root: &std::path::Path) -> bool {
+    let said_by_systemd = std::fs::read_to_string(root.join("run/systemd/container"))
+        .map(|manager| manager.trim() == "lxc")
+        .unwrap_or(false);
+    said_by_systemd || root.join("dev/.lxc").is_dir()
+}
 
 impl Way {
     /// The way this fleet runs.
@@ -223,18 +309,8 @@ impl Way {
     }
 
     /// The way of the machine whose files are under `root` ([`machine_root`] outside tests).
-    ///
-    /// The container first: the VM's image is also published as a tree for an Incus container. The
-    /// VM is known by the program its image starts the cockpit with, which only that image has.
-    /// Everything else is an sbx sandbox, which leaves no mark of its own.
     pub fn under(root: &std::path::Path) -> &'static Way {
-        if is_lxc_container(root) {
-            &INCUS
-        } else if root.join("usr/lib/skein/skein-cockpit").is_file() {
-            &OWN_VM
-        } else {
-            &SBX
-        }
+        WAYS.into_iter().find(|way| (way.is)(root)).unwrap_or(&SBX)
     }
 
     /// What the `git` in a box adds when it cannot reach GitHub, for the agent there: what is wrong,
@@ -292,7 +368,8 @@ fn vm_resize(size: &Size) -> String {
     if let Some(n) = cpus {
         line.push_str(&format!(" --cpus {n}"));
     }
-    if let Some(mib) = size.memory_mib.filter(|n| *n > 0) {
+    // Not a memory nobody chose: it can be more than the host has.
+    if let Some(mib) = size.memory_mib.filter(|n| *n > 0 && !size.memory_unchosen) {
         line.push_str(&format!(" --memory {mib}"));
     }
     if let Some(gib) = size.disk_gib.filter(|n| *n > 0) {
@@ -326,6 +403,30 @@ mod tests {
         let both = root_of("vm");
         std::fs::create_dir_all(both.join("dev/.lxc")).unwrap();
         assert_eq!(Way::under(&both).key, "incus");
+        // Either of LXC's two marks alone, and no other container manager's name.
+        let marked = |dir: &str, manager: Option<&str>| {
+            let root = crate::testutil::tempdir();
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            if let Some(manager) = manager {
+                std::fs::write(root.join(dir).join("container"), manager).unwrap();
+            }
+            Way::under(&root).key
+        };
+        assert_eq!(marked("run/systemd", Some("lxc\n")), "incus");
+        assert_eq!(marked("dev/.lxc", None), "incus");
+        assert_eq!(marked("run/systemd", Some("docker\n")), "sbx");
+    }
+
+    /// **Only a fleet that shares its host's kernel is told that its wall is weaker**, and what is
+    /// stronger. What would make it fail: the warning on a VM, or gone from the container.
+    #[test]
+    fn only_a_shared_kernel_is_called_a_weaker_wall() {
+        for way in WAYS {
+            assert_eq!(way.weaker_wall.is_some(), way.key == "incus", "{}", way.key);
+        }
+        let said = INCUS.weaker_wall.unwrap();
+        assert!(said.contains("sharing the host's kernel"), "{said}");
+        assert!(said.contains("dedicated VM or machine"), "{said}");
     }
 
     /// **Every command a way gives is one of its own.** What would make it fail: any fact of one
@@ -341,13 +442,25 @@ mod tests {
             memory: "12g".into(),
             memory_mib: Some(12288),
             disk_gib: Some(100),
+            memory_unchosen: false,
         };
         for way in WAYS {
             let mut lines = vec![way.status.to_string(), (way.restart)("a-fleet")];
             lines.extend(way.resize.map(|f| f(&size)));
             lines.extend(way.exec.map(|f| f("a-fleet", "docker ps")));
-            lines.extend(way.set_gh_token.map(|f| f("a-fleet")));
+            lines.extend(way.gh_token.as_ref().map(|s| (s.set)("a-fleet")));
+            if let Some(remake) = &way.remake {
+                lines.push(format!("{} {}", remake.destroy, (remake.name)("a-fleet")));
+            }
             let mut words = lines.clone();
+            words.push(way.resized.into());
+            words.extend(way.disk_apart.map(String::from));
+            words.extend(way.gh_token.as_ref().map(|s| s.lost.into()));
+            words.extend(way.remake.as_ref().and_then(|r| r.steps).map(String::from));
+            words.extend(way.weaker_wall.map(String::from));
+            // One of the two is what a person is told when they ask for another size.
+            assert!(way.resize.is_some() || way.remake.is_some(), "{}", way.key);
+            assert_eq!(way.resize.is_some(), !way.resized.is_empty(), "{}", way.key);
             words.extend(way.show_dir.map(|f| f("/srv/store")));
             let blocked = (way.github_blocked)("a-fleet");
             words.extend([blocked.why, blocked.fix]);
@@ -390,6 +503,7 @@ mod tests {
             memory: "12g".into(),
             memory_mib: Some(12288),
             disk_gib: Some(100),
+            memory_unchosen: false,
         });
         assert_eq!(
             line,

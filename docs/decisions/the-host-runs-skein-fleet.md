@@ -10,7 +10,8 @@ starts at login and ends at logout, with `skein-krun` signed ad hoc and only the
 `com.apple.security.hypervisor` entitlement. skein itself is not on the host: the VM's first boot
 builds it with `bootstrap.sh`, as the sandbox's did. This reverses the part of
 [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) that says "no skein binary or
-service on the host", for the libkrun fleet; the sbx install keeps that record until sbx is retired.
+service on the host", for the libkrun fleet; the sbx install keeps that record, and sbx stays
+([a-fleet-runs-in-one-of-three-ways.md](a-fleet-runs-in-one-of-three-ways.md)).
 
 **Date.** 2026-12-21 (SKEIN-2000).
 

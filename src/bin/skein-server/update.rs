@@ -37,8 +37,9 @@ pub(super) async fn api_update() -> Json<serde_json::Value> {
         Ok((skein, running, token_source, seal)) => serde_json::json!({
             // The host command that sets `$GH_TOKEN`, or null where there is none.
             "set_gh_token": skein::place::Way::here()
-                .set_gh_token
-                .map(|set| set(&skein::place::fleet_sandbox())),
+                .gh_token
+                .as_ref()
+                .map(|secret| (secret.set)(&skein::place::fleet_sandbox())),
             "skein": skein,
             "running": running,
             "token_source": token_source,
