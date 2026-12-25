@@ -428,9 +428,10 @@ the Tailscale app). The `.ts.net` address needs no setting; for a
 different reverse proxy, list its host in `$SKEIN_ALLOWED_ORIGINS`, with its port when it is not
 the usual one (`proxy.host:8443`).
 
-**On a phone:** the page is one column, with the list of boxes above the box or page that is open,
-and it scrolls. It has no keys of its own for a terminal, so `esc`, `ctrl` and the arrows need a
-keyboard that has them.
+**On a phone:** the page shows one screen at a time, over a bar with Inbox, Boxes and Fleet. Boxes also
+leads to each repo, Memory and Settings. An ask fills the screen with its answers at the bottom, and
+Back goes to the screen before. Under a box's terminal are keys for Esc, up, down and Enter; `ctrl`
+needs a keyboard that has it.
 
 - **Shared/team tailnet:** restrict *which* users/devices can reach the port with a Tailscale
   **ACL** — that's the access control.

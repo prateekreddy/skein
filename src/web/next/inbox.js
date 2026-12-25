@@ -6,13 +6,15 @@
 // was decided today are cockpit/src/inbox.mjs; this draws them and sends.
 //
 // The list (`.ilist`), the item (`#inboxdetail`) and the sent line (`#inboxsent`) are drawn apart,
-// each into its own element. In a narrow window the item opens as a panel over the list (screen 16).
+// each into its own element. In a narrow window the item opens as a panel over the list (screen 16),
+// and on a phone it covers it, with its answers at the foot of the screen (phone.css).
 // With nothing waiting and nothing open the list is the page, and says so (screen 14).
 const IB = {
   sel: null,            // the selected item's key
   gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
   open: false,          // whether the item is open as a panel over the list (narrow window)
   moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
+  movedAt: 0,           // when it did, for a press meant for the item before (IB_PRESS_MS)
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
@@ -105,6 +107,9 @@ function tickAges() {
   }
 }
 setInterval(tickAges, 1000);
+// How long after the page moved to the next item a press on it is taken for the end of a double tap:
+// on a phone every item's answers are in the same place (phone.css).
+const IB_PRESS_MS = 700;
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
 // The headline and the tab title are the server's standing, never a count of the rows (SKEIN-1961).
@@ -151,18 +156,20 @@ function renderInbox() {
       const first = NX.queueAt ? ibWaiting(groups)[0] : null;
       if (!first) IB.gone = "";
       IB.sel = first && !IB.gone ? first.key : null;
-      IB.open = false;
+      // Not while its own answer is on its way: the next item opens in its place (`ibSend`).
+      if (!IB.gone || IB.gone !== IB.sending) IB.open = false;
     }
   }
   const item = ibSelected(all);
   const calm = !ibWaiting(groups).length && !item;
   ibEl.classList.toggle("calm", calm);
-  ibEl.classList.toggle("open", IB.open && !!IB.sel);
+  ibEl.classList.toggle("open", IB.open && !!(IB.sel || IB.gone));
   ibPut(ibList, NX.queueAt ? ibListHtml(groups, calm) : NX.unread.queue ? unreadNote("what needs you", NX.unread.queue) : `<div class="note">Reading what needs you…</div>`);
   ibHintsPut(item, all.length > 1);
   ibSentPut();
-  if (!calm) renderInboxDetail(item);
+  if (!calm) renderInboxDetail(item, groups);
   else { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; }
+  phNote();
 }
 
 // The list: the four groups, then what was answered today.
@@ -260,7 +267,7 @@ function ibLooked(...items) {
   try { sessionStorage.setItem(IB_LOOKED, JSON.stringify([...IB.looked].slice(-500))); } catch { /* a convenience */ }
 }
 
-function renderInboxDetail(item) {
+function renderInboxDetail(item, groups) {
   if (!item) {
     // Not while its own answer is on its way: the next item is selected once that lands (`ibSend`).
     ibPut(ibDetail, IB.gone && IB.gone !== IB.sending
@@ -286,7 +293,7 @@ function renderInboxDetail(item) {
       + agedSpan(item.secs, ibAt(item), !turn || item.group === "finished" ? "" : "agefor")}</span>`
     + `<span class="grow"></span>`
     + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
-    + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
+    + `<button type="button" class="btn quiet idclose" data-close><span class="idpos">‹ ${esc(ibPosition(item, groups))}</span><span class="idclosew">Close <kbd>esc</kbd></span></button></div>`;
   // A box's own words read as it wrote them, markdown and all; skein's own lines stay plain.
   const theirs = item.source === "question" || (item.source === "permission" && inboxDialog(item));
   let body = turn ? ibTurnHtml(item) : theirs ? `<h2 class="idask">${ibMdLine(item.text)}</h2>` : `<h2 class="idask">${esc(item.text)}</h2>`;
@@ -344,37 +351,39 @@ function renderInboxDetail(item) {
   }
   body += ruleAskHtml(inboxRule(item));
   if (item.asked && item.box) body += ibStepsHtml(item);
+  // The answers, apart from what is read before them: a phone holds them at the foot of the screen.
+  let act = "";
   if (answers.form) {
-    body += ibFormHtml(item, answers.form, busy) + ibWordsHtml(item, answers, busy);
+    act += ibFormHtml(item, answers.form, busy) + ibWordsHtml(item, answers, busy);
   } else if (answers.choices.length || answers.reply) {
-    body += `<div class="idans"><span class="lab">Your answer</span>` + (!answers.choices.length ? "" : `<div class="idopts">`
+    act += `<div class="idans"><span class="lab">Your answer</span>` + (!answers.choices.length ? "" : `<div class="idopts">`
       + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy}>`
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`);
     // Under the answers, so its going moves none of them.
-    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
+    if (IB.moved && answers.choices.length) act += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
-      body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
+      act += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
         + `<button type="button" class="btn primary" data-reply${busy}>${esc(answers.replyLabel || "Send")}</button></div>`
         + `<div class="dim">${answers.replyLabel ? "Your words go back with it, and that is its answer." : "Your words are its answer."}</div>`;
     }
-    if (answers.dismiss) body += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
-    body += `</div>` + ibWordsHtml(item, answers, busy);
+    if (answers.dismiss) act += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
+    act += `</div>` + ibWordsHtml(item, answers, busy);
   } else if (answers.words) {
-    body += ibWordsHtml(item, answers, busy);
+    act += ibWordsHtml(item, answers, busy);
   } else if (item.id && !record && item.source !== "disk" && item.source !== "rule") {
-    body += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
+    act += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
   }
-  if (IB.sending === item.key) body += `<div class="dim">Sending…</div>`;
-  body += ibRestartHtml(item);
+  if (IB.sending === item.key) act += `<div class="dim">Sending…</div>`;
+  act += ibRestartHtml(item);
   if (IB.said && IB.said.key === item.key) {
-    body += `<div class="idsaid">${esc(IB.said.text)}`
+    act += `<div class="idsaid">${esc(IB.said.text)}`
       + (IB.said.open ? ` <button type="button" class="btn" data-open="${esc(IB.said.open)}">Open ${esc(IB.said.open)}</button>` : "") + `</div>`;
   }
   // Under the field, since it is read only once the box is opened and its coming must move nothing.
-  if (turn) body += ibStepsHtml(item);
+  const rest = turn ? ibStepsHtml(item) : "";
   const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
     + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
     + (b.headline && !turn ? ibFact("Doing", b.headline) : "") + `</div>` : "";
@@ -382,9 +391,17 @@ function renderInboxDetail(item) {
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
     + `</div>` : "";
-  ibPut(ibDetail, head + `<div class="idbody"><div class="idmain">${body}</div>`
+  ibPut(ibDetail, head + `<div class="idbody"><div class="idmain"><div class="idread">${body}</div><div class="idact${answers.form ? " form" : ""}">${act}</div><div class="idrest">${rest}</div></div>`
     + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`, item.key);
+  // The next item is read from its top.
+  const pane = ibDetail.querySelector(".idbody");
+  if (phOn() && ibDetail.dataset.item !== item.key) pane.scrollTop = 0;
   ibDetail.dataset.item = item.key;
+}
+// Where an item is in its group, as a phone says over it: "Inbox, 1 of 4".
+function ibPosition(item, groups) {
+  const of = groups[item.group] || groups.needs;
+  return `Inbox, ${of.findIndex(i => i.key === item.key) + 1} of ${of.length}`;
 }
 // The ask a box's own item gave way to, under Needs you, or undefined.
 const ibAskOf = (needs, key) => (key && key.startsWith("turn/") ? needs.find(i => i.box === key.slice(5)) : undefined);
@@ -438,7 +455,7 @@ function ibFormHtml(item, form, busy) {
       + `<input type="text" class="idother" data-other="${i}" aria-label="${esc(q.question)}: in your own words" placeholder="${q.options.length ? "Or in your own words…" : "Your answer…"}" value="${esc(kept.typed[i] || "")}"${busy}></div>`;
   }).join("");
   return `<div class="idans"><span class="lab">Your answer</span>${qs}`
-    + `<div><button type="button" class="btn primary" data-form-send${busy}>Send</button> `
+    + `<div class="idsend"><button type="button" class="btn primary" data-form-send${busy}>Send</button> `
     + `<button type="button" class="btn quiet" data-dismiss${busy}>Dismiss</button></div></div>`;
 }
 function ibFormKept(key) {
@@ -534,6 +551,7 @@ async function ibSend(item, send, said = "", words = false) {
         IB.gone = "";
         // A second press of the key that answered, or one held down, is not an answer to it.
         IB.moved = true;
+        IB.movedAt = Date.now();
         if (!IB.sel) IB.open = false;
       }
     }
@@ -686,6 +704,7 @@ ibList.addEventListener("click", e => {
   if (row) ibSelect(row.dataset.item, ibNarrow());
 });
 ibDetail.addEventListener("click", e => {
+  if (phOn() && IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && e.target.closest("button")) return;
   ibChosen();
   const item = ibSelected(ibListed(ibGroups()));
   const t = e.target;

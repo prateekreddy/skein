@@ -1,0 +1,83 @@
+/* A phone, up to 720px wide (SKEIN-2086): one screen at a time over the bar, and every control 44px
+   tall. The last of the page's stylesheets, so it answers for what the others say. phone.js sets
+   `--ph-h` and `--ph-top`, what the keyboard leaves, and `typing` while it is up. */
+  #phbar, #phkeys, .idpos { display:none; }
+  .idclosew { display:inline-flex; align-items:center; gap:6px; }
+  /* The item's parts are boxes of their own on a phone alone. */
+  .idread, .idact, .idrest { display:contents; }
+  @media (max-width: 720px) {
+    body { position:fixed; top:var(--ph-top, 0); left:0; right:0; height:var(--ph-h, 100dvh); overflow:hidden; display:flex; flex-direction:column; }
+    #app { flex:1 1 0; height:auto; flex-direction:column; }
+    #rail, #tabs { display:none; }
+    #main { flex:1 1 0; min-height:0; }
+    body.atboxes #main { display:none; }
+    body.atboxes #rail { display:flex; flex:1 1 0; border-right:0; }
+    #nav-inbox, #nav-fleet { display:none; }
+    .rhead { height:56px; }
+    .navi { height:auto; }
+
+    #phbar { flex:none; display:flex; border-top:1px solid var(--line); background:var(--panel); padding-bottom:env(safe-area-inset-bottom); }
+    .phb { flex:1 1 0; display:flex; align-items:center; justify-content:center; gap:6px; min-height:50px; border:0; background:transparent;
+           color:var(--text-2); font-size:14px; }
+    .phb.on { color:var(--text); font-weight:650; box-shadow:inset 0 2px 0 var(--accent); }
+    body.typing #phbar, body.typing #inboxsent { display:none; }
+
+    /* Every control is a finger tall. A switch keeps its shape and takes the press around it. */
+    :is(#app, #pal, .rpover, #lost) :is(button, summary, select, input:not([type=checkbox], [type=radio])):not(.sw, .cb) { min-height:44px; }
+    :is(#app, #pal, .rpover) :is(input, textarea:not(.xterm-helper-textarea), select) { font-size:16px; }  /* smaller, and an iPhone zooms in on it */
+    :is(#app, .rpover) :is(.btn, .kb, .cstep, .fbtn, .phb) { min-width:44px; justify-content:center; }
+    .sw::before { content:""; position:absolute; inset:-13px -6px; }
+    :is(.txall, .idtick, .archeck, .rlscope label) { min-height:44px; }
+    .rrepo { padding-left:0; }
+    .rrepo .chev { width:40px; text-align:center; font-size:12px; }
+
+    /* An item over its list, which keeps its place under it. */
+    .inbox.open .ilist { visibility:hidden; }
+    .idetail { width:100%; border-left:0; box-shadow:none; background:var(--bg); }
+    .idhead { gap:4px 10px; }
+    .idhead .grow, .idhead .idclosew { display:none; }
+    #inboxdetail .idclose { order:-2; flex:1 1 0; justify-content:flex-start; padding:0; font-size:14px; }
+    .idhead .idpos { display:inline; }
+    .idhead > .btn[data-open] { order:-1; }
+    .idhead > .tag { padding-left:0; }
+    .idhead::after { content:""; order:-1; flex-basis:100%; }
+    .idhead .idbox { min-height:0; padding:4px 0; }
+    /* One scroller, with the answers held to its foot. */
+    .idbody { flex-flow:column nowrap; }
+    .idbody > * { flex:none; }
+    .idbody .idmain { display:contents; }
+    .idread, .idact, .idrest { flex:none; display:flex; flex-direction:column; gap:14px; padding:14px 16px; }
+    .idread:empty, .idact:empty, .idrest:empty { display:none; }
+    .idact { order:9; position:sticky; bottom:0; margin-top:auto; gap:10px; padding:10px 16px; max-height:calc(var(--ph-h, 100dvh) * .6);
+             overflow:auto; border-top:1px solid var(--line); background:var(--panel); }
+    .idact .idans > .lab, #inboxheld, .opt kbd { display:none; }
+    .idact .idwords > .lab { display:block; }
+    .idopts { flex-flow:column nowrap; gap:7px; }
+    .opt { flex:none; gap:2px; justify-content:center; }
+    .idreply textarea { height:44px; }
+    .idside { flex:none; }
+    /* A form of several questions is too tall to hold: it scrolls with the rest, and its Send is held. */
+    .idact.form { order:0; position:static; margin-top:0; max-height:none; overflow:visible; background:none; }
+    .idact.form .idans > .lab { display:block; }
+    .idact.form .idsend { position:sticky; bottom:0; padding:8px 0; background:var(--bg); }
+    .inbox.calm .igroup { margin:12px 0 0; border-width:1px 0; border-radius:0; }
+
+    /* Fleet's table as a card a box: its name and how long, what it does, and its three uses named. */
+    .frow { grid-template-columns:repeat(3, minmax(0, 1fr)); min-width:0; gap:6px 14px; padding:10px 16px; }
+    .frow.fhead { display:none; }
+    .frow > .fcell:first-child { grid-column:1 / 3; }
+    .frow > .fa { grid-row:1; grid-column:3; }
+    .frow > .fcell:nth-child(2) { grid-column:1 / -1; }
+    .frow > .fuse::before { font-size:11px; color:var(--dim); }
+    .frow > .fuse:nth-child(3)::before { content:"CPU cores"; }
+    .frow > .fuse:nth-child(4)::before { content:"Memory"; }
+    .frow > .fuse:nth-child(5)::before { content:"Disk"; }
+    .ksrow { flex-wrap:wrap; gap:2px 14px; }
+    .kskeys { flex-basis:100%; }
+
+    .bset { z-index:7; }  /* over the card of a terminal that dropped */
+    .btab { padding:0 9px; }
+    .btabs { padding:0; }
+    .bbody:has(> .bpanes > #terms.on) + #phkeys { flex:none; display:flex; gap:6px; padding:6px 8px; border-top:1px solid var(--line); background:var(--panel); }
+    #phkeys button { flex:1 1 0; border:1px solid var(--border-3); border-radius:6px; background:var(--elevated); color:var(--text); font-family:var(--mono); font-size:14px; }
+  }

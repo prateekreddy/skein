@@ -18,6 +18,7 @@
 <!-- include update.css -->
 <!-- include keys.css -->
 <!-- include noauth.css -->
+<!-- include phone.css -->
 </style>
 </head>
 <body>
@@ -87,9 +88,12 @@
           </div>
           <aside class="bset" id="boxset" hidden aria-label="This box's settings"></aside>
         </div>
+        <div id="phkeys" role="group" aria-label="Keys for the terminal"><button type="button" data-key="esc">Esc</button><button type="button" data-key="up" aria-label="Up">↑</button><button type="button" data-key="down" aria-label="Down">↓</button><button type="button" data-key="enter">Enter</button></div>
       </section>
     </div>
   </main>
+  <!-- A phone's three places, at the foot of the screen (phone.js draws it). -->
+  <nav id="phbar" aria-label="Places"></nav>
 </div>
 
 <div id="pal" aria-hidden="true">
@@ -142,6 +146,7 @@
 <!-- include mailbox.js -->
 <!-- include keys.js -->
 <!-- include firstrun.js -->
+<!-- include phone.js -->
 <!-- include palette.js -->
 <!-- include dialog.js -->
 <!-- include boot.js -->

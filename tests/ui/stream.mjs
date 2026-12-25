@@ -400,15 +400,13 @@ await check("it says so with the time, at every width, and calls neither a box n
     await page.setViewportSize({ width, height: 800 });
     // The terminal takes its new width on the page's next frame, which this stopped clock holds.
     await page.clock.runFor(100);
-    // Down the page as well: at a phone's width the page itself scrolls.
-    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
     const seen = await lost.evaluate(el => {
       const r = el.getBoundingClientRect();
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return { top: r.top, right: r.right, hit: hit === el, wide: document.documentElement.scrollWidth, tall: document.documentElement.scrollHeight };
     });
     if (!seen.hit || seen.top < 0 || seen.right > width || seen.wide > width) throw new Error(`at ${width}px: ${JSON.stringify(seen)}`);
-    if (width > 720 && seen.tall > 800) throw new Error(`at ${width}px the page grew to ${seen.tall}px`);
+    if (seen.tall > 800) throw new Error(`at ${width}px the page grew to ${seen.tall}px`);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   // A repo not in hand.
