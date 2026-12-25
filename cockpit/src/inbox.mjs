@@ -886,16 +886,14 @@ export function inboxRefused(status, body, when) {
 // What a phone's list says of the ask that filled the screen and went away (`key`, `inboxKeyOf`'s),
 // or "" for an item that is no ask. Only the requests skein keeps a record of say what became of
 // them; a prompt answered in its box's terminal, and one whose turn was stopped, both just go.
-const INBOX_ANSWERED = new Set(["answered", "dismissed", "approved", "installed", "failed", "granted", "denied", "accepted", "declined"]);
 export function inboxLeftSays(key, lists) {
-  const m = /^(question|permission|package|git-write|rule|disk|identity|box)\/([^/]*)\/(.*)$/.exec(String(key || ""));
-  if (!m) return "";
-  const [, source, name, id] = m;
-  const of = lists || {};
-  const list = { "question": of.asks, "package": of.packages, "git-write": of.writes, "rule": of.rules, "disk": of.disks }[source];
-  const state = ((Array.isArray(list) && list.find(x => x && x.id === id && x.box === name)) || {}).state;
-  if (state === "withdrawn") return `${name} withdrew the request you had open.`;
-  if (INBOX_ANSWERED.has(state)) return `The request you had open from ${name} was answered elsewhere.`;
+  const [, source, name, id] = /^([^/]+)\/([^/]*)\/(.*)$/.exec(String(key || "")) || [];
+  const { answers, decided: [from, decidedAs] = [] } = INBOX_KINDS[source] || {};
+  if (!answers && source !== "identity" && source !== "box") return "";
+  const list = (lists || {})[from];
+  const was = Array.isArray(list) && list.find(x => x && x.id === id && x.box === name);
+  if (was && was.state === "withdrawn") return `${name} withdrew the request you had open.`;
+  if (was && decidedAs(was)[0]) return `The request you had open from ${name} was answered elsewhere.`;
   return `The request you had open from ${name} is no longer waiting. It may have been answered elsewhere.`;
 }
 

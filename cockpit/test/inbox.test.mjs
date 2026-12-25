@@ -686,6 +686,13 @@ test("what a phone's list says of the ask that was open is what its record says"
   assert.equal(inboxLeftSays("question/web-main/q-1", lists), answered);
   assert.equal(inboxLeftSays("question/web-two/q-1", lists), "web-two withdrew the request you had open.");
   assert.equal(inboxLeftSays("question/web-main/q-2", lists), maybe);
+  // Each kind skein keeps a record of, by its own list and its own states.
+  const each = { packages: ["package", "failed"], writes: ["git-write", "granted"], disks: ["disk", "denied"], rules: ["rule", "declined"] };
+  for (const [list, [source, state]] of Object.entries(each)) {
+    const of = said => ({ [list]: [{ id: "x-1", box: "web-main", state: said }] });
+    assert.equal(inboxLeftSays(`${source}/web-main/x-1`, of(state)), answered, source);
+    assert.equal(inboxLeftSays(`${source}/web-main/x-1`, of("pending")), maybe, source);
+  }
   assert.equal(inboxLeftSays("permission/web-main/toolu_1", lists), maybe);
   assert.equal(inboxLeftSays("package/web-main/p-1", {}), maybe);
   for (const key of ["", null, "setup/agent_login/", "login/claude", "turn/web-main"]) assert.equal(inboxLeftSays(key, lists), "");
