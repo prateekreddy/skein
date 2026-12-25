@@ -297,6 +297,10 @@ pub struct FarJob {
     /// Why nothing was deleted, when what to delete could not be known; empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub not_deleted: String,
+    /// Why it was given up, when it was refused here: what the machine that sent it is told if the
+    /// answer to its send was lost. Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// Send one job, or say why it runs here. Never fails otherwise: every way a send can go wrong
@@ -350,6 +354,7 @@ fn send_within(
         match ask_offer(&mut far, ready.as_ref().ok()) {
             Asked::Has(there) => match there.state {
                 State::Receiving => heard = std::time::Instant::now(),
+                State::GivenUp if !there.why.is_empty() => return here(there.why),
                 State::GivenUp => return here(refusal.unwrap_or_else(|| gave_up(&peer.name))),
                 _ => return went(&peer.name, ready.ok(), changed, there),
             },
@@ -981,7 +986,11 @@ pub fn receive(
     if let Ok(v) = visiting_of(home, peer, &job.from_box) {
         match FarJob::look(home, &v, &job.id, std::time::SystemTime::now())? {
             Some(there) if there.state == State::GivenUp => {
-                return Err((409, gave_up(&status.machine)))
+                let why = match there.why.is_empty() {
+                    true => gave_up(&status.machine),
+                    false => there.why,
+                };
+                return Err((409, why));
             }
             Some(there) => {
                 // Read to its end, so the answer finds the sender listening.
@@ -1002,9 +1011,13 @@ pub fn receive(
         &job.from_box,
     )
     .map_err(|e| (400, e))?;
-    start_sent(home, &v, &job, body).inspect_err(|_| {
+    start_sent(home, &v, &job, body).inspect_err(|(_, why)| {
         let now = unix(std::time::SystemTime::now());
-        let _ = FarJob::new(&v, &job.id, State::GivenUp, now).keep(home);
+        let given_up = FarJob {
+            why: why.clone(),
+            ..FarJob::new(&v, &job.id, State::GivenUp, now)
+        };
+        let _ = given_up.keep(home);
     })
 }
 
@@ -2651,7 +2664,8 @@ mod tests {
     ///
     /// What would make it fail: a send with no answer taken as one that did not arrive (`Here`, and
     /// the job runs on both), the job sent a second time where the first arrived, or the note not
-    /// written, or not read, before anything else is decided.
+    /// written, or not read, before anything else is decided. And, for a job refused there, why it
+    /// was not said here (SKEIN-2116), which is where a person looks for it.
     #[test]
     fn a_job_whose_send_had_no_answer_runs_here_only_if_it_never_will_there() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -2659,9 +2673,10 @@ mod tests {
         enum Then {
             HasIt,
             GaveUp,
+            Refused,
             Silent,
         }
-        for then in [Then::HasIt, Then::GaveUp, Then::Silent] {
+        for then in [Then::HasIt, Then::GaveUp, Then::Refused, Then::Silent] {
             let (_g, _env, home) = pinned();
             let (places, job) = one_to_send(&home);
             let note = unsure_path(&places, "demo-one", "j-1");
@@ -2684,6 +2699,12 @@ mod tests {
                 serde_json::to_vec(&answer(Some(job))).unwrap()
             };
             let (runs, gave_up) = (has(State::Running), has(State::GivenUp));
+            let refused = FarJob {
+                state: State::GivenUp,
+                why: "its visiting box would not start: no room".into(),
+                ..FarJob::default()
+            };
+            let refused = serde_json::to_vec(&answer(Some(refused))).unwrap();
             let noted = note.clone();
             crate::machine::call::tests::stand_in(
                 &home,
@@ -2699,6 +2720,7 @@ mod tests {
                         (0, _) => Some((200, lacks.clone())),
                         (_, Then::HasIt) => Some((200, runs.clone())),
                         (_, Then::GaveUp) => Some((200, gave_up.clone())),
+                        (_, Then::Refused) => Some((200, refused.clone())),
                         (_, Then::Silent) => None,
                     }
                 }),
@@ -2728,6 +2750,11 @@ mod tests {
                     matches!(&outcome, Outcome::Here(why) if why.starts_with("sending to mini-01")
                         && why.ends_with("; running here")),
                     "{outcome:?}"
+                ),
+                Then::Refused => assert_eq!(
+                    outcome,
+                    Outcome::Here("its visiting box would not start: no room; running here".into()),
+                    "the job does not say why it was not run there"
                 ),
                 Then::Silent => {
                     assert!(
@@ -2841,8 +2868,18 @@ mod tests {
         let (job, _) = output(&home, &peer, &follow("j-stopped")).unwrap();
         assert_eq!(job.state, State::GivenUp);
 
-        assert_eq!(send("j-refused").unwrap_err().0, 503);
+        // Why its box would not start is on the job for as long as it is kept, for a machine that
+        // did not hear the first answer (SKEIN-2116).
+        let (status, why) = send("j-refused").unwrap_err();
+        assert_eq!(status, 503);
+        assert!(
+            why.starts_with("its visiting box would not start: "),
+            "{why}"
+        );
         assert_eq!(offered("j-refused"), Ok(Some(State::GivenUp)));
+        let kept = offer(&home, &peer, &ask("j-refused")).unwrap().job.unwrap();
+        assert_eq!(kept.why, why);
+        assert_eq!(send("j-refused"), Err((409, why)));
         takes(false);
         assert_eq!(offered("j-off"), Err(503));
         takes(true);

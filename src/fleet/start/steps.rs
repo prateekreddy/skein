@@ -312,6 +312,8 @@ impl<'a> Start<'a> {
             // Only where the box is left running without something (SKEIN-1922): before that the
             // terminal says it, and the box is as down as it was.
             (Kind::Reopened, _) => self.starting.step.get().is_some_and(StartStep::box_is_up),
+            // Its box is in no list here. The machine that sent the job is told, and keeps it with
+            // the job (`remotejob::FarJob::why`).
             (Kind::Visiting, _) => false,
         }
     }
