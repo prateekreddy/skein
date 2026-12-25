@@ -5,10 +5,16 @@
 //! # Heard from two ways
 //!
 //! A look ([`look_once`]) tells every peer this machine has an address for its status and hears
-//! theirs, over [`super::pair::hello`]. A peer this machine has no address for (it joined with a
-//! code made here and never made one of its own) cannot be asked, but it asks this one on its own
-//! looks, and the machine port's hello route records what it said ([`heard_from`]). So both rows
-//! of a pairing have a status whenever either side can reach the other.
+//! theirs, over [`super::pair::hello`]. A peer this machine has no way to cannot be asked, but it
+//! asks this one on its own looks, and the machine port's hello route records what it said
+//! ([`heard_from`]). So both rows of a pairing have a status whenever either side can reach the
+//! other, and [`Heard`] keeps the two apart, so the page can say which way works.
+//!
+//! # Finding the way back
+//!
+//! A status says where its machine is reached ([`super::pair::Hello::reached_at`]). A look that has
+//! no address for a peer, or whose address did not answer, tries those ([`super::pair::find_way`]):
+//! that is how pairing once, on one machine, ends with both reaching each other where they can.
 //!
 //! # Kept in this process, not on the volume
 //!
@@ -61,6 +67,19 @@ pub struct Heard {
     pub missed_at: Option<u64>,
     /// Why that look did not reach it.
     pub missed: Option<String>,
+    /// Unix seconds: the last time it answered this machine, so this machine reaches it.
+    pub answered_at: Option<u64>,
+    /// Unix seconds: the last time it asked this machine, so it reaches this machine.
+    pub asked_at: Option<u64>,
+}
+
+/// Which of the two ways a status came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Came {
+    /// It answered this machine.
+    Answered,
+    /// It asked this machine.
+    Asked,
 }
 
 fn heard_map() -> std::sync::MutexGuard<'static, BTreeMap<String, Heard>> {
@@ -73,9 +92,10 @@ pub fn heard(fleet_id: &str) -> Option<Heard> {
     heard_map().get(fleet_id).cloned()
 }
 
-/// `fleet_id` said `status` at `now`, answering a look or asking this machine. A status that names
-/// another fleet is not taken.
-pub fn heard_from(fleet_id: &str, status: Hello, now: u64) {
+/// `fleet_id` said `status` at `now`, and it `came` one way or the other. A status that names
+/// another fleet is not taken. Only an answer ends a miss: a peer that asks this machine is no
+/// nearer to being reached from it.
+pub fn heard_from(fleet_id: &str, status: Hello, came: Came, now: u64) {
     if status.fleet_id != fleet_id {
         return;
     }
@@ -83,8 +103,14 @@ pub fn heard_from(fleet_id: &str, status: Hello, now: u64) {
     let h = map.entry(fleet_id.to_string()).or_default();
     h.at = Some(now);
     h.status = Some(status);
-    h.missed_at = None;
-    h.missed = None;
+    match came {
+        Came::Answered => {
+            h.answered_at = Some(now);
+            h.missed_at = None;
+            h.missed = None;
+        }
+        Came::Asked => h.asked_at = Some(now),
+    }
 }
 
 /// A look at `fleet_id` reached nothing at `now`, for `why`. What it said last is kept.
@@ -100,27 +126,46 @@ pub fn drop_heard(fleet_id: &str) {
     heard_map().remove(fleet_id);
 }
 
-/// One look at every peer this machine has an address for: tell each `ours`, and record what it
-/// answers. A peer that answers that it does not know this machine forgot it, and is forgotten here
-/// too, with a note for the Fleet page ([`super::pair::was_forgotten_by`]). Each peer in turn, so a
-/// look takes as long as its slowest unreachable peer's connect timeout; with the handful of
-/// machines a person pairs that is the trade for one thread.
-pub fn look_once(home: &Path, ours: &Hello, now: impl Fn() -> u64) {
+/// One look at every peer: tell each `ours`, and record what it answers. A peer that answers that it
+/// does not know this machine forgot it, and is forgotten here too, with a note for the page
+/// ([`super::pair::was_forgotten_by`]). Each peer on a thread of its own, so one that is
+/// asleep does not make another's status stale.
+pub fn look_once(home: &Path, ours: &Hello, now: impl Fn() -> u64 + Sync) {
     let peers: Vec<Peer> = super::pair::peers(home);
     // A peer forgotten since its last look leaves nothing behind in the readings.
     {
         let mut map = heard_map();
         map.retain(|id, _| peers.iter().any(|p| &p.fleet_id == id));
     }
-    for peer in peers.into_iter().filter(|p| p.address.is_some()) {
-        match super::pair::hello(home, &peer.fleet_id, ours) {
-            Ok(status) => heard_from(&peer.fleet_id, status, now()),
-            Err(Unheard::Forgot(why)) => match super::pair::was_forgotten_by(home, &peer, now()) {
-                Ok(_) => drop_heard(&peer.fleet_id),
-                Err(e) => missed(&peer.fleet_id, &format!("{why}; and {e}"), now()),
-            },
-            Err(Unheard::Missed(why)) => missed(&peer.fleet_id, &why, now()),
+    std::thread::scope(|all| {
+        for peer in &peers {
+            all.spawn(|| look_at(home, peer, ours, &now));
         }
+    });
+}
+
+fn look_at(home: &Path, peer: &Peer, ours: &Hello, now: &impl Fn() -> u64) {
+    let id = &peer.fleet_id;
+    let mut asked = peer
+        .address
+        .is_some()
+        .then(|| super::pair::hello(home, id, ours));
+    if !matches!(asked, Some(Ok(_) | Err(Unheard::Forgot(_)))) {
+        let said = heard(id).and_then(|h| h.status).unwrap_or_default();
+        match super::pair::find_way(home, peer, &said.reached_at) {
+            Ok(Some(_)) => asked = Some(super::pair::hello(home, id, ours)),
+            Ok(None) => {}
+            Err(why) => eprintln!("skein: the way to {} was not recorded: {why}", peer.name),
+        }
+    }
+    match asked {
+        None => {}
+        Some(Ok(status)) => heard_from(id, status, Came::Answered, now()),
+        Some(Err(Unheard::Forgot(why))) => match super::pair::was_forgotten_by(home, peer, now()) {
+            Ok(_) => drop_heard(id),
+            Err(e) => missed(id, &format!("{why}; and {e}"), now()),
+        },
+        Some(Err(Unheard::Missed(why))) => missed(id, &why, now()),
     }
 }
 
@@ -138,6 +183,7 @@ mod tests {
             cores_free: Some(6),
             holds_repos: true,
             takes_jobs: false,
+            ..Hello::default()
         }
     }
 
@@ -150,7 +196,7 @@ mod tests {
     fn a_missed_look_keeps_the_last_status_and_its_time() {
         let id = "fleet-look-kept";
         drop_heard(id);
-        heard_from(id, status(id), 100);
+        heard_from(id, status(id), Came::Answered, 100);
         missed(id, "nothing answered", 110);
         let h = heard(id).unwrap();
         assert_eq!(h.at, Some(100), "the time it was last heard from went");
@@ -159,15 +205,24 @@ mod tests {
             (h.missed_at, h.missed.as_deref()),
             (Some(110), Some("nothing answered"))
         );
-        heard_from(id, status(id), 120);
+        heard_from(id, status(id), Came::Answered, 120);
         let h = heard(id).unwrap();
         assert_eq!((h.at, h.missed_at, h.missed), (Some(120), None, None));
-        heard_from(id, status("fleet-someone-else"), 130);
+        heard_from(id, status("fleet-someone-else"), Came::Answered, 130);
         assert_eq!(
             heard(id).unwrap().at,
             Some(120),
             "another fleet's status was taken"
         );
+        // Fails if an ask is taken for an answer: this machine still does not reach that one.
+        missed(id, "nothing answered", 140);
+        heard_from(id, status(id), Came::Asked, 150);
+        let h = heard(id).unwrap();
+        assert_eq!(
+            (h.at, h.asked_at, h.answered_at),
+            (Some(150), Some(150), Some(120))
+        );
+        assert_eq!(h.missed.as_deref(), Some("nothing answered"));
         drop_heard(id);
         assert_eq!(heard(id), None);
     }

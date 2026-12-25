@@ -105,7 +105,9 @@ HOME_USERS = {
                                 "listen file, which the broker is given the home for"),
     "src/place/crossing.rs": (1, "whether the fleet has started its GitHub broker, from its listen "
                                  "file, so a crossing carries no GH_TOKEN; given the home as above"),
-    "src/bin/skein-server/pairing.rs": (8, "pairing is given the home; its paths are "
+    "src/bin/skein-server/letin.rs": (2, "the switch for other machines is given the home; its "
+                                     "paths are `state::home::machine`'s"),
+    "src/bin/skein-server/pairing.rs": (9, "pairing is given the home; its paths are "
                                            "`state::home::machine`"),
     "src/bin/skein-server/reconcilers.rs": (1, "the paired-machine look is a reconciler given the "
                                                "home; its paths are `state::home::machine`"),

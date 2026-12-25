@@ -6,6 +6,7 @@
 //! nothing in this process can ask `sbx`, and the warden is what can (`warden/src/sightings.rs`).
 
 pub mod call;
+pub mod letin;
 pub mod look;
 pub mod pair;
 pub mod repo;

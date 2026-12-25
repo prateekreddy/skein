@@ -486,6 +486,12 @@
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
   .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
+  .omcopy, .omjoin { flex:1 0 100%; min-width:0; display:flex; align-items:flex-start; gap:8px; }
+  .omcopy code { flex:0 1 auto; min-width:0; padding:5px 8px; border-radius:6px; background:var(--inset); border:1px solid var(--line); overflow-wrap:anywhere; user-select:all; }
+  .omcopy .btn, .omjoin .btn { flex:none; }
+  .omjoin input { flex:0 1 460px; min-width:0; height:28px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
+  .omjoin input:focus { outline:none; border-color:var(--accent); }
+  .ompeer + .ompeer { margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
   .bssaid:empty { display:none; }
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }

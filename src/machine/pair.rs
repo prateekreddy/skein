@@ -105,9 +105,9 @@ pub struct Peer {
     pub fleet_id: String,
     /// The name it gave itself when it paired.
     pub name: String,
-    /// Where this machine reaches it, when it is known. The machine that joined is known by what
-    /// the person typed; the machine that offered knows the joiner's address only if the joiner
-    /// has offered a code itself before, which is where a machine says where it is reached.
+    /// Where this machine reaches it, when it is known. The machine that offered is known by the
+    /// line that was pasted; the one that joined, by the first of the addresses it says it is
+    /// reached at that answered with its certificate ([`find_way`]).
     pub address: Option<String>,
     /// Unix seconds.
     pub paired_at: u64,
@@ -130,9 +130,9 @@ pub fn reach_of(peer: &Peer) -> Result<Address, String> {
     }
     let address = peer.address.as_deref().ok_or_else(|| {
         format!(
-            "this machine does not know where {} is reached: {} paired with this one, so it \
-             reaches this one and not the other way round",
-            peer.name, peer.name
+            "this machine cannot reach {}, which only reaches this one: turn on \"Let my other \
+             machines reach this skein\" there, in Settings, Other machines",
+            peer.name
         )
     })?;
     parse_address(address)
@@ -194,7 +194,7 @@ pub struct Fingerprints {
 /// Every field past the first two has a default, so an answer from a skein that sends fewer reads
 /// as protocol 0, which is not [`PROTOCOL`], and the page says that machine runs a different skein
 /// rather than drawing zeros as its status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub fleet_id: String,
     pub machine: String,
@@ -214,6 +214,13 @@ pub struct Hello {
     pub holds_repos: bool,
     #[serde(default)]
     pub takes_jobs: bool,
+    /// Whether its own switch lets other machines reach it ([`super::letin`]).
+    #[serde(default)]
+    pub lets_in: bool,
+    /// Where it says it is reached while they can. The machine it says this to tries each, trusting
+    /// only the certificate it paired with ([`find_way`]).
+    #[serde(default)]
+    pub reached_at: Vec<String>,
 }
 
 /// The machine routes' protocol. One number, and no older one is spoken: two machines on different
@@ -247,8 +254,14 @@ pub struct Offered {
 }
 
 impl Offered {
-    /// The code as the page shows it, in groups of four. The person has to read it to type it into
-    /// the other cockpit; this is the one place it leaves the type.
+    /// The line the person pastes into the other cockpit: where this machine is reached, and the
+    /// code. No certificate is in it, because the proofs bind both ([the module's text](self)).
+    pub fn line_for_the_page(&self) -> String {
+        format!("{LINE}{}/{}", self.address, self.code_for_the_page())
+    }
+
+    /// The code in groups of four, for the page. The person carries it to the other cockpit, in the
+    /// line or by hand; this is the one place it leaves the type.
     pub fn code_for_the_page(&self) -> String {
         grouped(self.code.expose())
     }
@@ -263,8 +276,6 @@ pub struct Asked {
     pub nonce: String,
     /// HMAC-SHA256 under the code, hex.
     pub proof: String,
-    #[serde(default)]
-    pub address: Option<String>,
 }
 
 /// What the offering machine answers when the proof is right.
@@ -390,6 +401,23 @@ fn is_name(host: &str) -> bool {
         })
 }
 
+/// What a line made by [`Offered::line_for_the_page`] starts with.
+pub const LINE: &str = "skein-pair://";
+
+/// Read a pasted line: the other machine's address and its code.
+pub fn parse_line(pasted: &str) -> Result<(String, String), String> {
+    let not = || {
+        "That is not a line from another skein. On the other machine, open Settings, Other \
+         machines, and copy the whole line it shows; it starts with skein-pair://."
+            .to_string()
+    };
+    let rest = pasted.trim().strip_prefix(LINE).ok_or_else(not)?;
+    let (address, code) = rest.split_once('/').ok_or_else(not)?;
+    let address = parse_address(address).map_err(|_| not())?;
+    normalise_code(code).map_err(|_| not())?;
+    Ok((address.to_string(), code.trim().to_string()))
+}
+
 /// A code as typed, made comparable: case and dashes and spaces ignored, and the letters Crockford
 /// reads as digits read as them.
 pub fn normalise_code(typed: &str) -> Result<Secret, String> {
@@ -413,8 +441,8 @@ pub fn normalise_code(typed: &str) -> Result<Secret, String> {
 }
 
 fn bad_code() -> String {
-    "A pairing code is 20 letters and digits in groups of four, as the other machine's Fleet page \
-     shows it."
+    "A pairing code is 20 letters and digits in groups of four, as the other machine shows it under \
+     Settings, Other machines."
         .to_string()
 }
 
@@ -434,7 +462,7 @@ fn dir(home: &Path) -> PathBuf {
     crate::state::home::machine(home)
 }
 
-fn ensure_dir(home: &Path) -> Result<PathBuf, String> {
+pub(super) fn ensure_dir(home: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
     let dir = dir(home);
     std::fs::DirBuilder::new()
@@ -482,6 +510,23 @@ fn own_address_path(dir: &Path) -> PathBuf {
 fn withdraw(dir: &Path) {
     let _ = std::fs::remove_file(offer_code_path(dir));
     let _ = std::fs::remove_file(offer_path(dir));
+}
+
+/// Close the code this machine has open, if any.
+pub fn withdraw_offer(home: &Path) -> Result<(), String> {
+    if !offer_code_path(&dir(home)).exists() {
+        return Ok(());
+    }
+    locked(home, |dir| {
+        withdraw(dir);
+        Ok(())
+    })
+}
+
+/// Where the person last said this machine is reached, if they have.
+pub fn own_address(home: &Path) -> Option<String> {
+    let said = std::fs::read_to_string(own_address_path(&dir(home))).ok()?;
+    parse_address(&said).ok().map(|a| a.to_string())
 }
 
 fn read_offer(dir: &Path) -> Option<(OfferRecord, Secret)> {
@@ -547,7 +592,7 @@ pub fn peers(home: &Path) -> Vec<Peer> {
     read_peers(&dir(home))
 }
 
-/// Why [`peers`] cannot be read, and `None` when they can, none at all included: the Fleet page says
+/// Why [`peers`] cannot be read, and `None` when they can, none at all included: the page says
 /// it where they are listed, since [`peers`] reads as none.
 pub fn peers_unread(home: &Path) -> Option<crate::state::locks::Unread> {
     let why = crate::util::read_json_or_why::<Vec<Peer>>(&peers_path(&dir(home))).err()?;
@@ -584,7 +629,7 @@ pub enum Told {
     /// a code made here and has never made one itself), so nothing could be sent. It still finds
     /// out: it has this machine's address, since it typed it to pair, and the next time it looks
     /// for this one ([`super::look`]) this machine refuses its certificate, and it forgets this one
-    /// then and says so on its own Fleet page.
+    /// then and says so on its own Settings, Other machines.
     NoAddress,
     /// It could not be reached, or did not answer as a machine port does; the sentence says which.
     /// It keeps its record until it next reaches this machine, when it is refused and forgets this
@@ -755,7 +800,7 @@ pub fn was_forgotten_by(home: &Path, peer: &Peer, now: u64) -> Result<Option<For
             notes.push(note.clone());
         }) {
             eprintln!(
-                "skein: {} forgot this machine, and the Fleet page will not say so: {why}",
+                "skein: {} forgot this machine, and its page will not say so: {why}",
                 note.name
             );
         }
@@ -831,10 +876,6 @@ pub fn answer(
             "nonce and proof are 32 bytes of hex".into(),
         ));
     }
-    let address = match asked.address.as_deref() {
-        None | Some("") => None,
-        Some(a) => Some(parse_address(a).map_err(Refusal::Malformed)?.to_string()),
-    };
     if asked.fleet_id == here.fleet_id {
         return Err(Refusal::Itself);
     }
@@ -870,6 +911,11 @@ pub fn answer(
         let theirs = asked.nonce.to_ascii_lowercase();
         let secret = derive_secret(&code, &here.fleet_id, &asked.fleet_id, &theirs, &ours, seen);
         let proof = accept_proof(&code, here, &asked.fleet_id, &theirs, &ours, seen);
+        // Pairing again says nothing about how that machine is reached, so what is known stays.
+        let before = read_peers(dir)
+            .into_iter()
+            .find(|p| p.fleet_id == asked.fleet_id);
+        let (address, ssh) = before.map(|p| (p.address, p.ssh)).unwrap_or_default();
         record(
             dir,
             Peer {
@@ -878,7 +924,7 @@ pub fn answer(
                 address,
                 paired_at: now,
                 fingerprint: seen.joiner.clone(),
-                ssh: None,
+                ssh,
             },
             &secret,
         )?;
@@ -911,15 +957,11 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         joiner: id.fingerprint.clone(),
     };
     let nonce = random_hex32()?;
-    let own = std::fs::read_to_string(own_address_path(&dir(&here.home)))
-        .ok()
-        .filter(|a| parse_address(a).is_ok());
     let asked = Asked {
         fleet_id: here.fleet_id.clone(),
         machine: here.machine.clone(),
         proof: join_proof(&code, &here.fleet_id, &here.machine, &nonce, &seen),
         nonce: nonce.clone(),
-        address: own,
     };
     let body = serde_json::to_string(&asked).map_err(|e| e.to_string())?;
     let (status, reply) = exchange(&mut open, &at, "POST", PAIR_PATH, Some(&body))?;
@@ -927,9 +969,9 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         200 => {}
         403 => {
             return Err(format!(
-                "{at} did not take that code: it is not the code open there, it has expired, or it \
-                 was mistyped. Make a new code on that machine and type it here."
-            ))
+            "{at} did not take that line: it was used already, it is more than ten minutes old, \
+                 or a newer one was made. Make a new line on that machine and paste it here."
+        ))
         }
         409 => {
             return Err(format!(
@@ -1157,6 +1199,46 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
     Ok(hello)
 }
 
+/// How many of the addresses a machine says it is reached at are tried.
+const WAYS_TRIED: usize = 8;
+
+/// Find a way to `peer` among `candidates`, the addresses it said it is reached at, and record the
+/// first where a machine port answers with the certificate it paired with. Anything else at one of
+/// them is not that machine, and is told nothing. A machine reached through SSH keeps that way: it
+/// is what the person chose.
+pub fn find_way(home: &Path, peer: &Peer, candidates: &[String]) -> Result<Option<String>, String> {
+    if peer.ssh.is_some() {
+        return Ok(None);
+    }
+    // At once, so that addresses nothing answers at cost one connect timeout between them.
+    let answers = &|c: &String| {
+        let at = parse_address(c).ok()?;
+        answers_at(home, &at, Some(peer.fingerprint.clone())).ok()?;
+        Some(at.to_string())
+    };
+    let found = std::thread::scope(|all| {
+        let tries: Vec<_> = candidates
+            .iter()
+            .take(WAYS_TRIED)
+            .map(|c| all.spawn(move || answers(c)))
+            .collect();
+        tries.into_iter().find_map(|t| t.join().ok().flatten())
+    });
+    let Some(found) = found else { return Ok(None) };
+    locked(home, |dir| {
+        crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
+            // Only the pairing it was found for: it may have been forgotten or made again since.
+            let same = peers.iter_mut().find(|p| {
+                p.fleet_id == peer.fleet_id && p.fingerprint == peer.fingerprint && p.ssh.is_none()
+            });
+            Ok(same.map(|p| {
+                p.address = Some(found.clone());
+                found.clone()
+            }))
+        })
+    })
+}
+
 pub(super) fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
     if crate::util::in_test() && !loopback(&at.host) {
         return Err(format!(
@@ -1188,8 +1270,8 @@ pub(super) fn open(
     use std::net::ToSocketAddrs;
     let nothing = |e: &dyn std::fmt::Display| {
         format!(
-            "nothing answered at {at} ({e}). Check the address, and that the other machine is \
-             answering other machines."
+            "nothing answered at {at} ({e}). Check that \"Let my other machines reach this skein\" is \
+             on there, and that both machines are on one network"
         )
     };
     let addrs = (at.host.as_str(), at.port)
@@ -1284,22 +1366,14 @@ fn exchange(
 // The machine port's address, once the server has bound it.
 // ------------------------------------------------------------------------------------------------
 
-static ANSWERING_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Called by the server once it answers other machines on `addr`. Also written to
-/// `private/machine/port`, so a person (or a test) on this machine can read which port it took.
+/// Called by the server once it answers other machines on `addr`: `private/machine/port`, so a
+/// person (or a test) on this machine can read which port it took.
 pub fn now_answering_at(home: &Path, addr: &std::net::SocketAddr) -> Result<(), String> {
-    let _ = ANSWERING_AT.set(addr.to_string());
     let dir = ensure_dir(home)?;
     crate::util::write_atomic(&dir.join("port"), &dir, addr.port().to_string().as_bytes())
 }
 
-/// Where this server answers other machines, when it does.
-pub fn answering_at() -> Option<String> {
-    ANSWERING_AT.get().cloned()
-}
-
-/// Forget a port an earlier run wrote, when this run answers no other machine.
+/// Take that number back: this machine answers no other machine now.
 pub fn not_answering(home: &Path) {
     let _ = std::fs::remove_file(dir(home).join("port"));
 }
@@ -1414,7 +1488,6 @@ mod tests {
                 machine: joiner.machine.clone(),
                 nonce: nonce.clone(),
                 proof,
-                address: None,
             },
             nonce,
         )
@@ -1581,6 +1654,69 @@ mod tests {
             Refusal::NotThisCode,
             "an expired code paired"
         );
+    }
+
+    /// **Pairing again keeps how the other machine is reached**, through SSH or at an address.
+    /// What would make it fail: `answer` recording a peer with neither (jobs to it would stop until
+    /// somebody typed the route in again), or taking either from another peer's record.
+    #[test]
+    fn pairing_again_keeps_how_the_other_machine_is_reached() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let max = here(&a, "fleet-bbbb", "m3-max");
+        let route = super::super::tunnel::parse("ssh://pat@mini-01.example.net")
+            .unwrap()
+            .unwrap();
+        let known = Peer {
+            fleet_id: "fleet-bbbb".into(),
+            name: "m3-max".into(),
+            address: Some(route.shown()),
+            paired_at: 1,
+            fingerprint: "ee".repeat(32),
+            ssh: Some(route.clone()),
+        };
+        let dir = ensure_dir(&a).unwrap();
+        record(&dir, known, &Secret::new("skein-test-old")).unwrap();
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let (asked, _) = asked_for(&max, &offered.code_for_the_page());
+        answer(&mini, &asked, &seen(), 1_001).unwrap();
+        let again = peers(&a).remove(0);
+        assert_eq!(again.fingerprint, seen().joiner, "the old pin was kept");
+        assert_eq!(
+            again.address.as_deref(),
+            Some("ssh://pat@mini-01.example.net")
+        );
+        assert_eq!(again.ssh, Some(route));
+
+        let offered = offer(&mini, "127.0.0.1", 2_000).unwrap();
+        let (asked, _) = asked_for(&here(&a, "fleet-cccc", "air"), &offered.code_for_the_page());
+        answer(&mini, &asked, &seen(), 2_001).unwrap();
+        let air = peers(&a).into_iter().find(|p| p.name == "air").unwrap();
+        assert_eq!((air.address, air.ssh), (None, None));
+    }
+
+    /// **The line reads back as the address and the code it was made of, and nothing else is one.**
+    /// What would make it fail: the address and the code split at the wrong slash, a line cut short
+    /// taken (its code would only be refused by the other machine, as a wrong try against it), or a
+    /// web address taken.
+    #[test]
+    fn a_pasted_line_is_the_address_and_the_code() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        for address in ["192.168.1.20:7879", "[fd00::2]:9000", "mini-01.lan:7879"] {
+            let offered = offer(&mini, address, 1_000).unwrap();
+            let line = offered.line_for_the_page();
+            assert!(line.starts_with("skein-pair://"), "{line}");
+            let (at, code) = parse_line(&format!("  {line}\n")).unwrap();
+            assert_eq!(at, address);
+            assert!(normalise_code(&code).unwrap().same(offered.code.expose()));
+            assert!(parse_line(&line[..line.len() - 1]).is_err(), "cut short");
+        }
+        for bad in ["", "7KQ2-M0P1-ABCD-EFGH-9XYZ", "https://mini-01.example/x"] {
+            assert!(parse_line(bad).unwrap_err().contains("skein-pair://"));
+        }
     }
 
     /// **A proof made over another certificate is refused, by either side.** A machine in between

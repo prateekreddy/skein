@@ -36,28 +36,6 @@
 // - `config::holds_refusal` not asked by `add_repo_with_token` or `admit_new_box`: "with none
 //   held Holds turns off, and adding a repo and creating a box are then refused".
 //
-// Paired machines, Add a machine and Forget (SKEIN-1740, SKEIN-1767):
-//
-// - Forget's click calling `fsForget` at once instead of asking: "Forget asks in the page, with what
-//   it costs and what the other machine keeps, and Keep it leaves the pairing".
-// - `fsForget` not reading the peers again: "Forget removes the record and the secret file here,
-//   and says the other machine could not be told".
-// - `fsForget` sending POST instead of DELETE: the same check, as "Not forgotten: Method Not
-//   Allowed".
-// - `fsPair` not reading the peers again after a join: "a pairing that takes is said, and the
-//   machine is listed from the real peers answer".
-// What removes the record and the secret on disk is held by `tests/server/pair.rs` and
-// `machine::pair`'s own test, each broken in turn there.
-//
-// A peer's status and a machine that forgot this one (SKEIN-1741, SKEIN-1777):
-//
-// - the status line left out of `fsPeerHtml`: "a pairing that takes is said, and the machine is
-//   listed from the real peers answer" and "a paired machine's line carries its status".
-// - `fsForget` saying a fixed sentence instead of `fleetForgetDone`'s: "Forget removes the record
-//   and the secret file here, and says the other machine could not be told".
-// - Dismiss's click not calling `fsForget`: "... and a machine that forgot this one is said and
-//   dismissed", as "the note is still drawn after Dismiss".
-//
 //   node tests/ui/next-fleetset.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -89,8 +67,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    // No machine port: this suite's server answers no other machine, as a fresh install does.
-    SKEIN_MACHINE_ADDR: "",
   },
 });
 
@@ -247,16 +223,6 @@ await check("this machine's switches read as a fresh install has them, under the
   if (status.holds_repos !== true || status.takes_jobs !== false) throw new Error(`the status answer is ${JSON.stringify(status)}`);
   want(await text('#fleetset [data-group="machine"]'), status.machine, "This machine's line");
   if ((await sw("holds_repos").getAttribute("aria-checked")) !== "true") throw new Error("Holds repos and boxes reads off on a fresh install");
-  if ((await sw("takes_jobs").getAttribute("aria-checked")) !== "false") throw new Error("Takes jobs reads on on a fresh install");
-});
-await check("Takes jobs saves alone, and the status answer reports it", async () => {
-  events.length = 0;
-  await sw("takes_jobs").click();
-  await saidSoon("takes_jobs", "Saved.");
-  if (JSON.stringify(saves()) !== JSON.stringify([{ takes_jobs: true }])) throw new Error(`sent ${JSON.stringify(saves())}`);
-  if (stored().takes_jobs !== true) throw new Error("config.json does not have it on");
-  const status = await page.evaluate(async () => (await fetch("/api/machine/status")).json());
-  if (status.takes_jobs !== true) throw new Error(`the status answer is ${JSON.stringify(status)}`);
 });
 await check("Holds off over a held repo is refused in the server's words, and its page is offered", async () => {
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{ id: "web", source: "https://github.com/o/web.git", store: path.join(home, "repos/web/store/data") }]));
@@ -288,136 +254,6 @@ await check("with none held Holds turns off, and adding a repo and creating a bo
   const made = await ask("/api/boxes/web-swift-otter/create", { repo: "web", branch: "", task: "" });
   if (made.status !== 400 || !made.text.includes(sentence)) throw new Error(`the create was answered ${made.status}: ${made.text}`);
   if (JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8")).length) throw new Error("a repo was recorded");
-});
-// Paired machines and Add a machine (SKEIN-1740), and Forget (SKEIN-1767). Opening a code and a
-// refused pairing are the real routes; this server has no machine port, so a pairing that takes is
-// the one thing faked: the join is answered in the browser, and the fake writes the two records
-// the real join writes (peers.json and the pair secret's file, at 0600) into this server's home,
-// so what the page lists next is the real GET and what Forget removes is the real DELETE's work.
-const machineDir = path.join(home, "private", "machine");
-// Port 1 on loopback, where nothing answers: the server's look at its peers (every ten seconds,
-// SKEIN-1741) and Forget's notice to the other machine (SKEIN-1777) both reach nothing, and say so.
-const PEER = { fleet_id: "fleet-m3max", name: "m3-max", address: "127.0.0.1:1", paired_at: 1_765_000_000, fingerprint: "ab".repeat(32) };
-const peerSecret = path.join(machineDir, "pair", PEER.fleet_id);
-const peersOnDisk = () => { try { return JSON.parse(fs.readFileSync(path.join(machineDir, "peers.json"), "utf8")); } catch { return []; } };
-const deletes = [];
-page.on("request", req => { if (req.method() === "DELETE") deletes.push(req.url()); });
-const dialogs = [];
-page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
-await check("a code opened here is good for one pairing, and the page says this machine answers no other machine yet", async () => {
-  await page.locator('.setnav [data-setting="fleet"]').click();
-  await page.locator('#fleetset [data-fspair="offer"]').click();
-  await page.locator("#fsofferaddr").fill("127.0.0.1");
-  await page.locator("#fsoffergo").click();
-  if (!(await until(async () => (await page.locator("#fscode").count()) === 1))) throw new Error(`no code was shown: ${JSON.stringify(await text("#fleetset [data-row=pair]"))}`);
-  const code = await text("#fscode");
-  if (!/^[0-9A-Z]{4}(-[0-9A-Z]{4}){4}$/.test(code)) throw new Error(`the code reads ${JSON.stringify(code)}`);
-  want(await text("#fscodeline"), "Good for one pairing", "the code's line");
-  want(await text("#fscodewarn"), "This machine is not answering other machines yet", "the warning");
-});
-await check("a pairing that nothing answers is refused in the server's words, and nothing is listed", async () => {
-  await page.locator('#fleetset [data-fspair="join"]').click();
-  await page.locator("#fsjoinaddr").fill("127.0.0.1:1");
-  await page.locator("#fsjoincode").fill("0000-0000-0000-0000-0000");
-  await page.locator("#fsjoingo").click();
-  if (!(await until(async () => (await text("#fspairsaid")).startsWith("Not paired: ")))) throw new Error(`the refusal said ${JSON.stringify(await text("#fspairsaid"))}`);
-  want(await text("#fspeers"), "None yet.", "Paired machines");
-  if ((await page.locator("#fsjoinaddr").inputValue()) !== "127.0.0.1:1") throw new Error("the typed address was lost");
-});
-await check("a pairing that takes is said, and the machine is listed from the real peers answer", async () => {
-  await page.route("**/api/machine/pair/join", route => {
-    fs.mkdirSync(path.join(machineDir, "pair"), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(peerSecret, "f".repeat(64), { mode: 0o600 });
-    fs.writeFileSync(path.join(machineDir, "peers.json"), JSON.stringify([PEER]));
-    route.fulfill(json({ peer: PEER }));
-  });
-  await page.locator("#fsjoincode").fill("1111-1111-1111-1111-1111");
-  await page.locator("#fsjoingo").click();
-  if (!(await until(async () => (await text("#fspairsaid")) === "Paired with m3-max."))) throw new Error(`the page said ${JSON.stringify(await text("#fspairsaid"))}`);
-  if (!(await until(async () => (await text("#fspeers")).includes("m3-max · 127.0.0.1:1, paired ")))) throw new Error(`Paired machines reads ${JSON.stringify(await text("#fspeers"))}`);
-  want(await text(`#fleetset [data-peerheard="${PEER.fleet_id}"]`), "Not heard from yet.", "the machine's status line");
-  await page.unroute("**/api/machine/pair/join");
-});
-const forgetButton = () => page.locator(`#fleetset button[data-fsforget="${PEER.fleet_id}"]`);
-await check("Forget asks in the page, with what it costs and what the other machine keeps, and Keep it leaves the pairing", async () => {
-  await forgetButton().click();
-  const asked = await text(`#fleetset [data-peer="${PEER.fleet_id}"]`);
-  want(asked, "Forget m3-max? This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new code, at both machines.", "the question");
-  want(asked, "m3-max is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.", "the other side's half");
-  if (await forgetButton().count()) throw new Error("Forget is still offered beside the question");
-  await page.locator(`#fleetset button[data-fsforgetkeep="${PEER.fleet_id}"]`).click();
-  if (deletes.length) throw new Error(`asking sent ${deletes.join(", ")}`);
-  if (dialogs.length) throw new Error(`a browser dialog was raised: ${dialogs.join(" | ")}`);
-  if (!fs.existsSync(peerSecret) || peersOnDisk().length !== 1) throw new Error("Keep it removed the pairing");
-  if ((await forgetButton().count()) !== 1) throw new Error("Forget is not offered again after Keep it");
-});
-await check("Forget removes the record and the secret file here, and says the other machine could not be told", async () => {
-  await forgetButton().click();
-  await page.locator(`#fleetset button[data-fsforgetgo="${PEER.fleet_id}"]`).click();
-  if (!(await until(async () => /^Forgot m3-max, but it could not be told \(nothing answered at 127\.0\.0\.1:1 .*[^.]\)\. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page\.$/.test(await text("#fsforgetsaid"))))) {
-    throw new Error(`the page said ${JSON.stringify(await text("#fsforgetsaid"))}`);
-  }
-  if (deletes.length !== 1 || !deletes[0].endsWith(`/api/machine/peers/${PEER.fleet_id}`)) throw new Error(`sent ${JSON.stringify(deletes)}`);
-  if (peersOnDisk().length) throw new Error(`peers.json still has ${JSON.stringify(peersOnDisk())}`);
-  if (fs.existsSync(peerSecret)) throw new Error("the pair secret's file is still there");
-  want(await text("#fspeers"), "None yet.", "Paired machines");
-  if (dialogs.length) throw new Error(`a browser dialog was raised: ${dialogs.join(" | ")}`);
-});
-// What the page draws of a peer's status and of a machine that forgot this one (SKEIN-1741,
-// SKEIN-1777). A fixture server has no second machine to hear from, so the peers answer is the
-// route's shape, faked in the browser; the two-server test in tests/server/pair.rs holds the real
-// answer, and Dismiss is the real DELETE against a real note on disk.
-const NOTE = { fleet_id: "fleet-mini01", name: "mini-01", at: 1_765_000_100 };
-await check("a paired machine's line carries its status with its age, and a machine that forgot this one is said and dismissed", async () => {
-  const status = { fleet_id: "fleet-air", machine: "air", arch: "aarch64", cores: 8, cores_free: 6, holds_repos: true, takes_jobs: true };
-  fs.writeFileSync(path.join(machineDir, "forgotten-by.json"), JSON.stringify([NOTE]));
-  await page.route("**/api/machine/peers", async route => {
-    if (route.request().method() !== "GET") return route.fallback();
-    const real = JSON.parse(await (await route.fetch()).text());
-    route.fulfill(json({ ...real, peers: [{ fleet_id: "fleet-air", name: "air", address: "10.0.0.3:7879", paired_at: 1_765_000_000, fingerprint: "ab", heard: { at: 1_765_000_200, ago: 4, status: { ...status, protocol: real.protocol }, missed_at: null, missed: null } }] }));
-  });
-  await page.locator('.setnav [data-setting="cost"]').click();
-  await page.locator('.setnav [data-setting="fleet"]').click();
-  if (!(await until(async () => (await page.locator('#fleetset [data-peerheard="fleet-air"]').count()) === 1))) throw new Error(`no status line: ${JSON.stringify(await text("#fspeers"))}`);
-  want(await text('#fleetset [data-peerheard="fleet-air"]'), "Seen 4 s ago · aarch64 · 8 cores, 6 free · takes jobs.", "air's status");
-  want(await text(`#fleetset [data-forgottenby="${NOTE.fleet_id}"]`), "mini-01 forgot this machine on ", "the note");
-  await page.unroute("**/api/machine/peers");
-  deletes.length = 0;
-  await page.locator(`#fleetset button[data-fsdismiss="${NOTE.fleet_id}"]`).click();
-  if (!(await until(async () => (await page.locator(`#fleetset [data-forgottenby="${NOTE.fleet_id}"]`).count()) === 0))) throw new Error("the note is still drawn after Dismiss");
-  if (deletes.length !== 1 || !deletes[0].endsWith(`/api/machine/peers/${NOTE.fleet_id}`)) throw new Error(`sent ${JSON.stringify(deletes)}`);
-  const left = JSON.parse(fs.readFileSync(path.join(machineDir, "forgotten-by.json"), "utf8"));
-  if (left.length) throw new Error(`forgotten-by.json still has ${JSON.stringify(left)}`);
-  if (dialogs.length) throw new Error(`a browser dialog was raised: ${dialogs.join(" | ")}`);
-});
-// The real answer for a damaged record on disk, on the page and in the Forget that follows a mend.
-// Broken by: the route answering an empty list for a file it cannot read, or the page not drawing
-// `peers_unread`; and by the page dropping `visiting_kept` from a forget's answer.
-await check("paired machines skein cannot read are said where they are listed, never as none", async () => {
-  const file = path.join(machineDir, "peers.json");
-  const again = async () => {
-    await page.locator('.setnav [data-setting="cost"]').click();
-    await page.locator('.setnav [data-setting="fleet"]').click();
-  };
-  const torn = JSON.stringify([PEER]).slice(0, 20);
-  fs.writeFileSync(file, torn);
-  await again();
-  if (!(await until(async () => (await page.locator("#fspeersunread").count()) === 1))) throw new Error(`Paired machines reads ${JSON.stringify(await text("#fspeers"))}`);
-  want(await text("#fspeers"), "Skein cannot read which machines are paired with this one (parsing ", "what is wrong");
-  if ((await text("#fspeers")).includes("None yet.")) throw new Error("it still says there are none");
-  if (fs.readFileSync(file, "utf8") !== torn) throw new Error("the damaged record was written over");
-  fs.writeFileSync(file, JSON.stringify([PEER]));
-  await again();
-  if (!(await until(async () => (await forgetButton().count()) === 1))) throw new Error("the machine is not listed once the file reads again");
-});
-await check("what could not be removed with a forgotten machine is said", async () => {
-  await page.route(`**/api/machine/peers/${PEER.fleet_id}`, route => route.fulfill(json({ forgotten: PEER, told: { told: "yes" }, tunnel: null, visiting_kept: ["visiting-f1-amber: it would not stop"] })));
-  await forgetButton().click();
-  await page.locator(`#fleetset button[data-fsforgetgo="${PEER.fleet_id}"]`).click();
-  const words = "Forgot m3-max, and told it: it no longer lists this machine. Not everything it had here was removed: visiting-f1-amber: it would not stop.";
-  if (!(await until(async () => (await text("#fsforgetsaid")) === words))) throw new Error(`the page said ${JSON.stringify(await text("#fsforgetsaid"))}`);
-  await page.unroute(`**/api/machine/peers/${PEER.fleet_id}`);
-  fs.writeFileSync(path.join(machineDir, "peers.json"), "[]");
 });
 await check("another Settings page hides Fleet", async () => {
   await page.locator('.setnav [data-setting="cost"]').click();

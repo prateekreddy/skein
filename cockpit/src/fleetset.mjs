@@ -33,15 +33,15 @@ export function fleetTelemetrySaid(before, after) {
 // empty field saves as, where the server's own default is not what blank means. An empty `when` or
 // `hint` is one the server words (`fleetSizeSaid`).
 export const FLEETSET_ROWS = [
-  // The two switches (docs/designs/jobs-on-another-machine.md, SKEIN-1739). This machine's only:
-  // other machines' rows come with pairing.
+  // The two switches (docs/designs/jobs-on-another-machine.md, SKEIN-1739), this machine's only.
+  // Takes jobs is drawn on Settings → Other machines.
   {
     key: "holds_repos", group: "machine", kind: "switch", label: "Holds repos and boxes",
     when: "Applies at once.",
     hint: "Off, nothing can be put on this machine: adding a repo, creating a box and importing a repo are refused. It cannot be turned off while the machine holds a repo.",
   },
   {
-    key: "takes_jobs", group: "machine", kind: "switch", label: "Takes jobs from other machines",
+    key: "takes_jobs", group: "others", kind: "switch", label: "Takes jobs from other machines",
     when: "Applies at once. Jobs already running finish.",
     hint: "On, a heavy job a paired machine sends may run here, after this machine's own. A paired machine sends one when an agent there asks for this machine and its repo's page there has \"Heavy jobs may run on other machines\" on.",
   },
@@ -227,7 +227,7 @@ export function fleetSizeSaid(plan, groups, rows) {
 // take-over page calls it by, or "" before it answers.
 export function fleetMachineSub(status) {
   const name = status && typeof status.machine === "string" ? status.machine.trim() : "";
-  return name ? `${name}. Paired machines are listed below.` : "";
+  return name;
 }
 
 // What a refused save says, from the status and body `POST /api/settings` answered: the server's
@@ -247,7 +247,7 @@ export function fleetSaveRefused(status, text) {
 
 // One paired machine's line, from `GET /api/machine/peers` (`machine::pair::Peer`, SKEIN-1740): its
 // name, where this machine reaches it, and the day it paired. A machine that joined this one is
-// known by name until it says where it is reached, which it does by making a code of its own.
+// known by name until it says where it is reached, which it does once its own switch is on.
 export function fleetPeerLine(peer, fmtDay) {
   const p = peer || {};
   const name = typeof p.name === "string" && p.name ? p.name : "a machine";
@@ -256,24 +256,6 @@ export function fleetPeerLine(peer, fmtDay) {
     : "its address is not known here yet";
   const day = Number.isFinite(p.paired_at) && fmtDay ? `, paired ${fmtDay(p.paired_at)}` : "";
   return `${name} · ${where}${day}`;
-}
-
-// What the page shows once `POST /api/machine/pair/offer` answers: the code, until when it is
-// good, what to type on the other machine, and a warning when this machine answers no other
-// machine yet, which is the one reason a right code would still not pair.
-export function fleetPairOffered(answer, fmtTime) {
-  const a = answer || {};
-  const code = typeof a.code === "string" ? a.code : "";
-  const until = Number.isFinite(a.expires_at) && fmtTime ? fmtTime(a.expires_at) : "";
-  const address = typeof a.address === "string" ? a.address : "";
-  return {
-    code,
-    line: `Good for one pairing${until ? `, until ${until}` : ""}. On the other machine, open Fleet, `
-      + `Add a machine, Pair with another machine, and type ${address || "this machine's address"} and this code.`,
-    warn: a.answering_at
-      ? ""
-      : "This machine is not answering other machines yet, so the other one cannot reach it with this code.",
-  };
 }
 
 // What a refused pairing says, from the status and body either pairing route answered (`{ error }`).
@@ -295,7 +277,7 @@ export function fleetForgetLines(peer) {
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   return {
     ask: `Forget ${name}?`,
-    cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
+    cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new line, at both machines.`,
     other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
     go: `Forget ${name}`,
   };
@@ -322,7 +304,7 @@ function fleetForgetTold(peer, answer) {
     case "yes": return `Forgot ${name}, and told it: it no longer lists this machine.`;
     case "already": return `Forgot ${name}. It had already forgotten this machine.`;
     case "no_address": return `Forgot ${name}. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.`;
-    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.`;
+    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Settings, Other machines.`;
   }
 }
 
@@ -385,7 +367,7 @@ export function fleetForgottenByLine(note, fmtDay, fmtTime) {
   const n = note || {};
   const name = typeof n.name === "string" && n.name ? n.name : "A machine";
   const when = Number.isFinite(n.at) && fmtDay && fmtTime ? ` on ${fmtDay(n.at)} at ${fmtTime(n.at)}` : "";
-  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.`;
+  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new line, at both machines.`;
 }
 
 // What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`

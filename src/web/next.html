@@ -516,6 +516,12 @@
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
   .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
+  .omcopy, .omjoin { flex:1 0 100%; min-width:0; display:flex; align-items:flex-start; gap:8px; }
+  .omcopy code { flex:0 1 auto; min-width:0; padding:5px 8px; border-radius:6px; background:var(--inset); border:1px solid var(--line); overflow-wrap:anywhere; user-select:all; }
+  .omcopy .btn, .omjoin .btn { flex:none; }
+  .omjoin input { flex:0 1 460px; min-width:0; height:28px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
+  .omjoin input:focus { outline:none; border-color:var(--accent); }
+  .ompeer + .ompeer { margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
   .bssaid:empty { display:none; }
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }
@@ -1805,12 +1811,13 @@ async function askAgain() {
 // (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
 //
 // This part's include line comes right after state.js's: the bodies have to exist before the parts
-// that look them up by id (cost.js, identities.js, update.js, fleetset.js, tracking.js, keys.js).
+// that look them up by id (cost.js, identities.js, update.js, fleetset.js, machines.js, tracking.js, keys.js).
 const SETTING_PAGES = [
   { key: "cost", label: "Cost", body: "cost", show: () => renderCost() },
   { key: "identities", label: "GitHub identities", body: "identities", show: () => { drawIds(); loadIds(); } },
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
   { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
+  { key: "machines", label: "Other machines", body: "othermachines", show: () => { drawMachines(); loadMachines(); } },
   { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
   { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport(), left: () => repoImportLeft() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
@@ -3579,20 +3586,10 @@ coEl.addEventListener("click", e => {
 // its key and nothing else (`POST /api/settings` merges). What each row says, what a save sends
 // and what is said after is cockpit/src/fleetset.mjs; this asks and draws.
 //
-// Above them, this machine's two switches, Holds repos and boxes and Takes jobs from other machines
-// (SKEIN-1739), under the name `GET /api/machine/status` gives it. Turning Holds off over held
+// Above them, this machine's switch, Holds repos and boxes (SKEIN-1739), under the name `GET /api/machine/status` gives it. Turning Holds off over held
 // repos is refused with a 409 naming them, and each is offered as a button to its page, where it
-// is removed (and, once a repo can move, moved).
-//
-// Under them, the machines this one is paired with and Add a machine (SKEIN-1740): a code opened
-// here for another machine to type, or the other machine's address and code typed here. The code
-// is shown once, on this page, and the pair secret never reaches the page. Each paired machine
-// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs, before
-// `DELETE /api/machine/peers/:fleet_id` removes it here and tells the other machine when it can
-// (SKEIN-1777); the answer says whether it was told. Each paired machine's line carries its status
-// with its age (SKEIN-1741), asked again every ten seconds while the page is on screen, which is
-// the cadence the server looks at its peers on; and a machine that forgot this one is said in
-// place of its row, with Dismiss.
+// is removed (and, once a repo can move, moved). The other machines, and whether this one takes their
+// jobs, are Settings → Other machines (machines.js).
 //
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
@@ -3602,12 +3599,6 @@ coEl.addEventListener("click", e => {
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
-  peers: [],         // GET /api/machine/peers, its `peers`
-  peersUnread: null, // and its `peers_unread`, while it cannot read them
-  forgottenBy: [],   // and its `forgotten_by`
-  freshFor: 30, protocol: null,
-  pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
-  forget: { id: "", busy: false, said: "", tone: "", tunnel: null }, // Forget on a paired machine's line; `tunnel` is fleetForgetTunnel's
   asked: false, error: "",
   said: {},          // by row key, and "apply": { text, tone }
   pending: Promise.resolve(),
@@ -3618,41 +3609,19 @@ const fsEl = document.getElementById("fleetset");
 
 async function loadFleetSet() {
   const ticket = ++fsTicket;
-  const [settings, plan, res, browsers, machine, peers] = await Promise.all([
+  const [settings, plan, res, browsers, machine] = await Promise.all([
     readJson("/api/settings").catch(() => null),
     readJson("/api/fleet/plan").catch(() => null),
     readJson("/api/fleet/resources").catch(() => null),
     readJson("/api/fleet/browsers").catch(() => null),
     readJson("/api/machine/status").catch(() => null),
-    readJson("/api/machine/peers").catch(() => null),
   ]);
   if (ticket !== fsTicket) return;
   FS.asked = true;
   FS.error = settings ? "" : "skein could not read the fleet's settings.";
   if (settings) FS.settings = settings;
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
-  fsTakePeers(peers);
   drawFleetSet();
-  fsLoadTunnels();
-}
-
-function fsTakePeers(answer) {
-  const v = fleetPeersOf(answer);
-  FS.peers = v.peers; FS.peersUnread = v.unread; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
-}
-
-// The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
-// the server does at each look at the paired machines, which is what moves a row's "seen 12 s ago",
-// when a machine asks this one, and when a pairing is made or forgotten from either side; nothing
-// asks on a timer. Only while Fleet is on screen, and only their block redrawn, so a field
-// being typed in elsewhere on the page keeps its focus and its text.
-async function fsPeersAgain() {
-  if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
-  const v = await readJson("/api/machine/peers").catch(() => null);
-  if (!v || fsEl.hidden) return;
-  fsTakePeers(v);
-  const el = document.getElementById("fspeers");
-  if (el) redraw(el, fsPeersInner());
 }
 
 function fsControl(r) {
@@ -3685,6 +3654,185 @@ function fsShowHeld(repos) {
   if (el) redraw(el, fsHeldHtml());
 }
 
+function drawFleetSet() {
+  if (!fsEl || fsEl.hidden) return;
+  let html = `<div class="phead"><h1>Fleet</h1><span class="dim">the sandbox, and what every box shares</span></div>`;
+  if (!FS.settings) {
+    redraw(fsEl, html + `<div class="note" id="fsnote">${esc(FS.error || "asking for the fleet's settings…")}</div>`);
+    return;
+  }
+  const size = sandboxSize(FS.res, fmtGb) || "not measured yet: the sandbox has not answered";
+  html += `<div class="bsrows"><div class="bsrow" data-row="has"><div class="bsk"><span class="bsl">This sandbox has</span>`
+    + `<span class="bswhen">Measured inside it, now.</span></div><div class="bsv"><span class="mono" id="fshas">${esc(size)}</span></div></div></div>`;
+  const { groups, rows } = fleetSizeSaid(FS.plan, FLEETSET_GROUPS, fleetSetRows(FS.settings));
+  const host = fleetHostLine(FS.plan);
+  for (const g of groups) {
+    const sub = g.key === "machine" ? fleetMachineSub(FS.machine) : g.sub;
+    html += `<div class="bshead" data-group="${g.key}"><h2>${esc(g.title)}</h2>${sub ? `<span class="dim">${esc(sub)}</span>` : ""}</div><div class="bsrows">`;
+    for (const r of rows.filter(x => x.group === g.key)) html += fsRow(r);
+    if (g.key === "next") {
+      html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">${esc(host.title)}</span>`
+        + `<span class="bswhen">${esc(host.why)}</span></div>`
+        + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
+        + (host.sizedBy ? `<div class="bshint" id="fshostsize">${esc(host.sizedBy)}</div>` : "")
+        + `</div>`;
+    }
+    if (g.key === "boxes") {
+      html += `<div class="bsrow" data-row="apply"><div class="bsk"><span class="bsl">Apply the memory ceilings to running boxes</span>`
+        + `<span class="bswhen">Changes the cap and throttle of every running box now, with nothing restarted.</span></div>`
+        + `<div class="bsv"><button type="button" class="btn" id="fsapply"${FS.applying ? " disabled" : ""}>${FS.applying ? "Applying…" : "Apply to running boxes"}</button></div>`
+        + fsSaidHtml("apply") + `</div>`;
+    }
+    if (g.key === "browsers") {
+      html += `<div class="bsrow" data-row="browseruse"><div class="bshint dim" id="fsbrowseruse">${esc(fleetBrowserUse(FS.browsers, fmtGB))}</div></div>`;
+    }
+    html += `</div>`;
+  }
+  html += `<div class="bsfoot dim">Each change is saved as you make it.</div>`;
+  redraw(fsEl, html);
+}
+
+// One row's line, redrawn alone, so a save does not take the focus from the field typed in next.
+function fsSays(key, text, tone) {
+  FS.said[key] = { text, tone: tone || "" };
+  const el = document.querySelector(`[data-fssaid="${key}"]`);
+  if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
+}
+
+// `field` is the one typed in, for a row that has one: what is typed in it while the save is out
+// stays (`rdSent`, redraw.js), a value refused here included.
+function fsSave(key, raw, field) {
+  const settle = rdSent(field ? [field] : []);
+  const w = fleetSetWrite(key, raw);
+  if (w.error) { fsSays(key, w.error, "bad"); return FS.pending; }
+  const run = async () => {
+    const before = FS.settings ? FS.settings[key] : undefined;
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
+      });
+      if (!r.ok) {
+        const refused = fleetSaveRefused(r.status, (await r.text().catch(() => "")) || r.statusText);
+        fsSays(key, refused.said, "bad");
+        if (key === "holds_repos") fsShowHeld(refused.repos);
+        return;
+      }
+      FS.settings = await r.json();
+      settle(true);
+    } catch (e) {
+      fsSays(key, `Not saved: ${e.message}`, "bad");
+      return;
+    }
+    if (key === "holds_repos") fsShowHeld([]);
+    fsSays(key, fleetSetSaid(key, before, FS.settings[key]), "ok");
+    const row = FLEETSET_ROWS.find(x => x.key === key);
+    if (row.group === "others") { drawMachines(); return; }
+    drawFleetSet();
+    if (row.group === "browsers") {
+      const v = await readJson("/api/fleet/browsers").catch(() => null);
+      if (v) FS.browsers = v;
+      const use = document.getElementById("fsbrowseruse");
+      if (use) use.textContent = fleetBrowserUse(FS.browsers, fmtGB);
+    }
+  };
+  FS.pending = FS.pending.then(run);
+  return FS.pending;
+}
+
+// The ceilings applied are the stored ones, so a save still on its way is waited for first.
+async function fsApply() {
+  if (FS.applying) return;
+  FS.applying = true;
+  fsSays("apply", "");
+  drawFleetSet();
+  try {
+    await FS.pending;
+    const r = await fetch("/api/fleet/limits", { method: "POST" });
+    if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
+    const a = fleetLimitsApplied(await r.json());
+    FS.said.apply = { text: a.said, tone: a.tone === "warn" ? "bad" : "ok" };
+  } catch (e) {
+    FS.said.apply = { text: `Not applied: ${e.message}`, tone: "bad" };
+  }
+  FS.applying = false;
+  drawFleetSet();
+}
+
+if (fsEl) {
+  fsEl.addEventListener("change", e => {
+    const t = e.target;
+    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value, t);
+  });
+  fsEl.addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
+  });
+  fsEl.addEventListener("click", e => {
+    const sw = e.target.closest("button[data-fs]");
+    if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
+    const held = e.target.closest("button[data-fsrepo]");
+    if (held) { openRepo(held.dataset.fsrepo); return; }
+    if (e.target.closest("#fsapply")) fsApply();
+  });
+}
+// ---------- Settings → Other machines (SKEIN-2087) ----------
+//
+// The switch "Let my other machines reach this skein" (`/api/machine/let-in`), the line another
+// machine pastes while it is on (`POST /api/machine/pair/offer`), and the field for another
+// machine's line (`POST /api/machine/pair/join`). Turning the switch on makes a line at once. The
+// code in a line is shown once, on this page, and the pair secret never reaches the page.
+//
+// Then the machines this one is paired with. Each line carries its status with its age
+// (SKEIN-1741), asked again when the server names the route, which way jobs can go between the two
+// and what to do for the way that does not work, and Forget (SKEIN-1767), which asks in the page
+// itself, saying what it costs, before `DELETE /api/machine/peers/:fleet_id` removes it here and
+// tells the other machine when it can (SKEIN-1777). A machine that forgot this one is said in place
+// of its row, with Dismiss.
+//
+// Last, Takes jobs from other machines (SKEIN-1739), one of `FLEETSET_ROWS`, drawn and saved by
+// fleetset.js's functions. What everything here says is cockpit/src/letin.mjs and fleetset.mjs.
+//
+// Its place in Settings is its row in `SETTING_PAGES` (settings.js).
+const OM = {
+  asked: false, name: "",
+  letin: null,       // letInOf /api/machine/let-in
+  turning: false, turnFailed: "", stops: [],
+  peers: [],         // GET /api/machine/peers, its `peers`
+  peersUnread: null, // and its `peers_unread`, while it cannot read them
+  forgottenBy: [],   // and its `forgotten_by`
+  freshFor: 30, protocol: null,
+  peersRead: false,  // whether they were ever read: the first reading makes no machine new
+  // `offered` is the line made here; `said` is the join's, `offerSaid` the line's.
+  pair: { offered: null, offerSaid: "", offerTone: "", said: "", tone: "", busy: false, ssh: false },
+  forget: { id: "", busy: false, said: "", tone: "", tunnel: null }, // Forget on a paired machine's line; `tunnel` is fleetForgetTunnel's
+};
+let omTicket = 0;
+const omEl = document.getElementById("othermachines");
+
+function fsTakePeers(answer) {
+  const v = fleetPeersOf(answer);
+  // The line was used: another machine paired with it.
+  const came = OM.pair.offered && answer && OM.peersRead ? newPeer(OM.peers, v.peers) : null;
+  if (came) { OM.pair.offered = null; OM.pair.offerSaid = `Paired with ${came.name || "the other machine"}.`; OM.pair.offerTone = "ok"; }
+  if (answer) OM.peersRead = true;
+  OM.peers = v.peers; OM.peersUnread = v.unread; OM.forgottenBy = v.forgottenBy; OM.freshFor = v.freshFor; OM.protocol = v.protocol;
+}
+
+// The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
+// the server does at each look at the paired machines, which is what moves a row's "seen 12 s ago",
+// when a machine asks this one, and when a pairing is made or forgotten from either side; nothing
+// asks on a timer. Only while this page is on screen, and only their block redrawn, so a field
+// being typed in elsewhere on the page keeps its focus and its text.
+async function fsPeersAgain() {
+  if (!omEl || omEl.hidden || !OM.asked || OM.forget.busy) return;
+  const v = await readJson("/api/machine/peers").catch(() => null);
+  if (!v || omEl.hidden) return;
+  const had = OM.pair.offered;
+  fsTakePeers(v);
+  if (had !== OM.pair.offered) { drawMachines(); fsLoadTunnels(); return; }
+  const el = document.getElementById("fspeers");
+  if (el) redraw(el, fsPeersInner());
+}
+
 const fsDay = s => new Date(s * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 const fsTime = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 
@@ -3692,11 +3840,13 @@ const fsTime = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-
 // other machine keeps, and only the button under that acts. No confirm(): the question is the page's.
 function fsPeerHtml(p) {
   const id = String(p.fleet_id || "");
-  const F = FS.forget;
-  const heard = fleetPeerHeard(p, fsTime, FS.freshFor, FS.protocol);
-  let html = `<div data-peer="${esc(id)}"><span class="mono">${esc(fleetPeerLine(p, fsDay))}</span> `
+  const F = OM.forget;
+  const heard = fleetPeerHeard(p, fsTime, OM.freshFor, OM.protocol);
+  const ways = peerWays(p, OM.letin, OM.freshFor, !!(FS.settings && FS.settings.takes_jobs));
+  let html = `<div class="ompeer" data-peer="${esc(id)}"><span class="mono">${esc(fleetPeerLine(p, fsDay))}</span> `
     + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`)
     + `<div class="bshint${heard.fresh ? "" : " dim"}" data-peerheard="${esc(id)}">${esc(heard.line)}</div>`
+    + (ways.line ? `<div class="bshint" data-peerways="${esc(id)}">${esc(ways.line)}${ways.fix ? ` <span class="dim">${esc(ways.fix)}</span>` : ""}</div>` : "")
     + (heard.why ? `<div class="bshint dim" data-peerwhy="${esc(id)}">${esc(heard.why)}</div>` : "");
   if (F.id === id) {
     const l = fleetForgetLines(p);
@@ -3709,11 +3859,11 @@ function fsPeerHtml(p) {
 }
 
 async function fsForget(id) {
-  const F = FS.forget;
+  const F = OM.forget;
   if (F.busy) return;
-  const peer = FS.peers.find(p => p.fleet_id === id) || {};
+  const peer = OM.peers.find(p => p.fleet_id === id) || {};
   F.busy = true; F.said = ""; F.tone = ""; F.tunnel = null;
-  drawFleetSet();
+  drawMachines();
   try {
     const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
     const text = await r.text().catch(() => "");
@@ -3731,73 +3881,196 @@ async function fsForget(id) {
   const v = await readJson("/api/machine/peers").catch(() => null);
   if (v) fsTakePeers(v);
   F.busy = false;
-  drawFleetSet();
+  drawMachines();
 }
 
 // The paired machines' lines, and under them each machine that forgot this one, with Dismiss.
 function fsPeersInner() {
-  const notes = FS.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
+  const notes = OM.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
     + `<span>${esc(fleetForgottenByLine(n, fsDay, fsTime))}</span> `
     + `<button type="button" class="btn" data-fsdismiss="${esc(String(n.fleet_id || ""))}">Dismiss</button></div>`).join("");
-  if (FS.peersUnread) return `<div class="bssaid bad" id="fspeersunread">${esc(cannotRead(FS.peersUnread))}</div>` + notes;
-  if (!FS.peers.length) return notes || `<span class="dim">None yet.</span>`;
-  return FS.peers.map(fsPeerHtml).join("") + notes;
+  if (OM.peersUnread) return `<div class="bssaid bad" id="fspeersunread">${esc(cannotRead(OM.peersUnread))}</div>` + notes;
+  if (!OM.peers.length) return notes || `<span class="dim">None yet.</span>`;
+  return OM.peers.map(fsPeerHtml).join("") + notes;
 }
 
-// The paired machines, and Add a machine with its two ways in.
-function fsMachinesHtml() {
-  const P = FS.pair;
-  let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
-    + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
-    + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>` + fsTunnelsHtml()
-    + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div>`
+// The switch, what it says, and the command for the computer around the fleet where skein cannot
+// open the port itself.
+function omSwitchHtml() {
+  const l = OM.letin || letInOf(null);
+  const s = letInSaid(l);
+  const undo = letInUndo(l);
+  let html = `<div class="bsrow" data-row="letin"><div class="bsk"><span class="bsl">Let my other machines reach this skein</span>`
+    + `<span class="bswhen">Applies at once, and a restart keeps it.</span></div>`
+    + `<div class="bsv"><button type="button" class="sw${l.on ? " on" : ""}" role="switch" aria-checked="${l.on}" id="omswitch" aria-label="Let my other machines reach this skein"${OM.turning || !l.known ? " disabled" : ""}><span></span></button></div>`
+    + `<div class="bssaid${s.tone ? ` ${s.tone}` : ""}" id="omsaid" aria-live="polite">${esc(OM.turning ? "Asking…" : s.said)}</div>`;
+  if (OM.turnFailed) html += `<div class="bssaid bad" id="omturnfailed">${esc(OM.turnFailed)}</div>`;
+  if (l.on && l.command && !l.problem) {
+    html += omCopyHtml("command", l.command) + `<div class="bshint dim">${esc(undo ? undo.after : "")}</div>`;
+  }
+  if (!l.on && OM.stops.length) {
+    html += `<div class="bshint" id="omstops">${OM.stops.map(x => `<div>${esc(x)}</div>`).join("")}</div>`;
+    if (undo) html += `<div class="bshint">${esc(undo.said)}</div>` + omCopyHtml("undo", undo.command);
+  }
+  return html + `</div>`;
+}
+function omCopyHtml(key, text) {
+  return `<div class="omcopy"><code class="mono" data-omtext="${key}">${esc(text)}</code>`
+    + `<button type="button" class="btn" data-omcopy="${key}">Copy</button></div>`;
+}
+
+// The line another machine pastes, while the port is open: the address in it is the person's to
+// pick when this computer has several, and to type where skein cannot see the computer it is on.
+function omLineHtml() {
+  const l = OM.letin;
+  if (!l || !l.open) return "";
+  const P = OM.pair;
+  const made = letInLine(P.offered, Date.now() / 1000, fsTime);
+  const at = (made && made.address) || l.address;
+  let html = `<div class="bsrow" data-row="line"><div class="bsk"><span class="bsl">The line for another machine</span>`
+    + `<span class="bswhen">Paste it into the other machine's Settings, Other machines.</span></div><div class="bsv">`;
+  if (l.addresses.length > 1) {
+    html += `<select id="omaddr" aria-label="The address in the line">`
+      + l.addresses.map(r => `<option value="${esc(r.address)}"${r.address === at ? " selected" : ""}>${esc(`${r.address}, ${r.label}`)}</option>`).join("") + `</select> `;
+  } else if (!l.addresses.length) {
+    html += `<input id="omaddr" value="${esc(at)}" placeholder="192.168.1.20" spellcheck="false" autocomplete="off" aria-label="This computer's address, as your other machines reach it"> `;
+  }
+  html += `<button type="button" class="btn" id="omnew"${P.busy ? " disabled" : ""}>${made ? "Make a new line" : "Make a line"}</button></div>`;
+  if (!l.addresses.length) html += `<div class="bshint dim">This computer's address, as your other machines reach it. skein cannot see it from in here.</div>`;
+  if (made) html += omCopyHtml("line", made.line) + `<div class="bshint dim" id="omlinesaid">${esc(made.said)}</div>`;
+  return html + `<div class="bssaid${P.offerTone ? ` ${P.offerTone}` : ""}" id="omoffersaid" aria-live="polite">${esc(P.offerSaid)}</div></div>`;
+}
+
+function omJoinHtml() {
+  const P = OM.pair;
+  let html = `<div class="bsrow" data-row="join"><div class="bsk"><span class="bsl">Pair with another machine</span>`
+    + `<span class="bswhen">Turn the switch on there, and paste its line here.</span></div>`
+    + `<div class="omjoin"><input id="omjoinline" placeholder="skein-pair://…" aria-label="The other machine's line" spellcheck="false" autocomplete="off">`
+    + `<button type="button" class="btn" id="omjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`;
+  html += `<div class="bshint"><button type="button" class="btn quiet" id="omsshopen" aria-expanded="${P.ssh}">This machine reaches it through SSH</button></div>`;
+  if (P.ssh) html += `<div class="omjoin"><input id="omssh" placeholder="ssh://user@host" aria-label="The other machine's SSH destination" spellcheck="false" autocomplete="off"></div>`
+    + `<div class="bshint dim">Used in place of the address in the line. The switch still has to be on there.</div>`;
+  return html + fsJoinTunnelHtml()
+    + `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid" aria-live="polite">${esc(P.said)}</div></div>`;
+}
+
+function omPeersHtml() {
+  return `<div class="bsrow" data-row="peers"><div class="bshint" id="fspeers">${fsPeersInner()}</div>` + fsTunnelsHtml()
+    + `<div class="bssaid${OM.forget.tone ? ` ${OM.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(OM.forget.said)}</div>`
     + fsForgetTunnelHtml() + `</div>`;
-  html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
-    + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
-    + `<div class="bsv"><button type="button" class="btn" data-fspair="offer"${P.open === "offer" ? ` aria-pressed="true"` : ""}>Let another machine pair with this one</button> `
-    + `<button type="button" class="btn" data-fspair="join"${P.open === "join" ? ` aria-pressed="true"` : ""}>Pair with another machine</button></div>`;
-  if (P.open === "offer") {
-    html += `<div class="bsv" id="fsofferform"><input id="fsofferaddr" placeholder="192.168.1.20" aria-label="This machine's address, as other machines reach it" style="width:200px"> `
-      + `<button type="button" class="btn" id="fsoffergo"${P.busy ? " disabled" : ""}>Show a code</button></div>`
-      + `<div class="bshint dim">The address other Macs reach this one at: an IP address, or a name your network resolves.</div>`;
-    if (P.offered) {
-      const o = fleetPairOffered(P.offered, fsTime);
-      html += `<div class="bshint"><span class="mono" id="fscode">${esc(o.code)}</span></div><div class="bshint dim" id="fscodeline">${esc(o.line)}</div>`
-        + (o.warn ? `<div class="bssaid bad" id="fscodewarn">${esc(o.warn)}</div>` : "");
-    }
-  }
-  if (P.open === "join") {
-    html += `<div class="bsv" id="fsjoinform"><input id="fsjoinaddr" placeholder="192.168.1.20" aria-label="The other machine's address" style="width:200px"> `
-      + `<input id="fsjoincode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="The code its Fleet page shows" autocomplete="off" style="width:240px"> `
-      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`
-      + `<div class="bshint dim">An IP address or a name, or ssh://user@host when the other Mac is reached through SSH.</div>`
-      + fsJoinTunnelHtml();
-  }
-  html += `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid">${esc(P.said)}</div></div>`;
-  return html;
 }
 
-// `again` is a join sent once more when its tunnel is up, as it was first sent. What is in the fields
-// is the person's throughout: they are read as the button is pressed and never written.
-async function fsPair(kind, again = null) {
-  const P = FS.pair;
-  if (P.busy) return;
-  const body = again || (kind === "offer"
-    ? { address: (document.getElementById("fsofferaddr") || {}).value || "" }
-    : { address: (document.getElementById("fsjoinaddr") || {}).value || "", code: (document.getElementById("fsjoincode") || {}).value || "" });
-  P.busy = true; P.said = kind === "join" ? "Pairing…" : ""; P.tone = "";
-  drawFleetSet();
+function drawMachines() {
+  if (!omEl || omEl.hidden) return;
+  let html = `<div class="phead"><h1>Other machines</h1><span class="dim">${esc(OM.name ? `this one is ${OM.name}` : "")}</span></div>`;
+  if (!OM.asked) { redraw(omEl, html + `<div class="note">asking…</div>`); return; }
+  html += `<div class="bsrows">${omSwitchHtml()}${omLineHtml()}${omJoinHtml()}</div>`
+    + `<div class="bshead"><h2>Paired machines</h2></div><div class="bsrows">${omPeersHtml()}</div>`;
+  const takes = FS.settings && fleetSetRows(FS.settings).find(x => x.key === "takes_jobs");
+  if (takes) html += `<div class="bshead"><h2>Jobs</h2></div><div class="bsrows">${fsRow(takes)}</div>`;
+  redraw(omEl, html);
+}
+
+async function loadMachines() {
+  const ticket = ++omTicket;
+  const [settings, machine, letin, peers] = await Promise.all([
+    readJson("/api/settings").catch(() => null),
+    readJson("/api/machine/status").catch(() => null),
+    readJson("/api/machine/let-in").catch(() => null),
+    readJson("/api/machine/peers").catch(() => null),
+  ]);
+  if (ticket !== omTicket) return;
+  if (settings) FS.settings = settings;
+  OM.name = machine && typeof machine.machine === "string" ? machine.machine.trim() : "";
+  if (!OM.turning) OM.letin = letInOf(letin);
+  OM.asked = true;
+  fsTakePeers(peers);
+  drawMachines();
+  fsLoadTunnels();
+}
+
+// The switch's answer, asked again when the stream names it: the computer around the VM opened or
+// closed the port, or another page turned it.
+async function omLetInAgain() {
+  if (!omEl || omEl.hidden || !OM.asked || OM.turning) return;
+  const v = await readJson("/api/machine/let-in").catch(() => null);
+  if (!v || OM.turning) return;
+  OM.letin = letInOf(v);
+  if (!OM.letin.open) OM.pair.offered = null;
+  drawMachines();
+}
+
+// Turned on, a line is made at once when the address to put in it is known.
+async function omTurn(on) {
+  if (OM.turning) return;
+  OM.turning = true; OM.turnFailed = ""; OM.stops = [];
+  OM.pair.offered = null; OM.pair.offerSaid = ""; OM.pair.offerTone = "";
+  drawMachines();
   try {
-    const r = await fetch(`/api/machine/pair/${kind}`, {
+    const r = await fetch("/api/machine/let-in", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }),
+    });
+    const text = await r.text().catch(() => "");
+    if (!r.ok) OM.turnFailed = fleetPairRefused(r.status, text || r.statusText).replace(/^Not paired/, "Not changed");
+    else { OM.letin = letInOf(JSON.parse(text)); OM.stops = OM.letin.stops; }
+  } catch (e) {
+    OM.turnFailed = `Not changed: ${e.message}`;
+  }
+  OM.turning = false;
+  drawMachines();
+  if (on && OM.letin && OM.letin.open && OM.letin.address) omOffer(OM.letin.address);
+}
+
+// Make a line with `address` in it. One made before stops working.
+let omLineTimer = 0;
+async function omOffer(address) {
+  const P = OM.pair;
+  if (P.busy) return;
+  P.busy = true; P.offerSaid = ""; P.offerTone = "";
+  drawMachines();
+  try {
+    const r = await fetch("/api/machine/pair/offer", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address }),
+    });
+    const text = await r.text().catch(() => "");
+    if (r.ok) {
+      P.offered = JSON.parse(text);
+      clearTimeout(omLineTimer);
+      omLineTimer = setTimeout(() => {
+        if (letInLine(P.offered, Date.now() / 1000)) return;
+        P.offered = null; P.offerSaid = "That line's time is over. Make a new one when you need it.";
+        drawMachines();
+      }, Math.max(0, P.offered.expires_at * 1000 - Date.now()) + 500);
+    } else { P.offerSaid = fleetPairRefused(r.status, text || r.statusText).replace(/^Not paired/, "No line was made"); P.offerTone = "bad"; }
+  } catch (e) {
+    P.offerSaid = `No line was made: ${e.message}`; P.offerTone = "bad";
+  }
+  P.busy = false;
+  drawMachines();
+}
+
+// `again` is a join sent once more when its tunnel is up, as it was first sent. What is in the
+// fields is the person's: they are read as the button is pressed, and the line is emptied only once
+// it has paired, when it is used up.
+async function fsPair(again = null) {
+  const P = OM.pair;
+  if (P.busy) return;
+  const field = document.getElementById("omjoinline");
+  const body = again || letInJoin(field && field.value, (document.getElementById("omssh") || {}).value);
+  P.busy = true; P.said = "Pairing…"; P.tone = "";
+  drawMachines();
+  try {
+    const r = await fetch("/api/machine/pair/join", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const text = await r.text().catch(() => "");
-    if (kind === "join" && fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
+    if (fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
     else if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
-    else if (kind === "offer") { P.offered = JSON.parse(text); P.said = ""; }
     else {
       const peer = (JSON.parse(text) || {}).peer || {};
       P.said = `Paired with ${peer.name || "the other machine"}.`; P.tone = "ok";
+      const now = document.getElementById("omjoinline");
+      if (now && now.value.trim() === body.line) now.value = "";
       const v = await readJson("/api/machine/peers").catch(() => null);
       if (v) fsTakePeers(v);
     }
@@ -3805,7 +4078,7 @@ async function fsPair(kind, again = null) {
     P.said = `Not paired: ${e.message}`; P.tone = "bad";
   }
   P.busy = false;
-  drawFleetSet();
+  drawMachines();
 }
 
 // ---------- A machine reached through SSH (SKEIN-1752) ----------
@@ -3818,7 +4091,7 @@ async function fsPair(kind, again = null) {
 // `#fsjointunnel` alone, so the fields typed in around them keep their focus and values.
 const FT = {
   tunnels: [],       // GET /api/machine/tunnels
-  join: null,        // { prompt, address, code, said } while a join waits for its tunnel
+  join: null,        // { prompt, body, said } while a join waits for its tunnel
   said: {},          // by fleet id: { said, tone, prompt } after Open the tunnel
   busy: "",          // the fleet id being opened
   timer: 0,
@@ -3841,7 +4114,7 @@ function fsTunnelPromptHtml(p, key) {
 
 // What became of a forgotten machine's tunnel, and the line to end its ssh when nobody did.
 function fsForgetTunnelHtml() {
-  const T = FS.forget.tunnel;
+  const T = OM.forget.tunnel;
   if (!T) return `<div id="fsforgettunnel"></div>`;
   return `<div id="fsforgettunnel"><div class="bssaid ${T.tone}">${esc(T.said)}</div>`
     + fsTunnelPromptHtml(T.prompt, "forget")
@@ -3851,22 +4124,22 @@ function fsForgetTunnelHtml() {
 
 // After the line to end a forgotten machine's ssh is shown, the page looks through the tunnel every
 // two seconds and replaces the line once nothing holds its port (SKEIN-1515), the way a join waits for a
-// tunnel to come up. Only while Fleet is on screen and the line is still the one shown.
+// tunnel to come up. Only while this page is on screen and the line is still the one shown.
 let fsForgetTimer = 0;
 function fsForgetWatch() {
-  if (fsForgetTimer || !(FS.forget.tunnel && FS.forget.tunnel.watch)) return;
+  if (fsForgetTimer || !(OM.forget.tunnel && OM.forget.tunnel.watch)) return;
   // On a clock: a handshake at the tunnel's near end, answered only when asked, about an ssh the
   // person ends in their own terminal, which nothing of skein's sees.
   fsForgetTimer = setInterval(async () => {
-    const T = FS.forget.tunnel;
-    if (!T || !T.watch || !fsEl || fsEl.hidden) { clearInterval(fsForgetTimer); fsForgetTimer = 0; return; }
+    const T = OM.forget.tunnel;
+    if (!T || !T.watch || !omEl || omEl.hidden) { clearInterval(fsForgetTimer); fsForgetTimer = 0; return; }
     const r = await fetch("/api/machine/tunnel/up", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(T.watch),
     }).then(x => x.json()).catch(() => null);
-    if (FS.forget.tunnel !== T) return;
+    if (OM.forget.tunnel !== T) return;
     const w = fleetForgetTunnelWatched(r);
     if (!w.done) return;
-    FS.forget.tunnel = { said: w.said, prompt: null, tone: w.tone };
+    OM.forget.tunnel = { said: w.said, prompt: null, tone: w.tone };
     clearInterval(fsForgetTimer); fsForgetTimer = 0;
     const el = document.getElementById("fsforgettunnel");
     if (el) el.outerHTML = fsForgetTunnelHtml();
@@ -3915,7 +4188,7 @@ function fsDrawTunnels() {
 function fsJoinNeedsTunnel(status, text, body) {
   const prompt = fleetJoinTunnel(status, text);
   if (!prompt) { FT.join = null; return false; }
-  FT.join = { prompt, address: body.address, code: body.code, said: fleetTunnelWaiting(null).said };
+  FT.join = { prompt, body, said: fleetTunnelWaiting(null).said };
   fsTunnelWatch();
   return true;
 }
@@ -3923,21 +4196,19 @@ function fsJoinNeedsTunnel(status, text, body) {
 // Asked every two seconds while a tunnel is down or a join waits on one: whether it is up is a
 // handshake at its near end (`machine::tunnel::up`), and the person opens it by running a line in
 // their own terminal, so nothing skein runs writes the change and nothing could name it on the event
-// stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or Fleet is left.
+// stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or this page is left.
 function fsTunnelWatch() {
   if (FT.timer) return;
   // On a clock: a handshake at the tunnel's near end, as the comment above says.
   FT.timer = setInterval(fsTunnelTick, 2000);
 }
 async function fsTunnelTick() {
-  // The join form was closed: the wait is over, and nothing is sent by itself.
-  if (FT.join && !document.getElementById("fsjointunnel")) FT.join = null;
   const down = FT.tunnels.some(t => !t.up);
-  if (!fsEl || fsEl.hidden || (!FT.join && !down)) { clearInterval(FT.timer); FT.timer = 0; return; }
+  if (!omEl || omEl.hidden || (!FT.join && !down)) { clearInterval(FT.timer); FT.timer = 0; return; }
   if (FT.join) {
     const J = FT.join;
     const r = await fetch("/api/machine/tunnel/up", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: J.address }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: J.body.address }),
     }).then(x => x.json()).catch(() => null);
     if (FT.join !== J) return;
     const w = fleetTunnelWaiting(r);
@@ -3945,7 +4216,7 @@ async function fsTunnelTick() {
     fsDrawTunnels();
     if (w.done) {
       FT.join = null;
-      fsPair("join", { address: J.address, code: J.code });
+      fsPair(J.body);
     }
   }
   if (down) {
@@ -3975,7 +4246,7 @@ async function fsOpenTunnel(id) {
 function fsTunnelClick(e) {
   const copy = e.target.closest("button[data-fstcopy]");
   if (copy) {
-    const line = fsEl.querySelector(`[data-fstline="${CSS.escape(copy.dataset.fstcopy)}"]`);
+    const line = omEl.querySelector(`[data-fstline="${CSS.escape(copy.dataset.fstcopy)}"]`);
     try { navigator.clipboard?.writeText(line ? line.textContent : "").catch(() => {}); } catch { /* a convenience */ }
     copy.textContent = "Copied";
     return true;
@@ -3985,143 +4256,44 @@ function fsTunnelClick(e) {
   return false;
 }
 
-function drawFleetSet() {
-  if (!fsEl || fsEl.hidden) return;
-  let html = `<div class="phead"><h1>Fleet</h1><span class="dim">the sandbox, and what every box shares</span></div>`;
-  if (!FS.settings) {
-    redraw(fsEl, html + `<div class="note" id="fsnote">${esc(FS.error || "asking for the fleet's settings…")}</div>`);
-    return;
-  }
-  const size = sandboxSize(FS.res, fmtGb) || "not measured yet: the sandbox has not answered";
-  html += `<div class="bsrows"><div class="bsrow" data-row="has"><div class="bsk"><span class="bsl">This sandbox has</span>`
-    + `<span class="bswhen">Measured inside it, now.</span></div><div class="bsv"><span class="mono" id="fshas">${esc(size)}</span></div></div></div>`;
-  const { groups, rows } = fleetSizeSaid(FS.plan, FLEETSET_GROUPS, fleetSetRows(FS.settings));
-  const host = fleetHostLine(FS.plan);
-  for (const g of groups) {
-    const sub = g.key === "machine" ? fleetMachineSub(FS.machine) : g.sub;
-    html += `<div class="bshead" data-group="${g.key}"><h2>${esc(g.title)}</h2>${sub ? `<span class="dim">${esc(sub)}</span>` : ""}</div><div class="bsrows">`;
-    for (const r of rows.filter(x => x.group === g.key)) html += fsRow(r);
-    if (g.key === "machine") html += fsMachinesHtml();
-    if (g.key === "next") {
-      html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">${esc(host.title)}</span>`
-        + `<span class="bswhen">${esc(host.why)}</span></div>`
-        + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
-        + (host.sizedBy ? `<div class="bshint" id="fshostsize">${esc(host.sizedBy)}</div>` : "")
-        + `</div>`;
-    }
-    if (g.key === "boxes") {
-      html += `<div class="bsrow" data-row="apply"><div class="bsk"><span class="bsl">Apply the memory ceilings to running boxes</span>`
-        + `<span class="bswhen">Changes the cap and throttle of every running box now, with nothing restarted.</span></div>`
-        + `<div class="bsv"><button type="button" class="btn" id="fsapply"${FS.applying ? " disabled" : ""}>${FS.applying ? "Applying…" : "Apply to running boxes"}</button></div>`
-        + fsSaidHtml("apply") + `</div>`;
-    }
-    if (g.key === "browsers") {
-      html += `<div class="bsrow" data-row="browseruse"><div class="bshint dim" id="fsbrowseruse">${esc(fleetBrowserUse(FS.browsers, fmtGB))}</div></div>`;
-    }
-    html += `</div>`;
-  }
-  html += `<div class="bsfoot dim">Each change is saved as you make it.</div>`;
-  redraw(fsEl, html);
-}
-
-// One row's line, redrawn alone, so a save does not take the focus from the field typed in next.
-function fsSays(key, text, tone) {
-  FS.said[key] = { text, tone: tone || "" };
-  const el = fsEl && fsEl.querySelector(`[data-fssaid="${key}"]`);
-  if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
-}
-
-// `field` is the one typed in, for a row that has one: what is typed in it while the save is out
-// stays (`rdSent`, redraw.js), a value refused here included.
-function fsSave(key, raw, field) {
-  const settle = rdSent(field ? [field] : []);
-  const w = fleetSetWrite(key, raw);
-  if (w.error) { fsSays(key, w.error, "bad"); return FS.pending; }
-  const run = async () => {
-    const before = FS.settings ? FS.settings[key] : undefined;
-    try {
-      const r = await fetch("/api/settings", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
-      });
-      if (!r.ok) {
-        const refused = fleetSaveRefused(r.status, (await r.text().catch(() => "")) || r.statusText);
-        fsSays(key, refused.said, "bad");
-        if (key === "holds_repos") fsShowHeld(refused.repos);
-        return;
-      }
-      FS.settings = await r.json();
-      settle(true);
-    } catch (e) {
-      fsSays(key, `Not saved: ${e.message}`, "bad");
-      return;
-    }
-    if (key === "holds_repos") fsShowHeld([]);
-    fsSays(key, fleetSetSaid(key, before, FS.settings[key]), "ok");
-    const row = FLEETSET_ROWS.find(x => x.key === key);
-    drawFleetSet();
-    if (row.group === "browsers") {
-      const v = await readJson("/api/fleet/browsers").catch(() => null);
-      if (v) FS.browsers = v;
-      const use = document.getElementById("fsbrowseruse");
-      if (use) use.textContent = fleetBrowserUse(FS.browsers, fmtGB);
-    }
-  };
-  FS.pending = FS.pending.then(run);
-  return FS.pending;
-}
-
-// The ceilings applied are the stored ones, so a save still on its way is waited for first.
-async function fsApply() {
-  if (FS.applying) return;
-  FS.applying = true;
-  fsSays("apply", "");
-  drawFleetSet();
-  try {
-    await FS.pending;
-    const r = await fetch("/api/fleet/limits", { method: "POST" });
-    if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
-    const a = fleetLimitsApplied(await r.json());
-    FS.said.apply = { text: a.said, tone: a.tone === "warn" ? "bad" : "ok" };
-  } catch (e) {
-    FS.said.apply = { text: `Not applied: ${e.message}`, tone: "bad" };
-  }
-  FS.applying = false;
-  drawFleetSet();
-}
-
-if (fsEl) {
-  fsEl.addEventListener("change", e => {
-    const t = e.target;
-    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value, t);
+if (omEl) {
+  omEl.addEventListener("change", e => {
+    // Another address is another line.
+    if (e.target.id === "omaddr" && e.target.tagName === "SELECT") omOffer(e.target.value);
   });
-  fsEl.addEventListener("keydown", e => {
-    if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
+  omEl.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    if (e.target.id === "omjoinline" || e.target.id === "omssh") fsPair();
+    if (e.target.id === "omaddr" && e.target.tagName === "INPUT") omOffer(e.target.value);
   });
-  fsEl.addEventListener("click", e => {
+  omEl.addEventListener("click", e => {
     if (fsTunnelClick(e)) return;
     const sw = e.target.closest("button[data-fs]");
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
-    const way = e.target.closest("button[data-fspair]");
-    if (way) {
-      FS.pair.open = FS.pair.open === way.dataset.fspair ? "" : way.dataset.fspair;
-      FS.pair.said = ""; FS.pair.tone = ""; FS.pair.offered = null;
-      drawFleetSet();
-      return;
-    }
-    if (e.target.closest("#fsoffergo")) { fsPair("offer"); return; }
+    if (e.target.closest("#omswitch")) { omTurn(!(OM.letin && OM.letin.on)); return; }
+    if (e.target.closest("#omnew")) { omOffer((document.getElementById("omaddr") || {}).value || (OM.letin || {}).address || ""); return; }
+    if (e.target.closest("#omsshopen")) { OM.pair.ssh = !OM.pair.ssh; drawMachines(); return; }
+    if (e.target.closest("#omjoingo")) { fsPair(); return; }
+    const copy = e.target.closest("button[data-omcopy]");
+    if (copy) { omCopy(copy); return; }
     const forget = e.target.closest("button[data-fsforget]");
-    if (forget) { Object.assign(FS.forget, { id: forget.dataset.fsforget, said: "", tone: "" }); drawFleetSet(); return; }
+    if (forget) { Object.assign(OM.forget, { id: forget.dataset.fsforget, said: "", tone: "" }); drawMachines(); return; }
     const keep = e.target.closest("button[data-fsforgetkeep]");
-    if (keep) { Object.assign(FS.forget, { id: "", said: "", tone: "" }); drawFleetSet(); return; }
+    if (keep) { Object.assign(OM.forget, { id: "", said: "", tone: "" }); drawMachines(); return; }
     const go = e.target.closest("button[data-fsforgetgo]");
     if (go) { fsForget(go.dataset.fsforgetgo); return; }
     const dismiss = e.target.closest("button[data-fsdismiss]");
     if (dismiss) { fsForget(dismiss.dataset.fsdismiss); return; }
-    if (e.target.closest("#fsjoingo")) { fsPair("join"); return; }
-    const held = e.target.closest("button[data-fsrepo]");
-    if (held) { openRepo(held.dataset.fsrepo); return; }
-    if (e.target.closest("#fsapply")) fsApply();
   });
+}
+
+// "Copied" only once it is; a page with no clipboard selects the text for the person's own copy.
+function omCopy(button) {
+  const text = omEl.querySelector(`[data-omtext="${button.dataset.omcopy}"]`);
+  if (!text) return;
+  const select = () => getSelection().selectAllChildren(text);
+  if (!navigator.clipboard?.writeText) { select(); return; }
+  navigator.clipboard.writeText(text.textContent).then(() => { button.textContent = "Copied"; }, select);
 }
 // ---------- a box: its header line, its tabs, and its terminals (SKEIN-1593) ----------
 //
@@ -10631,6 +10803,7 @@ const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
+  "/api/machine/let-in": () => omLetInAgain(),
   "/api/restarts": () => loadRestarts(),
   // The boxes wrote mail; read again only while the reader is open (mailbox.js).
   "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },

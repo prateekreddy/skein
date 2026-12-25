@@ -15,12 +15,13 @@
 // (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
 //
 // This part's include line comes right after state.js's: the bodies have to exist before the parts
-// that look them up by id (cost.js, identities.js, update.js, fleetset.js, tracking.js, keys.js).
+// that look them up by id (cost.js, identities.js, update.js, fleetset.js, machines.js, tracking.js, keys.js).
 const SETTING_PAGES = [
   { key: "cost", label: "Cost", body: "cost", show: () => renderCost() },
   { key: "identities", label: "GitHub identities", body: "identities", show: () => { drawIds(); loadIds(); } },
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
   { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
+  { key: "machines", label: "Other machines", body: "othermachines", show: () => { drawMachines(); loadMachines(); } },
   { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
   { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport(), left: () => repoImportLeft() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },

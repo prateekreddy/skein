@@ -238,7 +238,7 @@ const PLACES = [
   ["Move", { open: async p => { await p.keyboard.press("Escape"); await p.locator("#rpmove").click(); }, ready: "#rpmovebox .mvcard" }],
   ["Add a repo", { open: async p => { await p.keyboard.press("Escape"); await p.evaluate(() => { openAddRepo(); }); }, ready: "#addrepo .rpcard" }],
   ["Memory", { open: async p => { await p.keyboard.press("Escape"); await p.evaluate(() => { openMemories("alpha"); }); }, ready: "#mempage .phead" }],
-  ...["cost", "identities", "update", "fleet", "tracking", "import", "keys"].map(k => [`Settings: ${k}`, {
+  ...["cost", "identities", "update", "fleet", "machines", "tracking", "import", "keys"].map(k => [`Settings: ${k}`, {
     open: p => p.evaluate(k => { go("settings"); showSetting(k); }, k),
     ready: `.navi[data-setting="${k}"].on`,
   }]),

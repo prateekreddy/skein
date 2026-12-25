@@ -20,6 +20,7 @@ mod control;
 mod handoff;
 mod host;
 mod kernel;
+mod letin;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod vmm;
 mod volumes;

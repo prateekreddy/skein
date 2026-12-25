@@ -7,14 +7,14 @@ use super::*;
 
 /// Start a server for `machine` in `home`, answering other machines on `machine_port` when it is
 /// given (`127.0.0.1:0` for a port the kernel picks).
-fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, String) {
+pub(super) fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, String) {
     machine_asking(home, name, machine_port, "127.0.0.1:1")
 }
 
 /// [`machine`], whose warden is at `warden`: where nothing listens, unless the test put a stand-in
 /// there. The host is also where the tunnels to the machines it reaches through SSH listen
 /// (`Route::reach`), which is why a tunnel test names it ([`the_macs_loopback`]).
-fn machine_asking(
+pub(super) fn machine_asking(
     home: &Scratch,
     name: &str,
     machine_port: Option<&str>,
@@ -40,12 +40,20 @@ fn machine_asking(
         // number from an earlier run is removed first, so waiting for the file waits for this one.
         let _ = std::fs::remove_file(home.join("private/machine/port"));
         cmd.env("SKEIN_MACHINE_ADDR", at);
+        let_in(home);
     }
     let (child, addr) = serving(&mut cmd);
     (Kid(child), addr)
 }
 
-fn machine_port(home: &Scratch) -> String {
+/// Turn on "Let my other machines reach this skein" for a server not started yet, as an earlier run
+/// of it left the switch.
+pub(super) fn let_in(home: &Scratch) {
+    std::fs::create_dir_all(home.join("private/machine")).unwrap();
+    std::fs::write(home.join("private/machine/let-in"), "").unwrap();
+}
+
+pub(super) fn machine_port(home: &Scratch) -> String {
     let file = home.join("private/machine/port");
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -61,7 +69,7 @@ fn machine_port(home: &Scratch) -> String {
     }
 }
 
-fn post_json(addr: &str, path: &str, body: &serde_json::Value) -> (u16, String) {
+pub(super) fn post_json(addr: &str, path: &str, body: &serde_json::Value) -> (u16, String) {
     http_post(
         addr,
         path,
@@ -70,12 +78,12 @@ fn post_json(addr: &str, path: &str, body: &serde_json::Value) -> (u16, String) 
     )
 }
 
-fn json_body(raw: &str) -> serde_json::Value {
+pub(super) fn json_body(raw: &str) -> serde_json::Value {
     let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
     serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"))
 }
 
-fn fleet_id(home: &Scratch) -> String {
+pub(super) fn fleet_id(home: &Scratch) -> String {
     std::fs::read_to_string(fleet_root_in(home).join(".skein/fleet-id"))
         .unwrap()
         .trim()
@@ -148,6 +156,7 @@ fn a_status(fleet_id: &str, machine: &str) -> skein::machine::pair::Hello {
         cores_free: None,
         holds_repos: true,
         takes_jobs: false,
+        ..Default::default()
     }
 }
 
@@ -164,7 +173,7 @@ fn hello_from(port: &str, identity_dir: &Path, fleet_id: &str) -> (u16, String) 
 }
 
 /// `/api/machine/peers`, as its `peers` list.
-fn peers_on(addr: &str) -> serde_json::Value {
+pub(super) fn peers_on(addr: &str) -> serde_json::Value {
     let (status, raw) = http_get(addr, "/api/machine/peers");
     assert_eq!(status, 200, "{raw}");
     json_body(&raw)["peers"].clone()
@@ -176,7 +185,7 @@ fn notes_on(addr: &str) -> serde_json::Value {
 }
 
 /// Wait up to 20 s for `f` to hold, saying `what` if it never does.
-fn until(what: &str, mut f: impl FnMut() -> bool) {
+pub(super) fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !f() {
         assert!(Instant::now() < deadline, "{what}");
@@ -266,9 +275,10 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     let offered = json_body(&offered);
     let code = offered["code"].as_str().unwrap().to_string();
     assert_eq!(code.len(), 24, "twenty characters in five groups: {code}");
-    assert!(
-        offered["answering_at"].is_string(),
-        "the offer did not say this machine answers other machines: {offered}"
+    assert_eq!(
+        offered["line"],
+        format!("skein-pair://{port}/{code}").as_str(),
+        "{offered}"
     );
 
     let (status, wrong) = post_json(
@@ -277,7 +287,7 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
         &serde_json::json!({ "address": port, "code": "0000-0000-0000-0000-0000" }),
     );
     assert_eq!(status, 502, "a wrong code was not refused: {wrong}");
-    assert!(wrong.contains("did not take that code"), "{wrong}");
+    assert!(wrong.contains("did not take that line"), "{wrong}");
     assert_eq!(
         peers_on(&mini),
         serde_json::json!([]),

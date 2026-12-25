@@ -65,7 +65,13 @@ def snapshot():
         "user-unit-files": sorted(
             out("systemctl", "--user", "list-unit-files", "--no-legend").splitlines()
         ),
-        "user-units": sorted(line.split()[0] for line in units_user.splitlines() if line.strip()),
+        # Not the devices: those are the machine's hardware, and a runner may be given a network card
+        # while the job runs.
+        "user-units": sorted(
+            line.split()[0]
+            for line in units_user.splitlines()
+            if line.strip() and not line.split()[0].endswith(".device")
+        ),
         "linger": sorted(out("ls", "/var/lib/systemd/linger").splitlines()),
         "packages": sorted(out("dpkg-query", "-W").splitlines()),
     }

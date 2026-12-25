@@ -35,7 +35,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, w
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { REPORT_CAP, environOf, fixturePrefixes, fixtureRegex, processes, quiesceOnExit, sighting }
+import { REPORT_CAP, environOf, fixturePrefixes, fixtureRegex, fixtureScopes, processes, quiesceOnExit, sighting }
   from "./harness/leaks.mjs";
 import { boxlikeNamespace, freshFixture, harness } from "./lift.mjs";
 
@@ -53,6 +53,19 @@ const LEAKS = process.argv[2] || path.join(HERE, "harness", "leaks.mjs");
 // which build the needle rather than answer with it; and `environOf`, which the checks use to say
 // what the box was, not to grade the copy.
 const under = await import(pathToFileURL(LEAKS));
+
+// **What a run may stop never reaches the root every run shares.** What would make it fail: the
+// parent of two accepted paths added without asking how deep it is, which for a suite naming its
+// fixture's own root in the environment is `/var/tmp/skein-uifix`.
+{
+  const own = "/var/tmp/skein-uifix/skein-x-1";
+  check("a fixture's root named in the environment does not put the shared root in a kill's scope",
+    fixtureScopes({ SKEIN_HOME: `${own}/home`, SKEIN_FLEET_ROOT: `${own}/fleet`, SKEIN_LXC_PROBE_ROOT: own }),
+    [own, `${own}/fleet`, `${own}/home`]);
+  check("and a root nobody named is still found from two paths under it",
+    fixtureScopes({ SKEIN_HOME: `${own}/home`, SKEIN_FLEET_ROOT: `${own}/fleet` }),
+    [own, `${own}/fleet`, `${own}/home`]);
+}
 
 /** Where `under`'s scan saw `needle` in `p`, and `null` from a copy too old to export [`sighting`]
  * at all — the same answer as "looked and did not see it", which is also what it means here: a scan
