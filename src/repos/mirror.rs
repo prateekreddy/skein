@@ -26,9 +26,10 @@ pub fn mirror_path(id: &str) -> PathBuf {
 
 /// Is there a mirror at `path` — a git repository rather than an empty or half-made directory?
 ///
-/// `HEAD` and `objects/`, because a `git clone --mirror` interrupted partway leaves the directory
-/// and some of its contents behind, and a mirror that exists but has no objects fails every clone
-/// taken from it with a message about the *box*.
+/// `HEAD` and `objects/` say it is a repository, not that its clone finished: git makes both before
+/// it fetches anything. What says that is the name: a mirror is cloned beside its path and renamed
+/// to it once it is whole ([`clone_mirror`]). One a clone cut off before SKEIN-2075 left at the path
+/// itself is still taken for made; the next fetch brings its branches.
 pub(super) fn mirror_is_made(path: &Path) -> bool {
     path.join("HEAD").is_file() && path.join("objects").is_dir()
 }
@@ -147,11 +148,15 @@ fn clone_mirror(
             crate::state::home::repos(&crate::config::skein_home()).display()
         ));
     }
-    // A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,
-    // so it would fail here for ever. Nothing in it is anybody's only copy — it is objects that
-    // exist in the remote it was made from.
-    if mirror.exists() {
-        fs::remove_dir_all(mirror).map_err(|e| format!("clearing a half-made mirror: {e}"))?;
+    // Cloned beside its path and renamed there once it is whole, so what is at the path is never a
+    // clone cut off part-way (SKEIN-2075). What an earlier try left is removed first: git refuses
+    // to clone into a non-empty directory, and nothing in it is anybody's only copy, since it is
+    // objects that exist in the remote it was made from. The lock is held, so nobody is writing it.
+    let making = mirror.with_extension("new");
+    for left in [making.as_path(), mirror] {
+        if left.exists() {
+            fs::remove_dir_all(left).map_err(|e| format!("clearing a half-made mirror: {e}"))?;
+        }
     }
     fs::create_dir_all(mirror.parent().unwrap()).map_err(|e| format!("mkdir: {e}"))?;
     let mut command = Command::new("git");
@@ -178,10 +183,10 @@ fn clone_mirror(
         let far = crate::boxgit::far_side(Path::new(from), "upload-pack", &[], false);
         command.args(["--no-local", "--upload-pack", &far]);
     }
-    command.arg("--").arg(from).arg(mirror);
+    command.arg("--").arg(from).arg(&making);
     let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;
     if !out.status.success() {
-        let _ = fs::remove_dir_all(mirror);
+        let _ = fs::remove_dir_all(&making);
         return Err(git_refusal(
             &format!("mirroring {from}"),
             &String::from_utf8_lossy(&out.stderr),
@@ -197,7 +202,7 @@ fn clone_mirror(
     };
     let mut set = Command::new("git");
     set.arg("-C")
-        .arg(mirror)
+        .arg(&making)
         .args(["remote", "set-url", "origin", &origin]);
     let _ = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10));
     // **Pack it, once, before any box ever clones from it** (SKEIN-406).
@@ -221,8 +226,9 @@ fn clone_mirror(
     // Best-effort: a mirror that could not be packed is a slower mirror, not a broken one, and
     // failing the clone over housekeeping would turn a working repo into no repo.
     let mut pack = Command::new("git");
-    pack.arg("-C").arg(mirror).args(["gc", "--quiet"]);
+    pack.arg("-C").arg(&making).args(["gc", "--quiet"]);
     let _ = bounded_output(&mut pack, "git gc", Duration::from_secs(300));
+    fs::rename(&making, mirror).map_err(|e| format!("moving the mirror into place: {e}"))?;
     Ok(mirror.to_path_buf())
 }
 
@@ -548,6 +554,73 @@ mod tests {
             !git(&mirror, &["rev-parse", "HEAD"]).is_empty(),
             "the packed mirror has no HEAD to clone"
         );
+    }
+
+    /// **A clone cut off part-way is not a mirror, and the next try makes a whole one**
+    /// (SKEIN-2075). The first `git` makes `HEAD` and `objects/` where it was told to clone, as git
+    /// does before it fetches, and keeps a copy of the repo's directory as it is at that moment:
+    /// what a kill there leaves. That copy is then put in its place.
+    ///
+    /// What would make it fail: the clone made at the mirror's own path (what the kill left counts
+    /// as made, and the repo's boxes clone a repository with no branch), or an earlier try's
+    /// left-over not removed (git refuses to clone over it).
+    #[test]
+    fn a_clone_cut_off_part_way_is_not_a_mirror() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let checkout = tempdir();
+        origin_repo(&checkout);
+        let repo = Repo {
+            id: "proj".into(),
+            source: checkout.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+
+        let killed = home.join("as-a-kill-leaves-it");
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        crate::testutil::write_executable(
+            bin.join("git"),
+            format!(
+                "#!/bin/sh\nfor into in \"$@\"; do :; done\nmkdir -p \"$into/objects\"\n\
+                 echo 'ref: refs/heads/master' > \"$into/HEAD\"\n\
+                 cp -R \"$(dirname \"$into\")\" '{}'\nexit 1\n",
+                killed.display()
+            ),
+        );
+        let path = env::var("PATH").unwrap_or_default();
+        env.set("PATH", format!("{}:{path}", bin.display()));
+        ensure_mirror(&repo).expect_err("this git makes no mirror");
+        env.set("PATH", path);
+
+        let dir = crate::state::home::repo(&home, "proj");
+        fs::remove_dir_all(&dir).unwrap();
+        fs::rename(&killed, &dir).unwrap();
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| mirror_is_made(&e.path())),
+            "the clone left nothing, so there is nothing to mistake for a mirror"
+        );
+        assert!(
+            !mirror_is_made(&mirror_path("proj")),
+            "a clone cut off part-way counts as the repo's mirror"
+        );
+
+        let mirror = ensure_mirror(&repo).expect("the next try makes it");
+        assert_eq!(
+            git(&mirror, &["rev-parse", "refs/heads/master"]),
+            git(&checkout, &["rev-parse", "HEAD"])
+        );
+        let dirs = fs::read_dir(&dir).unwrap().flatten();
+        let dirs: Vec<_> = dirs
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(dirs, ["mirror"], "the left-over stayed");
     }
 
     /// How many objects are sitting loose in a git directory, asked of git rather than counted by
