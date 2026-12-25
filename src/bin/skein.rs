@@ -78,6 +78,16 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("ls");
     let rest: &[String] = if args.len() > 1 { &args[1..] } else { &[] };
+    // Before the volume is opened, let alone changed: a mistyped flag was once dropped without a
+    // word, so `--brnch fix` started a box without its branch (SKEIN-2080).
+    let rest = match in_order(cmd, rest) {
+        Ok(rest) => rest,
+        Err(why) => {
+            eprintln!("{DIM}skein:{RESET} {why}");
+            std::process::exit(1);
+        }
+    };
+    let rest = rest.as_slice();
 
     // Before anything reads or writes the volume. A volume this binary does not understand, or one
     // that was moved and left an environment variable behind, is a refusal naming the fix — never a
@@ -109,16 +119,16 @@ fn main() {
         "add" if rest.first().is_some_and(|a| a == "--local") => cmd_add_local(&rest[1..]),
         "add" => match rest.first() {
             Some(src) => cmd_add(src, &rest[1..]),
-            None => Err("usage: skein add <git-url> [--id <id>]".into()),
+            None => Err(usage(cmd)),
         },
         "repos" => cmd_repos(),
         "remove" | "rm" => match rest.first() {
             Some(id) => cmd_remove(id, flag(rest, "--confirm").as_deref()),
-            None => Err("usage: skein remove <repo-id> [--confirm <repo-id>]".into()),
+            None => Err(usage(cmd)),
         },
         "archive" => match rest.first() {
             Some(id) => cmd_archive(id, rest.iter().any(|a| *a == "--now")),
-            None => Err("usage: skein archive <repo-id>".into()),
+            None => Err(usage(cmd)),
         },
         "unarchive" => match rest {
             [id] => cmd_unarchive(id),
@@ -133,11 +143,11 @@ fn main() {
         },
         "bring-back" => match rest.first() {
             Some(id) => cmd_bring_back(id, flag(rest, "--confirm").as_deref()),
-            None => Err("usage: skein bring-back <repo-id> [--confirm <repo-id>]".into()),
+            None => Err(usage(cmd)),
         },
         "delete-copy" => match rest.first() {
             Some(id) => cmd_delete_copy(id, flag(rest, "--confirm").as_deref()),
-            None => Err("usage: skein delete-copy <repo-id> [--confirm <repo-id>]".into()),
+            None => Err(usage(cmd)),
         },
         "doctor" => cmd_doctor(),
         "usage" => cmd_usage(rest),
@@ -159,8 +169,10 @@ fn main() {
                     .map(|report| println!("{report}")),
                 Some("unseal") => skein::volume::migrate_unseal_command(&rest[1..])
                     .map(|report| println!("{report}")),
-                Some(target) => skein::volume::migrate(target).map(|report| println!("{report}")),
-                None => Err(
+                Some(target) if rest.len() == 1 && !target.starts_with('-') => {
+                    skein::volume::migrate(target).map(|report| println!("{report}"))
+                }
+                _ => Err(
                     "usage: skein migrate <directory>   (the volume moves there; nothing is \
                  deleted)"
                         .into(),
@@ -171,23 +183,15 @@ fn main() {
         "shared" => cmd_shared(rest),
         "start" => match rest.first() {
             Some(name) => box_named(name).and_then(|name| cmd_start(&name, &rest[1..])),
-            None => Err(
-                "usage: skein start <box> [--branch <branch>] [--agent <runtime>] [--attach] \
-                 [--uncovered]"
-                    .into(),
-            ),
+            None => Err(usage(cmd)),
         },
         "stop" => match rest.first() {
             Some(name) => box_named(name).and_then(|name| cmd_stop(&name)),
-            None => Err("usage: skein stop <box>   (the box's work stays on disk)".into()),
+            None => Err(usage(cmd)),
         },
         "restart" => match rest.first() {
             Some(name) => box_named(name).and_then(|name| cmd_restart(&name, &rest[1..])),
-            None => Err(
-                "usage: skein restart <box> [--branch <branch>] [--agent <runtime>] [--attach] \
-                 [--uncovered]"
-                    .into(),
-            ),
+            None => Err(usage(cmd)),
         },
         "repoint" => skein::volume::repoint_here().map(|report| println!("{report}")),
         "login" => cmd_login(rest.first().map(String::as_str)),
@@ -213,14 +217,12 @@ fn main() {
                 // Disk alone still needs a memory size to rebuild at, and the configured one is the
                 // right answer — nobody asking for a bigger disk is also asking to be re-sized.
                 (None, false) => cmd_resize(&skein::config::load_config().fleet_memory, "", &disk),
-                (None, true) => Err("usage: skein resize <memory> [cpus] [--disk <size>]   \
-                     e.g. skein resize 26g   |   skein resize --disk 60g"
-                    .into()),
+                (None, true) => Err(usage(cmd)),
             }
         }
         "attach" => match rest.first() {
             Some(name) => box_named(name).and_then(|name| cmd_attach(&name, &rest[1..])),
-            None => Err("usage: skein attach <box> [--agent <runtime>] [--uncovered]".to_string()),
+            None => Err(usage(cmd)),
         },
         "cockpit-stop" => cmd_cockpit_stop(&skein::place::fleet_sandbox()),
         "version" | "--version" | "-v" => {
@@ -255,6 +257,189 @@ const UPDATE_AGENTS_GONE: &str = "skein update-agents is gone: no box runs an ag
      in place any more. skein fetches each Claude Code version, tests its mod against it and rolls \
      it out by itself, and each box moves onto it when it is idle. Settings → Update in the cockpit \
      shows which version boxes start on and which boxes are still to move.";
+
+/// What a verb takes: how many words, which flags are followed by a value, and which stand alone.
+struct Takes {
+    verbs: &'static [&'static str],
+    words: usize,
+    valued: &'static [&'static str],
+    alone: &'static [&'static str],
+    usage: &'static str,
+}
+
+/// Every verb whose arguments are read by name, and would leave out one it does not know. Not here:
+/// `save`, whose words are all box names and are checked as that, and the verbs that match their
+/// arguments whole (`migrate`, `send-repo`, `receive-repo`, `repo-arrived`, `unarchive`,
+/// `fleet-owner`, `usage`, `add --local`).
+const TAKES: &[Takes] = &[
+    Takes {
+        verbs: &["ls", "status"],
+        words: 0,
+        valued: &[],
+        alone: &[],
+        usage: "skein ls",
+    },
+    Takes {
+        verbs: &["add"],
+        words: 1,
+        // The last two are gone, and `cmd_add` says what replaced each.
+        valued: &["--id", "--agent", "--store"],
+        alone: &[],
+        usage: "skein add <git-url> [--id <id>]",
+    },
+    Takes {
+        verbs: &["repos"],
+        words: 0,
+        valued: &[],
+        alone: &[],
+        usage: "skein repos",
+    },
+    Takes {
+        verbs: &["remove", "rm"],
+        words: 1,
+        valued: &["--confirm"],
+        alone: &[],
+        usage: "skein remove <repo-id> [--confirm <repo-id>]",
+    },
+    Takes {
+        verbs: &["archive"],
+        words: 1,
+        valued: &[],
+        alone: &["--now"],
+        usage: "skein archive <repo-id> [--now]",
+    },
+    Takes {
+        verbs: &["bring-back"],
+        words: 1,
+        valued: &["--confirm"],
+        alone: &[],
+        usage: "skein bring-back <repo-id> [--confirm <repo-id>]",
+    },
+    Takes {
+        verbs: &["delete-copy"],
+        words: 1,
+        valued: &["--confirm"],
+        alone: &[],
+        usage: "skein delete-copy <repo-id> [--confirm <repo-id>]",
+    },
+    Takes {
+        verbs: &["doctor"],
+        words: 0,
+        valued: &[],
+        alone: &[],
+        usage: "skein doctor",
+    },
+    Takes {
+        verbs: &["announce"],
+        words: 0,
+        valued: &[],
+        alone: &[],
+        usage: "skein announce",
+    },
+    Takes {
+        verbs: &["shared"],
+        words: 2,
+        valued: &["--include"],
+        alone: &["--apply"],
+        usage: "skein shared import <box> [--include <name> ...] [--apply]",
+    },
+    Takes {
+        verbs: &["start"],
+        words: 1,
+        valued: &["--branch", "--agent"],
+        alone: &["--attach", "--uncovered"],
+        usage: "skein start <box> [--branch <branch>] [--agent <runtime>] [--attach] [--uncovered]",
+    },
+    Takes {
+        verbs: &["stop"],
+        words: 1,
+        valued: &[],
+        alone: &[],
+        usage: "skein stop <box>   (the box's work stays on disk)",
+    },
+    Takes {
+        verbs: &["restart"],
+        words: 1,
+        valued: &["--branch", "--agent"],
+        alone: &["--attach", "--uncovered"],
+        usage: "skein restart <box> [--branch <branch>] [--agent <runtime>] [--attach] \
+                [--uncovered]",
+    },
+    Takes {
+        verbs: &["repoint"],
+        words: 0,
+        valued: &[],
+        alone: &[],
+        usage: "skein repoint",
+    },
+    Takes {
+        verbs: &["login"],
+        words: 1,
+        valued: &[],
+        alone: &[],
+        usage: "skein login <runtime>",
+    },
+    Takes {
+        verbs: &["resize"],
+        words: 2,
+        valued: &["--disk"],
+        alone: &[],
+        usage: "skein resize <memory> [cpus] [--disk <size>]   e.g. skein resize 26g   |   skein \
+                resize --disk 60g",
+    },
+    Takes {
+        verbs: &["attach"],
+        words: 1,
+        valued: &["--agent"],
+        alone: &["--uncovered"],
+        usage: "skein attach <box> [--agent <runtime>] [--uncovered]",
+    },
+    Takes {
+        verbs: &["cockpit-stop"],
+        words: 0,
+        valued: &[],
+        alone: &[],
+        usage: "skein cockpit-stop",
+    },
+];
+
+fn takes(cmd: &str) -> Option<&'static Takes> {
+    TAKES.iter().find(|t| t.verbs.contains(&cmd))
+}
+
+/// How `cmd` is typed, for a refusal.
+fn usage(cmd: &str) -> String {
+    format!("usage: {}", takes(cmd).map_or("skein help", |t| t.usage))
+}
+
+/// `rest`, the arguments of `cmd`, with its words ahead of its flags, or why one of them is not
+/// something `cmd` takes: a flag it does not know, one with its value missing, or a word too many.
+/// A verb that is not in [`TAKES`] is handed its arguments as they came.
+fn in_order(cmd: &str, rest: &[String]) -> Result<Vec<String>, String> {
+    let local = cmd == "add" && rest.first().is_some_and(|a| a == "--local");
+    let Some(takes) = takes(cmd).filter(|_| !local) else {
+        return Ok(rest.to_vec());
+    };
+    let refused = |why: String| Err(format!("{why} Nothing was done.\n  {}", usage(cmd)));
+    let (mut words, mut flags) = (Vec::new(), Vec::new());
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        if takes.valued.contains(&arg.as_str()) {
+            let Some(value) = args.next().filter(|v| !v.starts_with('-')) else {
+                return refused(format!("{arg} needs a value after it."));
+            };
+            flags.extend([arg.clone(), value.clone()]);
+        } else if takes.alone.contains(&arg.as_str()) {
+            flags.push(arg.clone());
+        } else if arg.starts_with('-') || words.len() == takes.words {
+            return refused(format!("skein {cmd} does not take {arg:?}."));
+        } else {
+            words.push(arg.clone());
+        }
+    }
+    words.extend(flags);
+    Ok(words)
+}
 
 fn print_help() {
     print!("{}", skein::help::HELP);
@@ -2464,6 +2649,54 @@ fn box_named(name: &str) -> Result<skein::util::Name, String> {
 
 #[cfg(test)]
 mod tests {
+    /// **An argument a verb does not take is refused, with what it does take** (SKEIN-2080).
+    ///
+    /// What would make it fail: `in_order` passing on a flag it does not know, so `skein start x
+    /// --brnch fix` starts without the branch; a flag taken as another's value; or a flag it does
+    /// know refused.
+    #[test]
+    fn an_argument_a_verb_does_not_take_is_refused_with_what_it_takes() {
+        let asked = |line: &str| {
+            let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            super::in_order(&words[0], &words[1..]).map(|args| args.join(" "))
+        };
+        for (line, named) in [
+            ("start web-x --brnch fix", "does not take \"--brnch\""),
+            ("start web-x --branch --attach", "--branch needs a value"),
+            ("start web-x --branch", "--branch needs a value"),
+            ("start web-x web-y", "does not take \"web-y\""),
+            ("archive web --nwo", "does not take \"--nwo\""),
+            ("stop web-x --now", "does not take \"--now\""),
+            ("rm web --confrm web", "does not take \"--confrm\""),
+            ("ls --all", "does not take \"--all\""),
+            ("resize 26g --dsk 60g", "does not take \"--dsk\""),
+        ] {
+            let why = asked(line).expect_err(line);
+            assert!(why.contains(named), "{line}: {why}");
+            let takes = super::usage(line.split(' ').next().unwrap());
+            assert!(
+                why.contains("Nothing was done.") && why.ends_with(&takes),
+                "{line} does not say what is taken: {why}"
+            );
+        }
+        for (line, read) in [
+            (
+                "start web-x --branch fix --agent claude --attach --uncovered",
+                "web-x --branch fix --agent claude --attach --uncovered",
+            ),
+            ("archive --now web", "web --now"),
+            ("resize --disk 60g 26g 8", "26g 8 --disk 60g"),
+            (
+                "shared import web-x --include a --include b --apply",
+                "import web-x --include a --include b --apply",
+            ),
+            ("add --local notes --anything", "--local notes --anything"),
+            ("save web-x --odd", "web-x --odd"),
+        ] {
+            assert_eq!(asked(line).as_deref(), Ok(read), "{line}");
+        }
+    }
+
     /// **A verb that stops a repo's boxes names each one with work running, and the line that goes
     /// ahead; with none it asks nothing.**
     ///
