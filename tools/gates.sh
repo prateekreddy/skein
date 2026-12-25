@@ -623,9 +623,9 @@ do_check() {
   #    that produced it". So the tree itself is the fourth opinion. Every `tools/*.py` is a gate
   #    unless it is named below with its reason.
   #
-  #    `rustcut.py` is one: it is the shared Rust reader that four gates import rather
+  #    `rustcut.py` is one: it is the shared Rust reader that several gates import rather
   #    than a gate of its own (`grep -l '^import rustcut' tools/*.py` names them), and it has no
-  #    verdict to give — its self-check runs inside every one of those four instead.
+  #    verdict to give — its self-check runs inside every one of those instead.
   #    `buildenv.py` is the other: it hands the tools that run cargo this file's `build_env`
   #    (`grep -l '^import buildenv' tools/*.py` names them), and has no verdict either.
   #    `server-cpu-sample.py` is the third: the owner runs it once, as root, beside a running skein-server, to count where

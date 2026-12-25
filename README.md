@@ -4,7 +4,7 @@
 > microVM (a bwrap namespace per box) and a mounted shared store — the layer
 > Conductor-likes have but that's missing from the sbx workflow. *Compose, don't
 > reinvent* — see [`docs/architecture.md`](docs/architecture.md); the why is in
-> [`VISION.md`](VISION.md). [`ARCHITECTURE.md`](ARCHITECTURE.md) is the signpost to all four
+> [`VISION.md`](VISION.md). [`ARCHITECTURE.md`](ARCHITECTURE.md) is the signpost to the
 > design documents.
 
 **Status:** v0 — a live **web cockpit** (fleet board over SSE) with an **embedded

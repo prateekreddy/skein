@@ -3,7 +3,7 @@
 **Superseded on 2026-12-15 by [warden-audits-and-observes.md](warden-audits-and-observes.md).** The
 warden no longer creates, destroys or publishes anything. It audits and observes, and keeps an SSH
 tunnel open pending the owner's answer on SKEIN-1515. What follows is the record as it was, kept for
-its reasoning. Its `file:line` citations name the code as it stood then.
+its reasoning. It names the code as it stood then.
 
 **Decision.** The host warden (`warden/`) and prompting the person to type a command are two live
 routes to the same privileged host acts: creating and destroying the fleet, publishing or

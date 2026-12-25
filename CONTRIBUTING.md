@@ -298,8 +298,9 @@ This table and the count above it were both wrong until SKEIN-741 — fifteen st
 when the workflow had seventeen and eleven, with one gate in neither. That is the drift
 the rest of this page is about, in the paragraph describing the machinery that exists to stop it.
 It went wrong again immediately afterwards and in both directions at once: the workflow and the runner
-every agent was told to use each had a gate the other lacked (SKEIN-786). A list written down three times drifts whatever the intentions are, so the commands
-live in `tools/gates.sh` and these two places hold only a membership claim that a gate checks.
+every agent was told to use each had a gate the other lacked (SKEIN-786). A list written down three
+times drifts whatever the intentions are, so the commands live in `tools/gates.sh` and these two
+places hold only a membership claim that a gate checks.
 
 Where a gate is python, it is python because Rust cannot express what it checks. "This module may not depend on that
 one" has no compiler behind it, so `module-check.py` **is** the compiler; the same argument makes
@@ -336,10 +337,10 @@ line — open it.
 An entry in one of those allow-lists that nothing uses fails the build too. That is the same
 bargain everywhere in this repository: an allow-list nobody prunes is a permission nobody granted.
 
-Four of the gates read Rust source and need the same two cuts — comments are not code, and
+Several gates read Rust source and need the same two cuts — comments are not code, and
 `#[cfg(test)]` is not shipped. They share one reader, `tools/rustcut.py`, whose self-check runs on
-every invocation of every gate (`grep -l '^import rustcut' tools/*.py` names all four). Do not
-write a fifth cutter; the third copy counted braces without skipping strings and reported nothing
+every invocation of every gate (`grep -l '^import rustcut' tools/*.py` names them). Do not
+write another cutter; the third copy counted braces without skipping strings and reported nothing
 at all for `src/fleet.rs`, whose test module opens with a shell fixture full of braces — and the
 gate saw none of them:
 
@@ -376,7 +377,7 @@ test starts passing for a reason you cannot name.
 `gate-list-check` asks `tools/` itself as well, which is the part that would have caught this rather
 than reporting it after somebody looked. Three lists that agree with each other can agree perfectly
 about a gate nobody ever wired up, so every `tools/*.py` has to be in the list or be declared in
-`not_a_gate` with its reason. `rustcut.py` is the only declared one: four gates import it as their
+`not_a_gate` with its reason. `rustcut.py` is one: several gates import it as their
 shared Rust reader and its self-check runs inside each of them, so it has no verdict of its own.
 
 It carries a self-check that runs on every invocation, in `rustcut.py`'s spirit: three fabricated
@@ -655,7 +656,7 @@ Not `feat(gitgate): add per-repo token scoping`. The difference is that the firs
 afterwards and the second says what the author did.
 
 The **body** is where the argument goes, and it is expected to be long. What belongs in it: the
-wrong premise the change corrects, cited to a file and line; what you *proved* rather than assumed,
+wrong premise the change corrects, naming the file and the symbol; what you *proved* rather than assumed,
 and how; what you deliberately did not do. Bodies here routinely run twenty lines and occasionally
 a hundred, and that is the house style rather than an excess. If a test changed behaviour, say
 which sabotage you ran and what message it produced.
