@@ -123,7 +123,7 @@ pub(super) async fn api_fleet_load() -> Result<Json<Vec<skein::fleet::BoxLoad>>,
 /// Every heavy job waiting or running in the fleet, and the cores, for the cockpit's jobs list
 /// (SKEIN-1422): what the queue's last tick wrote, with `running: false` when that tick is old.
 pub(super) async fn api_fleet_jobs() -> Response {
-    static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let read = || skein::jobs::read_fleet_view(chrono::Utc::now());
     Json(fleet_jobs_body(read, &READING, &skein::jobs::pulse::PULSE, JOBS_READ_WITHIN).await)
         .into_response()
@@ -136,33 +136,28 @@ const JOBS_READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// sandbox that does not answer**. The list is a file the queue's look writes, on the disk the
 /// boxes share; a stalled disk makes that read hang, and the page asks every 5 s. So the read is
 /// given `within`, and past it the answer is an empty list with `running: false` and
-/// `answered: false`, beside the pulse, which is in memory. While one read is still out
-/// (`reading`), no other is started: a stall that lasts an hour must not pile up a blocked thread
-/// per ask.
+/// `answered: false`, beside the pulse, which is in memory. One read is out at a time
+/// (`reading`): a stall that lasts an hour must not pile up a blocked thread per ask. An ask that
+/// finds one out waits for its turn within the same bound, so two tabs asking at once are both
+/// told the jobs (SKEIN-2080). The read holds `reading` itself, and a panic in it lets go.
 async fn fleet_jobs_body<F>(
     read: F,
-    reading: &'static std::sync::atomic::AtomicBool,
+    reading: &'static tokio::sync::Mutex<()>,
     pulse: &skein::jobs::pulse::Pulse,
     within: std::time::Duration,
 ) -> serde_json::Value
 where
     F: FnOnce() -> (skein::jobs::FleetView, bool) + Send + 'static,
 {
-    use std::sync::atomic::Ordering;
-    let got = match reading.swap(true, Ordering::AcqRel) {
-        true => None,
-        false => {
-            let job = tokio::task::spawn_blocking(move || {
-                let got = read();
-                reading.store(false, Ordering::Release);
-                got
-            });
-            tokio::time::timeout(within, job)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-        }
+    let asked = async {
+        let turn = reading.lock().await;
+        let job = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            read()
+        });
+        job.await.ok()
     };
+    let got = tokio::time::timeout(within, asked).await.ok().flatten();
     let answered = got.is_some();
     let (view, fresh) = got.unwrap_or_default();
     let mut body = serde_json::to_value(view).unwrap_or_default();
@@ -327,8 +322,8 @@ pub(super) async fn api_fleet_resize() -> Response {
 mod tests {
     use super::*;
     use skein::jobs::pulse::{Clocks, Pulse};
-    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
+    use tokio::sync::Mutex;
 
     type Held = std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>;
     type Count = std::sync::Arc<std::sync::atomic::AtomicUsize>;
@@ -360,7 +355,7 @@ mod tests {
     /// runs.
     #[test]
     fn the_jobs_list_answers_in_bounds_when_its_read_never_does() {
-        static READING: AtomicBool = AtomicBool::new(false);
+        static READING: Mutex<()> = Mutex::const_new(());
         let rt = runtime();
         let pulse = Pulse::new(
             Duration::from_secs(2),
@@ -403,13 +398,77 @@ mod tests {
         rt.shutdown_timeout(Duration::from_secs(5));
     }
 
+    /// **Two tabs asking at the same moment are both told the jobs, and a read that panicked is
+    /// followed by one that answers** (SKEIN-2080).
+    ///
+    /// What would make it fail: an ask that finds a read out being answered at once with no jobs,
+    /// which the page draws as none running; or a panic leaving the turn taken.
+    #[test]
+    fn two_asks_at_once_both_get_the_jobs_and_a_panic_holds_up_none() {
+        static READING: Mutex<()> = Mutex::const_new(());
+        let rt = runtime();
+        let pulse = Pulse::new(
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+            Duration::from_secs(30),
+        );
+        let within = Duration::from_secs(10);
+        let cores = |cores| skein::jobs::FleetView {
+            cores,
+            ..Default::default()
+        };
+        // The first read is out until the second ask has been made and polled once.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (first, second) = rt.block_on(async {
+            let first = fleet_jobs_body(
+                move || {
+                    let _ = wait.recv();
+                    (cores(8), true)
+                },
+                &READING,
+                &pulse,
+                within,
+            );
+            let second = async {
+                let ask = fleet_jobs_body(move || (cores(8), true), &READING, &pulse, within);
+                tokio::pin!(ask);
+                let early = tokio::time::timeout(Duration::from_millis(50), &mut ask).await;
+                drop(go);
+                match early {
+                    Ok(body) => body,
+                    Err(_) => ask.await,
+                }
+            };
+            tokio::join!(first, second)
+        });
+        for body in [&first, &second] {
+            assert_eq!(body["answered"], true, "an ask was told no jobs: {body}");
+            assert_eq!(body["cores"], 8, "{body}");
+        }
+
+        let died = rt.block_on(fleet_jobs_body(
+            || panic!("the read this test breaks"),
+            &READING,
+            &pulse,
+            within,
+        ));
+        assert_eq!(died["answered"], false, "{died}");
+        let next = rt.block_on(fleet_jobs_body(
+            move || (cores(4), true),
+            &READING,
+            &pulse,
+            Duration::from_secs(2),
+        ));
+        assert_eq!(next["cores"], 4, "nothing was read after a panic: {next}");
+    }
+
     /// What the queue's pulse has seen rides on the jobs list, and a read that answers is the list.
     ///
     /// What would make it fail: `sandbox` left off the body, or read from somewhere that can lag
     /// what the pulse knows.
     #[test]
     fn the_jobs_list_carries_what_the_pulse_saw() {
-        static READING: AtomicBool = AtomicBool::new(false);
+        static READING: Mutex<()> = Mutex::const_new(());
         let rt = runtime();
         let pulse = Pulse::new(
             Duration::from_secs(2),
