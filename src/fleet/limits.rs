@@ -749,7 +749,7 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
         std::fs::write(crate::state::places::dir(&home), b"not a directory").unwrap();
-        let _seam = crate::place::seam::doing_nothing();
+        let _seam = crate::place::seam::expecting(&[]);
         let why = apply_box_limits().expect_err("an unlistable places was read as no boxes");
         assert!(
             why.contains("could not list the boxes") && why.contains("nothing was adjusted"),
@@ -795,14 +795,17 @@ mod tests {
             // The boxes' own writes alone: the rest is the launcher's install and the shared
             // ceilings, which this is not about.
             let script = argv.last().filter(|s| s.contains("pids.max"));
-            Some(match script {
-                Some(script) => vec![
+            match script {
+                Some(script) => Some(vec![
                     "sh".into(),
                     "-c".into(),
                     format!("PATH={}:$PATH\n{script}", sh_quote(&bin.to_string_lossy())),
-                ],
-                None => vec!["sh".into(), "-c".into(), "cat >/dev/null; echo ok".into()],
-            })
+                ]),
+                None => crate::place::seam::nothing(
+                    argv,
+                    &[crate::testutil::crossings::INSTALL, &[" --ceilings"]],
+                ),
+            }
         }));
         assert_eq!(
             apply_box_limits(),
