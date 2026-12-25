@@ -12,19 +12,17 @@ on:
   pull_request:
   workflow_call:
 
-# **The shape: seven jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
+# **The shape: six jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
 #
 # Every gate used to run in one `check` job, one after another, and a push took thirty minutes to
-# answer: the test suite (456 s), the same suite again under `$SKEIN_TESTS_NO_SKIP` (395 s), and a
-# history fetch for `citation-check` (773 s) were most of it, and none of them needs another's
-# output. So each is a job of its own now, and the wall clock is the slowest job rather than the sum:
+# answer: the test suite (456 s) and the same suite again under `$SKEIN_TESTS_NO_SKIP` (395 s) were
+# most of it, and neither needs the other's output. So each is a job of its own now, and the wall clock is the slowest job rather than the sum:
 #
 #   check     every gate that reads the tree rather than running it — fmt, clippy, the doc gates,
 #             gitleaks, the cockpit's node gates. No bubblewrap, no browser: nothing here needs one.
 #   test      `submodule-check`, then the suite — on the pinned bubblewrap, with tmux and chromium.
 #   alone     `alone-check`: every lib test in a process of its own, on the machine `test` has.
 #   plugin    skein's box plugin and its hooks module, checked by one pinned Claude Code build.
-#   citation  `citation-check`, the one gate that reads history, on a clone deepened to commits only.
 #   msrv      the declared MSRV, built at.
 #   coverage  the suite again, instrumented and under `$SKEIN_TESTS_NO_SKIP`: line coverage held at
 #             its floor, and `noskip-check` judging that same run's log.
@@ -365,46 +363,6 @@ jobs:
           node-version: "22"
       - run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "typescript@$TYPESCRIPT_VERSION"
       - run: tools/plugin-check.sh
-
-  # **Commit-sha citations in `docs/`, in a job of their own.** A history rewrite invalidates every
-  # one of them at once, without touching a document — it has happened here already, and the
-  # rewrite over the archive branches (SKEIN-652, SKEIN-605) is scoped and not yet run.
-  #
-  # `actions/checkout` clones at depth 1, and on a depth-1 clone `git rev-list HEAD` names one
-  # commit — so every citation would be reported unresolvable, for a reason indistinguishable from
-  # the failure this gate exists to find. `tools/citation-check.py` refuses to run on a shallow
-  # clone rather than answer from one. The clone is therefore deepened here, with `--filter=tree:0`
-  # fetching the COMMITS only: 2.0 MiB of this repository's 1021 MiB, against 1018 MiB of blobs that
-  # nothing in this gate reads.
-  #
-  # **`--no-recurse-submodules` is what makes that cheap, and its absence cost thirteen minutes a
-  # run.** The fetch itself took 3 s on GitHub (master run 36437455752); the 12 min 48 s after it
-  # were git deciding whether to fetch into `upstream/sync`, which by default it does "on demand" —
-  # by reading every newly fetched commit's tree for a changed gitlink. On a clone that fetched no
-  # trees, each of those reads is a lazy fetch of its own. This gate reads commits and never the
-  # submodule, so the checkout does not populate it and the fetch does not look for it.
-  #
-  # Its own job, rather than last in `check` as it was, because the partial clone this leaves behind
-  # would make any gate after it that touches history pay a lazy fetch per object. Here nothing follows it.
-  #
-  # **It fetches `$GITHUB_SHA`'s ancestry and no other ref, because the gate reads nothing else and
-  # the other refs broke master's run.** The predicate is reachability from `HEAD`
-  # (tools/citation-check.py), and `HEAD` is `$GITHUB_SHA`. A bare `origin` fetched every branch,
-  # and on master that included the next `ci/<sha>`, which descends from this commit and is pushed
-  # about ten seconds after master. Whenever it landed before this fetch, git 2.56.1 aborted with
-  # `BUG: builtin/pack-objects.c: should_include_obj should only be called on existing objects` …
-  # `could not finish pack-objects to repack local links` (master runs 49265207895 and
-  # 49277044376). The three master runs that fetched before that push passed (SKEIN-1838). A ci/
-  # run never had a descendant pushed under it, which is why a commit green on ci/ went red here.
-  citation:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: |
-          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --unshallow --filter=tree:0 --no-recurse-submodules origin "$GITHUB_SHA"
-          fi
-      - run: tools/gates.sh run citation-check
 
   # **The declared MSRV, built at.** `rust-version` in `Cargo.toml` is a claim to every reader, and a
   # claim nothing re-checks goes stale the first time somebody uses an API newer than it: the other

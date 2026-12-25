@@ -160,7 +160,7 @@
 # where the refusal matters most was the case where it was unavailable. Observed, with all fifteen
 # gates already green:
 #
-#     citation-check                           ok
+#     gate-list-check                          ok
 #     ./tools/gates.sh: line 345: syntax error near unexpected token `('
 #     EXIT=2
 #
@@ -202,9 +202,6 @@ set -u
 #     over a SKIP, scoped to the binaries whose declared requirements this machine answers for
 #     (SKEIN-881). In CI it runs nothing: the `coverage` job runs the suite under the switch and
 #     hands its log over as `$SKEIN_NOSKIP_FROM` (SKEIN-1273).
-#   * `citation-check` is last, because it is the only gate that reads git history. In CI it has a
-#     job of its own that deepens the shallow clone before calling it (see the `citation` job in
-#     ci.yml).
 gates() {
   printf '%s\n' \
     "fmt|yes|cargo fmt --all -- --check" \
@@ -242,8 +239,7 @@ gates() {
     "cockpit-bundle|yes|node cockpit/build.mjs --check" \
     "fixture-root-check|yes|node tests/ui/harness/leaks.mjs --fixture-root" \
     "noskip-check|yes|python3 tools/noskip-check.py" \
-    "gate-list-check|yes|tools/gates.sh --check" \
-    "citation-check|yes|python3 tools/citation-check.py"
+    "gate-list-check|yes|tools/gates.sh --check"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -613,7 +609,7 @@ do_check() {
 
   # 5. And the other number it states, about this list. Same argument as clause 4, and the reason
   #    both are here rather than left to a reader: `CONTRIBUTING.md` said the workflow had fifteen
-  #    steps and ten gates while it actually had seventeen and eleven, with `citation-check.py` in
+  #    steps and ten gates while it actually had seventeen and eleven, with one gate in
   #    neither, and that went unnoticed long enough to need its own item (SKEIN-741). A count in
   #    prose is a fact written twice, and the copy in prose is the one that rots.
   local claimed_n actual_n

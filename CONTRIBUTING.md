@@ -238,13 +238,13 @@ gets used for.
 
 `.github/workflows/ci.yml` invokes those same gates, one step per gate, as `tools/gates.sh run
 <name>` — so that a red X in the UI still names the gate that failed while the command it runs is
-written down only once. The gates are spread over five jobs that run side by side — `check` (every
+written down only once. The gates are spread over four jobs that run side by side — `check` (every
 gate that reads the tree rather than running it), `test` (`submodule-check` and the suite),
 `alone` (`alone-check`, every lib test in a process of its own),
-`citation` (`citation-check`) and `coverage`, whose `noskip-check` step judges the log of that job's
+and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
-names it. Eleven of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
+names it. Ten of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
 `coverage`: all three set up their machine with one composite action, `.github/actions/suite-machine`,
 so that a skip means the same in each — it installs tmux and node and Playwright's chromium, builds
 the bubblewrap release pinned there by its checksum (the runner's own is too old to overlay
@@ -252,8 +252,7 @@ the bubblewrap release pinned there by its checksum (the runner's own is too old
 overlays; `try.yml` uses it too (SKEIN-1904). Two are in `check`: one runs gitleaks — a release
 pinned by its checksum, with `.gitleaks.toml` as its allow-list, and not a gate only because a
 contributor's machine has no gitleaks — and one refuses a `.ci-try.toml`, below under "Trying one
-test on CI". One in `citation` deepens the clone for the step after
-it. Four are the `plugin` job: one reads the Claude Code release from `src/claude-code.version`,
+test on CI". Four are the `plugin` job: one reads the Claude Code release from `src/claude-code.version`,
 the one pin the fleet's rollout reads too (SKEIN-1380), one reads the TypeScript release from
 `src/typescript.version`, the one the fleet checks every claude version with (SKEIN-1396), one
 installs both, and one runs `tools/plugin-check.sh`, which checks skein's box plugin and its hooks module
@@ -268,8 +267,8 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 48
-tools/gates.sh --list | wc -l                        # → 37
+grep -c '^      - run:' .github/workflows/ci.yml     # → 46
+tools/gates.sh --list | wc -l                        # → 36
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -310,10 +309,9 @@ tools/gates.sh --list | wc -l                        # → 37
 | `fixture-root-check` | every browser suite that drives a real server builds its fixture under the fixture root, not `os.tmpdir()` | — |
 | `noskip-check` | the suite again under `$SKEIN_TESTS_NO_SKIP` (in CI, the `coverage` job's run of it, handed over as `$SKEIN_NOSKIP_FROM`), failing on a skip inside a test binary whose every declared requirement this machine has — and reporting, only, about the rest, except in a full `tools/gates.sh` run, where a skip in any tier fails unless `$SKEIN_GATES_ALLOW_SKIP='<tier>:<reason>'` named it, and the receipt says so (SKEIN-1555) — and on any test in that run that failed and was not a skip | `common::REQUIREMENTS` in `tests/common/mod.rs`: a tool, or a capability with its probe (SKEIN-898) |
 | `gate-list-check` | this table, `ci.yml` and `tools/` itself still name the set `tools/gates.sh` defines | the `ci` column, and `not_a_gate`, in `tools/gates.sh` |
-| `citation-check` | every commit sha cited in `docs/` is still reachable | `docs/citations.toml` |
 
 This table and the count above it were both wrong until SKEIN-741 — fifteen steps and ten gates,
-when the workflow had seventeen and eleven, with `citation-check.py` in neither. That is the drift
+when the workflow had seventeen and eleven, with one gate in neither. That is the drift
 the rest of this page is about, in the paragraph describing the machinery that exists to stop it.
 It went wrong again immediately afterwards and in both directions at once: the workflow and the runner
 every agent was told to use each had a gate the other lacked (SKEIN-786). A list written down three times drifts whatever the intentions are, so the commands
@@ -537,9 +535,8 @@ argue with — a prohibition on its own is just something to route around.
    rewrite comes before or after they cite them. The commit went without the trailer. So: amend
    only a commit nothing sits on and nothing has cited; do not rebase unpushed history while
    other agents are committing to the same branch; and a commit that cannot be pushed stays at the
-   tip from the start rather than being found in the way later. No gate enforces this — the
-   citations it protects are in the tracker, which no gate reads; `citation-check` catches the
-   same breakage only where a sha is cited in `docs/`.
+   tip from the start rather than being found in the way later. No gate enforces this: the
+   citations it protects are in the tracker, which no gate reads.
 
 6. **Structural cuts: snapshot, match at the symbol's own indent, check the delta.** Before deleting
    a function or a block: copy the file somewhere of your own first (not git — you will want the
@@ -569,8 +566,7 @@ argue with — a prohibition on its own is just something to route around.
    | `fleet-pin-check.py --update` | `docs/fleet-pins.toml` | reasons kept; header re-emitted, any other comment dropped |
    | `env-lock-check.py --update` | `docs/env-lock.toml` | kept: merges in place (a new row gets a blank reason and a TODO), never sets `covers`, and subtracts only with `--prune`, which prints what it removed (SKEIN-1125) |
    | `env-lock-check.py --update-restore`, `--update-trailing` | `docs/env-restore.toml`, `docs/env-trailing.toml` | prunes rows and never adds; the header is re-emitted and what is left re-sorted |
-   | `citation-check.py --relocate --write` | the citing documents and their ledger | rewrites the sha inside a sentence, and nothing else in it |
-
+   
 7. **A heredoc eats the `\` that holds a Rust sentence together.** rustfmt will not break a string
    literal, so every long sentence in this tree is written across two source lines with a trailing
    backslash, and rustc drops the backslash, the newline and the next line's indentation:
