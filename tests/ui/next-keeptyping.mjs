@@ -806,7 +806,10 @@ await check("a question another reader copied first reaches the open page within
   for (const [n, q] of ["Ship it today?", "Tell the others?", "Close the milestone?"].entries()) {
     const id = `q-0000004${n}`, at = iso(Date.now());
     await read("/api/queue");
-    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ schema: 1, id, kind: "question", at, body: { question: q, options: [], asked: at } }));
+    // Whole at once, as a box writes one: read half written, it is taken for a broken one.
+    const beside = path.join(dir, `.${id}.tmp`);
+    fs.writeFileSync(beside, JSON.stringify({ schema: 1, id, kind: "question", at, body: { question: q, options: [], asked: at } }));
+    fs.renameSync(beside, path.join(dir, `${id}.json`));
     if (!((await read("/api/fleet/asks")) || []).some(a => a.id === id)) throw new Error("the question was not listed, so this proves nothing");
     if (!(await until(async () => (await question(q).count()) === 1, 10000))) throw new Error(`the page does not list ${JSON.stringify(q)}`);
   }
