@@ -136,7 +136,7 @@ static STEPS: &[StartStep] = &[
     },
     StartStep {
         key: "provision",
-        doing: "Installing the kit, hooks and approved packages",
+        doing: "Installing the kit and hooks",
         what_to_do: "The box's session came up without its kit or hooks. Start it again to \
                      provision it again; the checkout is kept.",
         left: Left::Box,

@@ -2691,6 +2691,32 @@ mod tests {
         );
     }
 
+    /// **What a terminal is told of the relaunch it made**: that the box was restarted, and what
+    /// provisioning it installs, which is the kit and hooks. The approved packages are the fleet's,
+    /// installed before any box launches.
+    ///
+    /// What would make it fail: either line not handed to the terminal, or the provisioning said to
+    /// install packages.
+    #[test]
+    fn a_terminal_is_told_what_its_relaunch_did() {
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        let mut told = Vec::new();
+        crate::fleet::ensure_box_session_telling(&fleet.name, &mut |said| {
+            told.push(said.to_string())
+        })
+        .expect("the relaunch");
+        for line in [
+            "thing-x had no live session, so it was restarted (its work is untouched)",
+            "provisioning thing-x (kit and hooks) — up to 15 minutes",
+        ] {
+            assert!(
+                told.iter().any(|t| t == line),
+                "not told {line:?}: {told:?}"
+            );
+        }
+    }
+
     /// **A restart whose agent did not reopen is a restart, and says so** (SKEIN-2082): its callers
     /// tell a restarted box what the restart ended, and tell one that was not restarted nothing.
     ///

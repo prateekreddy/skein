@@ -351,14 +351,14 @@ fn provision_box(
     let boxed = place_of(name).ok_or_else(|| {
         format!("box {name} was not placed, so this start stopped: it needs starting again")
     })?;
-    // **Said before it starts, because this step can take minutes.** It installs the kit, the hooks
-    // and any approved packages, over one `exec` with a fifteen-minute budget, and it used to say
+    // **Said before it starts, because this step can take minutes.** It installs the kit and the
+    // hooks, over one `exec` with a fifteen-minute budget, and it used to say
     // nothing at all until that ended — a start working normally printed two lines and went
     // completely quiet, which read as a hang. Reported as "somebody ran restart and it never
     // completed"; it had completed, or was about to. So the kit now names each of its steps as it
     // starts it, and `exec_steps` hands those on while it runs (SKEIN-409).
     tell(&format!(
-        "provisioning {name} (kit, hooks, approved packages) — up to {} minutes",
+        "provisioning {name} (kit and hooks) — up to {} minutes",
         PROVISION_BUDGET.as_secs() / 60
     ));
     boxed
