@@ -37,7 +37,20 @@ set -uo pipefail
 
 mode="${1:-}"
 [ -n "$mode" ] || exit 0
-payload="$(cat 2>/dev/null || true)"   # the hook's JSON on stdin (used by notify/error/ended)
+payload="$(cat 2>/dev/null || true)"   # the hook's JSON on stdin (used by working/notify/error/ended)
+
+# The first task this box was given, taken (SKEIN-2130): the prompt is that task, word for word. The
+# session's shell left `<marker>.due` in this box's home, named by the task's hash, and starts no later
+# session on the task once it is `<marker>` (`sandbox::first_task_command`). Any other prompt, one
+# the person typed first among them, has another hash. Before the exits below: the marker is this
+# box's own and needs neither its name nor its store.
+if [ "$mode" = working ]; then
+  for due in "${HOME:-}"/.skein-first-task-*.due; do
+    [ -e "$due" ] || continue
+    said="$(printf '%s' "$payload" | jq -j '.prompt // ""' 2>/dev/null | sha256sum 2>/dev/null | cut -c1-16)"
+    [ "$due" != "$HOME/.skein-first-task-$said.due" ] || mv "$due" "${due%.due}" 2>/dev/null || true
+  done
+fi
 
 cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
 root="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || echo "$cwd")"

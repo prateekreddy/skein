@@ -928,7 +928,8 @@ fn pending_first_task(name: &str) -> Option<String> {
 }
 
 /// The box-side record that `task` was given to an agent: a file in the box's own home, named for
-/// the task, so a later box of the same name given another task is not taken to have had it.
+/// the task, so a later box of the same name given another task is not taken to have had it. Beside
+/// it, `<this>.due` is there from the first start that gives the task until the agent takes it.
 fn first_task_marker(task: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(task.as_bytes());
@@ -939,33 +940,71 @@ fn first_task_marker(task: &str) -> String {
     format!("\"$HOME/.skein-first-task-{hex}\"")
 }
 
-/// The command a session is made with while a first task is pending: `first`, the first-task
-/// start, when the box has no [`first_task_marker`] yet; `otherwise` when it has.
+/// What the session's shell runs while a first task is pending.
+struct FirstTask {
+    /// The start that opens a new conversation on the task.
+    first: String,
+    /// The start that puts the task to the conversation an earlier start left.
+    again: String,
+    /// The start of a box whose task is settled.
+    otherwise: String,
+    /// What is said when an agent did not start, so the task is still to give.
+    kept: String,
+    /// What is said when the task is given up on.
+    given_up: String,
+}
+
+/// The command a session is made with while a first task is pending: the first-task start when the
+/// box has no [`first_task_marker`] yet, and `otherwise` when it has.
 ///
-/// The marker is written once the agent has had the task for [`FIRST_TASK_TAKES_SECS`], or has ended
-/// well before that. Until then the task counts as not given, so a session killed sooner, by a stop
-/// or a signal no shell can act on, leaves it for the next (SKEIN-2097), as does a first shell that
-/// never started the agent. An agent that fails that soon did not start, and `kept` is said
-/// (SKEIN-2082). One that fails later was at work on the task and is not given it twice. This ends
-/// with the agent's own status, which the launch guard reads.
+/// **The task is given once the agent says it took it** (SKEIN-2130). The box's own prompt hook does
+/// (`probe/box-status.sh working`): it is handed each prompt as the agent takes it, before any work on
+/// it, and one that is this task, word for word, makes the due file the marker. A session killed before
+/// that leaves the task for the next start, however long it sat at a sign-in or a trust screen, and
+/// one killed after it does not. A prompt the person typed is another text, and settles nothing.
+///
+/// **An agent that never says so is given it [`FIRST_TASK_GIVEN`] times** and then no more: its hooks
+/// are off, or the task is a command its CLI answers by itself, for which no hook runs. Only a start
+/// that ran [`FIRST_TASK_TAKES_SECS`], or ended well before that, is one of them. One that failed
+/// sooner did not start its agent, and `kept` is said (SKEIN-2082). From the second on, the task goes
+/// into the conversation the earlier start left, so an agent that had begun it sees that it did.
 ///
 /// The wait is a child of the session's shell with none of its streams, so it holds no terminal
-/// open, and it writes nothing once that shell is gone.
-fn first_task_command(task: &str, first: &str, otherwise: &str, kept: &str) -> String {
+/// open, and it counts nothing once that shell is gone (SKEIN-2097). This ends with the agent's own
+/// status, which the launch guard reads.
+fn first_task_command(task: &str, start: &FirstTask) -> String {
     let marker = first_task_marker(task);
+    let FirstTask {
+        first,
+        again,
+        otherwise,
+        kept,
+        given_up,
+    } = start;
     format!(
-        "if [ -e {marker} ]; then {otherwise}; else skein_at=$(date +%s); \
-         (sleep {FIRST_TASK_TAKES_SECS}; kill -0 $$ && : >{marker}) </dev/null >/dev/null 2>&1 & \
-         skein_wait=$!; {first}; \
-         skein_first=$?; kill \"$skein_wait\" 2>/dev/null; if [ \"$skein_first\" != 0 ] && \
-         [ $(($(date +%s) - skein_at)) -lt {FIRST_TASK_TAKES_SECS} ]; then rm -f {marker}; \
-         {kept}; else : >{marker}; fi; (exit \"$skein_first\"); fi"
+        "skein_task={marker}; skein_runs=$(cat \"$skein_task.due\" 2>/dev/null); \
+         if [ ! -e \"$skein_task\" ] && [ \"${{#skein_runs}}\" -ge {FIRST_TASK_GIVEN} ]; then \
+         {given_up}; mv \"$skein_task.due\" \"$skein_task\"; fi; \
+         if [ -e \"$skein_task\" ]; then {otherwise}; else \
+         skein_at=$(date +%s); skein_soon() {{ [ $(($(date +%s) - skein_at)) -lt {FIRST_TASK_TAKES_SECS} ]; }}; \
+         skein_first=1; [ -e \"$skein_task.due\" ] && skein_again=1 || skein_again=0; : >>\"$skein_task.due\"; \
+         (sleep {FIRST_TASK_TAKES_SECS}; kill -0 $$ && [ -e \"$skein_task.due\" ] && \
+         printf %s \"${{skein_runs}}x\" >\"$skein_task.due\") </dev/null >/dev/null 2>&1 & \
+         skein_wait=$!; if [ \"$skein_again\" = 1 ]; then {again}; skein_first=$?; fi; \
+         if [ \"$skein_first\" != 0 ] && [ ! -e \"$skein_task\" ] && skein_soon; then {first}; skein_first=$?; fi; \
+         kill \"$skein_wait\" 2>/dev/null; if [ ! -e \"$skein_task\" ]; then \
+         if [ \"$skein_first\" != 0 ] && skein_soon; then printf %s \"$skein_runs\" >\"$skein_task.due\"; {kept}; \
+         else printf %s \"${{skein_runs}}x\" >\"$skein_task.due\"; fi; fi; (exit \"$skein_first\"); fi"
     )
 }
 
-/// How soon an agent given a first task must have failed, or its session been killed, for the task
-/// to count as not given.
+/// How soon an agent given a first task must have failed, or its session been killed, for that start
+/// not to count as one that gave it.
 const FIRST_TASK_TAKES_SECS: u32 = 10;
+
+/// How many starts give a first task to an agent that never says it took it. More than one, since a
+/// box can sit at a sign-in or a trust screen, where no hook runs, and be started again.
+const FIRST_TASK_GIVEN: usize = 3;
 
 pub(crate) fn agent_attach_argv(
     name: &Name,
@@ -1029,22 +1068,36 @@ fn agent_session_shell(
     );
     // **A first task is the first session's prompt and no other's** (SKEIN-1675). Substituted
     // after `{box}` and `{plugin}`, so nothing the owner typed is read as either, and shell-quoted,
-    // so it reaches the agent as the words typed. Given by whichever session the box first starts
-    // the agent in, which the box records ([`first_task_command`], SKEIN-1694), so a shell that
-    // never started the agent leaves it for the next.
+    // so it reaches the agent as the words typed. Every session is made with it until the agent
+    // says it took it, which the box records ([`first_task_command`]).
     let task = pending_first_task(name);
     let kept = format!(
         "echo 'skein: the first task this box was given has not reached {agent} yet. It is kept, and {agent} opens on it the next time it starts here.'"
     );
     let otherwise = crate::runtime::for_box_with(command, name, &plugin);
     let command = match &task {
-        Some(task) => first_task_command(
-            task,
-            &crate::runtime::for_box_with(runtime.interactive_first_task, name, &plugin)
-                .replace("{prompt}", &sh_quote(task)),
-            &otherwise,
-            &kept,
-        ),
+        Some(task) => {
+            let on_task = |command| {
+                crate::runtime::for_box_with(command, name, &plugin)
+                    .replace("{prompt}", &sh_quote(task))
+            };
+            let given_up = format!(
+                "printf '%s\\n' {}",
+                sh_quote(&format!(
+                    "skein: {agent} was started on the first task this box was given \
+                     {FIRST_TASK_GIVEN} times and never said that it took it, so it is not given \
+                     again. If it is not done, send it yourself: {task}"
+                ))
+            );
+            let start = FirstTask {
+                first: on_task(runtime.interactive_first_task),
+                again: on_task(runtime.interactive_first_task_again),
+                otherwise,
+                kept: kept.clone(),
+                given_up,
+            };
+            first_task_command(task, &start)
+        }
         None => otherwise,
     };
     // A box that drops to bash with its first task not yet given says so, and that it is kept.
@@ -5073,6 +5126,27 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// What Claude Code does with a prompt it takes, in `sh`: skein's own hook on it. `$1` is the
+    /// prompt.
+    fn takes_a_prompt() -> String {
+        format!(
+            "skein_takes() {{ jq -n --arg p \"$1\" '{{prompt: $p}}' | bash '{}/src/probe/box-status.sh' working; }}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// Whether this machine has what the hook reads a prompt with, as every box does.
+    fn reads_a_prompt() -> bool {
+        let there = Command::new("sh")
+            .args(["-c", "command -v jq && command -v sha256sum"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !there {
+            crate::testutil::skip("no jq or sha256sum for the prompt hook to read a prompt with");
+        }
+        there
+    }
+
     /// **A first task is the first agent session's prompt, exactly as typed, and no later
     /// session's** (SKEIN-1675).
     ///
@@ -5085,9 +5159,13 @@ mod tests {
     /// for `new-session` as `{command:?}` again (the substitution runs and the newline arrives as
     /// `\n`); the task put in without `sh_quote` (the shell splits it); `interactive_first_task`
     /// without its `--` (the task is not after one); and `first_task_command` not checking its
-    /// marker (the second session opens on it too).
+    /// marker (the second session opens on it too). The hook reading the prompt as anything but the
+    /// words typed fails it the same way.
     #[test]
     fn a_first_task_is_the_first_sessions_prompt_as_typed_and_no_later_ones() {
+        if !reads_a_prompt() {
+            return;
+        }
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
@@ -5107,14 +5185,17 @@ mod tests {
         );
         script(
             &bin.join("claude"),
-            &format!("printf '%s\\0' \"$@\" >'{}'", argv.display()),
+            &format!(
+                "printf '%s\\0' \"$@\" >'{}'\nfor last; do :; done\n{}\nskein_takes \"$last\"",
+                argv.display(),
+                takes_a_prompt()
+            ),
         );
         let run = |shell: &str| {
             let _ = fs::remove_file(&argv);
-            let out = Command::new("bash")
+            let out = crate::testutil::box_shell(&dir)
                 .arg("-c")
                 .arg(shell)
-                .env_clear()
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("HOME", &home)
                 .current_dir(&home)
@@ -5214,20 +5295,20 @@ mod tests {
     /// **A first task survives a first session that never started the agent** (SKEIN-1694).
     ///
     /// Runs the real shell [`agent_session_shell`] builds four times on one box home, with a stub
-    /// `tmux` that runs the command it is given, a stub `sleep` so the CLI wait is instant and a stub
-    /// `date`: first with no `claude` on `PATH` (the shell drops out, as a box whose CLI is missing
-    /// does), then with a stub `claude` that fails a second after it was started (SKEIN-2082), then
-    /// with one that fails a minute after, twice. The third start opens on the task, exactly once;
-    /// the fourth does not.
+    /// `tmux` that runs the command it is given and a stub `sleep` so the CLI wait is instant: first
+    /// with no `claude` on `PATH` (the shell drops out, as a box whose CLI is missing does), then with
+    /// a stub `claude` that fails at once (SKEIN-2082), then with one that takes the task, twice. The
+    /// third start opens on the task, exactly once, after it found no conversation to put it to; the
+    /// fourth does not.
     ///
     /// Planted and watched to fail it, one at a time: `pending_first_task` removing the file as it
-    /// reads it, as it did before (the second start opens idle); the marker written by the
-    /// outer shell before it checks for the CLI (the same); and `task_kept` empty (nothing in the
-    /// box says the task is kept). Also: [`first_task_command`] keeping the marker of an agent that
-    /// failed at once (the third start opens idle), or removing it however long the agent ran (the
-    /// fourth opens on the task again).
+    /// reads it, as it did before (the second start opens idle); `task_kept` empty (nothing in the
+    /// box says the task is kept).
     #[test]
     fn a_first_task_is_kept_until_an_agent_starts_with_it() {
+        if !reads_a_prompt() {
+            return;
+        }
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
@@ -5244,16 +5325,15 @@ mod tests {
             &bin.join("tmux"),
             "case \"$1\" in\n  has-session) exit 1 ;;\n  new-session) sh -c \"$5\" ;;\n  *) exit 0 ;;\nesac",
         );
-        script(&bin.join("sleep"), "exit 0");
-        let clock = dir.join("clock");
-        fs::write(&clock, "1000").unwrap();
-        script(&bin.join("date"), &format!("cat '{}'", clock.display()));
+        script(
+            &bin.join("sleep"),
+            &format!("[ \"$1\" != {FIRST_TASK_TAKES_SECS} ] || exec /bin/sleep 2"),
+        );
         let argv = dir.join("claude-argv");
         let run = |shell: &str| {
-            let out = Command::new("bash")
+            let out = crate::testutil::box_shell(&dir)
                 .arg("-c")
                 .arg(shell)
-                .env_clear()
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("HOME", &home)
                 .current_dir(&home)
@@ -5265,19 +5345,11 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             )
         };
-        // Every start of the stub, one argv per line, its arguments NUL-separated.
-        let starts = || -> Vec<Vec<String>> {
-            fs::read(&argv)
-                .unwrap_or_default()
-                .split(|b| *b == b'\n')
-                .filter(|l| !l.is_empty())
-                .map(|l| {
-                    l.split(|b| *b == 0)
-                        .filter(|a| !a.is_empty())
-                        .map(|a| String::from_utf8_lossy(a).into_owned())
-                        .collect()
-                })
-                .collect()
+        // Every start of the stub since the last look, one line each, its arguments between bars.
+        let starts = || -> Vec<String> {
+            let all = fs::read_to_string(&argv).unwrap_or_default();
+            let _ = fs::remove_file(&argv);
+            all.lines().map(str::to_string).collect()
         };
         let runtime = resolve_runtime("claude");
         let shell = || {
@@ -5291,8 +5363,7 @@ mod tests {
                 OnceCreated::Leave,
             )
         };
-        let task = "fix the login bug";
-        give_first_task("thing-x", task).unwrap();
+        give_first_task("thing-x", "fix the login bug").unwrap();
 
         let said = run(&shell());
         assert!(
@@ -5304,126 +5375,199 @@ mod tests {
             "a box whose first task was not given does not say it is kept: {said}"
         );
 
-        // It fails after `secs` on that clock.
-        let claude_fails_after = |secs: u32| {
+        // `then` is what a start that has a conversation, or needs none, goes on to do.
+        let claude = |then: &str| {
             script(
                 &bin.join("claude"),
                 &format!(
-                    "printf '%s\\0' \"$@\" >>'{0}'; printf '\\n' >>'{0}'; \
-                     echo $(($(cat '{1}') + {secs})) >'{1}.new'; mv '{1}.new' '{1}'; exit 3",
+                    "printf '|%s' \"$@\" >>'{0}'; echo '|' >>'{0}'\nfor last; do\n\
+                     [ \"$last\" != --continue ] || exit 1\ndone\n{1}\n{then}",
                     argv.display(),
-                    clock.display()
+                    takes_a_prompt()
                 ),
             );
         };
-        claude_fails_after(1);
+        claude("exit 3");
         let said = run(&shell());
+        let first = starts();
         assert!(
-            starts().iter().flatten().any(|a| a == task) && said.contains("could not start"),
-            "the agent was meant to fail at once on the task, so this tested nothing: {said}"
+            first.len() == 1
+                && first[0].ends_with("|--|fix the login bug|")
+                && said.contains("could not start"),
+            "the agent was meant to fail at once on the task, so this tested nothing: {first:?}\n{said}"
         );
         assert!(
             said.contains("has not reached claude yet. It is kept"),
             "a box whose agent failed at once does not say its first task is kept: {said}"
         );
 
-        fs::remove_file(&argv).unwrap();
-        claude_fails_after(60);
+        claude("skein_takes \"$last\"");
         let said = run(&shell());
         let second = starts();
-        let given = second
-            .iter()
-            .flatten()
-            .filter(|a| a.as_str() == task)
-            .count();
-        assert_eq!(
-            given, 1,
-            "the start after one whose agent failed at once did not open on the first task exactly \
-             once. claude was started with {second:?}; the shell said:\n{said}"
+        assert!(
+            second.len() == 2
+                && second[0].contains("|--continue|--|fix the login bug|")
+                && !second[1].contains("--continue")
+                && second[1].ends_with("|--|fix the login bug|"),
+            "the start after one whose agent failed did not open on the first task: \
+             {second:?}; the shell said:\n{said}"
         );
 
         let said = run(&shell());
         let third = starts();
         assert!(
-            third.len() > second.len()
-                && !third[second.len()..].iter().flatten().any(|a| a == task),
-            "a third start opened on the first task again, or never started: {third:?}\n{said}"
+            !third.is_empty() && !third.iter().any(|a| a.contains("fix the login bug")),
+            "a start after the task was taken opened on it again, or never started: {third:?}\n{said}"
         );
     }
 
-    /// **A first task is not lost with a session killed as it started** (SKEIN-2097).
-    ///
-    /// Runs the command [`first_task_command`] makes, under `sh`, and kills that shell with a signal
-    /// it cannot act on: once as its agent starts, and once after the wait is over. The first leaves
-    /// the task to give, the second does not. A stub `sleep` ends the wait when the test says so.
-    ///
-    /// What would make it fail: the marker written before the agent has had the task a while (the
-    /// first kill leaves it); the wait not asking whether its session is still there (it writes the
-    /// marker of a dead one); or the wait never writing it (the second start is given the task again).
-    #[test]
-    fn a_first_task_is_not_lost_with_a_session_killed_as_it_starts() {
-        let dir = tempdir();
-        let (bin, home) = (dir.join("bin"), dir.join("home"));
-        fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(&home).unwrap();
-        let (up, over, waited) = (dir.join("up"), dir.join("over"), dir.join("waited"));
-        // Each wait ends when `over` is there, and says it has.
-        crate::testutil::write_executable(
-            bin.join("sleep"),
-            format!(
-                "#!/bin/sh\nuntil [ -e '{}' ]; do /bin/sleep 0.02; done\n: >'{}'\n",
-                over.display(),
-                waited.display()
-            ),
-        );
-        let first = format!(": >'{}'; /bin/sleep 5", up.display());
-        let command = first_task_command("fix it", &first, "echo later", "echo kept");
-        let marker = home.join(
-            first_task_marker("fix it")
-                .trim_matches('"')
-                .replace("$HOME/", ""),
-        );
-        let shell = |command: &str| {
-            let mut sh = Command::new("sh");
-            sh.args(["-c", command])
-                .env_clear()
-                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-                .env("HOME", &home);
-            sh
-        };
-        let until = |what: &str, there: &dyn Fn() -> bool| {
-            let from = std::time::Instant::now();
-            while !there() {
-                assert!(from.elapsed().as_secs() < 5, "{what}");
-                std::thread::sleep(std::time::Duration::from_millis(10));
+    /// A box's home for [`first_task_command`] alone, and its sessions: `agent` is what an agent
+    /// started on the task does, in `sh`, with the task in `$task` and `skein_takes` to take a prompt.
+    struct TaskBox {
+        dir: crate::testutil::TempDir,
+        task: &'static str,
+    }
+
+    impl TaskBox {
+        fn new() -> TaskBox {
+            let dir = tempdir();
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            fs::create_dir_all(dir.join("home")).unwrap();
+            // The wait after which a start counts, over once `over` is there.
+            crate::testutil::write_executable(
+                dir.join("bin/sleep"),
+                format!(
+                    "#!/bin/sh\ni=0; until [ -e '{0}/over' ] || [ $i = 500 ]; do /bin/sleep 0.02; \
+                     i=$((i + 1)); done\n: >'{0}/waited'\n",
+                    dir.display()
+                ),
+            );
+            TaskBox {
+                dir,
+                task: "fix it, \"all\" of it",
             }
-        };
+        }
 
-        let mut session = shell(&command).spawn().unwrap();
-        until("the agent never started", &|| up.exists());
-        session.kill().unwrap();
-        session.wait().unwrap();
-        assert!(
-            !marker.exists(),
-            "a session killed as it started took the task with it"
-        );
-        fs::write(&over, "").unwrap();
-        until("the wait never ended", &|| waited.exists());
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(
-            !marker.exists(),
-            "the wait of a dead session counted the task as given"
-        );
+        /// One start: it says `first`, `again`, `kept`, `given up` or `later` as it does each.
+        fn session(&self, agent: &str) -> Command {
+            let on = |word: &str| {
+                format!(
+                    "echo {word}; (task={}; {}; {agent})",
+                    sh_quote(self.task),
+                    takes_a_prompt()
+                )
+            };
+            let command = first_task_command(
+                self.task,
+                &FirstTask {
+                    first: on("first"),
+                    again: on("again"),
+                    otherwise: "echo later".into(),
+                    kept: "echo kept".into(),
+                    given_up: "echo given up".into(),
+                },
+            );
+            // `exec`, so the session's shell is the child a test kills.
+            let mut sh = crate::testutil::box_shell(&self.dir);
+            sh.args(["-c", "exec sh -c \"$1\"", "session", &command])
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
+                )
+                .env("HOME", self.dir.join("home"))
+                .current_dir(&*self.dir);
+            sh
+        }
 
-        let mut session = shell(&command).spawn().unwrap();
-        until(
-            "an agent that had the task a while is not said to have it",
-            &|| marker.exists(),
+        fn says(&self, agent: &str) -> String {
+            let _ = fs::remove_file(self.dir.join("over"));
+            let out = self.session(agent).output().unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .replace('\n', ", ")
+        }
+
+        fn until(&self, file: &str) {
+            let from = std::time::Instant::now();
+            while !self.dir.join(file).exists() {
+                assert!(from.elapsed().as_secs() < 10, "there is no {file}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// A start whose session is killed, as no shell can act on, once its agent has made `up`.
+        fn killed(&self, agent: &str, after: &str) {
+            for file in ["up", "over", "waited"] {
+                let _ = fs::remove_file(self.dir.join(file));
+            }
+            let mut session = self
+                .session(&format!("{agent}; : >up; exec /bin/sleep 3"))
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            self.until("up");
+            if after == "a while" {
+                fs::write(self.dir.join("over"), "").unwrap();
+                self.until("waited");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            session.kill().unwrap();
+            session.wait().unwrap();
+        }
+    }
+
+    /// **A first task goes to the next start until the agent said it took it, and to none after**
+    /// (SKEIN-2130), whenever the session was killed. What the agent says is skein's own prompt hook,
+    /// run on the prompt as Claude Code runs it.
+    ///
+    /// What would make it fail: the task counted as given by the time an agent has had it (the start
+    /// after a kill at once is given it twice, the one after a while at a sign-in screen never); any
+    /// prompt taken for the task (what the person typed first loses it).
+    #[test]
+    fn a_first_task_is_given_until_its_agent_says_it_took_it() {
+        if !reads_a_prompt() {
+            return;
+        }
+        let taken = "skein_takes \"$task\"";
+
+        let thing = TaskBox::new();
+        thing.killed(taken, "at once");
+        assert_eq!(thing.says(taken), "later", "a task taken was given again");
+
+        let thing = TaskBox::new();
+        thing.killed(":", "at once");
+        thing.killed("skein_takes 'look at the README'", "at once");
+        thing.killed(":", "a while");
+        assert_eq!(
+            thing.says(taken),
+            "again",
+            "a task no agent took was not given to the next"
         );
-        session.kill().unwrap();
-        session.wait().unwrap();
-        let said = shell(&command).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&said.stdout), "later\n");
+        assert_eq!(thing.says(taken), "later", "a task taken was given again");
+
+        // It took the task and failed at once: it is not to do it twice.
+        let thing = TaskBox::new();
+        assert_eq!(thing.says(&format!("{taken}; exit 3")), "first");
+        assert_eq!(thing.says(taken), "later");
+    }
+
+    /// **An agent that never says it took its first task is given it [`FIRST_TASK_GIVEN`] times, and
+    /// then the person is told** (SKEIN-2130). A start whose agent failed at once is not one of them.
+    ///
+    /// What would make it fail: no end to it; a start that failed at once counted; the start after a
+    /// failed one not opening a new conversation when there is none to go on with; it said again at
+    /// every start.
+    #[test]
+    fn a_first_task_no_agent_says_it_took_is_not_given_for_ever() {
+        let thing = TaskBox::new();
+        assert_eq!(thing.says("exit 3"), "first, kept");
+        assert_eq!(thing.says("exit 3"), "again, first, kept");
+        assert_eq!(thing.says(":"), "again");
+        thing.killed(":", "a while");
+        assert_eq!(thing.says("exit 3"), "again, first, kept");
+        assert_eq!(thing.says(":"), "again");
+        assert_eq!(thing.says(":"), "given up, later");
+        assert_eq!(thing.says(":"), "later");
     }
 
     /// **The add dialog's field stops where the server does**: the length the page's bundle
