@@ -220,7 +220,7 @@ function createTerm(name, kind) {
     : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
-    after: "", next: null, retryAt: 0 };
+    after: "", next: null, retryAt: 0, asked: false, saidFailed: false };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
@@ -258,6 +258,10 @@ function createTerm(name, kind) {
       termTimers.set(key, setTimeout(() => { termTimers.delete(key); tryTermAgain(s); }, s.next.retryIn));
     }
     if (s.after === "child-ended") term.write(`\r\n\x1b[2m── ${termEndedLine(kind)} ──\x1b[0m\r\n`);
+    if (s.after === "wait-box" && boxNamed(name)?.state === "failed") {
+      s.saidFailed = true;
+      if (s.asked) createAgain(s); else term.write(`\r\n\x1b[2m── ${termFailedLine(kind)} ──\x1b[0m\r\n`);
+    }
     drawTermState(s);
   };
   term.attachCustomKeyEventHandler(e => {
@@ -306,6 +310,32 @@ function reconnectTerm(name, kind) {
   showBox(name);
 }
 
+// The person opened a box whose first start failed: there is no box to attach to, so its create is
+// sent again (`fleet::admit_again`), on the branch and with the task it was given. The pane then
+// waits for the box as any other does, and its header says which step the start is on.
+const createsAgain = new Set();   // names with that request in flight
+async function createAgain(s) {
+  if (createsAgain.has(s.name)) return;
+  createsAgain.add(s.name);
+  const say = text => s.term.write(`\r\n\x1b[2m── ${text.replace(/\r?\n/g, "\r\n")} ──\x1b[0m\r\n`);
+  say("Starting it again.");
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(s.name)}/create`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ again: true }),
+    });
+    if (r.status !== 202) {
+      const text = await r.text();
+      let why = text;
+      try { why = JSON.parse(text).error || text; } catch { /* the words are the answer */ }
+      throw new Error(why || r.statusText);
+    }
+  } catch (e) {
+    say(`It was not started again: ${e.message}`);
+  } finally {
+    createsAgain.delete(s.name);
+  }
+  await loadBoxes();
+}
 // ---------- recovery (SKEIN-1730) ----------
 //
 // Per terminal (`<kind>:<box>`), so the count outlives the session object each try replaces.
@@ -340,7 +370,12 @@ function termsWaiting(what) {
   const now = Date.now();
   for (const s of [...terms.values(), ...shells.values()]) {
     if (!s.dead || s.next?.waitFor !== what) continue;
-    if (what === "wait-box" && !boxNamed(s.name)) continue;
+    if (what === "wait-box") {
+      // Not while the box is still starting, and once for each failure, to say its reason.
+      const row = boxNamed(s.name);
+      if (row?.state === "starting") s.saidFailed = false;
+      if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) continue;
+    }
     if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
     tryTermAgain(s);
   }
@@ -400,6 +435,7 @@ function showBox(name, asked = false) {
     const map = pane === "shell" ? shells : terms;
     if (asked && map.get(name)?.ended) { termTries.delete(termKey(name, pane)); dropTerm(map, name); }
     s = map.get(name) || createTerm(name, pane);
+    if (asked) s.asked = true;
   }
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
   if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });

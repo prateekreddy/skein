@@ -109,6 +109,11 @@ export function termEndedLine(kind) {
   return `This terminal has ended. Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to open it again; that starts the box if it is not running.`;
 }
 
+// The same for a box whose first start failed, under the server's reason for it.
+export function termFailedLine(kind) {
+  return `Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to start it again.`;
+}
+
 // What a pane refused for the page's origin says. `page.host` is what to put in
 // `SKEIN_ALLOWED_ORIGINS`: the host, with the port when the page's address has one. Try again rather than tries of its own, since
 // the setting is read when skein-server starts and the page cannot see that happen.

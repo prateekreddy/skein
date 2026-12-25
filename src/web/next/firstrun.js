@@ -166,6 +166,11 @@ function frBody(step, walk) {
       + `<span class="dim">The add dialog can start the repo's first box too.</span>`;
   }
   if (step.key === "box") {
+    // One is already on its way, or failed: opening it is the way on, not another box.
+    if (walk.coming) {
+      const name = esc(walk.coming.name);
+      return `<div class="fract"><button type="button" class="btn primary" data-fr="open" data-box="${name}">Open ${name}</button></div>${frSaid("box")}`;
+    }
     const repo = NX.repos.find(id => !NX.archived.includes(id)) || "";
     return `<div class="fract"><button type="button" class="btn primary" data-fr="box" data-repo="${esc(repo)}"${busy || !repo ? " disabled" : ""}>${busy ? "Making a box…" : `Start a box on ${esc(repo)}`}</button></div>${frSaid("box")}`;
   }
@@ -198,7 +203,7 @@ function drawFirstRun() {
   const rows = walk.steps.map(s => `<div class="frstep ${s.state}" data-step="${s.key}">`
     + `<div class="frline"><span class="frn">${s.state === "done" ? "✓" : s.n}</span><span class="frt">${esc(s.title)}</span><span class="frnote">${esc(s.note)}</span></div>`
     + (s.state === "now" ? `<div class="frbody">${frBody(s, walk)}</div>` : "") + `</div>`).join("");
-  const box = NX.boxes[0];
+  const box = walk.up[0];
   const html = none ? frNoReposHtml(none) : `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
     + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
     + `<div class="frpage"><div class="frmain">${rows}`
