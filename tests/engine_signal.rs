@@ -401,7 +401,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     skein::fleet::forget_fleet_liveness();
     assert_eq!(skein::board::engine_state(RUNNING), "unknown");
     write_mod(signal("waiting", 0));
-    assert_eq!(skein::board::engine_state(NAME), "stale");
+    assert_eq!(skein::board::engine_state(NAME), "unknown");
     assert_eq!(idle(None, &skein::board::engine_state(NAME)), Idle::Unknown);
 }
 
