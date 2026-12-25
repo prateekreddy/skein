@@ -79,23 +79,20 @@ impl Rig {
     }
 
     fn run(&self, args: &[&str]) -> (Output, String) {
+        let script = "home/.local/share/skein-fleet/current/skein-fleet";
+        self.command(&self.top.join(script), args, &[])
+    }
+
+    fn command(&self, script: &Path, args: &[&str], env: &[(&str, &Path)]) -> (Output, String) {
+        let path = std::env::var("PATH").unwrap();
         let out = Command::new("sh")
-            .arg(
-                self.top
-                    .join("home/.local/share/skein-fleet/current/skein-fleet"),
-            )
+            .arg(script)
             .args(args)
             .env("HOME", self.top.join("home"))
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.top.join("bin").display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
+            .env("PATH", format!("{}:{path}", self.top.join("bin").display()))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -286,5 +283,180 @@ fn the_console_is_shown_without_control_characters() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "[  OK  ] up\n\tcafé\n"
+    );
+}
+
+impl Rig {
+    /// Put the script this host's paths, so what it reads and writes as root is in the rig, and
+    /// what it runs as root is written to `<top>/root`.
+    fn host(&self) {
+        let t = self.top.display().to_string();
+        let script = self
+            .top
+            .join("home/.local/share/skein-fleet/current/skein-fleet");
+        fs::write(
+            &script,
+            self.on_this_host(&fs::read_to_string(&script).unwrap()),
+        )
+        .unwrap();
+        for d in ["linger", "libexec", "managers", "serve"] {
+            fs::create_dir_all(self.top.join(d)).unwrap();
+        }
+        fs::write(self.top.join("kvm"), "").unwrap();
+        fs::write(self.top.join("restricted"), "0\n").unwrap();
+        self.script("bin/sudo", &format!("echo \"$@\" >> {t}/root"));
+        self.script("bin/passt", "");
+        // A fetch is a copy out of `<top>/serve`; the cockpit answers with what `<top>/http` holds.
+        self.script(
+            "bin/curl",
+            &format!(
+                "case \"$*\" in *http_code*) cat {t}/http 2>/dev/null; exit 0 ;; esac\n\
+                 while [ $# -gt 1 ]; do [ \"$1\" != -o ] || o=$2; shift; done\n\
+                 cp {t}/serve/\"${{1##*/}}\" \"$o\""
+            ),
+        );
+    }
+
+    fn on_this_host(&self, script: &str) -> String {
+        let t = self.top.display().to_string();
+        let mut text = script.to_string();
+        for (from, to) in [
+            ("/dev/kvm", "/kvm"),
+            ("/usr/local/libexec", "/libexec"),
+            ("/var/lib/systemd/linger", "/linger"),
+            ("/etc/systemd/system", "/managers"),
+            (
+                "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                "/restricted",
+            ),
+        ] {
+            assert!(text.contains(from), "{from}");
+            text = text.replace(from, &format!("{t}{to}"));
+        }
+        text
+    }
+
+    /// Serve a release named `v`, whose skein-fleet says so in the service it writes.
+    fn serve(&self, v: &str) {
+        let x = self.top.join("x");
+        let _ = fs::remove_dir_all(&x);
+        fs::create_dir_all(x.join("apparmor")).unwrap();
+        let script =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("install/skein-fleet"))
+                .unwrap()
+                .replace(
+                    "skein's fleet VM, written by",
+                    &format!("release {v}, written by"),
+                );
+        fs::write(x.join("skein-fleet"), self.on_this_host(&script)).unwrap();
+        symlink(env!("CARGO_BIN_EXE_skein-krun"), x.join("skein-krun")).unwrap();
+        fs::write(x.join("VERSION"), v).unwrap();
+        fs::write(x.join("last"), "the end of the release").unwrap();
+        let name = format!("skein-fleet-linux-{}.tar.gz", std::env::consts::ARCH);
+        let made = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "tar -czf ../serve/{name} VERSION skein-fleet skein-krun last apparmor && \
+                 cd ../serve && sha256sum {name} > SHA256SUMS"
+            ))
+            .current_dir(&x)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+
+    /// A host with the release `v` installed, made by the script's own fetch.
+    fn installed(name: &str, v: &str) -> Rig {
+        let r = Rig::new(name);
+        r.host();
+        let data = r.data();
+        let script = data.join("current/skein-fleet");
+        fs::copy(&script, r.top.join("first")).unwrap();
+        fs::remove_dir_all(data.join("current")).unwrap();
+        fs::write(r.top.join("http"), "401").unwrap();
+        r.serve(v);
+        let (out, said) = r.sh(
+            &r.top.join("first"),
+            &["install", "--release-url", "http://127.0.0.1:8765"],
+        );
+        assert!(out.status.success(), "{said}");
+        r
+    }
+
+    fn data(&self) -> PathBuf {
+        self.top.join("home/.local/share/skein-fleet")
+    }
+
+    fn sh(&self, script: &Path, args: &[&str]) -> (Output, String) {
+        self.command(script, args, &[])
+    }
+
+    fn releases(&self) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(self.data().join("releases"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn unit(&self) -> String {
+        fs::read_to_string(
+            self.top
+                .join("home/.config/systemd/user/skein-fleet.service"),
+        )
+        .unwrap()
+    }
+
+    fn as_root(&self) -> String {
+        fs::read_to_string(self.top.join("root")).unwrap_or_default()
+    }
+}
+
+/// **The fleet goes on after a logout and has time to power off**: the install has the person's
+/// manager linger and lengthens its stop, both undone by the uninstall, and where it cannot make it
+/// linger it says so and gives the command.
+///
+/// What would make it fail: lingering left to the person without a word; lingering that was on
+/// before the install turned off by the uninstall.
+#[test]
+fn an_install_keeps_the_fleet_running_after_a_logout() {
+    let me = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout).unwrap();
+    let me = me.trim();
+    let on = format!("loginctl enable-linger {me}\n");
+    let off = format!("loginctl disable-linger {me}\n");
+
+    let r = Rig::installed("linger", "1");
+    assert!(r.as_root().contains(&on), "{}", r.as_root());
+    assert!(
+        r.as_root().contains("service.d/zz-skein-fleet.conf\n"),
+        "{}",
+        r.as_root()
+    );
+    let (out, said) = r.run(&["uninstall"]);
+    assert!(out.status.success(), "{said}");
+    assert!(r.as_root().contains(&off), "{}", r.as_root());
+
+    // On already: not the install's to turn on, nor the uninstall's to turn off.
+    let r = Rig::installed("lingers", "1");
+    fs::remove_file(r.top.join("root")).unwrap();
+    fs::write(r.data().join("installed"), "").unwrap();
+    fs::write(r.top.join("linger").join(me), "").unwrap();
+    let install = ["install", "--release-url", "http://127.0.0.1:8765"];
+    let (out, said) = r.sh(&r.top.join("first"), &install);
+    assert!(out.status.success(), "{said}");
+    let (out, said) = r.run(&["uninstall"]);
+    assert!(out.status.success(), "{said}");
+    assert!(!r.as_root().contains("-linger "), "{}", r.as_root());
+
+    // Refused: the install goes on, and says what is so and what to run.
+    let r = Rig::installed("nolinger", "1");
+    r.script("bin/sudo", "[ \"$1\" != loginctl ]");
+    let (out, said) = r.sh(&r.top.join("first"), &install);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("will stop when you log out"), "{said}");
+    assert!(
+        said.contains(&format!("sudo loginctl enable-linger {me}")),
+        "{said}"
     );
 }

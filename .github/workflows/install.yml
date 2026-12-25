@@ -106,7 +106,7 @@ jobs:
         run: |
           shellcheck krunboot/install/install.sh krunboot/install/release.sh krunboot/install/skein-fleet \
             image/mkosi.extra/usr/lib/skein/skein-cockpit image/mkosi.extra/usr/lib/skein/skein-grow \
-            krunboot/ci/sbx-stub krunboot/ci/bootlog.sh
+            krunboot/ci/sbx-stub krunboot/ci/bootlog.sh krunboot/ci/logged-in.sh
       - uses: actions/download-artifact@v8
         with:
           name: fleet-release-linux
@@ -122,11 +122,12 @@ jobs:
       - run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / "$HOME"
-      # What a person's machine has before they install: a user manager, and /dev/kvm they can open.
+      # What a person's machine has before they install: a user manager that goes when they do
+      # (krunboot/ci/logged-in.sh), and /dev/kvm they can open.
       - name: the machine, as a person's is
         run: |
-          sudo loginctl enable-linger "$(id -un)"
           uid=$(id -u)
+          krunboot/ci/logged-in.sh
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
@@ -155,6 +156,7 @@ jobs:
       # fleet. The guest has to have been asked, and to have powered itself off.
       - name: a logout or a shutdown powers the guest off, and a boot starts the fleet
         run: |
+          test -e "/var/lib/systemd/linger/$(id -un)"
           uid=$(id -u) since=$(date +%s)
           sudo systemctl stop "user@$uid.service"
           echo "the user manager took $(($(date +%s) - since)) s to stop"
@@ -185,9 +187,12 @@ jobs:
       - name: uninstall
         if: ${{ !cancelled() }}
         run: ~/.local/bin/skein-fleet uninstall --delete-data
+      # The uninstall turned the lingering off, so the user manager goes, as it does for a person
+      # who is not logged in; the snapshot asks one.
       - name: nothing is left
         if: ${{ !cancelled() }}
         run: |
+          krunboot/ci/logged-in.sh
           python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/after.json"
           python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
       - if: failure()
@@ -241,8 +246,8 @@ jobs:
             > "$RUNNER_TEMP/http.log" 2>&1 &
           for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo loginctl enable-linger "$(id -un)"
           uid=$(id -u)
+          krunboot/ci/logged-in.sh
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
@@ -369,8 +374,8 @@ jobs:
             > "$RUNNER_TEMP/http.log" 2>&1 &
           for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo loginctl enable-linger "$(id -un)"
           uid=$(id -u)
+          krunboot/ci/logged-in.sh
           for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"

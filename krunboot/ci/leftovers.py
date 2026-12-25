@@ -14,6 +14,7 @@ A snapshot holds what an install could add and an uninstall could forget:
 - systemd units: the system's and the user's unit files, and the user's units the manager knows
   of, loaded or failed (a transient scope left behind is one of those).
 - Debian packages installed, with their versions.
+- the people whose user manager runs without them logged in (systemd's lingering).
 
 Run as the person who installs, with sudo available for the profile list.
 """
@@ -62,6 +63,7 @@ def snapshot():
             out("systemctl", "--user", "list-unit-files", "--no-legend").splitlines()
         ),
         "user-units": sorted(line.split()[0] for line in units_user.splitlines() if line.strip()),
+        "linger": sorted(out("ls", "/var/lib/systemd/linger").splitlines()),
         "packages": sorted(out("dpkg-query", "-W").splitlines()),
     }
 

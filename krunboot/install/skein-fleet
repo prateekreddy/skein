@@ -132,8 +132,8 @@ sha256_check() {
 }
 
 # What the install made outside its own directories, one line each (`file PATH`, `dir PATH`,
-# `apparmor PROFILE`, `package NAME`, `userdir PATH`), so uninstall takes away exactly those and
-# nothing that was there before.
+# `apparmor PROFILE`, `package NAME`, `linger USER`, `userdir PATH`), so uninstall takes away
+# exactly those and nothing that was there before.
 record() {
     touch "$manifest"
     grep -qxF "$*" "$manifest" || printf '%s\n' "$*" >> "$manifest"
@@ -328,8 +328,8 @@ write_service() {
         # The wants directory too: `enable` makes it, and `disable` leaves it behind empty.
         mkdirs userdir "$(dirname "$unit")/default.target.wants"
         cat > "$unit" <<EOF
-# skein's fleet VM, written by \`skein-fleet create\`. Started with the person's user manager (at
-# login; at boot too after \`loginctl enable-linger\`).
+# skein's fleet VM, written by \`skein-fleet service\`. Started with the person's user manager: at
+# boot when it lingers (\`loginctl enable-linger\`, which the install turns on), at login otherwise.
 [Unit]
 Description=skein's fleet VM
 
@@ -627,6 +627,7 @@ cmd_install() {
     host_setup "$rel"
     [ -f "$settings" ] || write_settings
     use_release "$rel"
+    linger
     cmd_create
     case ":$PATH:" in
         *":$(dirname "$link"):"*) ;;
@@ -729,6 +730,7 @@ cmd_uninstall() {
                 run sudo rm -f "$path" </dev/null
                 case $path in "$managers"/*) run sudo systemctl daemon-reload </dev/null ;; esac ;;
             package) run sudo apt-get purge -y -qq "$path" </dev/null ;;
+            linger) run sudo loginctl disable-linger "$path" </dev/null || true ;;
         esac
     done
     run rm -f "$link" "$manifest" "$maclog"
