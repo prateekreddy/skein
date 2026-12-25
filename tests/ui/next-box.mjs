@@ -384,7 +384,7 @@ await check("the owner edits, retracts, merges and adds rules, and answers the b
   rules = {
     entries: [rule("o-1", "never push to main", "box", "owner"), rule("a-2", "run the gates", "box", "box"),
       rule("o-3", "one PR per lane", "repo", "owner"), rule("a-4", "an old rule", "box", "box", "retracted")],
-    proposals: [{ id: "p-1", change: "edit", ids: ["o-1"], text: "never push to main or release", scope: "box", reason: "releases too", at: "t", state: "waiting" }],
+    proposals: [{ id: "p-1", change: "edit", ids: ["o-1"], text: "never push to main or release", scope: "box", reason: "releases too", at: "t", state: "waiting", before: ["never push to main"] }],
     path: "/home/agent/.local/state/skein/rules.jsonl", boxRead: true, note: "",
   };
   ruleApply({});

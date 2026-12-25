@@ -442,8 +442,8 @@ export function inboxAnswers(item, record) {
   }
   if (item.source === "rule") {
     if (!item.rule || !item.id || !item.box) return none;
-    // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
-    // rewrites, so the id names exactly what the panel showed.
+    // The ask's id is all either answer sends: skein answers its own copy of the ask, which is what
+    // the panel showed, and refuses an accept when the box's record says something else by then.
     const send = action => answer({ action });
     const notes = inboxRuleNotes(inboxRule(item));
     return { ...none, choices: [

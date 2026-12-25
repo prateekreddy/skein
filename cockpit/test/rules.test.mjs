@@ -22,9 +22,9 @@ const READ = {
       history: [{ op: "merge", by: "owner", text: "merged rule", at: "2026-12-07T10:00:00Z" }] },
   ],
   proposals: [
-    { id: "p-1", change: "edit", ids: ["o-1"], text: "never push to main or release", scope: "box", reason: "releases too", at: "t", state: "waiting" },
+    { id: "p-1", change: "edit", ids: ["o-1"], text: "never push to main or release", scope: "box", reason: "releases too", at: "t", state: "waiting", before: ["never push to main, as shown"] },
     { id: "p-2", change: "retract", ids: ["o-1"], text: "", scope: "box", reason: "", at: "t", state: "declined" },
-    { id: "p-3", change: "merge", ids: ["o-1", "gone"], text: "both", scope: "box", reason: "", at: "t", state: "waiting" },
+    { id: "p-3", change: "merge", ids: ["o-1", "gone"], text: "both", scope: "box", reason: "", at: "t", state: "waiting", before: ["never push to main"] },
   ],
   path: "/home/agent/.local/state/skein/rules.jsonl",
   boxRead: true,
@@ -55,12 +55,12 @@ test("each rule says who set it: you, the box, or repo-wide", () => {
   assert.equal(rulesWho({}).label, "the box");
 });
 
-// The tab draws an ask with the Inbox's own words: broken by the rules' texts not looked up by
-// id, or by a rule the list does not hold drawn as an empty text.
-test("an ask is described as the Inbox describes it, with the rules it is about as they read now", () => {
+// The tab draws an ask with the Inbox's own words: broken by the rules' texts looked up in the list
+// the box's own record makes, instead of read from the ask as skein answers it.
+test("an ask is described as the Inbox describes it, with the texts skein says its rules have", () => {
   const { asks } = rulesLists(READ);
   const edit = inboxRule(asks[0].item);
-  assert.deepEqual(edit, { change: "edit", what: "Change a rule", before: ["never push to main"], after: "never push to main or release", repoWide: false, everyBox: false });
+  assert.deepEqual(edit, { change: "edit", what: "Change a rule", before: ["never push to main, as shown"], after: "never push to main or release", repoWide: false, everyBox: false });
   assert.equal(asks[0].reason, "releases too");
   assert.deepEqual(inboxRule(asks[1].item).before, ["never push to main"]);
   assert.equal(inboxRuleNotes(edit).accept, "The rule reads as the box asked, from now on");

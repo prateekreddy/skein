@@ -17,7 +17,7 @@ WHY THESE ARE GATES AND NOT TESTS.
     module that replaces it answers `None` and holds nothing, which `cargo test`, a debug build,
     cannot run. That the seam stands in when installed is a test,
     `place::tests::the_seam_stands_in_for_what_a_fleet_scope_command_would_have_run`.
-  * `util::write_atomic` flushes the bytes before the rename, in `placed`, the write it makes. A crash after a rename whose data is
+  * `util::write_atomic` flushes the bytes before the rename, in `placed_by`, the write it makes. A crash after a rename whose data is
     still in the page cache leaves the file present and zero-length on ext4, and every caller parses
     JSON. Running the function cannot show a flush; only a crash could. The directory flush after
     the rename does not count, so the order is checked, not the presence. That a failed write leaves
@@ -62,7 +62,7 @@ RULES = [
     ),
     (
         "src/util.rs",
-        "fn placed(",
+        "fn placed_by(",
         "a crash after the rename would leave a zero-length file, which every caller reads as "
         "unparseable",
         [("before", "sync_all()", "fs::rename")],

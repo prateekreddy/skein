@@ -992,7 +992,7 @@ line = "\"skein can see no boxes at all — neither a directory in {root} nor a 
 window = "return Err(format!(\u000b\"skein can see no boxes at all — neither a directory in {root} nor a placement record \\\u000bin {places} — so every directory under {dir} would read as belonging to nobody. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/disk.rs:695"]
+["src/fleet/disk.rs:714"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1265,43 +1265,43 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(None, None, adopt_anchor(&sandbox, name)?)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/walls.rs:318"]
+["src/fleet/walls.rs:319"]
 line = "walls.push(wall(Mount::Tmpfs(fleet.to_string()), vec![]));"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:366"]
+["src/fleet/walls.rs:367"]
 line = "let private = format!(\"{skein}/private\");"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:487"]
+["src/fleet/walls.rs:488"]
 line = "if state_parent != fleet {"
 cited_by = ["docs/designs/one-outbox.md", "docs/threat-model.md"]
 
-["src/fleet/walls.rs:488"]
+["src/fleet/walls.rs:489"]
 line = "let there = Check::Dir(state_parent.clone());"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:526"]
+["src/fleet/walls.rs:527"]
 line = "// An empty manifest ⇒ none of this, deliberately: it is a box skein could not match to a"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/walls.rs:541"]
+["src/fleet/walls.rs:542"]
 line = "if owned.iter().any(|o| o == m || inside(o, m)) {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
 
-["src/fleet/walls.rs:552"]
+["src/fleet/walls.rs:553"]
 line = "if !of.store.is_empty() {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md"]
 
-["src/fleet/walls.rs:566"]
+["src/fleet/walls.rs:567"]
 line = "if let Some(shared) = managed_shared_home(of.store) {"
 cited_by = ["docs/decisions/shared-home-outside-claude.md"]
 
-["src/fleet/walls.rs:671"]
+["src/fleet/walls.rs:672"]
 line = "Mount::Tmpfs(runtime_dir.to_string()),"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/walls.rs:676"]
+["src/fleet/walls.rs:677"]
 line = "Mount::Tmpfs(\"/run/secrets\".to_string()),"
 cited_by = ["docs/threat-model.md"]
 
@@ -1877,32 +1877,32 @@ line = "fn drop(&mut self) {"
 window = "impl Drop for EnvPins {\u000bfn drop(&mut self) {\u000b// Reverse, so the FIRST pin of a name is the last one undone and therefore the one that"
 cited_by = ["docs/env-lock.toml"]
 
-["src/tracking.rs:307"]
+["src/tracking.rs:313"]
 line = "return Err(format!("
 window = "if !users.is_empty() {\u000breturn Err(format!(\u000b\"{} still {} it — point {} at another connection first\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1156"]
+["src/tracking.rs:1195"]
 line = "format!(\"the {label} connection has no gateway URL yet — add it in Settings → Work tracking\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1205"]
+["src/tracking.rs:1244"]
 line = "\"the gateway at {base} could not be reached ({}) — check that address in Settings \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1270"]
+["src/tracking.rs:1354"]
 line = "\"no Plane token stored for {} — add one to that work-tracking connection\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1276"]
+["src/tracking.rs:1360"]
 line = "\"{name} is not running, and a box is wired up while it runs: start it with `skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1375"]
+["src/tracking.rs:1468"]
 line = "\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1608"]
+["src/tracking.rs:1701"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1930,11 +1930,11 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/mo
 line = "pub fn cgroup_root() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/util.rs:1609"]
+["src/util.rs:1625"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1832"]
+["src/util.rs:1848"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 

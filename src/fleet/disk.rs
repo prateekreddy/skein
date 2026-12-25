@@ -607,8 +607,8 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   otherwise find the old box's waiting questions in front of the owner as its own.
 /// * the box's **reports** ([`crate::reports::box_reports_dir`], SKEIN-1896), the one other
 ///   directory the launcher binds writable into it alone.
-/// * skein's **answers to its requests** ([`answers_to_box`]), which `inbox::keep_every_box` writes
-///   into the inbox of whatever box has the name.
+/// * what the box was **told and given as its own** ([`answers_to_box`]): skein's answers to its
+///   requests, the inbox they were handed over in, its standing rules and its tracking choice.
 ///
 /// * the box's **`git-tokens/`** inside [`crate::state::boxes::of_box`] (SKEIN-1242): the credentials the host
 ///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
@@ -616,7 +616,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///
 /// **The rest of [`crate::state::boxes::of_box`] is deliberately absent**, and that is a decision rather than an
 /// omission: it holds the box's conversation, and `sandbox::forget_box_files`' own doc says that
-/// must outlive the box. Only `git-tokens/` is taken from it.
+/// must outlive the box. Only `git-tokens/` and what [`answers_to_box`] names are taken from it.
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     let mut all = vec![
         box_declared(name),
@@ -634,26 +634,45 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     all
 }
 
-/// Where skein keeps what was answered to a box's requests: to push to a repository, for a package,
-/// and its questions.
-fn answers_to_box(name: &Name) -> [std::path::PathBuf; 3] {
+/// Where skein keeps what a box was told and given, which a later box of the name would take as its
+/// own: what was answered to its requests (to push to a repository, for a package, and its
+/// questions), the inbox those answers were put in, the owner's answers to its permission prompts,
+/// the owner's record of its standing rules, and the connection it was set to claim work through.
+///
+/// A new box has a new home, so it has marked nothing in the inbox as read and would be handed all of
+/// it. The rules for every box of its repo, and for every box, are copied in again as it starts
+/// ([`crate::box_rules::catch_up`]).
+fn answers_to_box(name: &Name) -> [std::path::PathBuf; 7] {
     [
         crate::state::home::gitgate_box(&skein_home(), name),
         crate::state::home::substrate_box(&skein_home(), name),
         crate::state::home::asks_box(&skein_home(), name),
+        crate::state::boxes::inbox(&skein_home(), name),
+        crate::state::boxes::permission(&skein_home(), name),
+        crate::state::boxes::rules(&skein_home(), name),
+        crate::state::boxes::tracking(&skein_home(), name),
     ]
 }
 
-/// A box is being made under `name`, which no box has now: it begins with no answer an earlier box
-/// of the name was given, and with a making of its own, so no earlier grant is its
-/// ([`crate::state::access::is_for_this_box`]). Whatever the destroy of the earlier one left.
+/// Remove a file, or a directory and all in it; a link is removed and not followed.
+fn remove_kept(at: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(at)?.is_dir() {
+        true => std::fs::remove_dir_all(at),
+        false => std::fs::remove_file(at),
+    }
+}
+
+/// A box is being made under `name`, which no box has now: it begins with nothing an earlier box of
+/// the name was told or given ([`answers_to_box`]), and with a making of its own, so no earlier grant
+/// is its ([`crate::state::access::is_for_this_box`]). Whatever the destroy of the earlier one left.
+/// The earlier one's conversation stays, which is kept past its box on purpose ([`box_side_state`]).
 pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
     for dir in answers_to_box(name) {
-        match std::fs::remove_dir_all(&dir) {
+        match remove_kept(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!(
-                    "an earlier box called {name} left answers in {} that could not be removed \
-                     ({e}), so skein made no box. Remove that directory, or pick another name",
+                    "an earlier box called {name} left {}, which could not be removed ({e}), so \
+                     skein made no box. Remove it, or pick another name",
                     dir.display()
                 ))
             }
@@ -712,7 +731,7 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
     let mut gone = Vec::new();
     let mut trouble = Vec::new();
     for dir in box_side_state(&checked) {
-        match std::fs::remove_dir_all(&dir) {
+        match remove_kept(&dir) {
             Ok(()) => gone.push(dir.display().to_string()),
             // Never made, or already swept. Both are the state this is trying to reach.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1534,7 +1553,7 @@ pub fn sweep_departed_answers() -> Result<Vec<String>, String> {
         .collect();
     for name in &gone {
         for dir in answers_to_box(name) {
-            match std::fs::remove_dir_all(&dir) {
+            match remove_kept(&dir) {
                 Ok(()) => said.push(format!("removed {}: {name} is gone", dir.display())),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => said.push(format!(
@@ -2374,23 +2393,31 @@ mod tests {
         .unwrap();
         for name in boxes {
             for dir in answers_to_box(&Name::new(name).unwrap()) {
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join("1.json"), "{}").unwrap();
+                match dir.extension().is_some() || dir.ends_with("tracking") {
+                    true => {
+                        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+                        std::fs::write(&dir, "{}").unwrap();
+                    }
+                    false => {
+                        std::fs::create_dir_all(&dir).unwrap();
+                        std::fs::write(dir.join("1.json"), "{}").unwrap();
+                    }
+                }
             }
         }
     }
 
-    /// Which of `boxes` still hold a grant, and which still hold all three kinds of answer.
+    /// Which of `boxes` still hold a grant, and which still hold everything they were told and given.
     fn holds(boxes: &[&str]) -> (Vec<String>, Vec<String>) {
         let grants = crate::gitgate::grants();
         let answered = |name: &&&str| {
             let dirs = answers_to_box(&Name::new(name).unwrap());
             let there = dirs.iter().filter(|d| d.exists()).count();
             assert!(
-                there == 0 || there == 3,
+                there == 0 || there == dirs.len(),
                 "{name} kept {there} of its answers"
             );
-            there == 3
+            there == dirs.len()
         };
         (
             grants.into_iter().map(|g| g.box_name).collect(),
@@ -2469,6 +2496,69 @@ mod tests {
         assert!(!is_its_own(), "two makings read as one");
     }
 
+    /// **A box made under an earlier box's name is told nothing the earlier one was, and keeps none of
+    /// its rules, while the earlier one's conversation stays**, whether or not the destroy of the
+    /// earlier one cleared anything.
+    ///
+    /// What would make it fail: the inbox, the permission answers, the owner's record of its rules or
+    /// its tracking choice left out of [`answers_to_box`]; or the whole state directory put in it.
+    #[test]
+    fn a_new_box_is_told_nothing_an_earlier_one_of_its_name_was() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let name = Name::new("web-main").unwrap();
+        let talk = crate::state::boxes::projects(&crate::config::skein_home(), "web-main")
+            .join("talk.jsonl");
+        type Clear = fn(&Name);
+        let ways: [(&str, Clear); 2] = [
+            ("destroyed", |name| {
+                forget_departed_box(name).expect("a box that is gone is answerable");
+            }),
+            ("made again", |name| begin_new_box(name).unwrap()),
+        ];
+        for (what, clear) in ways {
+            std::fs::create_dir_all(talk.parent().unwrap()).unwrap();
+            std::fs::write(&talk, "{}").unwrap();
+            crate::mailbox::write_answer(
+                &name,
+                &crate::mailbox::answers_to("rule", "p-1", "denied"),
+                "2026-12-10T12:00:00Z",
+            )
+            .unwrap();
+            let permission =
+                crate::state::boxes::permission(&crate::config::skein_home(), "web-main");
+            std::fs::create_dir_all(&permission).unwrap();
+            std::fs::write(permission.join("1.json"), "{}").unwrap();
+            crate::box_rules::change_box_rules(
+                &name,
+                &crate::box_rules::Change {
+                    action: "add".into(),
+                    text: "only for the earlier box".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            crate::tracking::set_box_tracking(&name, Some("")).unwrap();
+            assert_eq!(crate::mailbox::answers_in(&name).len(), 1, "{what}");
+
+            clear(&name);
+            assert!(
+                crate::mailbox::answers_in(&name).is_empty(),
+                "{what}: the earlier box's answers are in the new one's inbox"
+            );
+            assert!(
+                !permission.exists(),
+                "{what}: its permission answers stayed"
+            );
+            let rules = crate::box_rules::read_box_rules(&name).unwrap().rules;
+            assert!(rules.is_empty(), "{what}: {rules:?}");
+            assert_eq!(crate::tracking::box_tracking(&name), None, "{what}");
+            assert!(talk.exists(), "{what}: the conversation went with them");
+        }
+    }
+
     /// **At server start, only the grants and answers of a box with nothing left of it go.**
     ///
     /// Each other box here is one skein cannot call gone: a tree, an empty directory, a placement
@@ -2504,7 +2594,8 @@ mod tests {
         std::fs::create_dir_all(box_declared(&Name::new("web-e").unwrap())).unwrap();
 
         let said = sweep_departed_answers().expect("both registers read");
-        assert_eq!(said.len(), 4, "{said:?}");
+        let removed = answers_to_box(&Name::new("web-gone").unwrap()).len();
+        assert_eq!(said.len(), removed + 1, "{said:?}");
         let kept: Vec<String> = kept.iter().map(|n| n.to_string()).collect();
         assert_eq!(holds(&all), (kept.clone(), kept));
         assert_eq!(sweep_departed_answers(), Ok(Vec::new()), "a second pass");

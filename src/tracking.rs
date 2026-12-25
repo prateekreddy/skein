@@ -226,6 +226,9 @@ pub(crate) fn unique_connection_id(base: &str, taken: &[SyncConnection]) -> Stri
 ///
 /// `token: None` leaves whatever is stored alone — a blank field on a settings screen means "I came
 /// here to change something else", never "forget my credential". Forgetting is its own act.
+///
+/// The gateway's address is not changed while a token it gave is held or waits to be revoked
+/// ([`refuse_a_moved_gateway`]).
 pub fn upsert_connection(
     id: Option<&str>,
     label: &str,
@@ -246,6 +249,9 @@ pub fn upsert_connection(
         }
         None => unique_connection_id(&connection_slug(&url), &list),
     };
+    if let Some(now) = list.iter().find(|c| c.id == id) {
+        refuse_a_moved_gateway(now, &url)?;
+    }
     let label = {
         let l = label.trim();
         if l.is_empty() {
@@ -465,6 +471,35 @@ fn refuse_while_held(id: &str, what: &str) -> Result<(), String> {
     ))
 }
 
+/// The refusal for giving connection `now` another gateway address while a token the gateway at its
+/// present one gave is held by a box or waits to be revoked. skein notes only which connection a
+/// token is from, so the revocation would go to the new address, and a gateway there that knows no
+/// such agent reads as nothing left to revoke.
+fn refuse_a_moved_gateway(now: &SyncConnection, url: &str) -> Result<(), String> {
+    let old = now.gateway_url.trim().trim_end_matches('/');
+    if old.is_empty() || old == url {
+        return Ok(());
+    }
+    let mut names = boxes_holding_tokens_from(&now.id)?;
+    names.extend(
+        pending_revocations()?
+            .into_iter()
+            .filter(|(_, at)| *at == now.id)
+            .map(|(name, _)| name),
+    );
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the gateway at {old} gave {} a work-tracking token that is not revoked yet, and only that \
+         gateway can revoke it, so its address is not changed. Add the new address as another \
+         connection, and choose that one for the repos and boxes that use this one",
+        names.join(", ")
+    ))
+}
+
 /// Forget one connection's stored Plane token, keeping the connection — refused while a box holds a
 /// token that only this Plane token can revoke (SKEIN-1333). `Ok(Some(warning))` as
 /// [`remove_connection`] gives it.
@@ -589,40 +624,44 @@ pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut refused = std::collections::BTreeSet::new();
     for (name, connection) in pending_revocations()? {
-        match minted_or_why(&name) {
-            Ok(minted) if minted.as_deref() == Some(connection.as_str()) => {
-                let _ = drop_pending_if_held(&name, &connection);
-                continue;
-            }
-            Ok(_) => {}
-            Err(_) => continue,
-        }
-        let Some(conn) = load_connections().into_iter().find(|c| c.id == connection) else {
-            continue;
-        };
-        if refused.contains(&connection) {
-            continue;
-        }
-        let done = match revoke_at(&name, &conn, true) {
-            Ok(()) => {
-                format!("revoked the work-tracking token {connection} gave {name}, on a retry")
-            }
-            Err(NotRevoked::NoSuchAgent(_)) => format!(
-                "stopped trying to revoke the work-tracking token {connection} gave {name}: that \
-                 tracker has no active agent {name} under the connection's Plane token"
-            ),
-            Err(NotRevoked::TokenRefused(_)) => {
-                refused.insert(connection);
-                continue;
-            }
-            Err(NotRevoked::NotNow(_)) => continue,
-        };
-        if drop_pending(&name, &connection).is_ok() {
-            said.push(done);
-        }
+        // Not beside a wiring of the box, whose record says it was given a newer token.
+        let done = alone_with_token(&name, || retry_one(&name, &connection, &mut refused));
+        said.extend(done);
     }
     *lock_refused() = refused;
     Ok(said)
+}
+
+/// Try one pending revocation for [`retry_pending_revocations`]: what to say of it once it is off the
+/// queue. A connection whose Plane token is refused is added to `refused`, and not asked again.
+fn retry_one(
+    name: &str,
+    connection: &str,
+    refused: &mut std::collections::BTreeSet<String>,
+) -> Option<String> {
+    if minted_or_why(name).ok()?.as_deref() == Some(connection) {
+        let _ = drop_pending_if_held(name, connection);
+        return None;
+    }
+    let conn = load_connections()
+        .into_iter()
+        .find(|c| c.id == connection)?;
+    if refused.contains(connection) {
+        return None;
+    }
+    let done = match revoke_at(name, &conn, true) {
+        Ok(()) => format!("revoked the work-tracking token {connection} gave {name}, on a retry"),
+        Err(NotRevoked::NoSuchAgent(_)) => format!(
+            "stopped trying to revoke the work-tracking token {connection} gave {name}: that \
+             tracker has no active agent {name} under the connection's Plane token"
+        ),
+        Err(NotRevoked::TokenRefused(_)) => {
+            refused.insert(connection.to_string());
+            return None;
+        }
+        Err(NotRevoked::NotNow(_)) => return None,
+    };
+    drop_pending(name, connection).ok().map(|()| done)
 }
 
 /// The connections whose own Plane token the tracker refused on the last retry. Kept in the server's
@@ -1254,7 +1293,52 @@ pub(crate) fn gateway_said(body: &str) -> String {
 /// is visible in `ps` on the host, and a token pasted into a shell history is a token that outlives
 /// the box. Inside the box it lands in the box-private `~/.config/sync/env` at 0600, deliberately
 /// not in the shared `.claude` store, which is mounted live into every other box for the repo.
+///
+/// One wiring of a box at a time ([`alone_with_token`]).
 pub fn sync_provision_box(name: &Name) -> Result<String, String> {
+    alone_with_token(name, || provision_box(name))
+}
+
+/// Run `f` with no other wiring of box `name`, and no retry of a revocation for it, going on in this
+/// process, which is the server, the only one that does either. The gateway names a token by its
+/// agent alone, so a revocation of one token that ran beside the mint of the next would retire the
+/// next.
+fn alone_with_token<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    use std::sync::{Arc, Mutex};
+    static BOXES: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    let of_box = BOXES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(name.to_string())
+        .or_default()
+        .clone();
+    let _alone = of_box.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+/// Take back the token `conn` just gave `name`, which did not get into the box: revoked now, or
+/// queued to be tried again. What became of it, in words that follow why it did not get there.
+fn take_back(name: &str, conn: &SyncConnection) -> String {
+    let why = match revoke_at(name, conn, true) {
+        Ok(()) | Err(NotRevoked::NoSuchAgent(_)) => {
+            forget_minted(name);
+            return "The token minted for it is revoked".into();
+        }
+        Err(why) => why,
+    };
+    let could_not = format!("The token minted for it could not be revoked ({why})");
+    match queue_revocation(name, &conn.id) {
+        Ok(()) => format!("{could_not}, and skein will try again when that tracker answers"),
+        Err(e) => format!(
+            "{could_not}, and skein could not note it to try again ({e}). To be sure, revoke the \
+             agent {name} at that tracker by hand"
+        ),
+    }
+}
+
+/// [`sync_provision_box`], with no other wiring of the box going on.
+fn provision_box(name: &Name) -> Result<String, String> {
     // Readiness is per BOX, not global: a repo on its own connection is ready even when the one
     // every other repo uses is not, which is exactly the "this product tracks somewhere else" case.
     let conn = connection_for_box(name).ok_or(
@@ -1346,10 +1430,19 @@ pub fn sync_provision_box(name: &Name) -> Result<String, String> {
     let env_file = placed_env_file(&gateway, &minted.token);
     let script = "umask 077; mkdir -p \"$HOME/.config/sync\"; cat > \"$HOME/.config/sync/env\"; \
                   chmod 600 \"$HOME/.config/sync/env\"";
-    located(name)?.write(script, env_file.as_bytes(), Duration::from_secs(30))?;
-    // The token is in the box from here on, so where it came from is recorded now — before the
-    // registration below, which can fail with the token already in place (SKEIN-1333).
-    record_minted(name, &conn.id)?;
+    // The token is live from the mint on, so where it came from is recorded before it is written into
+    // the box (SKEIN-1333): a destroy meanwhile, or a skein that dies here, leaves it known. When it
+    // could not be recorded or written it is taken back at once, while no newer one can have been
+    // minted under the box's name.
+    record_minted(name, &conn.id)
+        .and_then(|()| located(name))
+        .and_then(|p| p.write(script, env_file.as_bytes(), Duration::from_secs(30)))
+        .map_err(|why| {
+            format!(
+                "{name} was not wired up: its token could not be put in the box ({why}). {}{retired}",
+                take_back(name, &conn)
+            )
+        })?;
 
     // Registration itself is the store installer's job, not a second copy of that logic here: it is
     // the thing that knows the runtime, and it is the same script the kit runs at startup, so a
@@ -3957,16 +4050,13 @@ exit 0
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        let old_at = |port: u16| {
-            upsert_connection(
-                Some("old"),
-                "old",
-                &format!("http://127.0.0.1:{port}"),
-                Some("skein-test-old-plane"),
-            )
-            .unwrap()
-        };
-        old_at(nobody_listening());
+        upsert_connection(
+            Some("old"),
+            "old",
+            &format!("http://127.0.0.1:{}", nobody_listening()),
+            Some("skein-test-old-plane"),
+        )
+        .unwrap();
         set_box_tracking(&crate::util::Name::new("worker").unwrap(), Some("old")).unwrap();
         record_minted("worker", "old").unwrap();
 
@@ -3992,7 +4082,7 @@ exit 0
 
         // It answers: the next retry revokes there, with that connection's Plane token.
         let (port, seen) = one_revocation();
-        old_at(port);
+        moved_to("old", &format!("http://127.0.0.1:{port}"));
         assert_eq!(retry_pending_revocations().unwrap().len(), 1);
         let request = seen.join().unwrap();
         assert!(
@@ -4005,7 +4095,7 @@ exit 0
         // An entry for a box wired up at that connection again is dropped, never sent: the
         // gateway names a token by its agent, so it would retire the box's new one.
         let (port, seen) = one_revocation();
-        old_at(port);
+        moved_to("old", &format!("http://127.0.0.1:{port}"));
         queue_revocation("worker", "old").unwrap();
         record_minted("worker", "old").unwrap();
         assert!(retry_pending_revocations().unwrap().is_empty());
@@ -4015,6 +4105,56 @@ exit 0
             "",
             "the box's current token was revoked"
         );
+    }
+
+    /// Give connection `id` another address, as a test's gateway that comes back on another port.
+    fn moved_to(id: &str, url: &str) {
+        update_connections(|all: &mut Vec<SyncConnection>| {
+            all.iter_mut().find(|c| c.id == id).unwrap().gateway_url = url.into();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// **A connection's gateway address is not changed while a token that gateway gave is held or
+    /// waits to be revoked**, and the refusal says what to do. Its name and its Plane token can be
+    /// changed meanwhile, and its address once nothing is left to revoke.
+    ///
+    /// What would make it fail: [`upsert_connection`] saving the new address, so the revocation is
+    /// asked of a gateway that did not give the token; only one of the two looked for; or a save that
+    /// leaves the address as it is refused.
+    #[test]
+    fn a_gateways_address_stays_while_a_token_it_gave_is_not_revoked() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        let save = |label: &str, url: &str, token| upsert_connection(Some("a"), label, url, token);
+        let is_at = || load_connections().remove(0).gateway_url;
+        save("A", "https://one.example", Some("skein-test-plane")).unwrap();
+        for held in [true, false] {
+            match held {
+                true => record_minted("web-main", "a").unwrap(),
+                false => queue_revocation("web-main", "a").unwrap(),
+            }
+            let why = save("A", "https://two.example", Some("skein-test-other"))
+                .expect_err("the address changed under a token");
+            assert!(
+                why.starts_with("the gateway at https://one.example gave web-main ")
+                    && why.contains("Add the new address as another connection"),
+                "{why}"
+            );
+            assert_eq!(is_at(), "https://one.example");
+            assert_eq!(
+                connection_token("a").unwrap().expose(),
+                "skein-test-plane",
+                "a refused save kept its token"
+            );
+            save("renamed", "https://one.example/", None).unwrap();
+        }
+        drop_pending("web-main", "a").unwrap();
+        save("A", "https://two.example", None).unwrap();
+        assert_eq!(is_at(), "https://two.example");
     }
 
     /// **A revocation still waiting does not hold a connection for ever** (SKEIN-1333): forgetting
@@ -4133,6 +4273,9 @@ exit 0
 
     fn old_connection(port: u16, token: &str) {
         let url = format!("http://127.0.0.1:{port}");
+        if load_connections().iter().any(|c| c.id == "old") {
+            moved_to("old", &url);
+        }
         upsert_connection(Some("old"), "Old tracker", &url, Some(token)).unwrap();
     }
 
@@ -4775,8 +4918,8 @@ exit 0
         drop_pending("web-worker", "a").unwrap();
         let (port, seen) = answering_once(MINTED);
         let one = format!("http://127.0.0.1:{port}");
-        upsert_connection(Some("a"), "A", &one, Some("skein-test-a-plane")).unwrap();
-        upsert_connection(Some("b"), "B", &one, Some("skein-test-b-plane")).unwrap();
+        moved_to("a", &one);
+        moved_to("b", &one);
         record_minted("web-worker", "a").unwrap();
         let refused =
             sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
@@ -4803,8 +4946,8 @@ exit 0
         queue_revocation("web-worker", "a").unwrap();
         let (port, seen) = answering_once(MINTED);
         let one = format!("http://127.0.0.1:{port}");
-        upsert_connection(Some("a"), "A", &one, Some("skein-test-a-plane")).unwrap();
-        upsert_connection(Some("b"), "B", &one, Some("skein-test-b-plane")).unwrap();
+        moved_to("a", &one);
+        moved_to("b", &one);
         let refused =
             sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
         let asked = seen.join().unwrap();
@@ -4964,6 +5107,135 @@ exit 0
             asked
         });
         (port, seen)
+    }
+
+    /// A box that reads as running, of a repo that claims work through connection `a` at `port`, and a
+    /// crossing whose first write of the token into it takes half a second and fails; every later
+    /// one succeeds. `tell` is sent to as that first write begins.
+    fn a_write_that_fails_once(
+        fleet: &Path,
+        port: u16,
+        tell: std::sync::mpsc::Sender<()>,
+    ) -> (
+        std::os::unix::net::UnixListener,
+        crate::place::seam::Installed,
+    ) {
+        upsert_connection(
+            Some("a"),
+            "A",
+            &format!("http://127.0.0.1:{port}"),
+            Some("skein-test-a-plane"),
+        )
+        .unwrap();
+        let running = running_box("web-worker", fleet, "a");
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let tell = std::sync::Mutex::new(tell);
+        let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let writes = argv
+                .iter()
+                .any(|a| a.contains("cat > \"$HOME/.config/sync/env\""));
+            let fails = writes && !failed.swap(true, std::sync::atomic::Ordering::SeqCst);
+            if fails {
+                let _ = tell.lock().unwrap().send(());
+            }
+            let run = match fails {
+                true => "cat >/dev/null; sleep 0.5; exit 1",
+                false => "cat >/dev/null",
+            };
+            Some(vec!["sh".to_string(), "-c".into(), run.into()])
+        }));
+        (running, crossing)
+    }
+
+    /// The method and path of each request.
+    fn lines_of(asked: &[String]) -> Vec<String> {
+        asked
+            .iter()
+            .map(|r| r.split(" HTTP/").next().unwrap_or("").to_string())
+            .collect()
+    }
+
+    /// **A token that could not be put in the box is revoked at once, or queued when that fails too**,
+    /// and the answer says which.
+    ///
+    /// What would make it fail: `provision_box` returning on the failed write with the token live and
+    /// neither revoked nor queued, or left on record as one the box holds.
+    #[test]
+    fn a_token_that_did_not_get_into_the_box_is_revoked_or_queued() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let name = Name::new("web-worker").unwrap();
+        for answers in [true, false] {
+            let (dir, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &dir);
+            env.set("SKEIN_FLEET_ROOT", &fleet);
+            let bodies = match answers {
+                true => vec![MINTED, r#"{"revoked":"pro/web-worker"}"#],
+                false => vec![MINTED],
+            };
+            let (port, seen) = gateway_in_turn(bodies);
+            let _box = a_write_that_fails_once(&fleet, port, std::sync::mpsc::channel().0);
+            let why = sync_provision_box(&name).unwrap_err();
+            let queued = pending_revocations().unwrap();
+            assert_eq!(box_minted_at("web-worker"), None, "{why}");
+            match answers {
+                true => {
+                    assert_eq!(
+                        lines_of(&seen.join().unwrap()),
+                        [
+                            "POST /v1/agent-tokens",
+                            "DELETE /v1/agent-tokens/web-worker"
+                        ],
+                        "{why}"
+                    );
+                    assert!(why.contains("The token minted for it is revoked"), "{why}");
+                    assert!(queued.is_empty(), "{queued:?}");
+                }
+                false => {
+                    let entry = ("web-worker".to_string(), "a".to_string());
+                    assert_eq!(queued, [entry], "{why}");
+                    assert!(why.contains("skein will try again"), "{why}");
+                }
+            }
+            assert!(!why.contains("skein-test-minted-fake"), "{why}");
+        }
+    }
+
+    /// **The token taken back is never a newer one**: a second wiring of the box, asked for while the
+    /// first is failing, mints only once the first has taken its own back.
+    ///
+    /// What would make it fail: two wirings of one box running at once, so the second's mint comes
+    /// before the first's revocation, which then retires the token the box holds.
+    #[test]
+    fn a_wiring_that_fails_does_not_take_back_the_token_of_the_next() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let (dir, fleet) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let (port, seen) = gateway_in_turn(vec![MINTED, r#"{"revoked":"pro/web-worker"}"#, MINTED]);
+        let (tell, writing) = std::sync::mpsc::channel();
+        let _box = a_write_that_fails_once(&fleet, port, tell);
+        let wire = || std::thread::spawn(|| sync_provision_box(&Name::new("web-worker").unwrap()));
+        let first = wire();
+        writing
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first wiring never wrote");
+        let second = wire();
+        let said = (first.join().unwrap(), second.join().unwrap());
+        assert_eq!(
+            lines_of(&seen.join().unwrap()),
+            [
+                "POST /v1/agent-tokens",
+                "DELETE /v1/agent-tokens/web-worker",
+                "POST /v1/agent-tokens"
+            ],
+            "{said:?}"
+        );
+        assert_eq!(box_minted_at("web-worker").as_deref(), Some("a"));
+        assert!(pending_revocations().unwrap().is_empty());
     }
 
     /// The tracker project the fixture's repo names.

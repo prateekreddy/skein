@@ -138,8 +138,9 @@ pub struct BoxRules {
     pub rules: Vec<String>,
     /// Every rule, active or not, with its history.
     pub entries: Vec<Rule>,
-    /// The box's asks, newest last.
-    pub proposals: Vec<Proposal>,
+    /// The box's asks as skein copied them, newest last, each with the text of the rules it is
+    /// about: what the Inbox shows, and what an accept carries out ([`fleet_rule_asks`]).
+    pub proposals: Vec<RuleAsk>,
     /// Where the box keeps its own record, as the box spells it.
     pub path: String,
     /// Whether the box's own record could be read: false for a box that is not running, whose
@@ -466,11 +467,16 @@ fn boxes_of(repo: &str) -> Vec<Name> {
 /// Copy into one box's owner record every record for every box, and every repo-wide record of its
 /// repo, that it does not yet have. Lines are copied whole, so one already there is recognised as
 /// itself.
+///
+/// The repo's records first, as [`read_shared_rules`] folds them: a repo rule widened to every box
+/// is replaced by a record for every box that names it, which [`fold`] applies only to a rule it
+/// has already met.
 pub fn catch_up(name: &Name) -> Result<(), String> {
-    let mut wanted = read_lines(&person_record());
-    if let Some(repo) = repo_of(name) {
-        wanted.extend(read_lines(&repo_record(&repo)));
-    }
+    let mut wanted = match repo_of(name) {
+        Some(repo) => read_lines(&repo_record(&repo)),
+        None => Vec::new(),
+    };
+    wanted.extend(read_lines(&person_record()));
     if wanted.is_empty() {
         return Ok(());
     }
@@ -517,11 +523,12 @@ pub(crate) fn parse_own(raw: &str) -> Result<(Vec<Record>, String, bool), String
 pub(crate) fn view(
     own: Option<(Vec<Record>, String, bool)>,
     owner: &[Record],
+    proposals: Vec<RuleAsk>,
     why_unread: &str,
 ) -> BoxRules {
     let box_read = own.is_some();
     let (own, path, cut) = own.unwrap_or_default();
-    let (entries, proposals) = fold(&own, owner);
+    let (entries, _) = fold(&own, owner);
     let rules: Vec<String> = entries
         .iter()
         .filter(|r| r.state == "active")
@@ -586,14 +593,16 @@ fn known_box(name: &Name) -> Result<(), String> {
     Ok(())
 }
 
-/// Read one box's standing rules: the owner's record on the host, the box's own from inside it.
+/// Read one box's standing rules: the owner's record on the host, the box's own from inside it, and
+/// its asks from skein's copies of them.
 pub fn read_box_rules(name: &Name) -> Result<BoxRules, String> {
     known_box(name)?;
     let _ = catch_up(name);
     let owner = read_owner(name);
+    let asks = copied_asks(name, &owner);
     Ok(match read_own(name) {
-        Ok(own) => view(Some(own), &owner, ""),
-        Err(why) => view(None, &owner, &why),
+        Ok(own) => view(Some(own), &owner, asks, ""),
+        Err(why) => view(None, &owner, asks, &why),
     })
 }
 
@@ -606,7 +615,8 @@ pub fn read_box_rules(name: &Name) -> Result<BoxRules, String> {
 // (`crate::outbox`) and reads only the copy. Whether an ask still waits is the owner's record's
 // word, which only the host writes, so a box cannot file an ask as answered or keep an answered one
 // waiting; the box's inbox is told the same ([`recorded_answers`]). Everything else in the envelope
-// is the box's, as the ask in its own log is.
+// is the box's, as the ask in its own log is, so the copy is what is shown and what an accept carries
+// out, whatever the box's log says by then ([`change_box_rules`]).
 
 /// The shape tag of a rule ask. An ask read from an envelope is of this shape by its kind.
 pub const ASK_SHAPE: &str = "rule-ask-1";
@@ -883,29 +893,29 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
 fn copy_every_box() -> Vec<(String, String)> {
     let mut unread = Vec::new();
     for name in crate::outbox::filing_boxes() {
-        let n = name.as_str();
-        let copied = crate::outbox::copy_box(&name, |env| match reads(n, env) {
-            true => judge(n, env),
-            false => Ok(crate::outbox::Take::NotMine),
-        });
-        if let Err(e) = copied {
-            unread.push((n.to_string(), e));
+        if let Err(e) = copy_asks(&name) {
+            unread.push((name.as_str().to_string(), e));
         }
     }
     unread
 }
 
-/// Every usable ask skein copied, by the box whose outbox it came from.
-fn filed_asks() -> BTreeMap<String, Vec<Filed>> {
-    let mut out: BTreeMap<String, Vec<Filed>> = BTreeMap::new();
-    for name in crate::outbox::copied_boxes() {
-        for c in crate::outbox::copied(name.as_str()) {
-            if let Ok(f) = ask_of(&c.envelope) {
-                out.entry(name.as_str().to_string()).or_default().push(f);
-            }
-        }
-    }
-    out
+/// Copy what is new in one box's outbox, rule asks alone.
+fn copy_asks(name: &Name) -> Result<(), String> {
+    let n = name.as_str();
+    crate::outbox::copy_box(name, |env| match reads(n, env) {
+        true => judge(n, env),
+        false => Ok(crate::outbox::Take::NotMine),
+    })
+    .map(|_| ())
+}
+
+/// Every usable ask skein copied from this box.
+fn filed_asks(name: &Name) -> Vec<Filed> {
+    crate::outbox::copied(name.as_str())
+        .iter()
+        .filter_map(|c| ask_of(&c.envelope).ok())
+        .collect()
 }
 
 /// Every box's filed asks, waiting and answered, read off the host with no box entered. The
@@ -921,11 +931,9 @@ fn filed_asks() -> BTreeMap<String, Vec<Filed>> {
 pub fn fleet_rule_asks() -> (Vec<RuleAsk>, Vec<(String, String)>) {
     let mut unread = copy_every_box();
     let mut asks = Vec::new();
-    for (name, filed) in filed_asks() {
-        let Some(name) = Name::new(&name) else {
-            continue;
-        };
-        if known_box(&name).is_err() {
+    for name in crate::outbox::copied_boxes() {
+        let filed = filed_asks(&name);
+        if filed.is_empty() || known_box(&name).is_err() {
             continue;
         }
         let _ = catch_up(&name);
@@ -937,13 +945,37 @@ pub fn fleet_rule_asks() -> (Vec<RuleAsk>, Vec<(String, String)>) {
     (asks, unread)
 }
 
-/// One box's asks as filed, for an answer while its own record cannot be read.
-fn filed_proposals(name: &str, owner: &[Record]) -> Vec<Proposal> {
-    let filed = filed_asks().remove(name).unwrap_or_default();
-    rule_asks(name, filed, owner)
-        .into_iter()
-        .map(|a| a.proposal)
-        .collect()
+/// One box's asks as the Inbox shows them, what is new in its outbox copied first. An outbox that
+/// cannot be copied is the Inbox's to say ([`fleet_rule_asks`]).
+fn copied_asks(name: &Name, owner: &[Record]) -> Vec<RuleAsk> {
+    let _ = copy_asks(name);
+    rule_asks(name, filed_asks(name), owner)
+}
+
+/// Whether the box's own record still says what `ask` showed the owner: the same ask, where that
+/// record holds it, about rules that read as they were shown. `rules` and `own` are that record,
+/// folded with the owner's.
+fn still_as_shown(ask: &RuleAsk, rules: &[Rule], own: &[Proposal]) -> bool {
+    let said = |p: &Proposal| {
+        (
+            p.change.clone(),
+            p.ids.clone(),
+            p.text.clone(),
+            p.scope.clone(),
+        )
+    };
+    let now: Vec<&str> = ask
+        .proposal
+        .ids
+        .iter()
+        .filter_map(|id| rules.iter().find(|r| &r.id == id))
+        .map(|r| r.text.as_str())
+        .collect();
+    now == ask.before
+        && own
+            .iter()
+            .filter(|p| p.id == ask.proposal.id)
+            .all(|p| said(p) == said(&ask.proposal))
 }
 
 /// What the owner asks for, as `POST /api/boxes/:name/rules` takes it.
@@ -1168,17 +1200,27 @@ pub(crate) static WHILE_ANSWERING: std::sync::Mutex<
 /// A change to a rule the box set needs the box's own record, so it needs the box running; a
 /// change to one the owner set does not. A repo-wide record goes to the repo's record and to every
 /// box of the repo; a record for every box goes to the person's record and to every box.
+///
+/// **An ask is answered as it was shown** (docs/decisions/the-approving-side-keeps-the-bytes.md):
+/// from skein's copy of it, whether or not the box runs. An accept is refused, and the ask left
+/// waiting, when the box's own record says something else by then ([`still_as_shown`]). A decline
+/// changes no rule, so it always goes through.
 pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
     known_box(name)?;
     let _ = catch_up(name);
-    let own = read_own(name);
+    change_against(name, c, read_own(name))
+}
+
+/// [`change_box_rules`], with the box's own record as it was read, or why it was not.
+fn change_against(
+    name: &Name,
+    c: &Change,
+    own: Result<(Vec<Record>, String, bool), String>,
+) -> Result<BoxRules, String> {
     let owner = read_owner(name);
-    let (rules, mut asks) = fold(own.as_ref().map(|o| o.0.as_slice()).unwrap_or(&[]), &owner);
-    if own.is_err() && matches!(c.action.as_str(), "accept" | "decline") {
-        // A stopped box's asks are answered as it filed them (SKEIN-1664): the Inbox offers them,
-        // and an answer is the owner's record alone, which needs nothing from inside the box.
-        asks = filed_proposals(name, &owner);
-    }
+    let (rules, in_box) = fold(own.as_ref().map(|o| o.0.as_slice()).unwrap_or(&[]), &owner);
+    let shown = copied_asks(name, &owner);
+    let asks: Vec<Proposal> = shown.iter().map(|a| a.proposal.clone()).collect();
     let repo = repo_of(name);
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let planned =
@@ -1188,6 +1230,16 @@ pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
                 _ => e,
             }
         })?;
+    if c.action == "accept"
+        && shown
+            .iter()
+            .any(|a| a.proposal.id == c.id && !still_as_shown(a, &rules, &in_box))
+    {
+        return Err(format!(
+            "{name} has changed what this ask is about since it asked, so nothing was accepted and \
+             the ask still waits. Decline it, and have the box ask again if you want the change"
+        ));
+    }
     #[cfg(test)]
     if let Some(hook) = WHILE_ANSWERING.lock().unwrap().clone() {
         hook();
@@ -1208,9 +1260,10 @@ pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
         write_records(&planned, repo.as_deref(), Some(name))
     })?;
     let owner = read_owner(name);
+    let asks = copied_asks(name, &owner);
     Ok(match own {
-        Ok(own) => view(Some(own), &owner, ""),
-        Err(why) => view(None, &owner, &why),
+        Ok(own) => view(Some(own), &owner, asks, ""),
+        Err(why) => view(None, &owner, asks, &why),
     })
 }
 
@@ -1268,7 +1321,7 @@ pub fn read_shared_rules(repo: &str) -> Result<SharedRules, String> {
 /// Make one change, as the owner, to a rule for every box or for every box of `repo`, and answer
 /// with the rules after it. An add names which of the two it is; an edit, retract or merge is of
 /// rules already at one of them. A box's ask is not answered here: it is answered where it is
-/// shown, the Inbox and that box's Rules tab, which read the box's own record.
+/// shown, the Inbox and that box's Rules tab, which read skein's copy of it.
 pub fn change_shared_rules(repo: &str, c: &Change) -> Result<SharedRules, String> {
     let now = read_shared_rules(repo)?;
     match (c.action.as_str(), c.scope.as_str()) {
@@ -1802,6 +1855,134 @@ mod tests {
         );
     }
 
+    /// **An accept carries out the ask the Inbox and the Rules tab showed, and is refused when the
+    /// box's own record says something else by then**, whether it is the ask or the text of the rule
+    /// it is about that differs. A refused ask still waits, as it was shown, and can be declined.
+    ///
+    /// The box's own record is handed to [`change_against`], as a running box answers it.
+    ///
+    /// What would make it fail: the ask, or the rule's text, taken from the box's own record with
+    /// nothing compared; the comparison refusing a record that says what was shown; the Rules tab
+    /// listing the asks of the box's own record; or a refusal that ends the ask.
+    #[test]
+    fn an_accept_carries_out_the_ask_that_was_shown() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let name = crate::util::Name::new("web-two").unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            name.as_str(),
+        ))
+        .unwrap();
+        let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir("web-two"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (id, body) in [
+            (
+                "p-1",
+                serde_json::json!({"change": "add", "text": "lint first", "scope": "box"}),
+            ),
+            (
+                "p-2",
+                serde_json::json!({"change": "widen", "ids": ["a-1"], "scope": "person",
+                    "text": "keep lanes small",
+                    "before": [{"id": "a-1", "text": "keep lanes small"}]}),
+            ),
+        ] {
+            let env = serde_json::json!({"schema": 1, "id": id, "kind": KIND,
+                "at": "2026-12-15T12:00:00Z", "body": body});
+            std::fs::write(dir.join(format!("{id}.json")), env.to_string()).unwrap();
+        }
+        let own = |rule: &str, p1_text: &str, p1_scope: &str| {
+            let records = vec![
+                rec("add", "a-1", rule, "2026-12-15T11:00:00Z"),
+                Record {
+                    change: "add".into(),
+                    scope: p1_scope.into(),
+                    ..rec("propose", "p-1", p1_text, "2026-12-15T12:00:00Z")
+                },
+                Record {
+                    change: "widen".into(),
+                    ids: vec!["a-1".into()],
+                    scope: "person".into(),
+                    ..rec("propose", "p-2", "keep lanes small", "2026-12-15T12:00:00Z")
+                },
+            ];
+            Ok((records, "rules.jsonl".to_string(), false))
+        };
+        let answer = |action: &str, id: &str, own| {
+            let c = Change {
+                action: action.into(),
+                id: id.into(),
+                ..Default::default()
+            };
+            change_against(&name, &c, own)
+        };
+        for (what, id, own) in [
+            (
+                "another text",
+                "p-1",
+                own("keep lanes small", "push at will", "box"),
+            ),
+            (
+                "a wider reach",
+                "p-1",
+                own("keep lanes small", "lint first", "person"),
+            ),
+            (
+                "another rule text",
+                "p-2",
+                own("push at will", "lint first", "box"),
+            ),
+        ] {
+            let why = answer("accept", id, own).expect_err(what);
+            assert!(
+                why.starts_with("web-two has changed what this ask is about"),
+                "{what}: {why}"
+            );
+            assert!(read_owner(&name).is_empty(), "{what} was recorded");
+        }
+        let shown = |r: &BoxRules| -> Vec<(String, String, String, Vec<String>)> {
+            r.proposals
+                .iter()
+                .map(|a| {
+                    let p = &a.proposal;
+                    (
+                        p.id.clone(),
+                        p.state.clone(),
+                        p.text.clone(),
+                        a.before.clone(),
+                    )
+                })
+                .collect()
+        };
+        let row = |id: &str, state: &str, text: &str, before: &[&str]| {
+            (
+                id.to_string(),
+                state.to_string(),
+                text.to_string(),
+                before.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+            )
+        };
+
+        let after = answer("accept", "p-1", own("push at will", "lint first", "box")).unwrap();
+        assert_eq!(after.rules, ["push at will", "lint first"]);
+        assert_eq!(
+            shown(&after),
+            [
+                row("p-1", "accepted", "lint first", &[]),
+                row("p-2", "waiting", "keep lanes small", &["keep lanes small"]),
+            ],
+            "the asks as skein copied them"
+        );
+        let after = answer("decline", "p-2", own("push at will", "lint first", "box")).unwrap();
+        assert_eq!(shown(&after)[1].1, "declined");
+        assert!(read_lines(&person_record()).is_empty());
+    }
+
     /// **Two answers to one rule ask sent at once: exactly one counts, and the other is told what
     /// the first said** (SKEIN-1564).
     ///
@@ -1881,8 +2062,10 @@ mod tests {
     fn a_repo_wide_rule_reaches_every_box_of_the_repo() {
         let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
         let _ = crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             source: "https://example.com/web.git".into(),
@@ -1977,8 +2160,10 @@ mod tests {
     fn a_rule_for_every_box_reaches_every_repo_and_is_corrected_from_any_box() {
         let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
         let _ = crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             source: "https://example.com/web.git".into(),
@@ -2068,6 +2253,59 @@ mod tests {
         }
     }
 
+    /// **A box made after a repo rule was widened to every box keeps what the boxes that were there
+    /// keep**: the wide rule once, and nothing once that is retracted.
+    ///
+    /// What would make it fail: [`catch_up`] copying the records for every box before the repo's.
+    #[test]
+    fn a_box_made_after_a_repo_rule_was_widened_keeps_what_the_others_keep() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let _ = crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: home.join("store").to_string_lossy().into_owned(),
+            ..Default::default()
+        }]);
+        let make = |b: &str| {
+            std::fs::create_dir_all(crate::state::boxes::of_box(&crate::config::skein_home(), b))
+                .unwrap()
+        };
+        let keeps = |b: &str| {
+            read_box_rules(&crate::util::Name::new(b).unwrap())
+                .unwrap()
+                .rules
+        };
+        let change = |action: &str, id: &str, text: &str, scope: &str| {
+            change_shared_rules(
+                "web",
+                &Change {
+                    action: action.into(),
+                    id: id.into(),
+                    text: text.into(),
+                    scope: scope.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        make("web-main");
+        let narrow = change("add", "", "run clippy", "repo").repo_rules[0]
+            .id
+            .clone();
+        let wide = change("widen", &narrow, "", "person").person[0].id.clone();
+        make("web-late");
+        assert_eq!(keeps("web-main"), ["run clippy"]);
+        assert_eq!(keeps("web-late"), ["run clippy"], "the box made later");
+        change("retract", &wide, "", "");
+        assert!(keeps("web-main").is_empty());
+        assert!(keeps("web-late").is_empty(), "the box made later");
+    }
+
     /// **A box that finds a rule for every box wrong asks, and the owner's accept corrects it for
     /// every box**: the accepted retraction is a `person` record, which [`change_box_rules`] writes
     /// to every box. And it cannot be merged with a rule of another reach.
@@ -2149,8 +2387,10 @@ mod tests {
     fn the_memory_pages_rules_reach_the_boxes_a_boxs_tab_would() {
         let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
         let _ = crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             source: "https://example.com/web.git".into(),
