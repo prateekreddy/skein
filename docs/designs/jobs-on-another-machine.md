@@ -136,7 +136,7 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published by the create line, `-p 7878:7878`
-  (`src/fleet/create.rs:28`). The machine port needs a mapping other Macs reach. That is a host
+  (`src/fleet/create.rs:29`). The machine port needs a mapping other Macs reach. That is a host
   act, so it is one command the person runs (`docs/decisions/warden-audits-and-observes.md`;
   question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound

@@ -51,6 +51,11 @@
 // - `onerror` not setting `nxStreamLost`: "an error says reconnecting, and the stream is opened
 //   again after a second, asking each route it names once", and "a retry that fails asks none of
 //   them, and a second failure in a row waits longer".
+// - `sayLost` not called, or `#lost` inside the rail (off screen on a phone): "it says so with the
+//   time, at every width, and calls neither a box nor a repo gone"; the header and `loadRepoPage`
+//   as they were before SKEIN-2084 fail it at their own lines.
+// - `follow`'s `onerror` not asking for the boxes and the Inbox, or either page drawing "Reading…" over
+//   the reason: "a first read that fails says why in the server's words, and Try again reads it".
 // - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them, and
 //   a second failure in a row waits longer".
 //
@@ -79,8 +84,10 @@ const { log } = await startServer({ door, token: API_TOKEN, env: { SKEIN_HOME: h
 
 // The front. `opens` is when each `/api/events` was asked for and whether it was let open; `refuse`
 // is how many of the next ones get a 503.
-const stream = { conns: [], opens: [], refuse: 0 };
+// `away` is a server that has gone: every connection is cut.
+const stream = { conns: [], opens: [], refuse: 0, away: false };
 const front = http.createServer((req, res) => {
+  if (stream.away) { req.socket.destroy(); return; }
   if (new URL(req.url, "http://127.0.0.1").pathname === "/api/events") {
     if (stream.refuse > 0) {
       stream.refuse--;
@@ -370,12 +377,87 @@ await check("an open stream starts the backoff over", async () => {
   if (again.at - at > 1800) throw new Error(`opened again after ${again.at - at}ms, want a second`);
 });
 
+console.log("\na server that does not answer");
+const lost = page.locator("#lost");
+await check("it says so with the time, at every width, and calls neither a box nor a repo gone", async () => {
+  await until(page, async () => (await live())[0] === "live");
+  send("snapshot", { event: "snapshot", boxes: [box("a", "live", 5)] });
+  if (!(await until(page, async () => (await board()).length === 1))) throw new Error(`board: ${JSON.stringify(await board())}`);
+  await page.evaluate(() => { NX.tabs.push("not-listed"); go("box", "not-listed"); });
+  const head = () => page.locator("#boxhead .bstate").innerText();
+  if ((await head()) !== "not in the fleet") throw new Error(`with skein answering the header says ${await head()}`);
+  stream.away = true;
+  const at = await page.evaluate(() => { const d = new Date(); return [d, new Date(+d + 60000)].map(x => localStamp(x, true)); });
+  drop();
+  if (!(await until(page, async () => (await head()) === "skein is not answering"))) throw new Error(`the header says ${await head()}`);
+  await page.clock.runFor(2000);
+  if (await lost.isVisible()) throw new Error("it is said for a drop of two seconds");
+  await page.clock.runFor(4000);
+  if (!(await until(page, () => lost.isVisible()))) throw new Error("nothing says skein does not answer");
+  const said = await lost.innerText();
+  if (!at.some(t => said === `Not connected to skein since ${t}. What is shown is from before that. It is trying again by itself.`)) throw new Error(`it says ${JSON.stringify(said)}, at ${at}`);
+  for (const width of [1440, 800, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    // Down the page as well: at a phone's width the page itself scrolls.
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    const seen = await lost.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { top: r.top, right: r.right, hit: hit === el, wide: document.documentElement.scrollWidth, tall: document.documentElement.scrollHeight };
+    });
+    if (!seen.hit || seen.top < 0 || seen.right > width || seen.wide > width) throw new Error(`at ${width}px: ${JSON.stringify(seen)}`);
+    if (width > 720 && seen.tall > 800) throw new Error(`at ${width}px the page grew to ${seen.tall}px`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // A repo not in hand.
+  await page.evaluate(() => { openRepo("some-repo"); });
+  if (!(await until(page, async () => (await page.locator("#repopage").innerText()).includes("skein could not read this repo: skein did not answer")))) throw new Error(`the repo's page says ${await page.locator("#repopage").innerText()}`);
+  if ((await page.locator("#repopage").innerText()).includes("any more")) throw new Error("the repo is called gone");
+});
+await check("and once it answers the line goes, and the repo is read again", async () => {
+  stream.away = false;
+  await page.clock.runFor(31_000);
+  if (!(await until(page, async () => (await live())[0] === "live"))) throw new Error("not live");
+  if (await lost.isVisible()) throw new Error("the line stayed");
+  if (!(await until(page, async () => (await page.locator("#repopage").innerText()).includes("skein has no repo called some-repo any more")))) throw new Error(`the repo's page says ${await page.locator("#repopage").innerText()}`);
+});
+
 console.log("\na change with no board");
 await check("a change with no board to apply it to asks for the board", async () => {
   const fresh = await opened({ boxesRefused: true });
   const m = fresh.reads.length;
   send("changed", { event: "changed", boxes: [box("a", "live", 1)], gone: [] });
   if (!(await until(fresh, async () => counted(fresh, m, "/api/boxes") === 1))) throw new Error(`/api/boxes read ${counted(fresh, m, "/api/boxes")} times`);
+});
+
+console.log("\na first read that fails");
+await check("a first read that fails says why in the server's words, and Try again reads it", async () => {
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  p.seen = erring(p, { say: (kind, what) => `${kind}: ${what}` });
+  p.setDefaultTimeout(6000);
+  pages.push(p);
+  let why = "the census could not be read";
+  for (const [route, body] of [["**/api/boxes", [box("a", "live", 5)]], ["**/api/queue", { waiting: [], standing: { standing: "calm" } }]]) {
+    await p.route(route, r => r.fulfill(why ? { status: 500, contentType: "text/plain", body: why } : json(body)));
+  }
+  stream.refuse = 1000;
+  try {
+    await p.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+    await p.locator("#nav-inbox").click();
+    const inbox = () => p.locator("#inboxlist").innerText();
+    if (!(await until(p, async () => (await inbox()).includes("skein could not read what needs you: the census could not be read")))) throw new Error(`the Inbox says ${JSON.stringify(await inbox())}`);
+    await p.locator("#nav-fleet").click();
+    const list = () => p.locator("#fleetlist").innerText();
+    if (!(await until(p, async () => (await list()).includes("skein could not read the boxes: the census could not be read")))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    why = "and still not";
+    await p.locator("#fleetlist [data-readagain]").click();
+    if (!(await until(p, async () => (await list()).includes("skein could not read the boxes: and still not")))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    why = "";
+    await p.locator("#fleetlist [data-readagain]").click();
+    if (!(await until(p, async () => (await p.locator('#fleetlist [data-row="a"]').count()) === 1))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    await p.locator("#nav-inbox").click();
+    if ((await inbox()).includes("could not read")) throw new Error(`the Inbox says ${JSON.stringify(await inbox())}`);
+  } finally { stream.refuse = 0; }
 });
 
 await check("the pages raised no errors", () => {

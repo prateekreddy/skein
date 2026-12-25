@@ -14,7 +14,8 @@
 //               `app_installed_on`, which counts an installation given no repository yet), or the
 //               owner chose reading only on this page.
 //   5 repo      `GET /api/repos`: one that is not archived.
-//   6 box       `GET /api/boxes`: one skein made.
+//   6 box       `GET /api/boxes`: one that came up (`firstRunCameUp`). A first box still starting,
+//               or whose start failed, is named in the step instead of ticking it.
 //
 // The warden is not a step and is never asked about (docs/decisions/warden-audits-and-observes.md): with
 // none, skein shows the person the command instead, so a fleet without one is ready.
@@ -107,6 +108,12 @@ export function firstRunInstallUrl(url) {
 // The steps, each `done`, `now` (the first one not done) or `todo`, with the line it shows.
 // `state` is what the page has read: `{ machine, health, grants, listing, repos, boxes, skipped }`,
 // any of which may still be missing; a step whose answer has not arrived is not done.
+// Whether a box has come up at least once: its row has a checkout (`dir`), which its placement
+// record names and a start writes only once the box is running, or it is in a state no first start is.
+export function firstRunCameUp(box) {
+  return !!box && (!!box.dir || !["starting", "failed"].includes(box.state || ""));
+}
+
 export function firstRunSteps(state) {
   const s = state || {};
   const logins = (s.health && s.health.logins) || [];
@@ -116,6 +123,9 @@ export function firstRunSteps(state) {
   const access = firstRunAccess(s.grants, s.listing, s.skipped);
   const repos = (s.repos || []).filter(r => r && !r.archived);
   const boxes = (s.boxes || []).filter(Boolean);
+  const up = boxes.filter(firstRunCameUp);
+  // The box the step waits for: one starting before one that failed.
+  const coming = up.length ? null : boxes.find(b => b.state === "starting") || boxes[0] || null;
   const named = identity ? ((identity.name || "").trim() || identity.id) : "";
   const machine = String((s.machine && s.machine.name) || "");
   const done = {
@@ -124,7 +134,7 @@ export function firstRunSteps(state) {
     identity: !!identity,
     access: !!identity && access.done,
     repo: repos.length > 0,
-    box: boxes.length > 0,
+    box: up.length > 0,
   };
   const note = {
     machine: done.machine
@@ -148,7 +158,9 @@ export function firstRunSteps(state) {
       ? `${repos.length} repo${repos.length === 1 ? "" : "s"}: ${repos.map(r => r.id).join(", ")}.`
       : "Pick a repo. skein clones it into the sandbox.",
     box: done.box
-      ? `${boxes.length} box${boxes.length === 1 ? "" : "es"}: ${boxes.map(b => b.name).join(", ")}.`
+      ? `${up.length} box${up.length === 1 ? "" : "es"}: ${up.map(b => b.name).join(", ")}.`
+      : coming ? (coming.state === "starting" ? `${coming.name} is starting. This step completes by itself once it is up.`
+        : `${coming.name} did not start. Opening it says why and starts it again.`)
       : "One agent with its own checkout and branch.",
   };
   let current = "";
@@ -160,7 +172,7 @@ export function firstRunSteps(state) {
   const left = steps.filter(x => x.state !== "done").length;
   const all = steps.length;
   return {
-    steps, current, access, identity, unread,
+    steps, current, access, identity, unread, coming, up,
     left,
     head: left ? `${all - left} of ${all} done. You can leave and come back; it carries on from where it was.`
       : "All done.",

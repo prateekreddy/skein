@@ -45,4 +45,4 @@ tested less than the line the person runs.
   holds its port, and the person's line carries the near end the page watches.
 - `tests/warden_roundtrip.rs`: the real warden binary records, lists, and answers 404 for the
   removed endpoints.
-- `src/fleet/create.rs:127`: `fleet_lifecycle_refusal`, the host lines a resize hands over.
+- `src/fleet/create.rs:123`: `fleet_lifecycle_refusal`, the host lines a resize hands over.

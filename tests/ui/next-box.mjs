@@ -50,6 +50,8 @@
 // - SKEIN-1994, against next.css before the fix, the page and the server rebuilt: "a long list of
 //   rules scrolls to its last rule…" (the list shrank to the pane and clipped its rows) and "a long
 //   listing and a long file each scroll to their end" (the listing grew past the pane, unscrollable).
+// - SKEIN-2084, against the page before it: "an ended terminal says how to open it again, and stays
+//   ended until it is asked", at the line the ended terminal says.
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -78,6 +80,15 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha"].map(id 
   id, source: `/src/${id}`, work: path.join(root, "work", id), store: path.join(root, "store", id),
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
+// A box whose first start fails (SKEIN-2084). Its launch is a stand-in for `skein start`: it notes
+// the branch it was handed, and fails with a reason where a start keeps one, until LATE_OK exists; it
+// then places the box as BOX is placed.
+const LATE = "alpha-late";
+const LATE_LOG = path.join(root, "late-launches");
+const LATE_OK = path.join(root, "late-may-start");
+const LAUNCH_CMD = `echo {branch} >> '${LATE_LOG}'; `
+  + `if [ -e '${LATE_OK}' ]; then sleep 1; rm -f '${home}'/starts/{name}.err; cat '${home}/places/${BOX}.json' > '${home}'/places/{name}.json; `
+  + `else mkdir -p '${home}/starts'; echo 'the clone was refused' > '${home}'/starts/{name}.err; exit 1; fi`;
 const listeners = [];
 // Stamped, with a real namespace behind it, so the box is one skein can prove is its own (SKEIN-2006).
 // Unstamped, every crossing the server makes into it on its own (the tool caches' prune, the probes)
@@ -88,10 +99,10 @@ fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({
   sandbox: FLEET, ns_pid: anchor.ns_pid, home: "", tree: "",
   generation: anchor.generation, ns_start: anchor.ns_start,
 }));
-fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
-{
+for (const name of [BOX, LATE]) {
+  fs.mkdirSync(path.join(fleet, name), { recursive: true });
   const srv = net.createServer(c => c.destroy());
-  await new Promise(res => srv.listen(path.join(fleet, BOX, "session.sock"), res));
+  await new Promise(res => srv.listen(path.join(fleet, name, "session.sock"), res));
   listeners.push(srv);
 }
 
@@ -103,6 +114,7 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
+    SKEIN_LAUNCH_CMD: LAUNCH_CMD,
     SKEIN_ATTACH_CMD: `printf '${AGENT_READY}\\r\\n'; exec cat`,
     SKEIN_SHELL_CMD: `printf '${SHELL_READY}\\r\\n'; exec cat`,
   },
@@ -1096,6 +1108,81 @@ await check("a box that is not up says beside Restart and beside Stop why they a
   rowOver = null;
   await page.evaluate(() => loadBoxes());
   await page.locator("#boxsetbtn").click();
+});
+
+// SKEIN-2084: an ended terminal is opened again by the person, by each way there is, and by nothing
+// else. The stand-in session is `cat`, so ^D ends it as an agent that exits, or a stopped box, does.
+await check("an ended terminal says how to open it again, and stays ended until it is asked", async () => {
+  const kinds = { agent: "Agent", shell: "Shell" };
+  const live = kind => page.evaluate(([k, n]) => { const s = (k === "shell" ? shells : terms).get(n); return !!s && !s.dead && s.ws.readyState === 1; }, [kind, BOX]);
+  const opened = () => sockets.length;
+  for (const kind of ["agent", "shell"]) {
+    const marker = kind === "agent" ? AGENT_READY : SHELL_READY;
+    const end = async () => {
+      if (!(await until(async () => (await live(kind)) && (await screenOf(kind, BOX)).includes(marker)))) throw new Error(`${kind}: no live terminal to end: ${JSON.stringify(await screenOf(kind, BOX))}`);
+      await page.locator("#place-box .thost.on .xterm").click();
+      await page.keyboard.press("Control+d");
+      const want = `This terminal has ended. Press Enter, or click ${kinds[kind]}, to open it again; that starts the box if it is not running.`;
+      if (!(await until(async () => (await screenOf(kind, BOX)).replace(/\n/g, "").includes(want)))) throw new Error(`${kind}: the ended terminal says ${JSON.stringify(await screenOf(kind, BOX))}`);
+    };
+    const reopens = async (how, act) => {
+      await end();
+      const before = opened();
+      await act();
+      if (!(await until(async () => opened() === before + 1 && (await live(kind))))) throw new Error(`${kind}: ${how} opened ${opened() - before} terminals, live: ${await live(kind)}`);
+      if ((await screenOf(kind, BOX)).includes("has ended")) throw new Error(`${kind}: ${how} kept the ended terminal`);
+    };
+    await tab(kind).click();
+    await end();
+    const before = opened();
+    // What the page does by itself: a new board, and coming back to the box without choosing it.
+    await page.evaluate(n => { go("inbox"); go("box", n); return loadBoxes(); }, BOX);
+    await page.waitForTimeout(1000);
+    if (opened() !== before) throw new Error(`${kind}: ${opened() - before} terminals were opened with nobody asking`);
+    await page.locator("#place-box .thost.on .xterm").click();
+    await page.keyboard.press("Enter");
+    if (!(await until(async () => opened() === before + 1 && (await live(kind))))) throw new Error(`${kind}: Enter opened ${opened() - before} terminals`);
+    await reopens("its tab", () => tab(kind).click());
+    await reopens("the box's row in the list", () => page.locator(`#railbody [data-box="${BOX}"]`).first().click());
+    await reopens("the box's tab in the strip", () => page.locator(`#tabs [data-tab="${BOX}"]`).first().click());
+  }
+});
+
+// SKEIN-2084. What would make it fail: opening the box sending nothing, as it was (the page's words
+// said it started again and it did not), or the create sent without `again`'s branch.
+await check("opening a box whose first start failed starts it again, on its branch and with its task", async () => {
+  const launches = () => (fs.existsSync(LATE_LOG) ? fs.readFileSync(LATE_LOG, "utf8").trim().split("\n") : []);
+  const create = body => page.evaluate(async ([n, b]) => (await fetch(`/api/boxes/${n}/create`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b),
+  })).status, [LATE, body]);
+  // The box's directory is there for its session's socket, so its name is asked for under none.
+  fs.renameSync(path.join(fleet, LATE), path.join(root, "late-session"));
+  if ((await create({ repo: "alpha", branch: "feat/late", task: "count the files" })) !== 202) throw new Error("the first create was refused");
+  fs.renameSync(path.join(root, "late-session"), path.join(fleet, LATE));
+  // `skein start`'s launch writes this; the stand-in does not.
+  fs.mkdirSync(path.join(home, "launch"), { recursive: true });
+  fs.writeFileSync(path.join(home, "launch", `${LATE}.json`), JSON.stringify({ branch: "feat/late", agent: "claude" }));
+  const state = () => page.evaluate(async n => { await loadBoxes(); return boxNamed(n)?.state; }, LATE);
+  if (!(await until(async () => (await state()) === "failed"))) throw new Error(`the box's row is ${await state()}`);
+  // The page coming to it, with nobody asking: it says what starts it again, and starts nothing.
+  await page.evaluate(n => { setPane(n, "agent"); NX.tabs.push(n); go("box", n); }, LATE);
+  const says = async want => (await until(async () => (await screenOf("agent", LATE)).replace(/\n/g, " ").replace(/\s+/g, " ").includes(want)))
+    || (() => { throw new Error(`the terminal does not say ${JSON.stringify(want)}`); })();
+  await says("Press Enter, or click Agent, to start it again.");
+  await page.waitForTimeout(500);
+  if (launches().length !== 1) throw new Error(`it was started ${launches().length} times with nobody asking`);
+  // Asked, and refused by the same cause: tried once, not over and over.
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => launches().length === 2))) throw new Error(`Enter launched it ${launches().length - 1} times: ${await screenOf("agent", LATE)}`);
+  await page.waitForTimeout(500);
+  fs.writeFileSync(LATE_OK, "");
+  if (!(await until(async () => (await state()) === "failed"))) throw new Error(`the box's row is ${await state()}`);
+  await tab("agent").click();
+  await says("Starting it again.");
+  if (!(await until(async () => (await screenOf("agent", LATE)).includes(AGENT_READY), 15000))) throw new Error(`the box is up and its terminal shows ${JSON.stringify(await screenOf("agent", LATE))}`);
+  if (JSON.stringify(launches()) !== JSON.stringify(["feat/late", "feat/late", "feat/late"])) throw new Error(`launched on ${JSON.stringify(launches())}`);
+  if (fs.readFileSync(path.join(home, "first-tasks", LATE), "utf8") !== "count the files") throw new Error("the task was lost");
 });
 
 await check("the page raised no errors", () => {

@@ -211,6 +211,7 @@ function renderFleet() {
       + (r.hint ? `<span class="fs fhint">${esc(r.hint)}</span>` : "") + `</div>`
       + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
       + `<span class="fa">${esc(r.age)}</span>${flBoxJobs(own[r.name])}</div>`).join("")
+    : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes)
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   const listed = new Set(rows.map(r => r.name));
   const strays = Object.keys(own).filter(b => !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`

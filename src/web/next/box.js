@@ -14,7 +14,9 @@
 // is tried again at 3s, 10s, 30s, 60s and 120s under a card that says so, then offers Try again; a
 // refusal for the terminal cap or a missing box is tried again when the fleet says the slot or the
 // box is there; skein's own failure is tried on the same backoff, said in the header; a finished
-// command is left alone, its last words uncovered.
+// command is left alone, its last words uncovered, until the person opens the box again: its tab or
+// its row clicked, or Enter in the ended terminal, makes a fresh terminal, which starts a box that
+// is not running (`showBox`'s `asked`, SKEIN-2084).
 //
 // The header carries Restart (SKEIN-1720: skein picks the agent alone or the whole box, and asks in
 // the page when a restart costs something) and Attach (box-attach.js, SKEIN-1721).
@@ -40,7 +42,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
+      + `<span class="bstate">${nxLostAt ? "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -172,7 +174,7 @@ document.getElementById("boxtabs").addEventListener("click", e => {
   const t = e.target.closest("[data-pane]");
   if (!t || !NX.box) return;
   setPane(NX.box, t.dataset.pane);
-  showBox(NX.box);
+  showBox(NX.box, true);
 });
 
 function createTerm(name, kind) {
@@ -218,7 +220,7 @@ function createTerm(name, kind) {
     : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
-    after: "", next: null, retryAt: 0 };
+    after: "", next: null, retryAt: 0, asked: false, saidFailed: false, carried: false };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
@@ -228,7 +230,13 @@ function createTerm(name, kind) {
   ws.onmessage = e => {
     // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
     // terminal live again: the end of any run of tries, counted when it closes (below).
-    if (typeof e.data !== "string") s.live = true;
+    // Under what the closed one showed, it says it is connected again only then, and not over words
+    // of skein's own, which say what this opening met.
+    if (typeof e.data === "string") s.carried = false;
+    else {
+      if (s.carried) { s.carried = false; term.write("\x1b[2m── reconnected ──\x1b[0m\r\n"); }
+      s.live = true;
+    }
     term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   };
   // A close skein wrote (4001, or 4003 for a page on an origin it refuses) is not covered: what the
@@ -255,9 +263,19 @@ function createTerm(name, kind) {
       clearTimeout(termTimers.get(key));
       termTimers.set(key, setTimeout(() => { termTimers.delete(key); tryTermAgain(s); }, s.next.retryIn));
     }
+    if (s.after === "child-ended") term.write(`\r\n\x1b[2m── ${termEndedLine(kind)} ──\x1b[0m\r\n`);
+    if (s.after === "wait-box" && boxNamed(name)?.state === "failed") {
+      s.saidFailed = true;
+      if (s.asked) createAgain(s); else term.write(`\r\n\x1b[2m── ${termFailedLine(kind)} ──\x1b[0m\r\n`);
+    }
     drawTermState(s);
   };
   term.attachCustomKeyEventHandler(e => {
+    // Enter in an ended terminal opens the box again. A key held down from before it ended does not.
+    if (s.ended && e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+      if (e.type === "keydown") { e.preventDefault(); if (!e.repeat) showBox(name, true); }
+      return false;
+    }
     // The tab keys belong to the page even inside a terminal; the page's capture listener acts on
     // them, and xterm must not also send them.
     if (tabShortcutFor(e)) return false;
@@ -298,6 +316,32 @@ function reconnectTerm(name, kind) {
   showBox(name);
 }
 
+// The person opened a box whose first start failed: there is no box to attach to, so its create is
+// sent again (`fleet::admit_again`), on the branch and with the task it was given. The pane then
+// waits for the box as any other does, and its header says which step the start is on.
+const createsAgain = new Set();   // names with that request in flight
+async function createAgain(s) {
+  if (createsAgain.has(s.name)) return;
+  createsAgain.add(s.name);
+  const say = text => s.term.write(`\r\n\x1b[2m── ${text.replace(/\r?\n/g, "\r\n")} ──\x1b[0m\r\n`);
+  say("Starting it again.");
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(s.name)}/create`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ again: true }),
+    });
+    if (r.status !== 202) {
+      const text = await r.text();
+      let why = text;
+      try { why = JSON.parse(text).error || text; } catch { /* the words are the answer */ }
+      throw new Error(why || r.statusText);
+    }
+  } catch (e) {
+    say(`It was not started again: ${e.message}`);
+  } finally {
+    createsAgain.delete(s.name);
+  }
+  await loadBoxes();
+}
 // ---------- recovery (SKEIN-1730) ----------
 //
 // Per terminal (`<kind>:<box>`), so the count outlives the session object each try replaces.
@@ -315,7 +359,7 @@ function tryTermAgain(s) {
   const carried = termText(s);
   dropTerm(map, s.name);
   const t = createTerm(s.name, s.kind);
-  if (carried) t.term.write(carried + "\r\n\x1b[2m── reconnected ──\x1b[0m\r\n");
+  if (carried) { t.term.write(carried + "\r\n"); t.carried = true; }
   if (NX.place === "box" && NX.box === s.name) showBox(s.name);
 }
 function termText(s) {
@@ -332,7 +376,12 @@ function termsWaiting(what) {
   const now = Date.now();
   for (const s of [...terms.values(), ...shells.values()]) {
     if (!s.dead || s.next?.waitFor !== what) continue;
-    if (what === "wait-box" && !boxNamed(s.name)) continue;
+    if (what === "wait-box") {
+      // Not while the box is still starting, and once for each failure, to say its reason.
+      const row = boxNamed(s.name);
+      if (row?.state === "starting") s.saidFailed = false;
+      if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) continue;
+    }
     if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
     tryTermAgain(s);
   }
@@ -376,7 +425,11 @@ function termOnScreen() {
 }
 // Show a box with its open tab. A terminal is made the first time its tab is shown and kept, so
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
-function showBox(name) {
+//
+// `asked` is a person opening the box: an ended terminal is then replaced by a fresh one, and the
+// server starts a box that is not running as that one opens. Without it an ended terminal stays as
+// it is, so a box that was stopped is not started by the page drawing it.
+function showBox(name, asked = false) {
   renderBoxHead();
   renderAttachSaid();
   const pane = paneOf(name);
@@ -384,7 +437,12 @@ function showBox(name) {
   termsEl.classList.toggle("on", isTerm);
   for (const el of document.querySelectorAll("#place-box .bpane")) el.classList.toggle("on", el.id === `bp-${pane}`);
   let s = null;
-  if (isTerm && !restartHolds(name)) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
+  if (isTerm && !restartHolds(name)) {
+    const map = pane === "shell" ? shells : terms;
+    if (asked && map.get(name)?.ended) { termTries.delete(termKey(name, pane)); dropTerm(map, name); }
+    s = map.get(name) || createTerm(name, pane);
+    if (asked) s.asked = true;
+  }
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
   if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
   else if (pane === "files") showFiles(name);
@@ -395,10 +453,10 @@ function showBox(name) {
 }
 // The name the frame calls: going to a box shows it.
 const showTerm = showBox;
-// Open a box: a tab for it if it has none, then go to it.
+// A person opening a box: a tab for it if it has none, then go to it.
 function openBox(name) {
   if (!NX.tabs.includes(name)) NX.tabs.push(name);
-  go("box", name);
+  go("box", name, true);
 }
 function closeBox(name) {
   const i = NX.tabs.indexOf(name);

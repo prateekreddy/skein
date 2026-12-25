@@ -1045,3 +1045,79 @@ fn a_first_box_can_be_given_a_first_task_and_one_too_long_makes_no_box() {
         "a box made with no task would open on an earlier box's"
     );
 }
+
+/// **A create sent again runs on the branch and the task the box was first given, and is refused
+/// for a box with no failed start** (SKEIN-2084). `POST /api/boxes/:name/create` with `again`.
+///
+/// The launch is a stand-in that says the branch it was handed and fails, keeping its reason where
+/// `skein start` does. What would make it fail: the handler taking the request's own empty branch
+/// (the act says no branch), or calling `give_first_task` (the kept task is forgotten).
+#[test]
+fn a_create_sent_again_keeps_the_branch_and_the_task_the_box_was_given() {
+    let home = token_home("createagain");
+    let at = home.to_path_buf();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env(
+                "SKEIN_LAUNCH_CMD",
+                format!(
+                    "echo on={{branch}}; mkdir -p '{0}/starts'; echo 'the clone was refused' > '{0}/starts/'{{name}}.err; exit 1",
+                    at.display()
+                ),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let json = "Content-Type: application/json\r\n";
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"notes","start":"empty"}}"#,
+    );
+    assert_eq!(code, 200, "{said}");
+    let ended = || {
+        for _ in 0..200 {
+            let (_, look) = http_get(&addr, "/api/acts/create-notes-first");
+            if look.contains("ended") {
+                return look;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the create never ended");
+    };
+    let create = "/api/boxes/notes-first/create";
+    let (code, said) = http_post(&addr, create, json, br#"{"again":true}"#);
+    assert_eq!(code, 400, "a box never asked for was made: {said}");
+
+    let first = br#"{"repo":"notes","branch":"feat/x","task":"count the notes"}"#;
+    let (code, said) = http_post(&addr, create, json, first);
+    assert_eq!(code, 202, "{said}");
+    ended();
+    // The stand-in launch does not write the launch spec `skein`'s own does.
+    std::fs::create_dir_all(at.join("launch")).unwrap();
+    std::fs::write(
+        at.join("launch/notes-first.json"),
+        r#"{"branch":"feat/x","agent":"claude"}"#,
+    )
+    .unwrap();
+
+    let (code, said) = http_post(&addr, create, json, br#"{"again":true}"#);
+    assert_eq!(code, 202, "a failed create was not sent again: {said}");
+    let look = ended();
+    assert!(
+        look.contains("on=feat/x"),
+        "it ran without its branch: {look}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at.join("first-tasks/notes-first"))
+            .ok()
+            .as_deref(),
+        Some("count the notes"),
+        "the task the box was given was lost"
+    );
+}

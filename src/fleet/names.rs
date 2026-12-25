@@ -218,6 +218,43 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
     Ok(repo)
 }
 
+/// Admit `key`'s create a second time, and hand back what the first was given: its branch and
+/// agent, from the launch spec (SKEIN-2084).
+///
+/// Only for a box whose first start failed and that has no placement: its repo, its launch spec and
+/// its first task are all on record, so the person who opens it is not asked for them again. A box
+/// that is placed is started from its own checkout by opening it, a start still running is not run
+/// twice, and a name with no failed start was never asked for. What a failed start left on disk is
+/// kept, because the start carries on from it.
+pub fn admit_again(key: &str) -> Result<crate::state::launch::LaunchSpec, Refused> {
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(Refused::Bad(why));
+    }
+    if !valid_name(key) {
+        return Err(Refused::Bad(format!("{key:?} is not a usable box name")));
+    }
+    if crate::place::shared_record(key).is_some() {
+        return Err(Refused::Taken(format!(
+            "{key} has been made already: opening its Agent or Shell tab starts it."
+        )));
+    }
+    if start_in_progress(key) {
+        return Err(Refused::Taken(format!("{key} is already starting.")));
+    }
+    if start_failure_now(key).is_none() {
+        return Err(Refused::Bad(format!(
+            "skein has no failed start of a box called {key} to run again."
+        )));
+    }
+    let repo = crate::repos::repo_for_box(key).ok_or_else(|| {
+        Refused::Bad(format!(
+            "{key} belongs to no repo skein has, so there is nothing to make it from."
+        ))
+    })?;
+    crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
+    Ok(crate::repos::launch_spec(key).unwrap_or_default())
+}
+
 const FIRST: &[&str] = &[
     "amber", "brisk", "calm", "clever", "crisp", "dapper", "eager", "fond", "gentle", "glad",
     "golden", "hardy", "jolly", "keen", "lively", "lucky", "mellow", "merry", "nimble", "plucky",
@@ -443,6 +480,47 @@ mod tests {
             ),
             other => panic!("a create went ahead without knowing the name was free: {other:?}"),
         }
+    }
+
+    /// **A create is admitted again only for a box whose first start failed, and hands back the
+    /// branch and agent it was given** (SKEIN-2084).
+    ///
+    /// What would make it fail: `admit_again` without its placement check (the placed box is made
+    /// over), without its failure check (a name nobody asked for is made), or answering a default
+    /// spec rather than the box's (the branch is lost).
+    #[test]
+    fn a_failed_create_is_admitted_again_with_what_it_was_given_and_nothing_else_is() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        crate::repos::save_repos(&[repo("web", &home)]).unwrap();
+        admit_new_box("web-swift-otter", "web").expect("the first create");
+        assert!(
+            matches!(admit_again("web-swift-otter"), Err(Refused::Bad(_))),
+            "a box with no failed start was made again"
+        );
+        crate::repos::write_launch_spec_for_agent("web-swift-otter", "feat/x", "claude").unwrap();
+        remember_start_failure("web-swift-otter", "the clone was refused");
+        let spec = admit_again("web-swift-otter").expect("a failed create");
+        assert_eq!(
+            (spec.branch.as_str(), spec.agent.as_str()),
+            ("feat/x", "claude")
+        );
+
+        let places = crate::state::places::dir(&home);
+        std::fs::create_dir_all(&places).unwrap();
+        std::fs::write(
+            places.join("web-swift-otter.json"),
+            r#"{"sandbox":"s","ns_pid":0,"home":"","tree":""}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(admit_again("web-swift-otter"), Err(Refused::Taken(_))),
+            "a placed box was made again"
+        );
     }
 
     /// **No new box is admitted into an archived repo, and the refused name is not recorded**

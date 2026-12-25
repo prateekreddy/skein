@@ -114,7 +114,7 @@ await page.route("**/api/health", async route => {
 await page.route("**/api/boxes", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(view.boxes) }));
 await page.route("**/api/boxes/*/create", async route => {
   view.made.push({ url: route.request().url(), body: route.request().postDataJSON() });
-  view.boxes = [{ name: "hello-main", repo: "hello", state: "working", branch: "main" }];
+  view.boxes = [{ name: "hello-main", repo: "hello", state: "starting", branch: "main", dir: "" }];
   route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ id: "act-1" }) });
 });
 
@@ -333,6 +333,19 @@ await check("the box step starts a box on the repo, and the walk ends", async ()
   await start.click();
   if (!(await until(() => view.made.length === 1))) throw new Error("no box was asked for");
   if (view.made[0].body.repo !== "hello") throw new Error(`it asked for ${JSON.stringify(view.made[0])}`);
+  // SKEIN-2084: not ticked while the box is starting, nor when its start failed; each names the box,
+  // and opening it is what is offered.
+  const note = () => page.locator('#setup .frstep[data-step="box"] .frnote').innerText();
+  for (const [state, says] of [["starting", "hello-main is starting."], ["failed", "hello-main did not start."]]) {
+    view.boxes = [{ ...view.boxes[0], state }];
+    await page.evaluate(() => loadBoxes());
+    if (!(await until(async () => (await note()).startsWith(says)))) throw new Error(`with the box ${state} the step says ${await note()}`);
+    if (!(await stepIs("box", "now"))) throw new Error(`with the box ${state} the step is ${await stepState("box")}`);
+    if (await page.locator('#setup [data-fr="box"]').count()) throw new Error(`with the box ${state} another box is offered`);
+    if (!(await visible('#setup [data-fr="open"][data-box="hello-main"]'))) throw new Error(`with the box ${state} there is no way to open it`);
+  }
+  view.boxes = [{ ...view.boxes[0], state: "working", dir: "/boxes/hello-main/tree" }];
+  await page.evaluate(() => loadBoxes());
   if (!(await until(() => stepIs("box", "done")))) throw new Error(`the box step is ${await stepState("box")}`);
   if (!(await page.locator("#frhead").innerText()).startsWith("All done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
   if (!(await visible('#setup [data-fr="open"]'))) throw new Error("no way to open the box");

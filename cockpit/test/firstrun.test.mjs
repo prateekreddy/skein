@@ -174,6 +174,21 @@ test("every step done reads as done", () => {
   assert.equal(walk.head, "All done.");
 });
 
+// Broken by: ticking the last step for any row on the board, as it was before SKEIN-2084.
+test("the last step is ticked once a box is up, and names one that is not", () => {
+  const walk = boxes => firstRunSteps({ machine: named, health: { logins: ["claude"] }, grants: ready, listing: installed,
+    repos: [{ id: "r" }], boxes });
+  const step = boxes => { const w = walk(boxes).steps.at(-1); return [w.state, w.note]; };
+  assert.deepEqual(step([{ name: "r-one", state: "starting", dir: "" }]),
+    ["now", "r-one is starting. This step completes by itself once it is up."]);
+  assert.deepEqual(step([{ name: "r-one", state: "failed", dir: "" }]),
+    ["now", "r-one did not start. Opening it says why and starts it again."]);
+  assert.deepEqual(step([{ name: "r-one", state: "failed", dir: "" }, { name: "r-two", state: "idle", dir: "/boxes/r-two/tree" }]),
+    ["done", "1 box: r-two."]);
+  // It came up once, so the step stays ticked when a later start of it runs or fails.
+  assert.equal(step([{ name: "r-one", state: "failed", dir: "/boxes/r-one/tree" }])[0], "done");
+});
+
 // Broken by: sending an empty committer pair as a change, or accepting "Commits as" with no address.
 test("the identity form sends a name, and a committer only when one was written", () => {
   assert.deepEqual(firstRunIdentityBody(" personal ", ""), { body: { name: "personal" } });

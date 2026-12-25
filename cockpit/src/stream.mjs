@@ -57,6 +57,16 @@ export function streamRetryIn(tries) {
   return STREAM_RETRY_MS[Math.min(n, STREAM_RETRY_MS.length - 1)];
 }
 
+// How long the stream may be down before the page says so across its top: a server restarted by an
+// update is back sooner, and the rail's own "reconnecting" covers that.
+export const LOST_SAY_MS = 5000;
+// What it says then: since when, at `since` in ms, and that what is on screen is from before it,
+// when there is any (`held`). `localStamp` is ago.mjs's.
+export function lostLine(since, held, now, localStamp) {
+  const stamp = localStamp(since, new Date(since).toDateString() === new Date(now).toDateString());
+  return `Not connected to skein since ${stamp}. ${held ? "What is shown is from before that. " : ""}It is trying again by itself.`;
+}
+
 // What a `stale` event naming `route` asks again: the page's own ask for it from `table` (route →
 // ask, the routes every page shows) and every wait on it from `waits` (a Map, route → a set of
 // asks, the routes an open dialog is waiting on, such as one act's). Nothing for a route neither

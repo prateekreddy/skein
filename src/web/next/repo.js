@@ -66,16 +66,20 @@ async function loadRepoPage(id) {
   const ticket = ++repoTicket;
   const wrote = repoWrites;
   renderRepo();
-  let repos = null, kinds = null, sync = null;
+  let repos = null, kinds = null, sync = null, unread = "";
   try {
     [repos, kinds, sync] = await Promise.all([
-      readJson("/api/repos"),
+      readOrWhy("/api/repos").catch(e => { unread = e.message; return null; }),
       readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null),
       readJson("/api/sync").catch(() => null),
     ]);
-  } catch { /* drawn below as not found */ }
+  } catch { /* each says its own */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  // A list that was not read says nothing about this repo: the record in hand stays, and with none
+  // the page says why (`RP.unread`) and not that the repo is gone.
+  RP.unread = unread;
+  if (Array.isArray(repos)) { if (wrote === repoWrites || !RP.rec) RP.rec = repos.find(r => r.id === id) || false; }
+  else if (!RP.rec) RP.rec = null;
   RP.kinds = kinds;
   if (repoMv.id !== id) repoMv = repoMvFresh(id);
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
@@ -194,6 +198,10 @@ function renderRepo() {
     redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`, id);
     return;
   }
+  if (!rec && RP.unread) {
+    redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div>${unreadNote("this repo", RP.unread)}`, id);
+    return;
+  }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot, stamp: localStamp });
   const slug = rec && rec.slug;
   const mv = repoMove(rec);
@@ -214,7 +222,7 @@ function renderRepo() {
       + `<span class="rpst">${esc(r.label)}</span>`
       + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono" title="${esc(r.diskHint)}">${esc(r.disk)}</span></div>`;
-  }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
+  }).join("") : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes) : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
   if (!rec) html += `<div class="note">asking for ${esc(id)}'s settings…</div>`;
   else {

@@ -73,7 +73,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "export function termNext(after, tries) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/reconnect.mjs:113"]
+["cockpit/src/reconnect.mjs:123"]
 line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -212,20 +212,20 @@ line = "skein::util::box_name_refusal(&name),"
 window = "StatusCode::BAD_REQUEST,\u000bskein::util::box_name_refusal(&name),\u000b)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:124"]
+["src/bin/skein-server/boxes.rs:138"]
 line = "// is a conflict rather than a bad request, and the message says which act to watch."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:126"]
+["src/bin/skein-server/boxes.rs:140"]
 line = "StatusCode::CONFLICT,"
 window = "Err(why) => (\u000bStatusCode::CONFLICT,\u000bJson(serde_json::json!({ \"error\": why })),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:234"]
+["src/bin/skein-server/boxes.rs:252"]
 line = "Err(e) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:250"]
+["src/bin/skein-server/boxes.rs:268"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
@@ -894,71 +894,71 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn docker_program() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/fleet/create.rs:28"]
+["src/fleet/create.rs:29"]
 line = "pub fn create_argv(sandbox: &str, mounts: &[String]) -> Vec<String> {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/fleet/create.rs:84"]
+["src/fleet/create.rs:80"]
 line = "pub fn create_line(sandbox: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:127"]
+["src/fleet/create.rs:123"]
 line = "pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/recovery-survey.md"]
 
-["src/fleet/create.rs:138"]
+["src/fleet/create.rs:134"]
 line = "\"skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:299"]
+["src/fleet/create.rs:292"]
 line = "\"Destroying it is not a restart: every box's checkout lives inside that sandbox and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:315"]
+["src/fleet/create.rs:308"]
 line = "\"skein could not count the boxes in it ({why}) — and could not ask is not the same as \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:326"]
+["src/fleet/create.rs:319"]
 line = "\"skein: could not write the fleet kit ({e}) — the create line below still names it, and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:361"]
+["src/fleet/create.rs:354"]
 line = "vec![(\"DOCKER_SANDBOXES_ROOT_SIZE\".to_string(), disk)]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/create.rs:457"]
+["src/fleet/create.rs:450"]
 line = "for path in [repo.store.clone()] {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/create.rs:740"]
+["src/fleet/create.rs:728"]
 line = "pub fn fleet_exists(sandbox: &str) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:762"]
+["src/fleet/create.rs:750"]
 line = "return Err(\"invalid fleet sandbox name\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:786"]
+["src/fleet/create.rs:774"]
 line = "if !fleet_exists(sandbox) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:788"]
+["src/fleet/create.rs:776"]
 line = "\"{sandbox} is not the fleet sandbox this skein is running inside, and from in here \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:810"]
+["src/fleet/create.rs:798"]
 line = "eprintln!(\"{}\", door_not_open(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:823"]
+["src/fleet/create.rs:811"]
 line = "eprintln!(\"{}\", docker_not_pointed(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:880"]
+["src/fleet/create.rs:868"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:1100"]
+["src/fleet/create.rs:1115"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
@@ -2118,11 +2118,11 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/web/next/boot.js:46"]
+["src/web/next/boot.js:76"]
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:205"]
+["src/web/next/boot.js:246"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
 cited_by = ["docs/recovery-survey.md"]
 

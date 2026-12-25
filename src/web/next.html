@@ -45,6 +45,10 @@
   .lab { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dim); font-weight:600; }
 
   #app { display:flex; height:100vh; min-height:0; overflow:hidden; }
+  /* skein does not answer (boot.js's sayLost): a line over everything, at every width. */
+  #lost { flex:none; padding:6px 16px; border-bottom:1px solid var(--line); background:var(--panel); color:var(--waiting); font-size:12px; }
+  body.lost { display:flex; flex-direction:column; height:100vh; }
+  body.lost #app { flex:1 1 0; height:auto; }
 
   /* ---------- rail ---------- */
   /* min-width:0, or a flex item is never narrower than its content: a box's name is one unbroken
@@ -158,6 +162,8 @@
   }
   .pbody { flex:1 1 auto; min-height:0; overflow:auto; }
   .note { padding:14px 16px; color:var(--dim); }
+  .note.unread { color:var(--text-2); overflow-wrap:anywhere; }
+  .note.unread .btn { margin-left:6px; }
 
   /* ---------- Inbox: the list beside the selected item (screen 1), a panel over the list in a
      narrow window (screen 16), and the calm page when nothing waits (screen 14) ---------- */
@@ -558,6 +564,8 @@
   /* A narrow window: the rail goes above the work area rather than squeezing it. */
   @media (max-width: 720px) {
     #app { flex-direction:column; height:auto; min-height:100vh; overflow:visible; }
+    body.lost { display:block; height:auto; }
+    #lost { position:sticky; top:0; z-index:5; }
     #rail { flex:none; border-right:0; border-bottom:1px solid var(--line); }
     #railbody { max-height:40vh; }
     #main { min-height:70vh; }
@@ -1047,9 +1055,10 @@
   /* The wall a visitor without the fleet's token gets (noauth.js), as the old page drew it
      (its cockpit.css): it covers everything, because the board behind it is empty for a
      reason that is not "no boxes". */
-  #noauth { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
+  #noauth { position:fixed; inset:0; z-index:200; display:flex;
             background:rgba(8,9,11,.92); padding:24px; overflow:auto; }
-  .noauth-card { max-width:620px; padding:22px 24px; border:1px solid var(--border-2); border-radius:var(--radius);
+  /* Centred by its margins, so a card taller than the screen still scrolls from its top. */
+  .noauth-card { box-sizing:border-box; max-width:620px; min-width:0; margin:auto; padding:22px 24px; overflow-wrap:anywhere; border:1px solid var(--border-2); border-radius:var(--radius);
                  background:var(--panel); }
   .noauth-t { font-size:15px; font-weight:600; color:var(--text); }
   .noauth-b { font-size:12.5px; line-height:1.6; color:var(--dim); margin-top:8px; }
@@ -1057,11 +1066,16 @@
   .noauth-h code { font-family:var(--mono); font-size:12px; }
   .noauth-c { font-family:var(--mono); font-size:12px; color:var(--text); background:var(--bg);
               border:1px solid var(--line); border-radius:6px; padding:9px 11px; margin-top:6px;
-              overflow-x:auto; white-space:pre; user-select:all; }
+              white-space:pre-wrap; user-select:all; }
   .noauth-w { font-size:12.5px; line-height:1.6; color:var(--waiting); margin-top:12px; }
+  @media (max-width: 720px) {
+    #noauth { padding:12px; }
+    .noauth-card { padding:16px; }
+  }
 </style>
 </head>
 <body>
+<div id="lost" role="status" hidden></div>
 <div id="app">
   <aside id="rail" aria-label="Boxes and places">
     <div class="rhead">
@@ -1169,6 +1183,7 @@ const NX = {
   queueAt: 0,         // when they arrived, so their ages keep advancing
   health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
   boxesAt: 0,
+  unread: { boxes: "", queue: "" },   // why the first read of each failed, until one answers (boot.js)
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
@@ -1210,13 +1225,14 @@ function loadView() {
 }
 
 // Go to a place. Every view change goes through here so the rail, the strip and the view agree.
-function go(place, box) {
+// `asked` when the person chose this box (`showBox`), rather than the page coming to it.
+function go(place, box, asked = false) {
   NX.place = place;
   if (place === "box") NX.box = box;
   if (place === "repo" && box) NX.repo = box;
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
-  if (place === "box") showTerm(box);
+  if (place === "box") showTerm(box, asked);
   if (place === "settings") showSetting(); else settingsLeft();
   if (place === "setup") openFirstRun();
   renderTabs();
@@ -2071,7 +2087,7 @@ tabsEl.addEventListener("click", e => {
   const x = e.target.closest("[data-close]");
   if (x) { e.stopPropagation(); closeBox(x.dataset.close); return; }
   const t = e.target.closest("[data-tab]");
-  if (t) { go("box", t.dataset.tab); return; }
+  if (t) { go("box", t.dataset.tab, true); return; }
   if (e.target.closest("#tabadd") || e.target.closest("#tabmore")) openPalette();
 });
 // Step through the tabs, or jump to the nth (past the end is the last, so ⌥9 is always the last).
@@ -2297,7 +2313,7 @@ function renderInbox() {
   ibEl.classList.toggle("calm", !n);
   ibEl.classList.toggle("open", IB.open && !!IB.sel);
   if (!n) {
-    ibPut(ibList, NX.queueAt ? ibCalmHtml() : `<div class="note">Reading what needs you…</div>`);
+    ibPut(ibList, NX.queueAt ? ibCalmHtml() : NX.unread.queue ? unreadNote("what needs you", NX.unread.queue) : `<div class="note">Reading what needs you…</div>`);
     ibPut(ibDetail, "");
     ibDetail.dataset.item = "";
     return;
@@ -3034,6 +3050,7 @@ function renderFleet() {
       + (r.hint ? `<span class="fs fhint">${esc(r.hint)}</span>` : "") + `</div>`
       + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
       + `<span class="fa">${esc(r.age)}</span>${flBoxJobs(own[r.name])}</div>`).join("")
+    : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes)
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   const listed = new Set(rows.map(r => r.name));
   const strays = Object.keys(own).filter(b => !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
@@ -3893,7 +3910,9 @@ if (fsEl) {
 // is tried again at 3s, 10s, 30s, 60s and 120s under a card that says so, then offers Try again; a
 // refusal for the terminal cap or a missing box is tried again when the fleet says the slot or the
 // box is there; skein's own failure is tried on the same backoff, said in the header; a finished
-// command is left alone, its last words uncovered.
+// command is left alone, its last words uncovered, until the person opens the box again: its tab or
+// its row clicked, or Enter in the ended terminal, makes a fresh terminal, which starts a box that
+// is not running (`showBox`'s `asked`, SKEIN-2084).
 //
 // The header carries Restart (SKEIN-1720: skein picks the agent alone or the whole box, and asks in
 // the page when a restart costs something) and Attach (box-attach.js, SKEIN-1721).
@@ -3919,7 +3938,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
+      + `<span class="bstate">${nxLostAt ? "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -4051,7 +4070,7 @@ document.getElementById("boxtabs").addEventListener("click", e => {
   const t = e.target.closest("[data-pane]");
   if (!t || !NX.box) return;
   setPane(NX.box, t.dataset.pane);
-  showBox(NX.box);
+  showBox(NX.box, true);
 });
 
 function createTerm(name, kind) {
@@ -4097,7 +4116,7 @@ function createTerm(name, kind) {
     : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
-    after: "", next: null, retryAt: 0 };
+    after: "", next: null, retryAt: 0, asked: false, saidFailed: false, carried: false };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
@@ -4107,7 +4126,13 @@ function createTerm(name, kind) {
   ws.onmessage = e => {
     // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
     // terminal live again: the end of any run of tries, counted when it closes (below).
-    if (typeof e.data !== "string") s.live = true;
+    // Under what the closed one showed, it says it is connected again only then, and not over words
+    // of skein's own, which say what this opening met.
+    if (typeof e.data === "string") s.carried = false;
+    else {
+      if (s.carried) { s.carried = false; term.write("\x1b[2m── reconnected ──\x1b[0m\r\n"); }
+      s.live = true;
+    }
     term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   };
   // A close skein wrote (4001, or 4003 for a page on an origin it refuses) is not covered: what the
@@ -4134,9 +4159,19 @@ function createTerm(name, kind) {
       clearTimeout(termTimers.get(key));
       termTimers.set(key, setTimeout(() => { termTimers.delete(key); tryTermAgain(s); }, s.next.retryIn));
     }
+    if (s.after === "child-ended") term.write(`\r\n\x1b[2m── ${termEndedLine(kind)} ──\x1b[0m\r\n`);
+    if (s.after === "wait-box" && boxNamed(name)?.state === "failed") {
+      s.saidFailed = true;
+      if (s.asked) createAgain(s); else term.write(`\r\n\x1b[2m── ${termFailedLine(kind)} ──\x1b[0m\r\n`);
+    }
     drawTermState(s);
   };
   term.attachCustomKeyEventHandler(e => {
+    // Enter in an ended terminal opens the box again. A key held down from before it ended does not.
+    if (s.ended && e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+      if (e.type === "keydown") { e.preventDefault(); if (!e.repeat) showBox(name, true); }
+      return false;
+    }
     // The tab keys belong to the page even inside a terminal; the page's capture listener acts on
     // them, and xterm must not also send them.
     if (tabShortcutFor(e)) return false;
@@ -4177,6 +4212,32 @@ function reconnectTerm(name, kind) {
   showBox(name);
 }
 
+// The person opened a box whose first start failed: there is no box to attach to, so its create is
+// sent again (`fleet::admit_again`), on the branch and with the task it was given. The pane then
+// waits for the box as any other does, and its header says which step the start is on.
+const createsAgain = new Set();   // names with that request in flight
+async function createAgain(s) {
+  if (createsAgain.has(s.name)) return;
+  createsAgain.add(s.name);
+  const say = text => s.term.write(`\r\n\x1b[2m── ${text.replace(/\r?\n/g, "\r\n")} ──\x1b[0m\r\n`);
+  say("Starting it again.");
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(s.name)}/create`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ again: true }),
+    });
+    if (r.status !== 202) {
+      const text = await r.text();
+      let why = text;
+      try { why = JSON.parse(text).error || text; } catch { /* the words are the answer */ }
+      throw new Error(why || r.statusText);
+    }
+  } catch (e) {
+    say(`It was not started again: ${e.message}`);
+  } finally {
+    createsAgain.delete(s.name);
+  }
+  await loadBoxes();
+}
 // ---------- recovery (SKEIN-1730) ----------
 //
 // Per terminal (`<kind>:<box>`), so the count outlives the session object each try replaces.
@@ -4194,7 +4255,7 @@ function tryTermAgain(s) {
   const carried = termText(s);
   dropTerm(map, s.name);
   const t = createTerm(s.name, s.kind);
-  if (carried) t.term.write(carried + "\r\n\x1b[2m── reconnected ──\x1b[0m\r\n");
+  if (carried) { t.term.write(carried + "\r\n"); t.carried = true; }
   if (NX.place === "box" && NX.box === s.name) showBox(s.name);
 }
 function termText(s) {
@@ -4211,7 +4272,12 @@ function termsWaiting(what) {
   const now = Date.now();
   for (const s of [...terms.values(), ...shells.values()]) {
     if (!s.dead || s.next?.waitFor !== what) continue;
-    if (what === "wait-box" && !boxNamed(s.name)) continue;
+    if (what === "wait-box") {
+      // Not while the box is still starting, and once for each failure, to say its reason.
+      const row = boxNamed(s.name);
+      if (row?.state === "starting") s.saidFailed = false;
+      if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) continue;
+    }
     if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
     tryTermAgain(s);
   }
@@ -4255,7 +4321,11 @@ function termOnScreen() {
 }
 // Show a box with its open tab. A terminal is made the first time its tab is shown and kept, so
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
-function showBox(name) {
+//
+// `asked` is a person opening the box: an ended terminal is then replaced by a fresh one, and the
+// server starts a box that is not running as that one opens. Without it an ended terminal stays as
+// it is, so a box that was stopped is not started by the page drawing it.
+function showBox(name, asked = false) {
   renderBoxHead();
   renderAttachSaid();
   const pane = paneOf(name);
@@ -4263,7 +4333,12 @@ function showBox(name) {
   termsEl.classList.toggle("on", isTerm);
   for (const el of document.querySelectorAll("#place-box .bpane")) el.classList.toggle("on", el.id === `bp-${pane}`);
   let s = null;
-  if (isTerm && !restartHolds(name)) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
+  if (isTerm && !restartHolds(name)) {
+    const map = pane === "shell" ? shells : terms;
+    if (asked && map.get(name)?.ended) { termTries.delete(termKey(name, pane)); dropTerm(map, name); }
+    s = map.get(name) || createTerm(name, pane);
+    if (asked) s.asked = true;
+  }
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
   if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
   else if (pane === "files") showFiles(name);
@@ -4274,10 +4349,10 @@ function showBox(name) {
 }
 // The name the frame calls: going to a box shows it.
 const showTerm = showBox;
-// Open a box: a tab for it if it has none, then go to it.
+// A person opening a box: a tab for it if it has none, then go to it.
 function openBox(name) {
   if (!NX.tabs.includes(name)) NX.tabs.push(name);
-  go("box", name);
+  go("box", name, true);
 }
 function closeBox(name) {
   const i = NX.tabs.indexOf(name);
@@ -5683,16 +5758,20 @@ async function loadRepoPage(id) {
   const ticket = ++repoTicket;
   const wrote = repoWrites;
   renderRepo();
-  let repos = null, kinds = null, sync = null;
+  let repos = null, kinds = null, sync = null, unread = "";
   try {
     [repos, kinds, sync] = await Promise.all([
-      readJson("/api/repos"),
+      readOrWhy("/api/repos").catch(e => { unread = e.message; return null; }),
       readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null),
       readJson("/api/sync").catch(() => null),
     ]);
-  } catch { /* drawn below as not found */ }
+  } catch { /* each says its own */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  // A list that was not read says nothing about this repo: the record in hand stays, and with none
+  // the page says why (`RP.unread`) and not that the repo is gone.
+  RP.unread = unread;
+  if (Array.isArray(repos)) { if (wrote === repoWrites || !RP.rec) RP.rec = repos.find(r => r.id === id) || false; }
+  else if (!RP.rec) RP.rec = null;
   RP.kinds = kinds;
   if (repoMv.id !== id) repoMv = repoMvFresh(id);
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
@@ -5811,6 +5890,10 @@ function renderRepo() {
     redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`, id);
     return;
   }
+  if (!rec && RP.unread) {
+    redraw(repoEl, `<div class="phead"><h1>${esc(id)}</h1></div>${unreadNote("this repo", RP.unread)}`, id);
+    return;
+  }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot, stamp: localStamp });
   const slug = rec && rec.slug;
   const mv = repoMove(rec);
@@ -5831,7 +5914,7 @@ function renderRepo() {
       + `<span class="rpst">${esc(r.label)}</span>`
       + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}" title="${esc(l.says)}">${esc(l.says)}</span></span>`
       + `<span class="rpdisk mono" title="${esc(r.diskHint)}">${esc(r.disk)}</span></div>`;
-  }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
+  }).join("") : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes) : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
   if (!rec) html += `<div class="note">asking for ${esc(id)}'s settings…</div>`;
   else {
@@ -9616,6 +9699,11 @@ function frBody(step, walk) {
       + `<span class="dim">The add dialog can start the repo's first box too.</span>`;
   }
   if (step.key === "box") {
+    // One is already on its way, or failed: opening it is the way on, not another box.
+    if (walk.coming) {
+      const name = esc(walk.coming.name);
+      return `<div class="fract"><button type="button" class="btn primary" data-fr="open" data-box="${name}">Open ${name}</button></div>${frSaid("box")}`;
+    }
     const repo = NX.repos.find(id => !NX.archived.includes(id)) || "";
     return `<div class="fract"><button type="button" class="btn primary" data-fr="box" data-repo="${esc(repo)}"${busy || !repo ? " disabled" : ""}>${busy ? "Making a box…" : `Start a box on ${esc(repo)}`}</button></div>${frSaid("box")}`;
   }
@@ -9648,7 +9736,7 @@ function drawFirstRun() {
   const rows = walk.steps.map(s => `<div class="frstep ${s.state}" data-step="${s.key}">`
     + `<div class="frline"><span class="frn">${s.state === "done" ? "✓" : s.n}</span><span class="frt">${esc(s.title)}</span><span class="frnote">${esc(s.note)}</span></div>`
     + (s.state === "now" ? `<div class="frbody">${frBody(s, walk)}</div>` : "") + `</div>`).join("");
-  const box = NX.boxes[0];
+  const box = walk.up[0];
   const html = none ? frNoReposHtml(none) : `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
     + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
     + `<div class="frpage"><div class="frmain">${rows}`
@@ -10024,6 +10112,35 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// The same for a read whose failure is drawn: throws why there is no answer, in skein's own words
+// when it gave some.
+async function readOrWhy(url) {
+  let r;
+  try { r = await fetch(url, { headers: { accept: "application/json" } }); } catch { throw new Error("skein did not answer"); }
+  if (r.status === 200) return r.json();
+  const said = (await r.text().catch(() => "")).trim();
+  throw new Error(said && !said.startsWith("<") ? said.slice(0, 400) : `skein answered ${r.status} and no reason`);
+}
+// What stands in place of what could not be read: why, and a button that reads it again.
+function unreadNote(what, why) {
+  return `<div class="note unread" role="status">skein could not read ${esc(what)}: ${esc(why)} <button type="button" class="btn" data-readagain>Try again</button></div>`;
+}
+document.addEventListener("click", e => {
+  if (!e.target.closest?.("[data-readagain]")) return;
+  // Drawn as being read until the answer comes, so a second failure is seen to be one.
+  NX.unread = { boxes: "", queue: "" };
+  renderAll();
+  loadBoxes();
+  loadQueue();
+  if (NX.place === "repo") loadRepoPage(RP.id);
+});
+// A first read that failed, kept to be drawn where its answer would be. With an answer in hand that
+// one stays up instead: it is truer than a reason in its place.
+function firstReadFailed(what, had, why) {
+  if (had) return;
+  NX.unread[what] = why;
+  renderAll();
+}
 // Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
 let NX_KNOWN_BOXES = null;
 // The board as the server last sent it, visiting boxes and all: a change from the stream names
@@ -10038,12 +10155,13 @@ async function loadBoxes() {
   const since = [];
   NX_BOX_READS.set(ticket, since);
   try {
-    const listed = await readJson("/api/boxes");
-    if (!Array.isArray(listed) || ticket < nxBoxesDrawn) return;
+    const listed = await readOrWhy("/api/boxes");
+    if (!Array.isArray(listed)) throw new Error("its answer was not a list");
+    if (ticket < nxBoxesDrawn) return;
     nxBoxesDrawn = ticket;
     const next = boardOver(listed, since, Date.now());
     takeBoxes(next.boxes, next.at);
-  } catch { /* the last list stays up, which is truer than clearing it */
+  } catch (e) { firstReadFailed("boxes", NX.boxesAt, e.message);
   } finally { NX_BOX_READS.delete(ticket); }
 }
 function takeBoxes(listed, at) {
@@ -10070,11 +10188,11 @@ let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
   const ticket = ++nxQueueSent;
   try {
-    const body = await readJson("/api/queue");
+    const body = await readOrWhy("/api/queue");
     if (!body || ticket < nxQueueDrawn) return;
     nxQueueDrawn = ticket;
     takeQueue(body);
-  } catch { /* the last rows stay up */ }
+  } catch (e) { firstReadFailed("queue", NX.queueAt, e.message); }
 }
 // The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body: the
 // rows, and the standing derived from them that the headline says (`inboxHeadline`).
@@ -10187,6 +10305,17 @@ let nxFollowTries = 0;
 // so the open that ends it asks every `NX_STALE` route once (SKEIN-1945): once however many retries
 // failed meanwhile, and not on the first open, before which the page reads everything anyway.
 let nxStreamLost = false;
+// Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
+// say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
+let nxLostAt = 0;
+function sayLost() {
+  const el = document.getElementById("lost");
+  const now = Date.now();
+  const say = !!nxLostAt && now - nxLostAt >= LOST_SAY_MS;
+  el.hidden = !say;
+  document.body.classList.toggle("lost", say);
+  if (say) el.textContent = lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+}
 function follow() {
   const live = document.getElementById("live");
   const events = new EventSource(keyed("/api/events"));
@@ -10224,7 +10353,11 @@ function follow() {
     for (const wake of nxEveryWait()) wake();
     if (nxStreamLost) {
       nxStreamLost = false;
+      nxLostAt = 0;
+      sayLost();
       for (const ask of Object.values(NX_STALE)) ask();
+      if (NX.place === "box") renderBoxHead();
+      if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
     }
     live.classList.add("on");
     document.getElementById("livetext").textContent = "live";
@@ -10234,6 +10367,14 @@ function follow() {
   // (`nxStreamLost`).
   events.onerror = () => {
     nxStreamLost = true;
+    if (!nxLostAt) {
+      nxLostAt = Date.now();
+      // The stream was to bring these; with neither here yet, asking for them says why not.
+      if (!NX.boxesAt) loadBoxes();
+      if (!NX.queueAt) loadQueue();
+      setTimeout(sayLost, LOST_SAY_MS);
+      if (NX.place === "box") renderBoxHead();
+    }
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();

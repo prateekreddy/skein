@@ -47,7 +47,8 @@ pub(super) async fn api_create_box(
     // repo is still made where the person asked; `branch` is optional and empty means the repo's
     // base. Admitting records the repo and refuses a key a box already has — which is what replaces
     // one box per branch.
-    let branch = body.branch.trim().to_string();
+    let mut branch = body.branch.trim().to_string();
+    let mut agent = body.agent.filter(|a| skein::runtime::valid_runtime(a));
     // Refused before the box is admitted, so a task that cannot be given makes no box.
     if let Err(why) = skein::sandbox::first_task_fits(&body.task) {
         return (
@@ -57,11 +58,20 @@ pub(super) async fn api_create_box(
             .into_response();
     }
     let admitted = {
-        let (name, repo) = (name.clone(), body.repo.clone());
-        tokio::task::spawn_blocking(move || skein::fleet::admit_new_box(&name, &repo)).await
+        let (name, repo, again) = (name.clone(), body.repo.clone(), body.again);
+        tokio::task::spawn_blocking(move || match again {
+            true => skein::fleet::admit_again(&name).map(Some),
+            false => skein::fleet::admit_new_box(&name, &repo).map(|_| None),
+        })
+        .await
     };
     match admitted {
-        Ok(Ok(_)) => {}
+        Ok(Ok(None)) => {}
+        // What the box was first asked for, from skein's record of it and not from this request.
+        Ok(Ok(Some(spec))) => {
+            branch = spec.branch;
+            agent = Some(spec.agent).filter(|a| skein::runtime::valid_runtime(a));
+        }
         Ok(Err(skein::fleet::Refused::Bad(why))) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -84,11 +94,16 @@ pub(super) async fn api_create_box(
                 .into_response()
         }
     }
-    // Kept for the box's first agent session, which the first attach makes; written for every
-    // create, so an empty task also forgets one left by an earlier box of the same name.
+    // Kept for the box's first agent session, which the first attach makes; written for every new
+    // box, so an empty task also forgets one left by an earlier box of the same name. A create sent
+    // again leaves the kept one, which no session has been given yet.
     let given = {
-        let (name, task) = (name.clone(), body.task.clone());
-        tokio::task::spawn_blocking(move || skein::sandbox::give_first_task(&name, &task)).await
+        let (name, task, again) = (name.clone(), body.task.clone(), body.again);
+        tokio::task::spawn_blocking(move || match again {
+            true => Ok(()),
+            false => skein::sandbox::give_first_task(&name, &task),
+        })
+        .await
     };
     if let Ok(Err(why)) | Err(why) = given.map_err(|e| e.to_string()) {
         return (
@@ -99,7 +114,6 @@ pub(super) async fn api_create_box(
         )
             .into_response();
     }
-    let agent = body.agent.filter(|a| skein::runtime::valid_runtime(a));
     let id = skein::act::creating(&name);
     let boxed = name.clone();
     // `Attach::No`: the terminal path ends by attaching because a person is already looking at it.
@@ -202,6 +216,10 @@ pub(super) struct CreateBox {
     /// Absent or empty, the agent opens idle, as it always has.
     #[serde(default)]
     task: String,
+    /// Send again the create of a box whose first start failed, on the branch, the agent and the
+    /// task it was given then (`fleet::admit_again`). The fields above are not read.
+    #[serde(default)]
+    again: bool,
 }
 
 /// A short name for a new box of this repo that no box of it has — what the create dialog fills

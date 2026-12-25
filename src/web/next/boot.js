@@ -8,6 +8,35 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// The same for a read whose failure is drawn: throws why there is no answer, in skein's own words
+// when it gave some.
+async function readOrWhy(url) {
+  let r;
+  try { r = await fetch(url, { headers: { accept: "application/json" } }); } catch { throw new Error("skein did not answer"); }
+  if (r.status === 200) return r.json();
+  const said = (await r.text().catch(() => "")).trim();
+  throw new Error(said && !said.startsWith("<") ? said.slice(0, 400) : `skein answered ${r.status} and no reason`);
+}
+// What stands in place of what could not be read: why, and a button that reads it again.
+function unreadNote(what, why) {
+  return `<div class="note unread" role="status">skein could not read ${esc(what)}: ${esc(why)} <button type="button" class="btn" data-readagain>Try again</button></div>`;
+}
+document.addEventListener("click", e => {
+  if (!e.target.closest?.("[data-readagain]")) return;
+  // Drawn as being read until the answer comes, so a second failure is seen to be one.
+  NX.unread = { boxes: "", queue: "" };
+  renderAll();
+  loadBoxes();
+  loadQueue();
+  if (NX.place === "repo") loadRepoPage(RP.id);
+});
+// A first read that failed, kept to be drawn where its answer would be. With an answer in hand that
+// one stays up instead: it is truer than a reason in its place.
+function firstReadFailed(what, had, why) {
+  if (had) return;
+  NX.unread[what] = why;
+  renderAll();
+}
 // Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
 let NX_KNOWN_BOXES = null;
 // The board as the server last sent it, visiting boxes and all: a change from the stream names
@@ -22,12 +51,13 @@ async function loadBoxes() {
   const since = [];
   NX_BOX_READS.set(ticket, since);
   try {
-    const listed = await readJson("/api/boxes");
-    if (!Array.isArray(listed) || ticket < nxBoxesDrawn) return;
+    const listed = await readOrWhy("/api/boxes");
+    if (!Array.isArray(listed)) throw new Error("its answer was not a list");
+    if (ticket < nxBoxesDrawn) return;
     nxBoxesDrawn = ticket;
     const next = boardOver(listed, since, Date.now());
     takeBoxes(next.boxes, next.at);
-  } catch { /* the last list stays up, which is truer than clearing it */
+  } catch (e) { firstReadFailed("boxes", NX.boxesAt, e.message);
   } finally { NX_BOX_READS.delete(ticket); }
 }
 function takeBoxes(listed, at) {
@@ -54,11 +84,11 @@ let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
   const ticket = ++nxQueueSent;
   try {
-    const body = await readJson("/api/queue");
+    const body = await readOrWhy("/api/queue");
     if (!body || ticket < nxQueueDrawn) return;
     nxQueueDrawn = ticket;
     takeQueue(body);
-  } catch { /* the last rows stay up */ }
+  } catch (e) { firstReadFailed("queue", NX.queueAt, e.message); }
 }
 // The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body: the
 // rows, and the standing derived from them that the headline says (`inboxHeadline`).
@@ -171,6 +201,17 @@ let nxFollowTries = 0;
 // so the open that ends it asks every `NX_STALE` route once (SKEIN-1945): once however many retries
 // failed meanwhile, and not on the first open, before which the page reads everything anyway.
 let nxStreamLost = false;
+// Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
+// say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
+let nxLostAt = 0;
+function sayLost() {
+  const el = document.getElementById("lost");
+  const now = Date.now();
+  const say = !!nxLostAt && now - nxLostAt >= LOST_SAY_MS;
+  el.hidden = !say;
+  document.body.classList.toggle("lost", say);
+  if (say) el.textContent = lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+}
 function follow() {
   const live = document.getElementById("live");
   const events = new EventSource(keyed("/api/events"));
@@ -208,7 +249,11 @@ function follow() {
     for (const wake of nxEveryWait()) wake();
     if (nxStreamLost) {
       nxStreamLost = false;
+      nxLostAt = 0;
+      sayLost();
       for (const ask of Object.values(NX_STALE)) ask();
+      if (NX.place === "box") renderBoxHead();
+      if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
     }
     live.classList.add("on");
     document.getElementById("livetext").textContent = "live";
@@ -218,6 +263,14 @@ function follow() {
   // (`nxStreamLost`).
   events.onerror = () => {
     nxStreamLost = true;
+    if (!nxLostAt) {
+      nxLostAt = Date.now();
+      // The stream was to bring these; with neither here yet, asking for them says why not.
+      if (!NX.boxesAt) loadBoxes();
+      if (!NX.queueAt) loadQueue();
+      setTimeout(sayLost, LOST_SAY_MS);
+      if (NX.place === "box") renderBoxHead();
+    }
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();

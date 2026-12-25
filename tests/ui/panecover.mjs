@@ -76,7 +76,7 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   // Placed, so `absent_box_reason` lets the attach through (an unplaced box is refused `wait-box`,
   // which is recovery.mjs's subject). Unstamped, so `ensure_box_session` leaves a LIVE session alone
-  // ("unprovable") — and ENDS is given one below, because without it `ensure_box_session` fails
+  // ("unprovable") — and each is given one below, because without it `ensure_box_session` fails
   // (a box with no checkout is started, and this fixture registers no repo, so the start is refused as
   // uncovered) and an attach that then exits non-zero is a session that could not be restored,
   // closed as `not-restored` and retried (SKEIN-1821), not the finished command this suite is about.
@@ -104,11 +104,16 @@ const env = {
 };
 const door = await openDoor();
 const port = door.port;
-// ENDS's session, as far as skein can tell: something answering on its socket (`box_sock`), which is
-// all `fleet_liveness` and `box_progress` ask of an unanchored box.
-fs.mkdirSync(path.join(fx.root, "fleet", ENDS), { recursive: true });
-const session = net.createServer(c => c.destroy());
-await new Promise((ok, fail) => session.listen(path.join(fx.root, "fleet", ENDS, "session.sock"), ok).on("error", fail));
+// Each box's session, as far as skein can tell: something answering on its socket (`box_sock`), which
+// is all `fleet_liveness` and `box_progress` ask of an unanchored box. LIVES has one because a dropped
+// connection leaves its box as it was: skein then has nothing of its own to say in the pane.
+const listening = [];
+for (const name of [ENDS, LIVES]) {
+  fs.mkdirSync(path.join(fx.root, "fleet", name), { recursive: true });
+  const session = net.createServer(c => c.destroy());
+  await new Promise((ok, fail) => session.listen(path.join(fx.root, "fleet", name, "session.sock"), ok).on("error", fail));
+  listening.push(session);
+}
 const first = await startServer({ door, token: API_TOKEN, env });
 let second = null;
 
@@ -291,7 +296,7 @@ if (results.some(([ok]) => !ok)) await page.screenshot({ path: shot, fullPage: f
 const failed = report({ log: () => `${first.log()}\n---- the server started after the drop ----\n${second ? second.log() : "(never started)"}` });
 if (failed.length) console.log(`screenshot: ${shot}\nfixture kept for inspection: ${fx.root}`);
 await browser.close();
-await new Promise(done => session.close(done));
+for (const session of listening) await new Promise(done => session.close(done));
 const leftRunning = stopThenRemove([fx.root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 if (!failed.length && process.env.SKEIN_KEEP) console.log(`fixture kept (SKEIN_KEEP): ${fx.root}`);
 process.exit(failed.length || leftRunning.length ? 1 : 0);
