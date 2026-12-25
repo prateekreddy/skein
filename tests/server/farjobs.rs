@@ -519,6 +519,8 @@ fn a_job_whose_machine_is_silent_says_since_when() {
     until("the skein started again has no such job", || {
         row(&m.max)["state"] == "sent"
     });
+    // Past the 5 s after which this skein notes a silence of its own.
+    std::thread::sleep(Duration::from_secs(8));
     assert_eq!(row(&m.max)["reason"], said["reason"], "since when was lost");
 
     m.link.mend();
