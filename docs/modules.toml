@@ -847,7 +847,9 @@ depends_on = ["config", "kit", "place", "probes", "repos", "state", "util"]
 # `probes` for `probe_revision`, the hook revision this build installs, which `probe_is_stale`
 # compares with a box's boot report rather than reading the store's copy a box could rewrite
 # (SKEIN-1954).
-depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
+# `jobs` for `jobs::pulse`, which knows when the sandbox did not run: a mod could not beat then, so
+# its silence is counted without it (SKEIN-2070). One way: nothing in the knot reads `signals`.
+depends_on = ["boxfile", "digest", "jobs", "probes", "registry", "reports", "util"]
 
 [current.stream]
 # `board` for the shape it carries, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md §14 lists `stream` beside `api` for the same

@@ -23,6 +23,9 @@
 //! slept, the app running the sandbox paused it, or the host was too busy to give it time), and
 //! which read a stalled look is stuck on. A wall clock set forward by hand reads as a pause.
 //!
+//! The board asks it too ([`Pulse::paused_since`], SKEIN-2070): a box's heartbeat is judged by the
+//! time the sandbox ran since it, so a computer that slept is not a fleet that stopped reporting.
+//!
 //! Nothing here touches the sandbox: [`Pulse::seen`] is a lock and some arithmetic, so the route
 //! that shows it can never hang on the stall it reports.
 
@@ -115,6 +118,22 @@ struct Inner {
     past: VecDeque<Past>,
 }
 
+impl Inner {
+    /// The time lost between the last mark and `at`: what the wall clock moved past the monotonic
+    /// one, and, between two looks, how late `at` is for the next, which comes `every` after the
+    /// last ended.
+    fn lost(&self, every: Duration, at: Clocks) -> Duration {
+        let late = match (self.looking, self.ended) {
+            (None, Some(end)) => at
+                .mono
+                .saturating_duration_since(end.mono)
+                .saturating_sub(every),
+            _ => Duration::ZERO,
+        };
+        self.last.map(|p| uncounted(p, at)).unwrap_or_default() + late
+    }
+}
+
 /// The queue's look, marked at each start and end.
 pub struct Pulse {
     every: Duration,
@@ -174,13 +193,7 @@ impl Pulse {
     /// A look starts.
     pub fn began(&self, at: Clocks) {
         let mut s = self.inner();
-        let mut lost = s.last.map(|p| uncounted(p, at)).unwrap_or_default();
-        if let Some(end) = s.ended {
-            lost += at
-                .mono
-                .saturating_duration_since(end.mono)
-                .saturating_sub(self.every);
-        }
+        let lost = s.lost(self.every, at);
         self.keep(&mut s, Kind::Paused, lost, at.wall);
         s.last = Some(at);
         s.looking = Some(at);
@@ -190,7 +203,7 @@ impl Pulse {
     /// the sandbox answers again.
     pub fn ended(&self, at: Clocks) -> Option<Duration> {
         let mut s = self.inner();
-        let lost = s.last.map(|p| uncounted(p, at)).unwrap_or_default();
+        let lost = s.lost(self.every, at);
         self.keep(&mut s, Kind::Paused, lost, at.wall);
         let out = s
             .looking
@@ -202,6 +215,21 @@ impl Pulse {
         s.last = Some(at);
         s.ended = Some(at);
         out.filter(|d| *d >= self.stalled_after)
+    }
+
+    /// How much of the time from `since` to `at` the sandbox did not run: each pause kept that
+    /// ended after `since`, as far as it reaches past it, and the one `at` is the first moment
+    /// after, which no look has marked yet. Nothing where no look is made, as in a command.
+    pub fn paused_since(&self, since: DateTime<Utc>, at: Clocks) -> Duration {
+        let s = self.inner();
+        let now = Some(s.lost(self.every, at)).filter(|lost| *lost >= self.paused_after);
+        s.past
+            .iter()
+            .filter(|p| p.kind == Kind::Paused)
+            .map(|p| (Duration::from_secs(p.secs), p.until))
+            .chain(now.map(|lost| (lost, at.wall)))
+            .map(|(lost, until)| lost.min((until - since).to_std().unwrap_or_default()))
+            .sum()
     }
 
     /// What the Fleet page is told, as of `at`.
@@ -473,6 +501,30 @@ mod tests {
         p.began(s.at(t + 13.0, t + 13.0 - 3600.0));
         p.ended(s.at(t + 33.0, t + 33.0 - 3600.0));
         assert_eq!(p.seen(s.at(t + 34.0, t + 34.0 - 3600.0)), Seen::default());
+    }
+
+    // What would make it fail: only the pauses a look has marked counted (the first ask after a
+    // pause is as likely before that look as after it), a pause counted whole for a moment in the
+    // middle of it, or one that ended before the moment counted at all.
+    #[test]
+    fn the_time_the_sandbox_did_not_run_since_a_moment_is_known_before_and_after_the_next_look() {
+        let secs = |d: Duration| d.as_secs_f64().round() as u64;
+        // The monotonic clock stopped for the pause, and ran on through it.
+        for mono in [0.0, 600.0] {
+            let (p, s) = (pulse(), Start::new());
+            let t = steady(&p, &s, 0.0, 5);
+            let seen = |wall: f64| s.at(0.0, wall).wall;
+            let woke = s.at(t + mono, t + 600.0);
+            assert_eq!(secs(p.paused_since(seen(t - 5.0), woke)), 600);
+            p.began(woke);
+            let later = s.at(t + mono + 1.0, t + 601.0);
+            assert_eq!(secs(p.paused_since(seen(t - 5.0), later)), 600);
+            assert_eq!(secs(p.paused_since(seen(t + 400.0), later)), 200);
+            assert_eq!(secs(p.paused_since(seen(t + 600.0), later)), 0);
+        }
+        // No look was ever made: nothing is known of a pause.
+        let s = Start::new();
+        assert_eq!(secs(pulse().paused_since(s.0.wall, s.at(900.0, 900.0))), 0);
     }
 
     // What would make it fail: what happened kept forever, so the page warns about last week.
