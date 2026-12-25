@@ -3811,7 +3811,7 @@ exit 0
         // The box is placed and its teardown's crossing succeeds having done nothing, so what is
         // under test is only what destroy asks the gateway.
         crate::testutil::placed("gone");
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
 
         destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let request = seen.join().unwrap();
@@ -4250,7 +4250,7 @@ exit 0
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::testutil::placed("gone");
         record_minted("gone", "vanished").unwrap();
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
 
         let warning = destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let warning = warning.expect("a token nothing could revoke was not reported");
@@ -4296,7 +4296,7 @@ exit 0
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
         destroyable(&mut env, &home, &fleet);
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
         let gone = crate::util::Name::new("gone").unwrap();
         let queued = [("gone".to_string(), "old".to_string())];
 
@@ -4436,7 +4436,7 @@ exit 0
             if !recorded {
                 forget_minted("gone");
             }
-            let _crossing = crate::place::seam::doing_nothing();
+            let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
             let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             old_connection(gateway.local_addr().unwrap().port(), "skein-test-old-plane");
 
@@ -4554,7 +4554,7 @@ exit 0
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
         destroyable(&mut env, &home, &fleet);
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
 
         let (port, seen) = answering_once(REFUSED);
         old_connection(port, "skein-test-old-plane");
@@ -4602,7 +4602,7 @@ exit 0
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
         destroyable(&mut env, &home, &fleet);
-        let _crossing = crate::place::seam::doing_nothing();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
 
         let (port, seen) = answering_once(UNKNOWN);
         old_connection(port, "skein-test-old-plane");
@@ -4784,14 +4784,10 @@ exit 0
         std::os::unix::net::UnixListener::bind(fleet.join(name).join("session.sock")).unwrap()
     }
 
-    /// The crossing into a box, standing in for `sbx exec`: every command succeeds having done
-    /// nothing, and what it is handed on stdin (the env file, token and all) is read and thrown
-    /// away. `doing_nothing` would leave the write's pipe unread, and the write then fails as a
-    /// broken pipe or not, by how fast `:` exits.
+    /// The crossing into a box: the commands that wire it up succeed having done nothing, and what
+    /// they are handed on stdin (the env file, token and all) is read and thrown away.
     fn into_the_box() -> crate::place::seam::Installed {
-        crate::place::seam::install(Box::new(|_argv: &[String]| {
-            Some(vec!["sh".to_string(), "-c".into(), "cat >/dev/null".into()])
-        }))
+        crate::place::seam::expecting(&[crate::testutil::crossings::WIRE])
     }
 
     /// A mint's answer, as the gateway gives it. The token is a fake: nothing here is a secret.
@@ -5138,11 +5134,14 @@ exit 0
             if fails {
                 let _ = tell.lock().unwrap().send(());
             }
-            let run = match fails {
-                true => "cat >/dev/null; sleep 0.5; exit 1",
-                false => "cat >/dev/null",
-            };
-            Some(vec!["sh".to_string(), "-c".into(), run.into()])
+            match fails {
+                true => Some(vec![
+                    "sh".to_string(),
+                    "-c".into(),
+                    "cat >/dev/null; sleep 0.5; exit 1".into(),
+                ]),
+                false => crate::place::seam::nothing(argv, &[crate::testutil::crossings::WIRE]),
+            }
         }));
         (running, crossing)
     }
