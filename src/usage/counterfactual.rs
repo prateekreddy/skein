@@ -760,7 +760,7 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
         ratio_chars += c;
         ratio_gaps += g;
     }
-    let ratio = (ratio_chars > 0).then(|| ratio_tokens as f64 / ratio_chars as f64);
+    let ratio = (ratio_chars > 0).then_some(ratio_tokens as f64 / ratio_chars as f64);
     let k = ratio.unwrap_or(0.0);
     let whole_cap = replayed.iter().map(|r| r.whole_max).max().unwrap_or(0);
     let capped = |whole: u64| match whole_cap {
