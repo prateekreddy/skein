@@ -107,13 +107,15 @@ pub fn memory_plan() -> Option<MemoryPlan> {
 /// cgroup, so it was recorded `capped max=<that text>`: a box with no cap, read as capped. Such a
 /// half gets skein's own share instead, as if the setting were empty, and [`box_memory_problem`]
 /// says why: the settings refuse to save one, a start says so, and "apply now" applies nothing.
+///
+/// **One that does parse is written as whole `M`, never as it was typed** (SKEIN-2090): `26gi` and
+/// `26 g` are sizes here, and the kernel answers either with "Invalid argument".
 pub fn box_limits() -> String {
     let config = load_config();
     let share = memory_plan().map(|plan| plan.boxes);
     let pick = |explicit: &str, fraction: u64| -> Option<String> {
-        let explicit = explicit.trim();
-        if size_is_readable(explicit) {
-            return Some(explicit.to_string());
+        if let Some(mib) = parse_mib(explicit).filter(|mib| *mib > 0) {
+            return Some(format!("{mib}M"));
         }
         share.map(|boxes| format!("{}M", (boxes * fraction / 100).max(512)))
     };
@@ -861,7 +863,7 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
-        assert!(box_limits().contains("max=4g"), "{}", box_limits());
+        assert!(box_limits().contains("max=4096M"), "{}", box_limits());
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -918,6 +920,64 @@ mod tests {
                 && w.contains("web-main starts with skein's own share")),
             "the start said nothing of the setting it set aside: {told:?}"
         );
+    }
+
+    /// **Every size a person can save reaches the kernel as one it takes** (SKEIN-2090).
+    ///
+    /// The kernel reads digits, at most one of `K`, `M`, `G` in either case, and nothing after it
+    /// (`memparse`, and `page_counter_memparse` refusing what is left over). What would make it
+    /// fail: `box_limits` passing a saved spelling on as typed, so `26gi` is refused by the kernel
+    /// and the box starts with no limit; or a spelling written as another size than it says.
+    #[test]
+    fn every_size_that_can_be_saved_is_one_the_kernel_takes() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let kernel = |said: &str| -> Option<u64> {
+            let digits = said.trim_end_matches(|c: char| !c.is_ascii_digit());
+            let shift = match said[digits.len()..].to_lowercase().as_str() {
+                "" => 0,
+                "k" => 10,
+                "m" => 20,
+                "g" => 30,
+                _ => return None,
+            };
+            Some(digits.parse::<u64>().ok()? << shift)
+        };
+        assert_eq!(kernel("26gi"), None, "the kernel's rule here takes 26gi");
+        for (typed, mib) in [
+            ("26g", 26 << 10),
+            ("26G", 26 << 10),
+            (" 26g ", 26 << 10),
+            ("26gi", 26 << 10),
+            ("26Gi", 26 << 10),
+            ("26 g", 26 << 10),
+            ("4096m", 4096),
+            ("4096Mi", 4096),
+            ("2097152k", 2048),
+            ("2097152Ki", 2048),
+            ("4294967296", 4096),
+        ] {
+            assert_eq!(box_memory_problem(typed, typed), None, "{typed:?}");
+            save_config(&Config {
+                fleet_memory: "40g".into(),
+                box_memory_max: typed.into(),
+                box_memory_high: typed.into(),
+                ..Config::default()
+            })
+            .unwrap();
+            let spec = box_limits();
+            for key in ["max=", "high="] {
+                let written = spec.split(',').find_map(|kv| kv.strip_prefix(key));
+                assert_eq!(
+                    written.and_then(kernel),
+                    Some(mib << 20),
+                    "{typed:?} was handed to the kernel as {written:?}"
+                );
+            }
+        }
     }
 
     /// **Ceilings are shares of the memory the sandbox has, not of the next create's size** (the
