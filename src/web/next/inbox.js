@@ -7,7 +7,9 @@
 // answered today (screen 14).
 const IB = {
   sel: null,            // the selected item's key
+  gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
   open: false,          // whether the item is open as a panel over the list (narrow window)
+  moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
@@ -119,8 +121,11 @@ function renderInbox() {
     // The set just changed and its records are being read: the card that took over may be among
     // them, so the selection waits for them rather than jumping to the top.
     else if (newSet && IB.sel && IB.sel.startsWith("question/")) { /* drawn again once read */ }
+    // Any other item that went takes the selection with it: the next one selected in its place would
+    // be answered by a key, or a click, meant for the one that was there (SKEIN-2072).
     else {
-      IB.sel = items.length ? items[0].key : null;
+      if (IB.sel) IB.gone = IB.sel;
+      IB.sel = items.length && !IB.gone ? items[0].key : null;
       IB.open = false;
     }
   }
@@ -188,7 +193,13 @@ function ibTodayHtml(boxed) {
 }
 
 function renderInboxDetail(item) {
-  if (!item) { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; return; }
+  if (!item) {
+    // Not while its own answer is on its way: the next item is selected once that lands (`ibSend`).
+    ibPut(ibDetail, IB.gone && IB.gone !== IB.sending
+      ? `<div class="note" id="inboxgone">The request that was open here is no longer waiting. Choose another from the list.</div>` : "");
+    ibDetail.dataset.item = "";
+    return;
+  }
   const record = inboxRecord(item, IB.lists);
   const answers = inboxAnswers(item, record);
   // A card that changed in the last few seconds keeps its answers disabled until it stands still,
@@ -271,6 +282,8 @@ function renderInboxDetail(item) {
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
+    // Under the answers, so its going moves none of them.
+    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
       body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
@@ -371,6 +384,7 @@ async function loadInboxSteps(item) {
 // in the server's words, because it is the only way the person learns the card was stale.
 async function ibSend(item, send) {
   if (!send || IB.sending) return;
+  const order = ibItems().map(i => i.key);
   IB.sending = item.key;
   IB.said = "";
   renderInbox();
@@ -388,13 +402,16 @@ async function ibSend(item, send) {
       if (said) notice(said.text, said.ok ? undefined : "warn");
       ibForgetTyped(item.key);
       // The next item takes the selection, so answering down the list is one key after another. An
-      // item the person has opened since the press keeps it.
-      if (IB.sel === item.key) {
-        const items = ibItems();
-        const i = items.findIndex(x => x.key === item.key);
-        const next = items[i + 1] || items[i - 1];
-        IB.sel = next ? next.key : null;
-        if (!next) IB.open = false;
+      // item the person has opened since the press keeps it. The stream can take the answered item
+      // off the list before this answer lands, so the next is read from the list as it was pressed.
+      if (IB.sel === item.key || (!IB.sel && IB.gone === item.key)) {
+        const now = new Set(ibItems().map(x => x.key));
+        const i = order.indexOf(item.key);
+        IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
+        IB.gone = "";
+        // A second press of the key that answered, or one held down, is not an answer to it.
+        IB.moved = true;
+        if (!IB.sel) IB.open = false;
       }
     }
   } catch (e) {
@@ -508,12 +525,24 @@ function ibRestartHtml(item) {
     + `<button type="button" class="btn primary" id="ibrestartyes">${esc(r.plan.button)}</button></span></div>`;
 }
 
+// The person is at the item shown: its number keys answer it. Only the line that says they wait is
+// hidden, so nothing is redrawn under the key or the press that did it.
+function ibChosen() {
+  IB.moved = false;
+  const held = document.getElementById("inboxheld");
+  if (held) held.hidden = true;
+}
 function ibSelect(key, open) {
   IB.sel = key;
+  IB.gone = "";
+  IB.moved = false;
   IB.open = !!open;
   IB.said = "";
+  // A focus on a row goes with the selection, so Enter opens the box of the item shown.
+  const onRow = !!document.activeElement?.closest?.("#inboxlist .qrow");
   renderInbox();
   const on = ibList.querySelector(".qrow.on");
+  if (on && onRow) on.focus({ preventScroll: true });
   if (on) on.scrollIntoView({ block: "nearest" });
 }
 
@@ -524,6 +553,7 @@ ibList.addEventListener("click", e => {
   if (box) openBox(box.dataset.open);
 });
 ibDetail.addEventListener("click", e => {
+  ibChosen();
   const item = ibSelected(ibItems());
   const t = e.target;
   if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
@@ -555,10 +585,15 @@ ibDetail.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
-  const inField = t.tagName === "INPUT" || keyIsTyped(e);
+  const inField = keyIsFields(e);
+  const row = t.closest?.("#inboxlist .qrow");
+  const onControl = !row && !!t.closest?.("button, a[href], summary, [role=button]");
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
+  // A button held down presses once: its repeats would answer again.
+  if (e.repeat && e.key === "Enter" && onControl) { e.preventDefault(); return; }
+  if (IB.moved && inboxKeyChooses(e)) ibChosen();
+  const action = inboxKeyFor(e, { moved: IB.moved, inField, onControl, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);
@@ -573,7 +608,9 @@ document.addEventListener("keydown", e => {
     const field = document.getElementById("inboxreply");
     if (field) { if (ibNarrow()) { IB.open = true; renderInbox(); } document.getElementById("inboxreply")?.focus(); }
   } else if (action === "open-box") {
-    if (item && item.box) openBox(item.box);
+    // On a row the focus was moved to, that row's box, whichever item is selected.
+    const of = row ? items.find(i => i.key === row.dataset.item) : item;
+    if (of && of.box) openBox(of.box);
   } else if (action.startsWith("answer-")) {
     ibAct(item, Number(action.slice(7)) - 1);
   }

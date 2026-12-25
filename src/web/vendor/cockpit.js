@@ -968,6 +968,9 @@ const BOX_RESTART_REASONS = {
   // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
   // would open on the same screen (SKEIN-1760).
   login: "the fleet held a working Claude login",
+  // Not a `stale` key either: a box whose repo's page offers its restart after that change
+  // (`repoStillOld`, cockpit/src/repopage.mjs). The caches are mounted as the box starts.
+  caches: "its repo's shared caches were changed",
 };
 
 const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
@@ -983,7 +986,8 @@ const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 //   title     the Restart button's tooltip;
 //   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
 // `also` is what else only the box's start would pick up, as `BOX_RESTART_REASONS` keys, known to
-// the caller rather than to the row: `login` for a box at the sign-in screen. Any one of them makes
+// the caller rather than to the row: `login` for a box at the sign-in screen, `caches` for one its
+// repo's page restarts. Any one of them makes
 // it the whole-box restart, said with the row's own reasons.
 function boxRestartPlan(box, groupOf, also = []) {
   if (!box || !box.name) return null;
@@ -1940,7 +1944,7 @@ const FLEETSET_ROWS = [
   {
     key: "takes_jobs", group: "machine", kind: "switch", label: "Takes jobs from other machines",
     when: "Applies at once. Jobs already running finish.",
-    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. Paired machines do not send jobs yet, so nothing runs here from one.",
+    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. A paired machine sends one when an agent there asks for this machine and its repo's page there has \"Heavy jobs may run on other machines\" on.",
   },
   {
     key: "fleet_memory", group: "next", kind: "text", label: "Memory",
@@ -3986,8 +3990,12 @@ function inboxSteps(view, max = 160) {
   }).filter(s => s.text);
 }
 
-// The Inbox's keys, as an action, or null. `ctx` is `{ inField, dialogOpen, open }`: inside a text
-// field only Escape is the Inbox's; `open` is whether an item is open as a panel over the list.
+// The Inbox's keys, as an action, or null. `ctx` is `{ inField, onControl, dialogOpen, open, moved }`:
+// inside a field only Escape is the Inbox's; on a focused control, a button or a link that is not a
+// request's row, Enter is the control's own press; `open` is whether an item is open as a panel over
+// the list; `moved` is whether the page itself selected the item shown, after an answer took the one
+// before it, and until the person has chosen it (`inboxKeyChooses`) no digit answers it. A key held
+// down presses once: its repeats answer nothing and open nothing.
 //
 //   j / ↓  next item        k / ↑  previous       1…9  that answer
 //   r      reply field      ↵      open the box   esc  close the panel
@@ -3998,9 +4006,14 @@ function inboxKeyFor(e, ctx = {}) {
   if (e.key === "j" || e.key === "ArrowDown") return "next";
   if (e.key === "k" || e.key === "ArrowUp") return "previous";
   if (e.key === "r") return "reply";
-  if (e.key === "Enter") return "open-box";
-  if (/^[1-9]$/.test(e.key)) return `answer-${e.key}`;
+  if (e.key === "Enter") return ctx.onControl || e.repeat ? null : "open-box";
+  if (/^[1-9]$/.test(e.key)) return e.repeat || ctx.moved ? null : `answer-${e.key}`;
   return null;
+}
+// Whether a key says the person is at the item now shown: any but an answer's digit, a repeat of one
+// held down since the item before, or a modifier alone.
+function inboxKeyChooses(e) {
+  return !!e && !e.repeat && !/^[0-9]$/.test(e.key) && !["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key);
 }
 
 // The key of the item `d` steps from `key` (1 down, -1 up), clamped at the ends; the first item
@@ -4258,7 +4271,7 @@ const NEXT_INBOX_KEYS = [
   [["k", "↑"], "move the selection"],
   [["1", "…", "9"], "give the selected item that answer"],
   [["r"], "reply in your own words"],
-  [["↵"], "open the box it came from"],
+  [["↵"], "open the box it came from, or press the button that has the focus"],
   [["esc"], "leave the reply field, or close the open item"],
 ];
 
@@ -6458,6 +6471,8 @@ const UPD_WORDS = {
   updateSays: "Fetches, rebuilds in the sandbox and restarts the cockpit. It takes minutes, and this page reconnects by itself.",
   startFailed: why => `Could not start the update: ${why}`,
   updated: "skein is updated. Reloading…",
+  updatedHeld: "skein is updated. This page has not reloaded by itself, because a reload drops anything typed here and not sent or saved.",
+  reload: "Reload",
   failed: "The update failed. The log says where.",
   stalled: mins => `No progress: nothing has been written to the update log for ${mins} minutes.`,
   stalledWhy: "It may be waiting on a network that has stopped answering, or on one long build step. The log's last lines are below.",

@@ -541,6 +541,8 @@ await page.route("**/api/fleet/asks", r => r.request().method() === "GET" ? r.fu
 // — a refresh that drew nothing would pass the first and fail this one.
 await check("a typed answer survives a refresh of the Inbox that brings a new question", async () => {
   await page.evaluate(() => { go("inbox"); loadQueue(); });
+  // Chosen: what the Inbox had open before is no longer waiting, and the page selects nothing for it.
+  await page.locator("#inboxlist .qrow", { hasText: "Which port?" }).click();
   const reply = page.locator("#inboxreply");
   await reply.waitFor();
   await reply.click();

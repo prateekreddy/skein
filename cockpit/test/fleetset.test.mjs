@@ -21,6 +21,8 @@ test("this machine's two switches read as a fresh install has them, and each sav
   assert.equal(fleetSetRows({ takes_jobs: true }).find(r => r.key === "takes_jobs").value, true);
   assert.deepEqual(fleetSetWrite("holds_repos", false), { body: { holds_repos: false } });
   assert.deepEqual(fleetSetWrite("takes_jobs", true), { body: { takes_jobs: true } });
+  // Fails if it says nothing is sent, or not which switch on the other machine sends one.
+  assert.match(by("takes_jobs").hint, /A paired machine sends one when .*"Heavy jobs may run on other machines" on\.$/);
 });
 
 test("Holds off refused over held repos says the server's sentence and hands back the repos", () => {

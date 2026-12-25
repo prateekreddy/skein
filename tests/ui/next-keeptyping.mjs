@@ -460,8 +460,9 @@ await check("the identities filter keeps its keys when a form on the page closes
   await page.keyboard.type("rk");
   await holds("#idsfilter", "idsfilter", "work");
 });
-// The question goes while its answer is typed (its box withdrew it), so its field goes too, and the
-// next question, which has numbered answers, takes the selection.
+// The question goes while its answer is typed (its box withdrew it), so its field goes too, and
+// nothing is selected until the person chooses. The letters are the page's keys once more, so they
+// are what the rest of the answer must not press.
 await check("the rest of an answer whose question is withdrawn presses nothing, until Escape gives the keys back", async () => {
   await afresh();
   await page.locator("#nav-inbox").click();
@@ -477,7 +478,7 @@ await check("the rest of an answer whose question is withdrawn presses nothing, 
     takeQueue = body => take({ ...body, waiting: ((body && body.waiting) || []).filter(w => JSON.stringify(w).includes(pick)) });
     takeQueue({ waiting: NX.queue, standing: NX.standing });
   }, PICK);
-  if (!(await until(async () => (await page.locator("#inboxdetail [data-choice]").count()) === 2))) throw new Error(`the next question is not shown: ${await page.locator("#inboxdetail").innerText()}`);
+  if (!(await until(async () => (await page.locator("#inboxgone").count()) === 1))) throw new Error(`the pane does not say the question went: ${await page.locator("#inboxdetail").innerText()}`);
   await page.keyboard.type("1n/?r");
   await page.waitForTimeout(300);
   if (sends.length) throw new Error(`a digit of the answer sent ${sends.join(", ")}`);

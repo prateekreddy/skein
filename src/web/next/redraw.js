@@ -386,3 +386,13 @@ window.addEventListener("keydown", e => {
 }, true);
 // Whether a keydown is text for a field: the one it landed in, or the one taken away under it.
 function keyIsTyped(e) { return rdTakesText(e.target) || rdFieldKeys.has(e); }
+// Whether a keydown is some field's own: text being typed, or a letter that picks in a `<select>`.
+function keyIsFields(e) { return ["INPUT", "SELECT"].includes(e.target.tagName) || keyIsTyped(e); }
+// Whether anything has been typed on this page since it loaded, for what would drop it (the reload
+// after an update, update.js). It stays true once text was sent or saved: which fields still hold
+// something is known to each part alone, and being wrong the other way loses what was typed. A
+// terminal's text is the box's, and a search is nothing to keep.
+let rdPageTyped = false;
+window.addEventListener("input", e => {
+  if (rdTakesText(e.target) && !e.target.closest(".thost, #pal, [type=search]")) rdPageTyped = true;
+}, true);

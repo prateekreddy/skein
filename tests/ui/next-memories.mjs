@@ -183,6 +183,27 @@ await check("leaving a file with unsaved changes is refused, not silently droppe
   await page.locator("#memdiscard").click();
   if (!(await until(() => editorHas("The owner's own words.\n")))) throw new Error("Discard did not bring the saved text back");
 });
+// SKEIN-2072. What would make it fail: `openMemories` starting the other repo's page over what is
+// typed, a memory file's text or a rule's.
+await check("opening another repo's memories over text not saved shows this page and says so, and drops nothing", async () => {
+  const beta = () => page.evaluate(() => openMemories("beta"));
+  await page.locator("#memtext").fill("half a thought");
+  await page.locator("#nav-inbox").click();
+  await beta();
+  if (!(await until(async () => (await text("#memsaid")).includes("gates.md has changes that are not saved")))) throw new Error(`it says ${JSON.stringify(await text("#memsaid"))}`);
+  if (!(await visible("#place-memories.on")) || (await text("#memrepo")) !== "alpha" || !(await editorHas("half a thought"))) throw new Error("the page left alpha, or dropped what was typed");
+  await page.locator("#memdiscard").click();
+  await page.locator("#mradd").click();
+  await page.locator("#mrdraft").fill("half a rule");
+  await beta();
+  if (!(await until(async () => (await text("#mrsaid")).includes("The rule you are writing is not saved")))) throw new Error(`it says ${JSON.stringify(await text("#mrsaid"))}`);
+  if ((await text("#memrepo")) !== "alpha" || (await page.locator("#mrdraft").inputValue()) !== "half a rule") throw new Error("the page left alpha, or dropped the rule");
+  await page.locator("#mrcancel").click();
+  await beta();
+  if (!(await until(async () => (await text("#memrepo")) === "beta"))) throw new Error("with nothing typed, beta's page did not open");
+  await page.evaluate(() => openMemories("alpha"));
+  await open("gates.md");
+});
 await check("a step in the history shows how the file read then, and puts that version back", async () => {
   await page.locator("#memhist .mmstep").last().click();
   if (!(await until(async () => (await visible("#mempast")) && (await text("#mempast")).includes("Run the gates before every push.")))) throw new Error("the first version is not shown");

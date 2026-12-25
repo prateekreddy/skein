@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
+  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWorkingNow, inboxWriteBlocked, inboxYourTurn,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
@@ -366,6 +366,18 @@ test("the keys, and stepping the selection", () => {
   assert.equal(k("Escape", {}), null);
   assert.equal(k("j", {}, { metaKey: true }), null);
   assert.equal(k("j", { dialogOpen: true }), null);
+  // Fails on: Enter taken from a focused button, or a digit held down answering each item in turn.
+  assert.equal(k("Enter"), "open-box");
+  assert.equal(k("Enter", { onControl: true }), null);
+  assert.equal(k("2", { onControl: true }), "answer-2");
+  assert.equal(k("2", {}, { repeat: true }), null);
+  assert.equal(k("j", {}, { repeat: true }), "next");
+  assert.equal(k("Enter", {}, { repeat: true }), null);
+  // Fails on: a digit answering the item the page moved to by itself, or a key that says nothing
+  // about it (a digit, a repeat, a modifier alone) arming it.
+  assert.equal(k("1", { moved: true }), null);
+  assert.equal(k("j", { moved: true }), "next");
+  assert.deepEqual([{ key: "1" }, { key: "x", repeat: true }, { key: "Shift" }, { key: "x" }, { key: "Tab" }].map(inboxKeyChooses), [false, false, false, true, true]);
   const items = [{ key: "a" }, { key: "b" }];
   assert.equal(inboxStep(items, "a", 1), "b");
   assert.equal(inboxStep(items, "b", 1), "b");

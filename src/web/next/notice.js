@@ -10,10 +10,12 @@
 // no element for it.
 const notices = [];
 let noticeSeq = 0;
-function notice(text, tone) {
-  if (!text) return;
-  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "" });
+// `act` is a button beside its words, `{ label, run }`. Answers the notice's id, for `closeNotice`.
+function notice(text, tone, act = null) {
+  if (!text) return 0;
+  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "", act });
   renderNotices();
+  return noticeSeq;
 }
 function closeNotice(id) {
   const i = notices.findIndex(n => n.id === id);
@@ -30,6 +32,8 @@ function renderNotices() {
     el.setAttribute("role", "status");
     el.setAttribute("aria-label", "Notices");
     el.addEventListener("click", e => {
+      const act = e.target.closest("button[data-notice-act]");
+      if (act) { notices.find(n => n.id === Number(act.dataset.noticeAct))?.act.run(); return; }
       const b = e.target.closest("button[data-notice]");
       if (b) closeNotice(Number(b.dataset.notice));
     });
@@ -37,5 +41,6 @@ function renderNotices() {
   }
   el.innerHTML = notices.map(n => `<div class="notice${n.tone ? ` ${n.tone}` : ""}" data-notice="${n.id}">`
     + `<span class="ntext">${esc(n.text)}</span>`
+    + (n.act ? `<button type="button" class="btn" data-notice-act="${n.id}">${esc(n.act.label)}</button>` : "")
     + `<button type="button" class="btn quiet" data-notice="${n.id}" aria-label="Close this notice">Close</button></div>`).join("");
 }

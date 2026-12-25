@@ -1228,6 +1228,7 @@ function loadView() {
 // `asked` when the person chose this box (`showBox`), rather than the page coming to it.
 function go(place, box, asked = false) {
   NX.place = place;
+  boxMovedTo = "";
   if (place === "box") NX.box = box;
   if (place === "repo" && box) NX.repo = box;
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
@@ -1627,6 +1628,16 @@ window.addEventListener("keydown", e => {
 }, true);
 // Whether a keydown is text for a field: the one it landed in, or the one taken away under it.
 function keyIsTyped(e) { return rdTakesText(e.target) || rdFieldKeys.has(e); }
+// Whether a keydown is some field's own: text being typed, or a letter that picks in a `<select>`.
+function keyIsFields(e) { return ["INPUT", "SELECT"].includes(e.target.tagName) || keyIsTyped(e); }
+// Whether anything has been typed on this page since it loaded, for what would drop it (the reload
+// after an update, update.js). It stays true once text was sent or saved: which fields still hold
+// something is known to each part alone, and being wrong the other way loses what was typed. A
+// terminal's text is the box's, and a search is nothing to keep.
+let rdPageTyped = false;
+window.addEventListener("input", e => {
+  if (rdTakesText(e.target) && !e.target.closest(".thost, #pal, [type=search]")) rdPageTyped = true;
+}, true);
 // ---------- the wall a visitor without the fleet's token gets (SKEIN-1762) ----------
 //
 // Every /api route asks for the fleet's token, so a browser that has none gets a 401 from all of
@@ -1832,10 +1843,12 @@ function showSetting(which) {
 // no element for it.
 const notices = [];
 let noticeSeq = 0;
-function notice(text, tone) {
-  if (!text) return;
-  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "" });
+// `act` is a button beside its words, `{ label, run }`. Answers the notice's id, for `closeNotice`.
+function notice(text, tone, act = null) {
+  if (!text) return 0;
+  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "", act });
   renderNotices();
+  return noticeSeq;
 }
 function closeNotice(id) {
   const i = notices.findIndex(n => n.id === id);
@@ -1852,6 +1865,8 @@ function renderNotices() {
     el.setAttribute("role", "status");
     el.setAttribute("aria-label", "Notices");
     el.addEventListener("click", e => {
+      const act = e.target.closest("button[data-notice-act]");
+      if (act) { notices.find(n => n.id === Number(act.dataset.noticeAct))?.act.run(); return; }
       const b = e.target.closest("button[data-notice]");
       if (b) closeNotice(Number(b.dataset.notice));
     });
@@ -1859,6 +1874,7 @@ function renderNotices() {
   }
   el.innerHTML = notices.map(n => `<div class="notice${n.tone ? ` ${n.tone}` : ""}" data-notice="${n.id}">`
     + `<span class="ntext">${esc(n.text)}</span>`
+    + (n.act ? `<button type="button" class="btn" data-notice-act="${n.id}">${esc(n.act.label)}</button>` : "")
     + `<button type="button" class="btn quiet" data-notice="${n.id}" aria-label="Close this notice">Close</button></div>`).join("");
 }
 // ---------- the rail ----------
@@ -2193,7 +2209,9 @@ window.addEventListener("keydown", e => {
 // answered today (screen 14).
 const IB = {
   sel: null,            // the selected item's key
+  gone: "",             // the key of a selected item that went away; nothing is selected until the person picks one
   open: false,          // whether the item is open as a panel over the list (narrow window)
+  moved: false,         // the page selected the item shown, after an answer or a delete; no digit answers it until the person chooses it
   lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
@@ -2305,8 +2323,11 @@ function renderInbox() {
     // The set just changed and its records are being read: the card that took over may be among
     // them, so the selection waits for them rather than jumping to the top.
     else if (newSet && IB.sel && IB.sel.startsWith("question/")) { /* drawn again once read */ }
+    // Any other item that went takes the selection with it: the next one selected in its place would
+    // be answered by a key, or a click, meant for the one that was there (SKEIN-2072).
     else {
-      IB.sel = items.length ? items[0].key : null;
+      if (IB.sel) IB.gone = IB.sel;
+      IB.sel = items.length && !IB.gone ? items[0].key : null;
       IB.open = false;
     }
   }
@@ -2374,7 +2395,13 @@ function ibTodayHtml(boxed) {
 }
 
 function renderInboxDetail(item) {
-  if (!item) { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; return; }
+  if (!item) {
+    // Not while its own answer is on its way: the next item is selected once that lands (`ibSend`).
+    ibPut(ibDetail, IB.gone && IB.gone !== IB.sending
+      ? `<div class="note" id="inboxgone">The request that was open here is no longer waiting. Choose another from the list.</div>` : "");
+    ibDetail.dataset.item = "";
+    return;
+  }
   const record = inboxRecord(item, IB.lists);
   const answers = inboxAnswers(item, record);
   // A card that changed in the last few seconds keeps its answers disabled until it stands still,
@@ -2457,6 +2484,8 @@ function renderInboxDetail(item) {
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
+    // Under the answers, so its going moves none of them.
+    if (IB.moved && answers.choices.length) body += `<div class="dim" id="inboxheld">The page moved here by itself, so the number keys wait until you click here or press another key.</div>`;
     if (answers.reply) {
       const hint = answers.replyHint || (answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…");
       body += `<div class="idreply"><textarea id="inboxreply" aria-label="${esc(answers.replyLabel ? `${answers.replyLabel}, in your own words` : "Answer in your own words")}" placeholder="${esc(hint)}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
@@ -2557,6 +2586,7 @@ async function loadInboxSteps(item) {
 // in the server's words, because it is the only way the person learns the card was stale.
 async function ibSend(item, send) {
   if (!send || IB.sending) return;
+  const order = ibItems().map(i => i.key);
   IB.sending = item.key;
   IB.said = "";
   renderInbox();
@@ -2574,13 +2604,16 @@ async function ibSend(item, send) {
       if (said) notice(said.text, said.ok ? undefined : "warn");
       ibForgetTyped(item.key);
       // The next item takes the selection, so answering down the list is one key after another. An
-      // item the person has opened since the press keeps it.
-      if (IB.sel === item.key) {
-        const items = ibItems();
-        const i = items.findIndex(x => x.key === item.key);
-        const next = items[i + 1] || items[i - 1];
-        IB.sel = next ? next.key : null;
-        if (!next) IB.open = false;
+      // item the person has opened since the press keeps it. The stream can take the answered item
+      // off the list before this answer lands, so the next is read from the list as it was pressed.
+      if (IB.sel === item.key || (!IB.sel && IB.gone === item.key)) {
+        const now = new Set(ibItems().map(x => x.key));
+        const i = order.indexOf(item.key);
+        IB.sel = order.slice(i + 1).find(k => now.has(k)) || order.slice(0, i).reverse().find(k => now.has(k)) || null;
+        IB.gone = "";
+        // A second press of the key that answered, or one held down, is not an answer to it.
+        IB.moved = true;
+        if (!IB.sel) IB.open = false;
       }
     }
   } catch (e) {
@@ -2694,12 +2727,24 @@ function ibRestartHtml(item) {
     + `<button type="button" class="btn primary" id="ibrestartyes">${esc(r.plan.button)}</button></span></div>`;
 }
 
+// The person is at the item shown: its number keys answer it. Only the line that says they wait is
+// hidden, so nothing is redrawn under the key or the press that did it.
+function ibChosen() {
+  IB.moved = false;
+  const held = document.getElementById("inboxheld");
+  if (held) held.hidden = true;
+}
 function ibSelect(key, open) {
   IB.sel = key;
+  IB.gone = "";
+  IB.moved = false;
   IB.open = !!open;
   IB.said = "";
+  // A focus on a row goes with the selection, so Enter opens the box of the item shown.
+  const onRow = !!document.activeElement?.closest?.("#inboxlist .qrow");
   renderInbox();
   const on = ibList.querySelector(".qrow.on");
+  if (on && onRow) on.focus({ preventScroll: true });
   if (on) on.scrollIntoView({ block: "nearest" });
 }
 
@@ -2710,6 +2755,7 @@ ibList.addEventListener("click", e => {
   if (box) openBox(box.dataset.open);
 });
 ibDetail.addEventListener("click", e => {
+  ibChosen();
   const item = ibSelected(ibItems());
   const t = e.target;
   if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
@@ -2741,10 +2787,15 @@ ibDetail.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
-  const inField = t.tagName === "INPUT" || keyIsTyped(e);
+  const inField = keyIsFields(e);
+  const row = t.closest?.("#inboxlist .qrow");
+  const onControl = !row && !!t.closest?.("button, a[href], summary, [role=button]");
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
+  // A button held down presses once: its repeats would answer again.
+  if (e.repeat && e.key === "Enter" && onControl) { e.preventDefault(); return; }
+  if (IB.moved && inboxKeyChooses(e)) ibChosen();
+  const action = inboxKeyFor(e, { moved: IB.moved, inField, onControl, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);
@@ -2759,7 +2810,9 @@ document.addEventListener("keydown", e => {
     const field = document.getElementById("inboxreply");
     if (field) { if (ibNarrow()) { IB.open = true; renderInbox(); } document.getElementById("inboxreply")?.focus(); }
   } else if (action === "open-box") {
-    if (item && item.box) openBox(item.box);
+    // On a row the focus was moved to, that row's box, whichever item is selected.
+    const of = row ? items.find(i => i.key === row.dataset.item) : item;
+    if (of && of.box) openBox(of.box);
   } else if (action.startsWith("answer-")) {
     ibAct(item, Number(action.slice(7)) - 1);
   }
@@ -4070,6 +4123,7 @@ document.getElementById("boxtabs").addEventListener("click", e => {
   const t = e.target.closest("[data-pane]");
   if (!t || !NX.box) return;
   setPane(NX.box, t.dataset.pane);
+  boxMovedTo = "";
   showBox(NX.box, true);
 });
 
@@ -4319,6 +4373,9 @@ function termOnScreen() {
   const pane = paneOf(NX.box);
   return pane === "agent" ? terms.get(NX.box) : pane === "shell" ? shells.get(NX.box) : null;
 }
+// The box the page went to by itself, because the one on screen was deleted. Its terminal is not
+// given the focus until the person goes to it, or the keys they type next would reach its agent.
+let boxMovedTo = "";
 // Show a box with its open tab. A terminal is made the first time its tab is shown and kept, so
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
 //
@@ -4340,7 +4397,7 @@ function showBox(name, asked = false) {
     if (asked) s.asked = true;
   }
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
-  if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
+  if (s) requestAnimationFrame(() => { fitTerm(s); if (boxMovedTo !== name) s.term.focus(); });
   else if (pane === "files") showFiles(name);
   else if (pane === "transcript") showTranscript(name);
   else if (pane === "rules") showRules(name);
@@ -4354,7 +4411,8 @@ function openBox(name) {
   if (!NX.tabs.includes(name)) NX.tabs.push(name);
   go("box", name, true);
 }
-function closeBox(name) {
+// Close a box's tab. `gone` when the box is, rather than the person closing its tab.
+function closeBox(name, gone = false) {
   const i = NX.tabs.indexOf(name);
   if (i < 0) return;
   NX.tabs.splice(i, 1);
@@ -4366,6 +4424,10 @@ function closeBox(name) {
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");
+    // Read once the box is shown, on the next frame; with no box left, the Inbox's item was not
+    // chosen either.
+    if (gone && next) boxMovedTo = next;
+    else if (gone) { IB.moved = true; renderInbox(); }
   } else {
     renderTabs(); renderRail(); saveView();
   }
@@ -5042,8 +5104,11 @@ let boxSetFor = "";
 let boxSetSaid = {};
 // Stop and Delete's own state, for the box the panel is showing: whether Delete is open, what the
 // loss route said (`undefined` while asking), what was typed, a press in flight, and the last
-// thing said.
-let boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
+// thing said. A press keeps the state it was made on, by box name while it runs (`boxEnding`), so
+// what comes of it is said of that box, whichever box's panel is open by then.
+const boxEndFresh = name => ({ name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" });
+let boxEnd = boxEndFresh("");
+const boxEnding = new Map();
 let boxLossTicket = 0;
 // A save in flight for the box on screen, kept apart from `boxEnd.busy` so Stop and Delete stay
 // pressable while the file is made.
@@ -5057,7 +5122,7 @@ function toggleBoxSettings() {
   boxSetOpen = !boxSetOpen;
   boxSetEl.hidden = !boxSetOpen;
   // Opened afresh, Delete starts closed: a loss read before the panel was closed may be stale.
-  if (boxSetOpen) boxEnd.name = "";
+  if (boxSetOpen) boxEnd = boxEndFresh("");
   renderBoxHead();
   if (boxSetOpen) loadBoxSettings(NX.box);
   const s = termOnScreen();
@@ -5071,7 +5136,7 @@ async function loadBoxSettings(name, again = false) {
   if (boxSetFor !== name) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note">asking for this box's settings…</div>`;
   if (!again) boxSetSaid = {};
   boxSetFor = name;
-  if (boxEnd.name !== name) boxEnd = { name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
+  if (boxEnd.name !== name) boxEnd = boxEnding.get(name) || boxEndFresh(name);
   let cur, sync;
   try {
     [cur, sync] = await Promise.all([
@@ -5256,7 +5321,16 @@ function boxEndOnBoard() {
   if (!boxSetOpen || !document.getElementById("bsend") || boxEnd.busy || boxEndKey(boxEnd.name) === boxEndDrawn) return;
   renderBoxEnd();
 }
-function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
+function endSays(end, said, tone) { end.said = said; end.tone = tone || ""; }
+// What a press on `end` came to: on its box's own panel, or, with that panel no longer on screen, a
+// refusal in a notice that names the box.
+function endCame(end, said, tone) {
+  end.busy = "";
+  boxEnding.delete(end.name);
+  endSays(end, said, tone);
+  if (boxSetOpen && NX.place === "box" && boxEnd === end) renderBoxEnd();
+  else if (tone === "bad") notice(`${end.name}: ${said}`, "warn");
+}
 async function askLoss(name) {
   const ticket = ++boxLossTicket;
   boxEnd.loss = undefined;
@@ -5271,23 +5345,25 @@ async function askLoss(name) {
   renderBoxEnd();
 }
 async function stopBox(name) {
-  boxEnd.busy = "stopping"; endSays("");
+  const end = boxEnd;
+  end.busy = "stopping"; endSays(end, "");
+  boxEnding.set(name, end);
   renderBoxEnd();
+  let came = ["Stopped. Its checkout is kept.", "ok"];
   try {
     const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
     const d = await r.json().catch(() => ({}));
     if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
-    endSays("Stopped. Its checkout is kept.", "ok");
-  } catch (e) { endSays(`Not stopped: ${e.message}`, "bad"); }
-  boxEnd.busy = "";
-  if (boxEnd.name !== name) return;
+  } catch (e) { came = [`Not stopped: ${e.message}`, "bad"]; }
   await loadBoxes();
-  if (boxEnd.open) askLoss(name); else renderBoxEnd();
+  endCame(end, ...came);
+  if (boxEnd === end && end.open) askLoss(name);
 }
 async function deleteBox(name) {
-  const typed = boxEnd.typed;
-  if (!destroyArmed(name, typed) || boxEnd.busy) return;
-  boxEnd.busy = "deleting"; endSays("");
+  const end = boxEnd, typed = end.typed;
+  if (!destroyArmed(name, typed) || end.busy) return;
+  end.busy = "deleting"; endSays(end, "");
+  boxEnding.set(name, end);
   renderBoxEnd();
   let d;
   try {
@@ -5296,31 +5372,33 @@ async function deleteBox(name) {
     });
     d = await r.json().catch(() => ({}));
     if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
-  } catch (e) {
-    boxEnd.busy = "";
-    endSays(`Not deleted: ${e.message}`, "bad");
-    renderBoxEnd();
-    return;
+  } catch (e) { endCame(end, `Not deleted: ${e.message}`, "bad"); return; }
+  // Gone, and its settings with it; another box's stay as they are. A warning is something left for
+  // the person to do (a token not revoked, a clone left behind), so it is a notice the page draws,
+  // which outlives the box's view (SKEIN-1651).
+  boxEnding.delete(name);
+  if (boxEnd === end) {
+    boxEnd = boxEndFresh("");
+    if (boxSetOpen) toggleBoxSettings();
   }
-  // Gone. A warning is something left for the person to do (a token not revoked, a clone left
-  // behind), so it is a notice the page draws, which outlives the box's view (SKEIN-1651).
-  boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
-  if (boxSetOpen) toggleBoxSettings();
-  closeBox(name);
+  closeBox(name, true);
   notice(destroyNotice(name, d), "warn");
   await loadBoxes();
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
-function askAgentToPush(name) {
-  setPane(name, "agent");
-  showBox(name);
-  const s = terms.get(name);
-  if (!s) return;
-  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
-  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
-  endSays("Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+async function askAgentToPush(name) {
+  const end = boxEnd;
+  if (end.asking) return;
+  end.asking = true;
+  endSays(end, "Waiting for its terminal to connect…");
+  const asked = typeToAgent(name, DESTROY_PUSH_ASK);
   renderBoxEnd();
+  const typed = await asked;
+  end.asking = false;
+  if (typed) endSays(end, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+  else endSays(end, "Nothing was typed: its terminal is not connected. Once its Agent tab shows the agent again, press Ask its agent to push first again.", "bad");
+  if (boxEnd === end) renderBoxEnd();
 }
 // ---------- Save to this Mac (SKEIN-1658) ----------
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or
@@ -5340,12 +5418,14 @@ async function saveBoxToMac(name) {
 }
 async function saveFromDelete(name) {
   if (boxSaving) return;
-  boxSaving = name; endSays("");
+  const end = boxEnd;
+  boxSaving = name; endSays(end, "");
   renderBoxEnd();
-  try { endSays(await saveBoxToMac(name), "ok"); }
-  catch (e) { endSays(`Not saved: ${e.message}`, "bad"); }
+  try { endSays(end, await saveBoxToMac(name), "ok"); }
+  catch (e) { endSays(end, `Not saved: ${e.message}`, "bad"); }
   boxSaving = "";
-  if (boxEnd.name === name) renderBoxEnd();
+  if (boxEnd === end) renderBoxEnd();
+  else if (end.tone === "bad") notice(`${name}: ${end.said}`, "warn");
 }
 // Save one setting: its write alone, then the panel read again so it shows what is now in force. One
 // at a time, in the order they were made. `fields` are the ones it carries (`rdSent`, redraw.js), so
@@ -5395,7 +5475,7 @@ boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bswirego")) { wireBox(boxSetFor); return; }
   if (e.target.closest("#bsrestartagent")) { restartWiredAgent(boxSetFor); return; }
   if (e.target.closest("#bsdel")) {
-    boxEnd.open = !boxEnd.open; endSays("");
+    boxEnd.open = !boxEnd.open; endSays(boxEnd, "");
     if (boxEnd.open) askLoss(name); else renderBoxEnd();
     return;
   }
@@ -5508,6 +5588,27 @@ function attachTerminal(box) {
   const s = (kind === "shell" ? shells : terms).get(box);
   if (s && (s.dead || s.ws.readyState > 1)) reconnectTerm(box, kind);
   return attachSid(box, kind);
+}
+
+// Type `words` into the agent of `box`, on its Agent tab, without sending them. Whether they were
+// typed: a terminal that dropped is reconnected first, and one still connecting is typed into once
+// it has shown something, since skein takes the socket before it can say the box refuses it.
+async function typeToAgent(box, words) {
+  setPane(box, "agent");
+  attachTerminal(box);
+  const s = terms.get(box);
+  if (!s) return false;
+  const type = () => { s.ws.send(new TextEncoder().encode(words)); return true; };
+  if (s.live && s.ws.readyState === 1) return type();
+  return new Promise(typed => {
+    const shown = e => {
+      if (typeof e.data === "string") return;
+      s.ws.removeEventListener("message", shown);
+      typed(type());
+    };
+    s.ws.addEventListener("message", shown);
+    s.ws.addEventListener("close", () => typed(false), { once: true });
+  });
 }
 
 // Turn a DataTransferItem list into [{rel, file}], expanding dropped folders (webkitGetAsEntry is
@@ -5874,11 +5975,21 @@ function repoCiBuildRows() {
       `<input type="text" id="rpcicap"${off} value="${esc(c ? c.cap : "")}" placeholder="${esc(c ? c.placeholder : "")}" spellcheck="false" aria-label="The most the CI build folders may hold, such as 8g or 512m">`,
       hint("rpcicapsays", c && c.capSays));
 }
+// Each running box on the old caches, and its restart as the box view asks it and runs it
+// (`boxRestarts`, box.js): one question and one answer for a box, whichever page it is on.
+const repoRestartPlan = name => boxRestartPlan(boxNamed(name), groupOf, [...loginRestartAlso(name, NX.health), "caches"]);
 function repoRestartLine() {
   const names = RP.restart.kinds || [];
   if (!names.length) return "";
+  const asked = names.map(n => [n, boxRestarts.get(n)]).filter(([, r]) => r && r.asking);
   return `<div class="rprestart" id="rprestart"><span>Still on the old caches until restarted:</span>`
-    + names.map(n => `<button type="button" class="btn" data-restart="${esc(n)}">Restart ${esc(n)}</button>`).join("") + `</div>`;
+    + names.map(n => {
+      const r = boxRestarts.get(n);
+      return `<button type="button" class="btn" data-restart="${esc(n)}"${r && (r.busy || r.asking) ? " disabled" : ""}>${r && r.busy ? "Restarting" : "Restart"} ${esc(n)}${r && r.busy ? "…" : ""}</button>`;
+    }).join("") + `</div>`
+    + asked.map(([n, r]) => `<div class="updask" role="group" aria-label="${esc(r.plan.question)}" data-restart-ask="${esc(n)}"><span><b>${esc(r.plan.question)}</b> ${esc(r.plan.says)}</span>`
+      + `<span class="updacts"><button type="button" class="btn" data-restart-no="${esc(n)}">Cancel</button>`
+      + `<button type="button" class="btn primary" data-restart-yes="${esc(n)}">${esc(r.plan.button)}</button></span></div>`).join("");
 }
 
 function renderRepo() {
@@ -6083,7 +6194,7 @@ async function removeRepoNow() {
     loadBoxes();
     return;
   }
-  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name);
+  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name, true);
   closeRepoRemove();
   RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
   go("fleet");
@@ -6094,14 +6205,10 @@ async function removeRepoNow() {
 }
 // The safe step for one box: its Agent tab opened with the request typed and not sent, as a box's
 // own Delete does (`askAgentToPush`). The page leaves the repo for the box, so Remove closes.
-function repoAskPush(name) {
+async function repoAskPush(name) {
   closeRepoRemove();
-  setPane(name, "agent");
-  openBox(name);
-  const s = terms.get(name);
-  if (!s) return;
-  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
-  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
+  if (await typeToAgent(name, DESTROY_PUSH_ASK)) return;
+  notice(`Nothing was typed to ${name}: its terminal is not connected. Once its Agent tab shows the agent again, ask it there to push its branches.`, "warn");
 }
 document.addEventListener("click", e => {
   const over = e.target.closest("#rprmbox");
@@ -6445,22 +6552,42 @@ function saveRepoCiBuilds(key, el) {
     return { text: "Saved.", tone: "ok" };
   });
 }
-async function restartFromRepo(name, btn) {
-  btn.disabled = true; btn.textContent = `Restarting ${name}…`;
-  let d = {};
-  try { d = await (await fetch(`/api/boxes/${encodeURIComponent(name)}/restart`, { method: "POST" })).json(); }
-  catch (e) { d = { ok: false, error: e.message }; }
-  RP.restart.kinds = (RP.restart.kinds || []).filter(n => n !== name || !d.ok);
-  RP.said.kinds = d.ok ? { text: `${name} restarted with the new caches.`, tone: "ok" } : { text: `${name} not restarted: ${d.error || "no reason given"}`, tone: "bad" };
+function askRestartFromRepo(name) {
+  const plan = repoRestartPlan(name), mine = boxRestarts.get(name);
+  if (mine && (mine.busy || mine.asking)) return;
+  if (!plan || !plan.can) {
+    RP.said.kinds = { text: `${name} not restarted: ${plan ? plan.why : "it is no longer here."}`, tone: "bad" };
+    renderRepo();
+    return;
+  }
+  askBoxRestart(name, plan);
   renderRepo();
-  loadBoxes();
+  // Cancel has the focus, so a stray Enter costs nothing.
+  repoEl.querySelector(`[data-restart-no="${CSS.escape(name)}"]`)?.focus();
+}
+async function restartFromRepo(name) {
+  const id = RP.id, r = boxRestarts.get(name);
+  if (!r || !r.asking) return;
+  const run = restartBoxNow(name, r.plan);
+  renderRepo();
+  await run;
+  const came = boxRestarts.get(name);
+  if (RP.id !== id || !came || came.asking) return;
+  const ok = came.tone === "ok";
+  if (ok) RP.restart.kinds = (RP.restart.kinds || []).filter(n => n !== name);
+  RP.said.kinds = { text: ok ? `${name} restarted with the new caches.` : came.said, tone: came.tone };
+  renderRepo();
 }
 if (repoEl) {
   repoEl.addEventListener("click", e => {
     const box = e.target.closest("[data-box]");
     if (box) { openBox(box.dataset.box); return; }
     const restart = e.target.closest("[data-restart]");
-    if (restart) { restartFromRepo(restart.dataset.restart, restart); return; }
+    if (restart) { askRestartFromRepo(restart.dataset.restart); return; }
+    const no = e.target.closest("[data-restart-no]");
+    if (no) { cancelBoxRestart(no.dataset.restartNo); renderRepo(); return; }
+    const yes = e.target.closest("[data-restart-yes]");
+    if (yes) { restartFromRepo(yes.dataset.restartYes); return; }
     if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { if (RP.rec && RP.rec.archived) archiveRepoNow(false); else pressArchive(); return; }
@@ -7068,6 +7195,10 @@ async function loadArListing() {
   }
   if (ticket === arTicket) renderAddRepo();
 }
+// The repository made on GitHub for the choice on screen, when a step after the make failed: only
+// while "New on GitHub" still names that one. Any other choice is added as itself.
+const arMadeKey = () => JSON.stringify([AR.create.owner.trim() || AR.identity, AR.create.name.trim()]);
+const arMade = () => AR.mode === "create" && AR.made && AR.made.key === arMadeKey() ? AR.made : null;
 const arIdentity = () => AR.ids.find(i => i.id === AR.identity) || null;
 // What Add will add: the picked row, the new repository's name, or the pasted URL.
 function arTarget() {
@@ -7097,10 +7228,12 @@ function arRows() {
 function renderAddRepo() {
   if (!AR.open) return;
   const ident = arIdentity();
+  // What is being added, or already is, is not chosen again.
+  const locked = AR.busy || AR.added ? " disabled" : "";
   const seg = [["github", "From GitHub"], ["create", "New on GitHub"], ["paste", "Paste a URL"], ["local", "On this machine only"]]
-    .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
+    .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${locked}>${t}</button>`).join("");
   const asMenu = AR.ids.length
-    ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
+    ? `<select id="aras" aria-label="The identity to add it as"${locked}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
     : AR.idsUnread ? `<span class="rphint bad" id="arunread">${esc(AR.idsUnread)}</span>`
     : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
@@ -7111,7 +7244,7 @@ function renderAddRepo() {
     if (!AR.identity) body += `<div class="note">Choose an identity to list what it can reach.</div>`;
     else if (!AR.listing) body += `<div class="note">asking GitHub what ${esc(ident ? ident.label : AR.identity)} can reach…</div>`;
     else {
-      body += rows.length ? rows.map(r => `<button type="button" class="arrow${AR.pick && AR.pick.slug === r.slug ? " on" : ""}" data-slug="${esc(r.slug)}"${r.pickable && !AR.busy ? "" : " disabled"}>`
+      body += rows.length ? rows.map(r => `<button type="button" class="arrow${AR.pick && AR.pick.slug === r.slug ? " on" : ""}" data-slug="${esc(r.slug)}"${r.pickable && !locked ? "" : " disabled"}>`
         + `<span class="arradio"></span><span class="mono arslug">${esc(r.slug)}</span><span class="dim arvis">${esc(r.visibility)}</span>`
         + `<span class="dim arwhen">${esc(r.when)}</span><span class="aracc ${r.tone}">${esc(r.access)}</span></button>`).join("")
         : `<div class="note">${AR.query ? "No repo matches." : "GitHub lists none this identity can reach."}</div>`;
@@ -7126,21 +7259,20 @@ function renderAddRepo() {
     const prob = AR.create.name ? addRepoNameProblem(AR.create.name) : "";
     body += `<div class="arline"><span class="dim">As</span>${asMenu}</div>`;
     if (ident && !ident.canCreate) body += `<div class="note arnote">${esc(ident.label)} holds ${esc(ident.holds)}; making a repository takes a token. Make it on GitHub and pick it from the list, or choose another identity.</div>`;
-    body += `<div class="arfields"><label>Owner<input type="text" id="arowner" value="${esc(AR.create.owner)}" placeholder="${esc((ident && ident.login) || "your account")}" spellcheck="false"></label>`
-      + `<label>Name<input type="text" id="arname" value="${esc(AR.create.name)}" placeholder="new-repo" spellcheck="false"></label>`
-      + `<label class="archeck"><input type="checkbox" id="arprivate"${AR.create.private ? " checked" : ""}> Private</label></div>`
+    body += `<div class="arfields"><label>Owner<input type="text" id="arowner" value="${esc(AR.create.owner)}" placeholder="${esc((ident && ident.login) || "your account")}" spellcheck="false"${locked}></label>`
+      + `<label>Name<input type="text" id="arname" value="${esc(AR.create.name)}" placeholder="new-repo" spellcheck="false"${locked}></label>`
+      + `<label class="archeck"><input type="checkbox" id="arprivate"${AR.create.private ? " checked" : ""}${locked}> Private</label></div>`
       + (prob ? `<div class="rpsaid bad">${esc(prob)}</div>` : "")
       + `<div class="dim">It is made with a first commit, so its first box has a branch to start on. Leave Owner empty for ${esc((ident && ident.login) || "the identity's own account")}; name an organisation to make it there.</div>`;
   } else if (AR.mode === "paste") {
     const p = AR.paste ? addRepoPasted(AR.paste) : { problem: "" };
     body += `<div class="arline"><span class="dim">As</span>${asMenu}</div>`;
-    body += `<div class="arfields"><label class="arwide">Git URL<input type="text" id="arpaste" value="${esc(AR.paste)}" placeholder="https://github.com/owner/repo or git@…" spellcheck="false"></label></div>`
+    body += `<div class="arfields"><label class="arwide">Git URL<input type="text" id="arpaste" value="${esc(AR.paste)}" placeholder="https://github.com/owner/repo or git@…" spellcheck="false"${locked}></label></div>`
       + (p.problem ? `<div class="rpsaid bad" id="arpasteprob">${esc(p.problem)}</div>` : "")
       + `<div class="dim">A repo that is not on GitHub can be added: its boxes commit, and skein gives them nothing to push with.</div>`;
   } else {
     const L = AR.local;
     const lt = arLocalTarget();
-    const locked = AR.busy || AR.added ? " disabled" : "";
     const how = ADD_REPO_LOCAL_STARTS.find(x => x.key === L.start) || ADD_REPO_LOCAL_STARTS[0];
     body += `<div class="note" id="arlocal">Kept on this machine and nowhere else. Git still tracks every change: its boxes clone from a master copy skein keeps and push to it. They get no GitHub token until you give it a GitHub identity on its page, once it is added.</div>`
       + `<div class="arfields"><label>Name<input type="text" id="arlname" value="${esc(L.name)}" placeholder="my-project" spellcheck="false"${locked}></label></div>`
@@ -7168,8 +7300,8 @@ function renderAddRepo() {
   const local = AR.mode === "local";
   const sending = local && AR.local.picked && AR.at === "upload" ? `${AR.local.sent} of ${AR.local.picked.files.length} files sent` : "";
   const steps = addRepoSteps({
-    create: !local && (!!(t && t.create) || !!AR.made), local: local ? AR.local.start : "", slug: t ? t.slug : (local ? AR.local.name.trim() : ""),
-    identity: !local && ident ? ident.label : "", box: AR.box || AR.boxKey, branch: AR.branch, at: AR.at, done: AR.done, failed: AR.failed, sent: sending,
+    create: !!(t && t.create), local: local ? AR.local.start : "", slug: t ? t.slug : (local ? AR.local.name.trim() : ""),
+    identity: !local && ident ? ident.label : "", box: AR.box || AR.boxKey, branch: AR.branch, at: AR.at, done: arMade() ? [...AR.done, "create"] : AR.done, failed: AR.failed, sent: sending,
   });
   const side = `<aside class="arside"><span class="lab">What happens when you add it</span>`
     + steps.map((s, i) => `<div class="arstep ${s.state}" data-step="${s.key}"><span class="arsn">${s.state === "done" ? "✓" : s.state === "failed" ? "!" : i + 1}</span>`
@@ -7208,16 +7340,18 @@ async function runAddRepo() {
   const json = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
     let pick = t;
-    if (t.create && !AR.made) {
+    if (t.create && !arMade()) {
       AR.at = "create"; renderAddRepo();
+      const key = arMadeKey();
       try {
-        AR.made = (await arJson("/api/github/repos", { method: "POST", ...json({
+        const made = (await arJson("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
         }) })).v;
+        AR.made = { ...made, key };
       } catch (e) { arFail("create", e.message); return; }
-      AR.done.push("create");
     }
-    if (AR.made) pick = { slug: AR.made.slug, source: AR.made.clone_url, credential: AR.made.credential };
+    const made = arMade();
+    if (made) pick = { slug: made.slug, source: made.clone_url, credential: made.credential };
     // A folder goes up first, a file a request, under a ticket of this dialog's own. Carrying on
     // after a failure sends only what has not gone: `sent` counts the files that arrived.
     if (t.local && t.local.start === "folder" && !AR.added && !AR.local.uploaded) {
@@ -8544,6 +8678,19 @@ async function pressUpdateSkein() {
   tailUpdate();
 }
 
+// The page as the new build serves it. Never over what is typed on it, or a dialog that is open: the
+// reload is then the person's press.
+function updReload() {
+  const free = () => !rdPageTyped && !dlgOpen();
+  const said = free() ? notice(UPD_WORDS.updated) : 0;
+  // After a beat: the new binary has to be the one that answers the reload.
+  setTimeout(() => {
+    if (free()) { location.reload(); return; }
+    closeNotice(said);
+    notice(UPD_WORDS.updatedHeld, "", { label: UPD_WORDS.reload, run: () => location.reload() });
+  }, 2500);
+}
+
 // Read the log by offset until it says the run ended. A failed poll is not a failed build: the
 // last thing a good update does is replace this server, so the poll in flight then dies, and the
 // next one carries on from the offset whichever binary answers it.
@@ -8569,9 +8716,7 @@ function tailUpdate() {
       if (UPD.state) UPD.state.running = false;
       if (r.cancelled) { UPD.ended = "cancelled"; loadUpdate(false); return; }
       if (r.ok) {
-        notice(UPD_WORDS.updated);
-        // After a beat: the new binary has to be the one that answers the reload.
-        setTimeout(() => location.reload(), 2500);
+        updReload();
       } else {
         notice(UPD_WORDS.failed, "warn");
       }
@@ -9058,6 +9203,16 @@ function memoryPlaceRepo() {
 function openMemoryPlace() { openMemories(memoryPlaceRepo()); }
 function openMemories(repo) {
   if (!repo) { go("inbox"); return; }
+  // Another repo's page is not opened over text here that is not saved: this one is shown instead,
+  // saying so, as another file is not (`pickMemory`).
+  if (MM.repo && MM.repo !== repo && (memDirty() || mrTyped())) {
+    if (memDirty()) { MM.past = null; MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first, then open ${repo}'s.`, tone: "bad" }; }
+    else MR.said = { text: `The rule you are writing is not saved. Save or cancel it first, then open ${repo}'s.`, tone: "bad" };
+    NX.repo = MM.repo;
+    go("memories");
+    renderMemories();
+    return;
+  }
   if (MM.repo !== repo) MM = memFresh(repo);
   NX.repo = repo;
   go("memories");
@@ -9073,6 +9228,13 @@ async function memAsk(url, opts) {
     throw e;
   }
   return r.json();
+}
+// Whether a rule is being written that is not what the page has for it.
+function mrTyped() {
+  if (MR.mode === "add") return !!MR.draft.trim();
+  if (MR.mode !== "edit") return false;
+  const { person, repo } = rulesShared(MR.read);
+  return MR.draft !== (([...person.active, ...repo.active].find(r => r.id === MR.id) || {}).text || "");
 }
 const memDirty = () => !!MM.file && memoryChanged(MM.file.text, MM.draft);
 
@@ -10172,7 +10334,7 @@ function takeBoxes(listed, at) {
   // A tab for a box this page knew and this list leaves out goes, and the view is saved without
   // it (closeBox). The tabs restored from the saved view are known from the first list on.
   if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
-  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name, true);
   for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
   renderAll();
   frAfterBoxes();
@@ -10409,7 +10571,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
-  const inField = !inTerm && (t.tagName === "INPUT" || keyIsTyped(e));
+  const inField = !inTerm && keyIsFields(e);
   // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
   const dialogOpen = dlgOpen();
   const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });

@@ -79,6 +79,8 @@ export const UPD_WORDS = {
   updateSays: "Fetches, rebuilds in the sandbox and restarts the cockpit. It takes minutes, and this page reconnects by itself.",
   startFailed: why => `Could not start the update: ${why}`,
   updated: "skein is updated. Reloading…",
+  updatedHeld: "skein is updated. This page has not reloaded by itself, because a reload drops anything typed here and not sent or saved.",
+  reload: "Reload",
   failed: "The update failed. The log says where.",
   stalled: mins => `No progress: nothing has been written to the update log for ${mins} minutes.`,
   stalledWhy: "It may be waiting on a network that has stopped answering, or on one long build step. The log's last lines are below.",

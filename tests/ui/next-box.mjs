@@ -971,6 +971,41 @@ await check("pushing first types the request into the Agent and does not send it
   const times = ((await screenOf("agent", BOX)).match(/push every branch/g) || []).length;
   if (times !== 1) throw new Error(`the request is on the agent's screen ${times} times, so it was sent`);
 });
+// SKEIN-2072. The Agent's socket is closed under the page, as a dropped connection closes it, and
+// then every new one is refused. What would make it fail: "Typed" said of a socket that is gone, or
+// the request parked on it for ever; or a dropped terminal not reconnected when it can be.
+await check("a dropped terminal is reconnected and typed into, and one that cannot be is said to be, with nothing typed", async () => {
+  const drop = async () => {
+    await page.evaluate(n => terms.get(n).ws.close(), BOX);
+    if (!(await until(() => page.evaluate(n => terms.get(n).ws.readyState === 3, BOX)))) throw new Error("the terminal did not drop, so this proves nothing");
+  };
+  // What goes out on a socket that is open; the screen may still show the request typed before.
+  await page.evaluate(() => {
+    window.__typed = [];
+    const send = window.__realSend = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (d) { if (this.readyState === 1 && typeof d !== "string") window.__typed.push(new TextDecoder().decode(d)); return send.call(this, d); };
+  });
+  const typed = async () => (await page.evaluate(() => window.__typed)).filter(t => t.includes("push every branch")).length;
+  await drop();
+  await page.locator("#bspush").click();
+  if (!(await until(async () => (await typed()) === 1))) throw new Error(`the request went out ${await typed()} times on an open terminal, and the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+  if (!(await until(async () => (await text("#bsendsaid")).startsWith("Typed into its Agent tab")))) throw new Error(`the panel says ${await text("#bsendsaid")}`);
+  await page.evaluate(() => {
+    window.__realWS = window.WebSocket;
+    window.WebSocket = class extends window.__realWS { constructor(u) { super(String(u).replace("/terminal?", "/no-terminal?")); } };
+  });
+  try {
+    await drop();
+    await page.locator("#bspush").click();
+    if (!(await until(async () => (await text("#bsendsaid")).startsWith("Nothing was typed: its terminal is not connected.")))) throw new Error(`the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+    // The same request from the repo page's Remove, which leaves for the box and says it in a notice.
+    await page.evaluate(n => { repoAskPush(n); }, BOX);
+    if (!(await until(async () => (await page.locator("#notices .ntext").allInnerTexts()).some(t => t.startsWith(`Nothing was typed to ${BOX}: its terminal is not connected.`))))) throw new Error("the repo page's Push branch says nothing");
+    if ((await typed()) !== 1) throw new Error("something was typed though it says nothing was");
+  } finally {
+    await page.evaluate(n => { window.WebSocket = window.__realWS; WebSocket.prototype.send = window.__realSend; notices.length = 0; renderNotices(); reconnectTerm(n, "agent"); }, BOX);
+  }
+});
 // SKEIN-2011: while the stop runs, Delete is held back and the panel says why. What would make it
 // fail: nothing said while the press is in flight, which is how it was.
 await check("Stop says it keeps the checkout, says Delete waits while it runs, and stops", async () => {
@@ -985,6 +1020,70 @@ await check("Stop says it keeps the checkout, says Delete waits while it runs, a
   if (!(await until(async () => (await text("#bsendsaid")).includes("Stopped.")))) throw new Error(`the panel says ${await text("#bsend")}`);
   if (JSON.stringify(stops) !== JSON.stringify(["POST"])) throw new Error(`stop sent ${JSON.stringify(stops)}`);
 });
+// SKEIN-2072: the person goes to another box while a Stop or a Delete runs, held here until let go.
+// What would make it fail: what came of it written on whichever box's panel is open by then, or a
+// delete closing that panel. The second box is a row the first one's is copied into; its routes
+// answer from this page's stubs or refuse, and nothing here needs more of it.
+await check("what came of a Stop or a Delete is said of its own box, and the panel of the box open by then is left alone", async () => {
+  const TWO = "alpha-three";
+  const row = (await page.evaluate(() => NX.boxes)).find(b => b.name === BOX);
+  const list = route => route.fulfill(json([BOX, TWO].map(name => ({ ...row, name, state: "idle", agent: "claude" }))));
+  await page.route("**/api/boxes", list);
+  await page.route(`**/api/boxes/${TWO}/settings`, route => route.fulfill(json({ ...settings, name: TWO })));
+  let held = null;
+  const hold = route => { held = route; };
+  await page.route(`**/api/boxes/${BOX}/stop`, hold);
+  await page.route(`**/api/boxes/${BOX}/destroy`, hold);
+  const panelOf = async n => {
+    await page.evaluate(b => openBox(b), n);
+    if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+    if (!(await until(async () => (await page.locator(`#bsend[data-subject="${n}"]`).count()) === 1))) throw new Error(`${n}'s settings did not open`);
+  };
+  const untouched = async when => {
+    if (!(await page.locator("#boxset").isVisible())) throw new Error(`${when}: the other box's settings were closed`);
+    if ((await page.locator("#bstyped").inputValue()) !== "alpha-thr") throw new Error(`${when}: what was typed there is gone`);
+    if (await text("#bsendsaid")) throw new Error(`${when}: the other box's panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+  };
+  const noticed = async want => {
+    if (!(await until(async () => (await page.locator("#notices .ntext").allInnerTexts()).includes(want)))) throw new Error(`notices: ${JSON.stringify(await page.locator("#notices .ntext").allInnerTexts())}`);
+  };
+  try {
+    await page.evaluate(() => loadBoxes());
+    await panelOf(BOX);
+    await page.locator("#bsstop").click();
+    if (!(await until(() => held))) throw new Error("no stop was sent");
+    await panelOf(TWO);
+    await openDelete();
+    await page.locator("#bstyped").fill("alpha-thr");
+    await held.fulfill(json({ ok: false, error: "its session would not end" }));
+    held = null;
+    await noticed("alpha-main: Not stopped: its session would not end");
+    await untouched("after the stop");
+    await panelOf(BOX);
+    await openDelete();
+    await page.locator("#bstyped").fill(BOX);
+    await page.locator("#bsdelgo").click();
+    if (!(await until(() => held))) throw new Error("no delete was sent");
+    await panelOf(TWO);
+    await openDelete();
+    await page.locator("#bstyped").fill("alpha-thr");
+    // Back on its own panel the delete is still under way, not offered again.
+    await panelOf(BOX);
+    if (!(await until(() => page.locator("#bsdel").isDisabled()))) throw new Error("a delete under way is offered again");
+    await panelOf(TWO);
+    await openDelete();
+    await page.locator("#bstyped").fill("alpha-thr");
+    await held.fulfill(json({ ok: true, warning: "its token was not revoked" }));
+    await noticed("alpha-main is deleted, but its token was not revoked");
+    await untouched("after the delete");
+  } finally {
+    await page.unroute("**/api/boxes", list);
+    await page.unroute(`**/api/boxes/${TWO}/settings`);
+    await page.unroute(`**/api/boxes/${BOX}/stop`, hold);
+    await page.unroute(`**/api/boxes/${BOX}/destroy`, hold);
+    await page.evaluate(([one, two]) => { notices.length = 0; renderNotices(); closeBox(two); loadBoxes(); openBox(one); }, [BOX, TWO]);
+  }
+});
 await check("a delete the server accepts closes the box", async () => {
   refuseDestroy = "";
   await openDelete();
@@ -996,6 +1095,47 @@ await check("a delete the server accepts closes the box", async () => {
   // The notice is drawn as the box's view closes, so there being none now is there being none.
   if (await page.locator("#notices").count()) throw new Error(`a delete with nothing left to do said ${JSON.stringify(await text("#notices"))}`);
   await page.evaluate(n => openBox(n), BOX);
+});
+// SKEIN-2072. A box deleted from its own page, and one the list no longer has. What would make it
+// fail: the terminal of the box the page moves to given the focus, so what is typed next reaches
+// its agent; or that terminal never focused, when the person goes to it themselves.
+await check("after a delete the page moves to another box, and what is typed next reaches no terminal", async () => {
+  const GONE = "alpha-gone";
+  const row = (await page.evaluate(() => NX.boxes)).find(b => b.name === BOX);
+  let names = [BOX, GONE];
+  const list = route => route.fulfill(json(names.map(name => ({ ...row, name, state: "idle", agent: "claude" }))));
+  await page.route("**/api/boxes", list);
+  await page.route(`**/api/boxes/${GONE}/settings`, route => route.fulfill(json({ ...settings, name: GONE })));
+  await page.route(`**/api/boxes/${GONE}/unpushed`, route => route.fulfill(json({ known: true, commits: 0, changes: 0, stashes: 0, from: "box" })));
+  await page.route(`**/api/boxes/${GONE}/destroy`, route => { names = [BOX]; route.fulfill(json({ ok: true })); });
+  const typedNowhere = async (words, how) => {
+    if (!(await until(async () => (await page.evaluate(() => NX.place === "box" && NX.box)) === BOX))) throw new Error(`${how}: the page did not move to ${BOX}`);
+    await page.waitForTimeout(300);
+    await page.keyboard.type(words);
+    await page.waitForTimeout(500);
+    if ((await screenOf("agent", BOX)).includes(words)) throw new Error(`${how}: what was typed reached ${BOX}'s agent`);
+  };
+  const reopen = async () => { names = [BOX, GONE]; await page.evaluate(() => loadBoxes()); await page.evaluate(n => openBox(n), GONE); };
+  try {
+    await page.evaluate(n => { setPane(n, "agent"); openBox(n); }, BOX);
+    await reopen();
+    await openDelete();
+    await page.locator("#bstyped").fill(GONE);
+    await page.locator("#bsdelgo").click();
+    await typedNowhere("zqzq", "deleted here");
+    await reopen();
+    names = [BOX];
+    await page.evaluate(() => loadBoxes());
+    await typedNowhere("zxzx", "gone from the list");
+    await page.evaluate(n => openBox(n), BOX);
+    await page.waitForTimeout(300);
+    await page.keyboard.type("zyzy");
+    if (!(await until(async () => (await screenOf("agent", BOX)).includes("zyzy")))) throw new Error("gone to by the person, its terminal does not take what is typed");
+  } finally {
+    await page.unroute("**/api/boxes", list);
+    for (const r of ["settings", "unpushed", "destroy"]) await page.unroute(`**/api/boxes/${GONE}/${r}`);
+    await page.evaluate(([one, two]) => { closeBox(two); loadBoxes(); openBox(one); }, [BOX, GONE]);
+  }
 });
 await check("a delete that left something to do says so in the page, until it is closed", async () => {
   destroyWarning = "its work-tracking token was not revoked: revoke it by hand";

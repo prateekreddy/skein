@@ -43,6 +43,16 @@ function memoryPlaceRepo() {
 function openMemoryPlace() { openMemories(memoryPlaceRepo()); }
 function openMemories(repo) {
   if (!repo) { go("inbox"); return; }
+  // Another repo's page is not opened over text here that is not saved: this one is shown instead,
+  // saying so, as another file is not (`pickMemory`).
+  if (MM.repo && MM.repo !== repo && (memDirty() || mrTyped())) {
+    if (memDirty()) { MM.past = null; MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first, then open ${repo}'s.`, tone: "bad" }; }
+    else MR.said = { text: `The rule you are writing is not saved. Save or cancel it first, then open ${repo}'s.`, tone: "bad" };
+    NX.repo = MM.repo;
+    go("memories");
+    renderMemories();
+    return;
+  }
   if (MM.repo !== repo) MM = memFresh(repo);
   NX.repo = repo;
   go("memories");
@@ -58,6 +68,13 @@ async function memAsk(url, opts) {
     throw e;
   }
   return r.json();
+}
+// Whether a rule is being written that is not what the page has for it.
+function mrTyped() {
+  if (MR.mode === "add") return !!MR.draft.trim();
+  if (MR.mode !== "edit") return false;
+  const { person, repo } = rulesShared(MR.read);
+  return MR.draft !== (([...person.active, ...repo.active].find(r => r.id === MR.id) || {}).text || "");
 }
 const memDirty = () => !!MM.file && memoryChanged(MM.file.text, MM.draft);
 

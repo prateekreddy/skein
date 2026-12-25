@@ -266,6 +266,19 @@ async function pressUpdateSkein() {
   tailUpdate();
 }
 
+// The page as the new build serves it. Never over what is typed on it, or a dialog that is open: the
+// reload is then the person's press.
+function updReload() {
+  const free = () => !rdPageTyped && !dlgOpen();
+  const said = free() ? notice(UPD_WORDS.updated) : 0;
+  // After a beat: the new binary has to be the one that answers the reload.
+  setTimeout(() => {
+    if (free()) { location.reload(); return; }
+    closeNotice(said);
+    notice(UPD_WORDS.updatedHeld, "", { label: UPD_WORDS.reload, run: () => location.reload() });
+  }, 2500);
+}
+
 // Read the log by offset until it says the run ended. A failed poll is not a failed build: the
 // last thing a good update does is replace this server, so the poll in flight then dies, and the
 // next one carries on from the offset whichever binary answers it.
@@ -291,9 +304,7 @@ function tailUpdate() {
       if (UPD.state) UPD.state.running = false;
       if (r.cancelled) { UPD.ended = "cancelled"; loadUpdate(false); return; }
       if (r.ok) {
-        notice(UPD_WORDS.updated);
-        // After a beat: the new binary has to be the one that answers the reload.
-        setTimeout(() => location.reload(), 2500);
+        updReload();
       } else {
         notice(UPD_WORDS.failed, "warn");
       }

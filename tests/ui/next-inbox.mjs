@@ -408,7 +408,7 @@ await check("the answered question leaves the list and the package is selected",
 // What would make this fail: the number keys not wired, or `3` not the package's Deny.
 await check("the 3 key denies the package, as its third answer", async () => {
   await until(async () => (await detail.locator(".opt").count()) === 3);
-  await page.locator("body").click({ position: { x: 600, y: 860 } }).catch(() => {});
+  await page.locator("#inboxlist .qrow").first().click();
   await page.keyboard.press("3");
   const state = async () => page.evaluate(async () => {
     const r = await fetch("/api/fleet/substrate");
@@ -669,6 +669,135 @@ await check("the accepted rule ask is listed under Answered today, with the rule
 });
 await page.unroute("**/api/queue/*", ruleAnswered);
 
+console.log("\nkeys on what has the focus, and on a request that went away");
+// SKEIN-2072. Permission prompts of two boxes, as the queue names them; `openBox` is watched rather
+// than run, since the second box is not in this fixture.
+const OF_B = { ...READ, name: "alpha-two", id: "toolu_03", ref: "k3bxx", headline: "/etc/hosts", waiting_secs: 10,
+  permission: { ...READ.permission, input: { file_path: "/etc/hosts" } } };
+const OF_C = { ...READ, id: "toolu_04", ref: "k4cxx", headline: "/etc/passwd", waiting_secs: 5,
+  permission: { ...READ.permission, input: { file_path: "/etc/passwd" } } };
+await page.route("**/api/queue/*", promptAnswered);
+await page.evaluate(() => { window.__openBox = openBox; window.__opened = []; openBox = n => { window.__opened.push(n); }; });
+const opened = () => page.evaluate(() => window.__opened.splice(0));
+const showQueue = async (list, sel) => {
+  fakeQueue = list;
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(list.map(r => r.headline))))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (sel !== undefined) await page.locator("#inboxlist .qrow").nth(sel).click();
+};
+const asks = () => detail.locator(".idask").innerText().catch(() => "");
+// What would make this fail: the Inbox's Enter taken from the button that has the focus, which
+// opened the box and sent nothing.
+await check("Enter on a focused answer presses that answer, and opens no box", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await until(async () => (await detail.locator(".opt").count()) === 3);
+  const before = answers.length;
+  await detail.locator(".opt", { hasText: "Deny" }).focus();
+  await page.keyboard.press("Enter");
+  if (!(await until(() => answers.length === before + 1))) throw new Error(`nothing was sent; it opened ${JSON.stringify(await opened())}`);
+  if (answers[before].path !== `/api/queue/${PUSH.ref}` || answers[before].body.decision !== "deny") throw new Error(`sent ${JSON.stringify(answers[before])}`);
+  const boxes = await opened();
+  if (boxes.length) throw new Error(`it opened ${JSON.stringify(boxes)}`);
+});
+await check("Enter on a rail button goes where that button goes", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await page.locator("#nav-fleet").focus();
+  await page.keyboard.press("Enter");
+  if (!(await until(() => page.evaluate(() => NX.place === "fleet")))) throw new Error(`the page is at ${await page.evaluate(() => NX.place)}, and opened ${JSON.stringify(await opened())}`);
+  await page.evaluate(() => go("inbox"));
+});
+// What would make this fail: Enter on a row opening the selected item's box and not the row's, or
+// the focus left on the first row while `j` moves the selection from it.
+await check("Enter with nothing focused opens the selected item's box, and on a row that row's", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Enter");
+  if (JSON.stringify(await opened()) !== JSON.stringify([BOX])) throw new Error("with nothing focused it did not open the selected item's box");
+  await page.locator("#inboxlist .qrow").nth(1).focus();
+  await page.keyboard.press("Enter");
+  const row = await opened();
+  if (JSON.stringify(row) !== JSON.stringify(["alpha-two"])) throw new Error(`on the second row it opened ${JSON.stringify(row)}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  const stepped = await opened();
+  if (JSON.stringify(stepped) !== JSON.stringify(["alpha-two"])) throw new Error(`after j it opened ${JSON.stringify(stepped)}`);
+});
+// What would make this fail: the first item selected in the place of the one that went, so the key
+// pressed for the one that went allows the other's prompt.
+await check("a request that goes away while open leaves nothing for a key to answer until another is chosen", async () => {
+  await showQueue([PUSH, OF_B, OF_C], 1);
+  if (!(await until(async () => (await asks()) === "/etc/hosts"))) throw new Error(`open: ${await asks()}`);
+  const before = answers.length;
+  await showQueue([PUSH, OF_C]);
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  if (answers.length !== before) throw new Error(`the key answered another request: ${JSON.stringify(answers[before])}`);
+  const boxes = await opened();
+  if (boxes.length) throw new Error(`Enter opened ${JSON.stringify(boxes)}`);
+  if (await page.locator("#inboxlist .qrow.on").count()) throw new Error("another request is drawn selected");
+  if (!(await detail.innerText()).includes("no longer waiting")) throw new Error(`the pane says ${JSON.stringify(await detail.innerText())}`);
+  await page.keyboard.press("j");
+  if (!(await until(async () => (await asks()) === "git push origin main"))) throw new Error(`after j: ${await asks()}`);
+  await page.keyboard.press("1");
+  if (!(await until(() => answers.length === before + 1))) throw new Error("a key does not answer the request chosen since");
+  if (answers[before].path !== `/api/queue/${PUSH.ref}`) throw new Error(`sent ${JSON.stringify(answers[before])}`);
+});
+// The page moves to the next item once one is answered. What would make this fail: a second press of
+// the key, or the key held down, answering the item the page moved to; or that item left deaf to its
+// keys once the person has pressed another, stepped to it or clicked it.
+await check("after an answer, no number key answers the next item until the person has chosen it", async () => {
+  const last = () => answers.at(-1).path;
+  const at = async want => { if (!(await until(async () => (await asks()) === want))) throw new Error(`open: ${await asks()}, want ${want}`); };
+  await showQueue([PUSH, OF_B, OF_C, READ], 0);
+  await at("git push origin main");
+  const before = answers.length;
+  const answered = async n => { if (!(await until(() => answers.length === before + n))) throw new Error(`${answers.length - before} answers sent, want ${n}`); };
+  await page.keyboard.down("1");
+  await answered(1);
+  await at("/etc/hosts");
+  await page.keyboard.down("1");
+  await page.keyboard.up("1");
+  await page.keyboard.press("1");
+  await page.waitForTimeout(400);
+  if (answers.length !== before + 1) throw new Error(`the key pressed again answered ${last()}`);
+  if (!(await page.locator("#inboxheld").isVisible())) throw new Error("it does not say why the number keys do nothing");
+  await page.keyboard.press("x");
+  if (await page.locator("#inboxheld").isVisible()) throw new Error("it still says the keys wait");
+  await page.keyboard.press("1");
+  await answered(2);
+  if (last() !== `/api/queue/${OF_B.ref}`) throw new Error(`it answered ${last()}`);
+  await at("/etc/passwd");
+  await page.keyboard.press("j");
+  await at("/etc/shadow");
+  await page.keyboard.press("1");
+  await answered(3);
+  if (last() !== `/api/queue/${READ.ref}`) throw new Error(`it answered ${last()}`);
+  await at("/etc/passwd");
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.keyboard.press("1");
+  await answered(4);
+});
+// The answered item can leave the list before its own answer lands. What would make this fail: that
+// read as an item that went away, so answering down the list stops after each one.
+await check("an answer whose item leaves before it lands still moves on to the next item", async () => {
+  await showQueue([PUSH, OF_B, OF_C], 1);
+  if (!(await until(async () => (await asks()) === "/etc/hosts"))) throw new Error(`open: ${await asks()}`);
+  let land;
+  const held = new Promise(r => { land = r; });
+  const hold = async route => { await held; await route.fallback(); };
+  await page.route("**/api/queue/*", hold);
+  try {
+    await page.keyboard.press("1");
+    await showQueue([PUSH, OF_C]);
+    land();
+    if (!(await until(async () => (await asks()) === "/etc/passwd"))) throw new Error(`the pane says ${JSON.stringify(await detail.innerText())}`);
+  } finally { land(); await page.unroute("**/api/queue/*", hold); }
+});
+await page.evaluate(() => { openBox = window.__openBox; });
+await page.unroute("**/api/queue/*", promptAnswered);
+
 console.log("\nwrite access nothing can serve");
 // SKEIN-1706. `alpha` lives only on this machine (`source` is a path), so the REAL server refuses
 // any write access for its box by identity (`gitgate::grant_identity`: "belongs to no GitHub
@@ -730,6 +859,8 @@ await page.evaluate(() => loadQueue());
 // What would make this fail: the link not drawn for a missing token, the old page's Settings path
 // shown instead of this page's step, or the link not opening GitHub identities.
 await check("a write request with no token to serve it links to GitHub identities, where one is added", async () => {
+  // Chosen, since it is not the selected one when the request before it left before its answer landed.
+  await page.locator(`#inboxlist .qrow[data-item$="${NO_TOKEN}"]`).click();
   const why = detail.locator(".idblocked");
   if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
   const said = await why.innerText();

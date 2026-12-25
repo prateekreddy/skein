@@ -165,7 +165,7 @@ export const NEXT_INBOX_KEYS = [
   [["k", "↑"], "move the selection"],
   [["1", "…", "9"], "give the selected item that answer"],
   [["r"], "reply in your own words"],
-  [["↵"], "open the box it came from"],
+  [["↵"], "open the box it came from, or press the button that has the focus"],
   [["esc"], "leave the reply field, or close the open item"],
 ];
 

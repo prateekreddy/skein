@@ -359,6 +359,47 @@ await page.click('.setnav [data-setting="update"]');
     await page.$$eval("#updversions button", (els, entry) => els.filter(b => b.dataset.e === entry).length, entry), 0);
 }
 
+// --- a finished update never reloads the page over what is typed on it (SKEIN-2072) ------------------
+//
+// The log is faked as an update that has just ended well; `window.__stayed` is gone once the page
+// reloads. What would make this fail: the reload not asking whether anything was typed, or, on a
+// page with nothing typed (a search typed is nothing to keep), no longer happening by itself.
+{
+  await page.route("**/api/update/log?*", r => r.fulfill({ json: { text: "", at: 0, done: true, ok: true } }));
+  const ready = () => page.waitForFunction(() => typeof go === "function" && typeof tailUpdate === "function");
+  const stayed = () => page.evaluate(() => window.__stayed === true).catch(() => false);
+  const reloaded = async () => {
+    for (let i = 0; i < 60; i++) { if (!(await stayed())) return true; await page.waitForTimeout(100); }
+    return false;
+  };
+  try {
+    await page.evaluate(() => { window.__stayed = true; go("settings"); });
+    await page.click('.setnav [data-setting="fleet"]');
+    const field = page.locator('#fleetset [data-fs="fleet_memory"], [data-fs="fleet_memory"]').first();
+    await field.click();
+    await page.keyboard.type("12");
+    const typed = await field.inputValue();
+    await page.evaluate(() => tailUpdate());
+    const offer = page.locator("#notices button[data-notice-act]");
+    const offered = await offer.waitFor({ timeout: 8000 }).then(() => true, () => false);
+    check("with something typed, a finished update offers the reload and does not do it",
+      [offered, await stayed(), await field.inputValue().catch(() => null)], [true, true, typed]);
+    if (offered) {
+      check("and says why", (await textOf("#notices .ntext")).startsWith("skein is updated. This page has not reloaded by itself"), true);
+      await offer.click();
+      check("its Reload reloads the page", await reloaded(), true);
+    }
+    await ready();
+    await page.evaluate(() => { window.__stayed = true; });
+    await page.locator("#rfilter").pressSequentially("al");
+    await page.evaluate(() => tailUpdate());
+    check("with nothing typed but a filter, it reloads by itself", await reloaded(), true);
+    await ready();
+  } finally {
+    await page.unroute("**/api/update/log?*");
+  }
+}
+
 // --- and nothing threw ------------------------------------------------------------------------------
 sayBlips();
 check("the pane raised no page errors", errors, []);

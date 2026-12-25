@@ -567,6 +567,9 @@ export const BOX_RESTART_REASONS = {
   // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
   // would open on the same screen (SKEIN-1760).
   login: "the fleet held a working Claude login",
+  // Not a `stale` key either: a box whose repo's page offers its restart after that change
+  // (`repoStillOld`, cockpit/src/repopage.mjs). The caches are mounted as the box starts.
+  caches: "its repo's shared caches were changed",
 };
 
 const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
@@ -582,7 +585,8 @@ const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 //   title     the Restart button's tooltip;
 //   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
 // `also` is what else only the box's start would pick up, as `BOX_RESTART_REASONS` keys, known to
-// the caller rather than to the row: `login` for a box at the sign-in screen. Any one of them makes
+// the caller rather than to the row: `login` for a box at the sign-in screen, `caches` for one its
+// repo's page restarts. Any one of them makes
 // it the whole-box restart, said with the row's own reasons.
 export function boxRestartPlan(box, groupOf, also = []) {
   if (!box || !box.name) return null;

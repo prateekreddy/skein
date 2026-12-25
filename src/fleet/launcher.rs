@@ -1799,8 +1799,9 @@ mod tests {
                     serde_json::from_str(words.trim_end_matches(',')).expect(l),
                 )
             })
-            // A box at Claude's sign-in screen, which the page works out for itself.
-            .filter(|(k, _)| k != "login")
+            // A box at Claude's sign-in screen, and one restarted from its repo's page after its
+            // caches changed: both are what the page knows, and no box's `stale`.
+            .filter(|(k, _)| k != "login" && k != "caches")
             .collect();
         let mut here: Vec<(String, String)> = RESTART_REASONS
             .iter()

@@ -61,6 +61,7 @@ function loadView() {
 // `asked` when the person chose this box (`showBox`), rather than the page coming to it.
 function go(place, box, asked = false) {
   NX.place = place;
+  boxMovedTo = "";
   if (place === "box") NX.box = box;
   if (place === "repo" && box) NX.repo = box;
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);

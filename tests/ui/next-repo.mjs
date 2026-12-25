@@ -400,6 +400,17 @@ await check("changing the base branch saves it alone", async () => {
   if (settingPosts.length !== 1) throw new Error(`one Enter saved ${settingPosts.length} times: ${JSON.stringify(settingPosts)}`);
   if (await page.locator("#rprestart").count()) throw new Error("a base branch change offered restarts, which it never reaches");
 });
+// SKEIN-2072. Fails on: a page key taken from a focused `<select>`, where a letter picks an option.
+await check("a letter typed on a menu that has the focus is the menu's, and opens nothing", async () => {
+  await page.locator("#rpsync").focus();
+  await page.keyboard.press("n");
+  if (await visible("#pal.open")) throw new Error("n on a focused menu opened New box");
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("n with nothing focused does not open New box, so the check above could not fail");
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#pal.open"))))) throw new Error("the palette stayed open");
+});
 await check("changing the kinds saves them alone and offers a restart for each running box still on the old caches", async () => {
   await page.locator('#repopage [data-kind="node"]').click();
   const kindsPost = () => settingPosts.find(b => b && "kinds" in b);
@@ -409,7 +420,19 @@ await check("changing the kinds saves them alone and offers a restart for each r
   if (!(await page.locator('#repopage [data-kind="node"]').isChecked())) throw new Error("the saved kind is not drawn ticked");
   const offered = await page.locator("#rprestart [data-restart]").evaluateAll(els => els.map(e => e.dataset.restart));
   if (JSON.stringify(offered) !== JSON.stringify([BOX])) throw new Error(`restart is offered for ${offered}`);
+  // Asked as the box view asks a whole box's restart (SKEIN-2072). Fails on: the press sending it at
+  // once, the question not saying what stops, or Cancel sending it.
+  const ask = page.locator(`#repopage [data-restart-ask="${BOX}"]`);
   await page.locator(`#rprestart [data-restart="${BOX}"]`).click();
+  if (!(await until(async () => (await ask.count()) === 1))) throw new Error(`nothing was asked, and it sent ${JSON.stringify(restarts)}`);
+  const says = await ask.innerText();
+  for (const want of [`Restart ${BOX}?`, "its repo's shared caches were changed", "stops everything running in it"]) if (!says.includes(want)) throw new Error(`it asks ${JSON.stringify(says)}`);
+  if (!(await page.evaluate(b => document.activeElement?.dataset.restartNo === b, BOX))) throw new Error("Cancel does not have the focus");
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => (await ask.count()) === 0))) throw new Error("Cancel left the question up");
+  if (restarts.length) throw new Error(`Cancel sent ${JSON.stringify(restarts)}`);
+  await page.locator(`#rprestart [data-restart="${BOX}"]`).click();
+  await page.locator(`#repopage [data-restart-yes="${BOX}"]`).click();
   if (!(await until(() => restarts.includes(BOX)))) throw new Error("the restart was not asked for");
   if (!(await until(async () => (await text('#repopage [data-said="kinds"]')).includes("restarted")))) throw new Error("it does not say the box restarted");
 });
@@ -753,6 +776,27 @@ await check("a failed clone says why, and carrying on does not make the reposito
   if (JSON.stringify(createPosts[0]) !== JSON.stringify({ identity: "work", owner: "", name: "fresh", private: true })) throw new Error(`the make sent ${JSON.stringify(createPosts[0])}`);
   if (JSON.stringify(addPosts.at(-1)) !== JSON.stringify({ source: "https://github.com/wk/fresh.git", identity: "work", credential: "work-pat" })) throw new Error(`the add sent ${JSON.stringify(addPosts.at(-1))}`);
   if (boxCreates[1].box !== "fresh-first") throw new Error(`the box made was ${boxCreates[1].box}`);
+});
+// SKEIN-2072. Both adds are refused, so neither makes a box. What would make it fail: the repository
+// made for the first choice sent whatever is chosen after it.
+await check("after a repository is made and its clone fails, another repo chosen is the one added", async () => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  const makes = createPosts.length, adds = addPosts.length;
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="create"]').click();
+  await page.locator("#arname").fill("fresh");
+  refuseAdd = 2;
+  await page.locator("#argo").click();
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the clone step did not fail on screen");
+  await page.locator('#arseg [data-armode="github"]').click();
+  await page.locator('#addrepo [data-slug="acme/web"]').click();
+  if (await page.locator('#addrepo [data-step="create"]').count()) throw new Error("a repo picked from GitHub is said to be made there first");
+  await page.locator("#argo").click();
+  if (!(await until(() => addPosts.length === adds + 2))) throw new Error("nothing was added");
+  if (addPosts.at(-1).source !== "https://github.com/acme/web.git") throw new Error(`with acme/web chosen it added ${JSON.stringify(addPosts.at(-1))}`);
+  if (createPosts.length !== makes + 1) throw new Error(`the repository was made ${createPosts.length - makes} times`);
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the second refusal is not said");
+  await page.locator('#addrepo [data-ar="close"]').first().click();
 });
 await check("a repo only on this machine is armed by a name the server takes, and a copy by a git URL", async () => {
   await until(async () => !(await visible("#addrepo .rpcard")), 10000);
