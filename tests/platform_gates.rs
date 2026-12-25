@@ -1732,7 +1732,7 @@ fn every_job_that_runs_the_suite_installs_every_package_the_coverage_job_does() 
         .map(|j| &j.apt)
         .filter(|p| !p.is_empty())
         .expect("the coverage job installs nothing with apt, so this compares nothing");
-    for gate in ["test", "noskip-check", "alone-check"] {
+    for gate in ["test", "noskip-check"] {
         let running: Vec<(&String, &CiJob)> = jobs
             .iter()
             .filter(|(_, j)| j.gates.contains(gate))
@@ -1910,10 +1910,10 @@ fn noskip_judges(dir: &Path, name: &str, log: &str) -> (i32, String) {
 ///
 /// Since SKEIN-1273 CI's `coverage` job runs the suite once and hands its log to this gate in
 /// `$SKEIN_NOSKIP_FROM`; that gate, not cargo's exit code, is what turns a failed test red. It was
-/// only ever checked by hand, so it is run here on six logs shaped like the ones cargo writes:
-/// a log not made under the switch is refused (2); a failed test, a binary that died without a
-/// result line, cargo's coloured `error: test failed`, and a skip whose guard no machine is
-/// excused from fail it (1); a clean run passes (0).
+/// only ever checked by hand, so it is run here on logs shaped like the ones cargo-nextest writes:
+/// a log not made under the switch is refused (2); a failed test, one a signal ended, a coloured
+/// failure, a test the summary does not count as passed, a run with no summary, and a skip whose
+/// guard no machine is excused from fail it (1); a clean run passes (0).
 ///
 /// The skip is one in `tests/common/mod.rs`, which belongs to no single binary, because that is
 /// attributed to nothing on every machine: outside a handed-over run it is reported and blocks
@@ -1921,85 +1921,95 @@ fn noskip_judges(dir: &Path, name: &str, log: &str) -> (i32, String) {
 /// skip under a green job on every push until SKEIN-2009 — the class is one branch of the gate,
 /// not one per reason.
 ///
-/// **What makes it fail:** `failed_tests` returning nothing (the failed-test and died cases come
-/// back 0); the `died` count dropped (the died case comes back 0); the `ANSI` strip removed (the
-/// coloured case comes back 0, since its only failure signal is the coloured line); the marker
-/// check in `read_given_log` dropped (the unmarked case comes back 0); the handed-over skips
-/// returned to report-only (the skipped case comes back 0). Each was run against the gate and
-/// failed exactly the cases named.
+/// **What makes it fail:** `failed_tests` naming nothing (the uncounted case still fails, and the
+/// report no longer names `it_breaks`); its count from the summary dropped (the uncounted case comes
+/// back 0); a signal's status taken for no failure, with that count dropped (the killed case); the
+/// `ANSI` strip removed (the coloured case is no longer named); the marker check in
+/// `read_given_log` dropped (the unmarked case comes back 0); a run with no summary read as clean
+/// (the stopped case); the handed-over skips returned to report-only (the skipped case).
 #[test]
 fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
     let dir = common::Scratch::temp("skein-noskip-judge");
-    let mark = "coverage-check: SKEIN_TESTS_NO_SKIP=1 cargo test --all --no-fail-fast\n";
-    let clean = "     Running tests/example.rs (target/debug/deps/example-0)\n\n\
-                 running 1 test\n\
-                 test passes ... ok\n\n\
-                 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
-                 finished in 0.00s\n\n";
-    let failed = "     Running tests/broken.rs (target/debug/deps/broken-0)\n\n\
-                  running 1 test\n\
-                  test it_breaks ... FAILED\n\n\
-                  failures:\n\n\
-                  ---- it_breaks stdout ----\n\n\
-                  thread 'it_breaks' (4242) panicked at the fixture test, line 3:\n\
-                  assertion failed: false\n\n\n\
-                  failures:\n    it_breaks\n\n\
-                  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
-                  finished in 0.00s\n\n\
-                  error: test failed, to rerun pass `--test broken`\n";
-    let died = "     Running tests/dies.rs (target/debug/deps/dies-0)\n\n\
-                running 1 test\n\
-                error: test failed, to rerun pass `--test dies`\n\n\
-                Caused by:\n  process didn't exit successfully (signal: 9, SIGKILL: kill)\n";
-    let coloured = "     Running tests/dies.rs (target/debug/deps/dies-0)\n\n\
-                    running 1 test\n\
-                    \x1b[1m\x1b[91merror\x1b[0m: test failed, to rerun pass `--test dies`\n";
-    let skipped = "     Running tests/skips.rs (target/debug/deps/skips-0)\n\n\
-                   running 1 test\n\
-                   test it_skips ... FAILED\n\n\
-                   failures:\n\n\
-                   ---- it_skips stdout ----\n\n\
-                   thread 'it_skips' (4243) panicked at tests/common/mod.rs:10:9:\n\
-                   SKIPPED at tests/common/mod.rs:10: what it needs is not here\n\n\n\
-                   failures:\n    it_skips\n\n\
-                   test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
-                   finished in 0.00s\n\n\
-                   error: test failed, to rerun pass `--test skips`\n";
+    let mark = "coverage-check: SKEIN_TESTS_NO_SKIP=1 cargo llvm-cov nextest --workspace\n";
+    // One run of two tests, the first of which passed, as cargo-nextest prints it.
+    let run = |second: &str, summary: &str| {
+        format!(
+            "{mark}    Starting 2 tests across 2 binaries (1 test skipped)\n\
+             \x20       PASS [   0.004s] (1/2) skein::example passes\n{second}\
+             ────────────\n     Summary [   0.104s] 2 tests run: {summary}, 1 skipped\n"
+        )
+    };
+    let clean = run(
+        "        PASS [   0.100s] (2/2) skein::other passes too\n",
+        "2 passed",
+    );
+    let failing = |status: &str, said: &str| {
+        let line = format!("{status:>12} [   0.100s] (2/2) skein::broken it_breaks\n");
+        run(&format!("{line}{said}\n"), "1 passed, 1 failed") + &line
+    };
+    let failed = failing(
+        "FAIL",
+        "  stdout ───\n\n    running 1 test\n\n  stderr ───\n\n\
+         \x20   thread 'it_breaks' (4242) panicked at the fixture test, line 3:\n\
+         \x20   assertion failed: false\n",
+    );
+    let killed = failing("SIGKILL", "");
+    let coloured = failed.replace("FAIL", "\x1b[31;1mFAIL\x1b[0m");
+    let uncounted = run("", "1 passed, 1 failed");
+    let skipped = failing(
+        "FAIL",
+        "  stderr ───\n\n\
+         \x20   thread 'it_breaks' (4243) panicked at tests/common/mod.rs:10:9:\n\
+         \x20   SKIPPED at tests/common/mod.rs:10: what it needs is not here\n",
+    );
+    let stopped = clean.split("────").next().unwrap().to_string();
 
-    let cases: [(&str, String, i32, &str); 6] = [
+    let cases: [(&str, String, i32, &str); 8] = [
         (
             "unmarked.log",
-            clean.to_string(),
+            clean.replacen("SKEIN_TESTS_NO_SKIP=1 ", "", 1),
             2,
             "a log whose first line does not name SKEIN_TESTS_NO_SKIP=1 must be refused",
         ),
         (
             "failed.log",
-            format!("{mark}{clean}{failed}"),
+            failed,
             1,
             "a test that failed, and not by skipping, must fail the gate",
         ),
         (
-            "died.log",
-            format!("{mark}{clean}{died}"),
+            "killed.log",
+            killed,
             1,
-            "a binary cargo says failed but that reported no result must fail the gate",
+            "a test whose process a signal ended must fail the gate",
         ),
         (
             "coloured.log",
-            format!("{mark}{clean}{coloured}"),
+            coloured,
             1,
-            "cargo's coloured `error: test failed` must be read as the plain one is",
+            "a coloured failure must be read as the plain one is",
+        ),
+        (
+            "uncounted.log",
+            uncounted,
+            1,
+            "a test the summary does not count as passed must fail the gate, named or not",
+        ),
+        (
+            "stopped.log",
+            stopped,
+            1,
+            "a run that never reached its summary is not one in which every test passed",
         ),
         (
             "skipped.log",
-            format!("{mark}{clean}{skipped}"),
+            skipped,
             1,
             "a skip in a handed-over run must fail the gate, wherever its guard is",
         ),
         (
             "clean.log",
-            format!("{mark}{clean}"),
+            clean,
             0,
             "a run in which every test passed must pass the gate",
         ),
@@ -2010,6 +2020,13 @@ fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
             got, want,
             "{name}: {why}; it exited {got} and said:\n{said}"
         );
+        if ["failed.log", "killed.log", "coloured.log"].contains(&name) {
+            assert!(
+                said.contains("error: skein::broken it_breaks failed, and not by skipping")
+                    && !said.contains("that no output names"),
+                "{name}: the test that failed is not named once: {said}"
+            );
+        }
     }
 }
 

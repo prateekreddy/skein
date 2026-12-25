@@ -9,7 +9,7 @@
 #
 # **Why this file exists.** The list used to live twice: once in `ci.yml` and once in a runner that
 # every agent on this box was told to run, which was never checked in. The two drifted in BOTH
-# directions before anyone looked. `tools/alone-check.py` was in the local runner and in
+# directions before anyone looked. One gate was in the local runner and in
 # `CONTRIBUTING.md` and in no workflow step; another landed in the workflow and in
 # `CONTRIBUTING.md` and the local runner never learned about it. Each list was missing a gate the
 # other had, so running "the gates" locally and running "the gates" in CI checked different things
@@ -194,8 +194,8 @@ set -u
 #     the `upstream/sync` drift guards, which take their guard and return when the submodule is not
 #     checked out, and a skipped test PASSES. It costs milliseconds, so learning that a tree is
 #     under-provisioned before a four-minute test run is free (SKEIN-826).
-#   * `alone-check` needs the lib test binary, so it follows `test` and reuses that build. In CI it
-#     has a job of its own, which builds that binary from `test`'s cache.
+#   * `doctests` follows `test` and reuses its build: they are the only tests `cargo nextest` does
+#     not run (SKEIN-2121).
 #   * `noskip-check` runs that same suite a second time with `$SKEIN_TESTS_NO_SKIP` set, through
 #     `tools/gates.sh run test` rather than a second copy of the command, so it follows `test` too
 #     and, locally, costs execution rather than a compile. It is the gate that can fail a change
@@ -207,8 +207,8 @@ gates() {
     "fmt|yes|cargo fmt --all -- --check" \
     "clippy|yes|cargo clippy --all-targets --all -- -D warnings" \
     "submodule-check|yes|python3 tools/submodule-check.py" \
-    "test|yes|cargo test --all --no-fail-fast" \
-    "alone-check|yes|python3 tools/alone-check.py" \
+    "test|yes|cargo nextest run --workspace --no-fail-fast" \
+    "doctests|yes|cargo test --doc --workspace --no-fail-fast" \
     "module-check|yes|python3 tools/module-check.py" \
     "source-check|yes|python3 tools/source-check.py" \
     "env-lock-check|yes|python3 tools/env-lock-check.py" \
@@ -620,7 +620,7 @@ do_check() {
   # 6. A gate that exists in the tree and is in no list at all. Clauses 1-5 compare three lists
   #    with each other, and three lists can agree perfectly about a gate that nobody ever wired up
   #    — which is SKEIN-786's point, and the half of it that adding a `- run:` line would not have
-  #    fixed: "adding alone-check to ci.yml today fixes today's instance and leaves the mechanism
+  #    fixed: "adding it to ci.yml today fixes today's instance and leaves the mechanism
   #    that produced it". So the tree itself is the fourth opinion. Every `tools/*.py` is a gate
   #    unless it is named below with its reason.
   #
@@ -1022,14 +1022,13 @@ fi
 #     fmt                                      FAILED
 #     clippy                                   FAILED
 #     test                                     FAILED
-#     alone-check                              FAILED
 #     noskip-check                             FAILED
 #     === SOMETHING FAILED at <sha> ===
 #
-# Nothing was compiled and nothing was tested. A lane read those five as five breakages and acted
+# Nothing was compiled and nothing was tested. A lane read those as breakages and acted
 # on them. That is SKEIN-793's incident through a different door — "fifteen gates FAILED having
 # executed not one command" — and it gets the same answer: a run that cannot be carried out is
-# REFUSED whole, with an exit code of its own, rather than reported as a result. Five FAILED lines
+# REFUSED whole, with an exit code of its own, rather than reported as a result. FAILED lines
 # about commands that never ran are not a weaker kind of red; they are a report about a run that
 # did not happen, and a reader cannot tell them apart from the real thing.
 #
@@ -1041,9 +1040,9 @@ fi
 # lesson: a derivation that comes back with NOTHING refuses too, because "no interpreter is
 # missing" and "I read no interpreters" otherwise print the same green.
 #
-# What it does not look at is what a gate reaches for AFTER its first word, and two of the five
-# reds above were exactly that: `alone-check` and `noskip-check` begin with `python3`, which was
-# present, and run cargo themselves further in. They are covered here only because a missing
+# What it does not look at is what a gate reaches for AFTER its first word, and one of the
+# reds above was exactly that: `noskip-check` begins with `python3`, which was
+# present, and runs cargo itself further in. It is covered here only because a missing
 # `cargo` refuses the WHOLE run — which is the right granularity anyway. A run that cannot execute
 # one declared gate has nothing to say about any of them, and half a run reported as a whole one is
 # the thing this file exists to stop.
@@ -1129,6 +1128,23 @@ missing=""
 for want in $needed; do
   have "$want" || missing="$missing $want"
 done
+
+# **And cargo's own subcommands, which are the interpreters of the gates that begin with `cargo`**
+# (SKEIN-2121). `cargo nextest` is a program of its own that a machine with cargo need not have, and
+# without it the suite's gate would print FAILED having run no test. Read out of the list as above.
+cargo_missing=""
+if have cargo; then
+  cargo_has=$(CARGO_TERM_COLOR=never cargo --list 2>/dev/null | awk '{print $1}')
+  for want in $(while IFS= read -r line; do gate_cmd "$line" | awk '$1 == "cargo" {print $2}'; done < <(gates) | sort -u); do
+    printf '%s\n' "$cargo_has" | grep -qxF "$want" || cargo_missing="$cargo_missing $want"
+  done
+fi
+if [ -n "$cargo_missing" ]; then
+  echo "=== RUN REFUSED: cargo has no \`${cargo_missing# }\`, so the gates have not been run ==="
+  echo "    NO GATE HAS RUN. The gates that begin with it would have printed FAILED having executed"
+  echo "    nothing. CONTRIBUTING.md, \"Running the tests\", says how to install it."
+  exit 5
+fi
 if [ -n "$missing" ]; then
   echo "=== RUN REFUSED: a gate's interpreter is missing, so the gates have not been run ==="
   echo "    worktree: $root"

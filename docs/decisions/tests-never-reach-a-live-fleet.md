@@ -85,7 +85,7 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
   (SKEIN-1840).
 - `src/util.rs` — `in_test`, the predicate the guards read.
 - `src/util.rs` — `DEFAULT_FLEET_ROOT`, the literal a test compares against instead.
-- `.cargo/config.toml` — the marker every `cargo test` carries.
-- `tools/alone-check.py` — the gate that runs every lib test alone.
+- `.cargo/config.toml` — the marker every test carries, whichever runner starts it.
+- `.config/nextest.toml` — the runner of the `test` gate, which gives every test a process of its own.
 - `tools/fleet-pin-check.py` — its value clause refuses a literal pin of the default, which a
   script child would otherwise take as given.

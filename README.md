@@ -579,8 +579,7 @@ cargo build --release --workspace   # → target/release/{skein, skein-server, s
 ```
 
 To test it or contribute, [`CONTRIBUTING.md`](CONTRIBUTING.md) is the one place that says how: the
-command that runs the whole suite and why it is not a bare `cargo test`, the browser tier's one-time
-setup, and which tests do not run on a Mac.
+command that runs the whole suite, the browser tier's one-time setup, and which tests do not run on a Mac.
 
 ## Where to go next
 

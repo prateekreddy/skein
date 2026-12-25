@@ -669,11 +669,10 @@ fn the_gate_runner_builds_a_linked_worktree_in_the_main_checkouts_target() {
     );
 }
 
-/// The same default, as the python tools that run cargo get it: `alone-check.py` and
-/// `coverage-check.py`, each run from a lane's own `tools/` with a stub `cargo` that says where it
-/// was told to build and fails.
+/// The same default, as the python tool that runs cargo gets it: `coverage-check.py`, run from a
+/// lane's own `tools/` with a stub `cargo` that says where it was told to build and fails.
 ///
-/// **What makes it fail:** `buildenv.cargo_env` dropping what `gates.sh` printed, or either tool
+/// **What makes it fail:** `buildenv.cargo_env` dropping what `gates.sh` printed, or the tool
 /// running cargo without it.
 #[test]
 fn the_python_tools_build_a_linked_worktree_in_the_main_checkouts_target() {
@@ -686,7 +685,6 @@ fn the_python_tools_build_a_linked_worktree_in_the_main_checkouts_target() {
     for file in [
         "tools/gates.sh",
         "tools/buildenv.py",
-        "tools/alone-check.py",
         "tools/coverage-check.py",
         "docs/coverage-floor.toml",
     ] {
@@ -699,28 +697,23 @@ fn the_python_tools_build_a_linked_worktree_in_the_main_checkouts_target() {
         "#!/bin/sh\necho \"$CARGO_TARGET_DIR $CARGO_PROFILE_DEV_DEBUG\" >\"$BUILT\"\nexit 1\n",
     );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    for (tool, args) in [
-        ("alone-check.py", None),
-        ("coverage-check.py", Some("rust")),
-    ] {
-        let built = scratch.join(tool);
-        let out = std::process::Command::new("python3")
-            .arg(lane.join("tools").join(tool))
-            .args(args)
-            .env("PATH", &path)
-            .env("BUILT", &built)
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CARGO_PROFILE_DEV_DEBUG")
-            .output()
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&built).unwrap_or_default().trim(),
-            format!("{} line-tables-only", main.join(".target").display()),
-            "tools/{tool} in a linked worktree builds outside the main checkout's .target, or with \
-             another debug setting: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    let built = scratch.join("built");
+    let out = std::process::Command::new("python3")
+        .arg(lane.join("tools/coverage-check.py"))
+        .arg("rust")
+        .env("PATH", &path)
+        .env("BUILT", &built)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
+        .output()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&built).unwrap_or_default().trim(),
+        format!("{} line-tables-only", main.join(".target").display()),
+        "coverage-check.py in a linked worktree builds outside the main checkout's .target, or with \
+         another debug setting: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// The main checkout — and a CI clone, which is one — keeps its own `.target`, and its debug
@@ -861,18 +854,13 @@ fn one_gate_repo(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) 
     std::fs::write(
         &log,
         "SKEIN_TESTS_NO_SKIP=1 — a run made for tests/harness.rs\n\
+         \x20   Starting 1 test across 1 binary\n\
+         \x20       FAIL [   0.010s] (1/1) skein::browser_suites a_browser_suite\n\
+         \x20 stderr ───\n\
+         \x20   thread 'a_browser_suite' panicked at tests/browser_suites.rs:10:5:\n\
+         \x20   SKIPPED at tests/browser_suites.rs:10: Playwright's chromium is not installed\n\
          \n\
-         running 1 test\n\
-         \n\
-         failures:\n\
-         \n\
-         ---- a_browser_suite stdout ----\n\
-         thread 'a_browser_suite' panicked at tests/browser_suites.rs:10:5:\n\
-         SKIPPED at tests/browser_suites.rs:10: Playwright's chromium is not installed\n\
-         \n\
-         failures:\n    a_browser_suite\n\
-         \n\
-         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+         \x20    Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped\n",
     )
     .unwrap();
     (repo, log)
@@ -999,6 +987,41 @@ fn a_full_gate_run_fails_on_a_skipped_tier_unless_an_allow_names_it_with_a_reaso
     );
 }
 
+/// **A full run is refused where cargo has not the subcommand a gate begins with** (SKEIN-2121): the
+/// suite runs under `cargo nextest`, which a machine with cargo need not have, and a gate that never
+/// started reads as a red.
+///
+/// **What makes it fail:** the check of cargo's subcommands dropped from `tools/gates.sh`: the run
+/// goes on, prints the gate as FAILED and exits 1. Reading `cargo --list` in colour, as it
+/// prints where `CARGO_TERM_COLOR=always` (CI's), finds none of its names, and the second half fails.
+#[test]
+fn a_full_gate_run_is_refused_where_cargo_lacks_a_gates_subcommand() {
+    let scratch = Scratch::temp("skein-gates-subcommand");
+    let (repo, log) = one_gate_repo(&scratch);
+    let at = repo.join("tools/gates.sh");
+    let whole = std::fs::read_to_string(&at).unwrap();
+    let with = |name: &str, command: &str| {
+        let gates = whole.replace(
+            "\"noskip-check|yes|python3 tools/noskip-check.py\"",
+            &format!("\"asks|yes|{command}\""),
+        );
+        assert_ne!(gates, whole, "the stub's gate was not replaced");
+        let coloured = gates.replacen('\n', "\nexport CARGO_TERM_COLOR=always\n", 1);
+        crate::common::write_executable(&at, coloured);
+        gate_run(&scratch, &repo, &log, name, &[], None)
+    };
+
+    let (code, said, _) = with("absent", "cargo no-such-subcommand run");
+    assert!(
+        code == Some(5)
+            && said.contains("cargo has no `no-such-subcommand`")
+            && !said.contains("FAILED\n"),
+        "a gate whose cargo subcommand is not installed was run (exit {code:?}): {said}"
+    );
+    let (code, said, _) = with("present", "cargo fmt --version");
+    assert_eq!(code, Some(0), "a subcommand cargo has was refused: {said}");
+}
+
 /// **A red on a starved machine says so, and stays a red** (SKEIN-942).
 ///
 /// The stub's one gate fails — the browser tier skipped with no allow, as in the test above — once
@@ -1077,29 +1100,22 @@ fn a_gate_run_by_name_says_whether_the_machine_was_starved_under_its_red() {
     std::fs::write(
         &passed,
         "SKEIN_TESTS_NO_SKIP=1 — a run made for tests/harness.rs\n\
-         \n\
-         running 1 test\n\
-         test a_passing_test ... ok\n\
-         \n\
-         test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+         \x20   Starting 1 test across 1 binary\n\
+         \x20       PASS [   0.010s] (1/1) skein::harness a_passing_test\n\
+         \x20    Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n",
     )
     .unwrap();
     let broken = scratch.join("noskip-broken.log");
     std::fs::write(
         &broken,
         "SKEIN_TESTS_NO_SKIP=1 — a run made for tests/harness.rs\n\
+         \x20   Starting 1 test across 1 binary\n\
+         \x20       FAIL [   0.010s] (1/1) skein::harness a_broken_test\n\
+         \x20 stderr ───\n\
+         \x20   thread 'a_broken_test' panicked at tests/harness.rs:10:5:\n\
+         \x20   assertion failed: broken\n\
          \n\
-         running 1 test\n\
-         \n\
-         failures:\n\
-         \n\
-         ---- a_broken_test stdout ----\n\
-         thread 'a_broken_test' panicked at tests/harness.rs:10:5:\n\
-         assertion failed: broken\n\
-         \n\
-         failures:\n    a_broken_test\n\
-         \n\
-         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+         \x20    Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped\n",
     )
     .unwrap();
     let starved = scratch.join("loadavg-starved");

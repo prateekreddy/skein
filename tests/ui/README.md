@@ -1,6 +1,6 @@
 # Cockpit smoke test
 
-`cargo test` proves the API is right. This proves the **page** is right — which is not the same
+The Rust tests prove the API is right. This proves the **page** is right — which is not the same
 thing, and once wasn't: the Files tab shipped with every directory row rendered and then hidden by
 an unrelated CSS rule (`body.docked .dir` matched the file browser's `.fent.dir`). The API returned
 those folders perfectly; you just couldn't click them, and nothing inside a folder was reachable.
@@ -18,7 +18,7 @@ cd tests/ui && npm run setup     # npm install + playwright's chromium (~150MB, 
 **Once per worktree, too.** `node_modules` is gitignored, so `git worktree add` gives a new checkout
 none, while chromium itself sits in `~/.cache/ms-playwright` and is shared. In a worktree, run
 `npm run setup` there, or link the main checkout's: `ln -s <main>/tests/ui/node_modules
-tests/ui/node_modules`. Without either, the browser tier in `cargo test` is skipped, and its skip line
+tests/ui/node_modules`. Without either, the browser tier of the suite is skipped, and its skip line
 says it was the package that was missing rather than the browser (SKEIN-616).
 
 ## Run
@@ -47,7 +47,7 @@ is 0 or 1; on failure it prints a screenshot path and keeps the fixture for insp
 **Both of those variables, in every suite that starts a server.** `$SKEIN_HOME` alone is not enough:
 placement records, gitgate requests and box sessions live under the fleet root, and `$SKEIN_HOME`
 covers the store. `util::fleet_root` — `src/util.rs`, and it has never been in `config` — refuses
-an unpinned **test** process (SKEIN-690), which the server is when `cargo test` runs these suites
+an unpinned **test** process (SKEIN-690), which the server is when the Rust suite runs these
 through `tests/browser_suites.rs`; run one by hand and it answers `/boxes` instead, which on a
 machine running skein is a **real fleet** (SKEIN-530). `attach`, `connections` and `updatepane`
 pinned only the first, and read placement records and gitgate requests out of whoever's fleet was
@@ -55,7 +55,7 @@ running.
 
 ## How they are run
 
-`cargo test` runs all of them — `tests/browser_suites.rs` is the file that invokes them, and its
+`cargo nextest run --test browser_suites` runs all of them — `tests/browser_suites.rs` is the file that invokes them, and its
 module comment is the argument for why. The node tier runs everywhere; the browser tier runs when
 Playwright's chromium is installed and reports that it was skipped when it is not.
 
@@ -63,16 +63,8 @@ Playwright's chromium is installed and reports that it was skipped when it is no
 is by design for somebody building skein, and it silently applied to CI as well, so every green run
 in this repository's history had skipped every browser suite — the two largest included.
 
-Locally, use `--no-fail-fast`:
-
-```sh
-cargo test --all --no-fail-fast
-```
-
-`cargo test` stops at the first test **binary** that fails, and `browser_suites` sorts before most of
-the others — so on a box where a browser suite is red, the remaining ~20 binaries never run and the
-report says nothing whatever about them. That is not hypothetical: master was pushed red at `d5d0e95`
-on a local run that looked like the expected browser failure, hiding two unrelated broken gates.
+The two tiers run with nothing beside them, one after the other: each starts a suite per core, and
+two at once were twice the machine (`.config/nextest.toml`, SKEIN-1270).
 
 **Your GitHub token is not what the suites run on.** `harness/server.mjs` drops `$GITHUB_TOKEN` and
 sets `$GH_TOKEN` to `FIXTURE_GH_TOKEN`, a value that is a credential nowhere. skein's GitHub calls

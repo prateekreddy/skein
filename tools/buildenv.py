@@ -3,10 +3,10 @@
 `tools/gates.sh`'s `build_env` is the one derivation (SKEIN-1808): an explicit `$CARGO_TARGET_DIR`
 wins; inside a linked worktree the default is the MAIN checkout's `.target`, with
 `$CARGO_PROFILE_DEV_DEBUG=line-tables-only` unless that is set too; anywhere else it is the checkout's
-own `.target`. `alone-check.py` and `coverage-check.py` run cargo themselves, and run by hand they
+own `.target`. `coverage-check.py` runs cargo itself, and run by hand it
 used to inherit whatever the shell had — in a lane that had not exported it, nothing, so cargo
 built `target/` in the worktree: a second copy of every dependency beside the shared one, which is
-the disk this rule exists to save. Run from `gates.sh` they already had its export, and this returns it unchanged.
+the disk this rule exists to save.
 
 Not a gate: it has no verdict, and `gates.sh --check` declares it in `not_a_gate` for that reason.
 """
