@@ -1241,6 +1241,11 @@ impl Pushes {
     fn each_asks(&self, cases: &[(&Path, &[&str], &str)]) {
         let mut wrong = String::new();
         for (dir, args, want) in cases {
+            // Each has something to push. With nothing to push the other side is gone at once, and
+            // git, writing it a push option, is now and then ended by the closed pipe.
+            let heads = self.b.root.join("pushed.git/refs/heads");
+            fs::remove_dir_all(&heads).unwrap();
+            fs::create_dir(&heads).unwrap();
             let (asked, went, ok, said) = self.run(dir, args);
             let repo = want.split(' ').next().unwrap();
             // An `ssh://` URL hands the other side its path with the slash in front.

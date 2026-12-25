@@ -147,7 +147,7 @@ await check("a finished box shows two lines of its last words, a silent one how 
 // nothing marked, a working box marked, or a mark still there once its item was opened.
 await check("what came since the last visit is marked new until it is opened", async () => {
   const marked = () => page.locator("#inboxlist [data-item]:has(.inew)").evaluateAll(els => els.map(e => e.dataset.item));
-  const want = ["permission/api-billing/toolu_1", "question/data-export/q-1", "package/mobile-login/p-1", "turn/web-checkout", "turn/docs-intro", "turn/infra-dns"];
+  const want = ["permission/api-billing/toolu_1", "question/data-export/q-1", "package/mobile-login/p-1", "turn/web-checkout", "turn/docs-intro", "turn/infra-dns", "turn/infra-old"];
   if (!(await until(async () => (await marked()).length === want.length))) throw new Error(`marked: ${JSON.stringify(await marked())}`);
   same(await marked(), want, "marked new");
   await row("web-checkout").click();
@@ -275,6 +275,15 @@ await check("with only finished boxes the Inbox says nothing needs you, and how 
   const calm = await page.locator(".icalm").innerText();
   if (!calm.includes("Nothing needs you right now.") || !calm.includes("2 boxes have finished and wait for your next word.")) throw new Error(calm);
   same([await page.locator("#inboxsub").innerText(), await page.title()], ["2 finished", "skein"], "the headline and the title");
+});
+
+// SKEIN-2103. What would make this fail: a box whose session ended opening without how to start it
+// again, or with the same words a second time as what it was doing.
+await check("a box whose session has ended opens with what starts it again, said once", async () => {
+  await row("infra-old").click();
+  same(await ask(), "infra-old has gone silent", "the item");
+  const said = await detail.innerText();
+  if (said.split("Its session has ended: open the box's terminal to start it again.").length !== 2) throw new Error(said);
 });
 
 console.log("\nStop");
