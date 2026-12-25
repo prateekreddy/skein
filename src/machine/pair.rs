@@ -8,9 +8,8 @@
 //! cockpit and types it, with mini-01's address, into the other one (m3-max). The code never
 //! crosses the network. m3-max sends a *proof* that it holds the code, an HMAC over its own fleet
 //! id, name and a fresh nonce; mini-01 checks it, answers with a proof of its own over both sides'
-//! nonces, and each side then derives the **pair secret** from the code and the two nonces. Neither
-//! the code nor the pair secret is ever on the wire, so somebody reading every byte between the two
-//! machines learns neither, and a forged answer is refused because it cannot carry mini-01's proof.
+//! nonces. The code is never on the wire, so somebody reading every byte between the two machines
+//! does not learn it, and a forged answer is refused because it cannot carry mini-01's proof.
 //!
 //! A wrong proof counts against the code; [`WRONG_TRIES`] of them withdraw it, so the 100 bits are
 //! not something a caller gets to search.
@@ -38,10 +37,11 @@
 //!
 //! Under `$SKEIN_HOME/private/machine`, beside every other credential skein keeps: a box has
 //! `~/.skein/repos` and `~/.skein/boxes` bound into it and not `~/.skein` itself
-//! (`src/apiauth.rs`), so no box reads a peer's secret. The pair secrets are written by
+//! (`src/apiauth.rs`), so no box reads one. A pairing keeps no secret of its own: what a peer is
+//! known by afterwards is the certificate it paired with. The open code is written by
 //! [`crate::secret::write`], the one credential writer. A whole-skein move leaves the directory
-//! behind (`crate::volume`'s plan counts all of `private/` out): a pairing is between two installations, and the peer
-//! pairs again.
+//! behind (`crate::volume`'s plan counts all of `private/` out): a pairing is between two
+//! installations, and the peer pairs again.
 
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
@@ -98,8 +98,7 @@ impl Here {
     }
 }
 
-/// A paired machine, as recorded. No secret is in it: the pair secret is a file of its own,
-/// written by the credential writer, so this can be served and logged as it is.
+/// A paired machine, as recorded. No secret is in it, so this can be served and logged as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
     pub fleet_id: String,
@@ -498,10 +497,6 @@ fn peers_path(dir: &Path) -> PathBuf {
     dir.join("peers.json")
 }
 
-fn pair_dir(dir: &Path) -> PathBuf {
-    dir.join("pair")
-}
-
 /// Where this machine said it is reached, the last time it offered a code.
 fn own_address_path(dir: &Path) -> PathBuf {
     dir.join("address")
@@ -556,19 +551,11 @@ fn may_record(dir: &Path) -> Result<(), String> {
     crate::state::locks::read_to_change::<Vec<Peer>>(&peers_path(dir)).map(drop)
 }
 
-/// Record `peer` and its pair secret, replacing any earlier pairing with the same fleet. Refuses,
-/// changing neither, while the pairings on record cannot be read.
-fn record(dir: &Path, peer: Peer, secret: &Secret) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    let pairs = pair_dir(dir);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&pairs)
-        .map_err(|e| format!("making {}: {e}", pairs.display()))?;
+/// Record `peer`, replacing any earlier pairing with the same fleet. Refuses, changing nothing,
+/// while the pairings on record cannot be read.
+fn record(dir: &Path, peer: Peer) -> Result<(), String> {
     let fleet_id = peer.fleet_id.clone();
     crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
-        crate::secret::write(&pairs.join(&peer.fleet_id), secret)?;
         peers.retain(|p| p.fleet_id != peer.fleet_id);
         peers.push(peer);
         Ok(())
@@ -608,20 +595,31 @@ pub fn peers_unread(home: &Path) -> Option<crate::state::locks::Unread> {
     })
 }
 
-/// The pair secret this machine holds for `fleet_id`, if they are paired.
-pub fn pair_secret(home: &Path, fleet_id: &str) -> Option<Secret> {
-    if !fleet_id_ok(fleet_id) {
-        return None;
+/// Remove the secrets skein used to keep beside each pairing, `private/machine/pair/` with a file
+/// per peer (SKEIN-2096), and answer what to tell the log. Nothing ever read them, so the pairings
+/// stand, also with a machine that still keeps its half. `None` once there are none.
+pub fn remove_old_secrets(home: &Path) -> Option<String> {
+    let old = dir(home).join("pair");
+    match std::fs::remove_dir_all(&old) {
+        Ok(()) => Some(format!(
+            "{} held secrets nothing used, and was removed; the machines paired with this one stay \
+             paired",
+            old.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!(
+            "{} holds secrets nothing uses and could not be removed ({e}); it is tried again at the \
+             next start",
+            old.display()
+        )),
     }
-    let text = std::fs::read_to_string(pair_dir(&dir(home)).join(fleet_id)).ok()?;
-    Some(Secret::new(text))
 }
 
 /// Whether the other machine was told it was forgotten (SKEIN-1777), as [`forget`] found out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "told", content = "why", rename_all = "snake_case")]
 pub enum Told {
-    /// It answered the notice, and has removed its record of this machine and its secret.
+    /// It answered the notice, and has removed its record of this machine.
     Yes,
     /// It answered that it had no record of this machine already: it forgot this one first.
     Already,
@@ -647,7 +645,7 @@ pub struct Forgot {
 }
 
 /// Forget the machine paired as `fleet_id` (SKEIN-1767), and tell it (SKEIN-1777). `Ok(None)` when
-/// no record here names that fleet (a secret with no record is removed all the same).
+/// no record here names that fleet.
 ///
 /// **Forgotten here first, then told, best-effort.** The notice is sent from the record as it was,
 /// after the record is gone, so whatever it meets, unreachable included, the pairing is already
@@ -684,12 +682,8 @@ pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
     Ok(Some(Forgot { peer, told, tunnel }))
 }
 
-/// This side's half of a forget: the record and the pair secret go, under the pairing lock, and
-/// the machine it names is answered as unpaired from then on.
-///
-/// **The secret goes first.** A failure between the two steps then leaves a record with no secret,
-/// which the page still lists and a second forget clears; the other order could leave a secret no
-/// record names, which nothing would show or ever remove.
+/// This side's half of a forget: the record goes, under the pairing lock, and the machine it names
+/// is answered as unpaired from then on.
 fn forget_here(home: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
     if !fleet_id_ok(fleet_id) {
         return Ok(None);
@@ -698,14 +692,8 @@ fn forget_here(home: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
 }
 
 fn forget_in(dir: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
-    let secret = pair_dir(dir).join(fleet_id);
-    match std::fs::remove_file(&secret) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("removing {}: {e}", secret.display())),
-    }
-    // After the secret, which ends the pairing whatever the record says: a record that cannot be
-    // read is an error, never "not paired", and the person can forget it again once it is mended.
+    // A record that cannot be read is an error, never "not paired", and the person can forget it
+    // again once it is mended.
     crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
         let at = peers.iter().position(|p| p.fleet_id == fleet_id);
         Ok(at.map(|at| peers.remove(at)))
@@ -770,7 +758,7 @@ pub fn forgotten_by(home: &Path) -> Vec<ForgottenBy> {
     read_notes(&dir(home))
 }
 
-/// `peer` forgot this machine: its record and secret go here too, and a note says so. Under one
+/// `peer` forgot this machine: its record goes here too, and a note says so. Under one
 /// hold of the pairing lock, so the page never shows the peer both paired and gone. `Ok(None)` when
 /// no record here names it any more (forgotten here already, or paired again since).
 pub fn was_forgotten_by(home: &Path, peer: &Peer, now: u64) -> Result<Option<ForgottenBy>, String> {
@@ -909,7 +897,6 @@ pub fn answer(
         withdraw(dir);
         let ours = random_hex32()?;
         let theirs = asked.nonce.to_ascii_lowercase();
-        let secret = derive_secret(&code, &here.fleet_id, &asked.fleet_id, &theirs, &ours, seen);
         let proof = accept_proof(&code, here, &asked.fleet_id, &theirs, &ours, seen);
         // Pairing again says nothing about how that machine is reached, so what is known stays.
         let before = read_peers(dir)
@@ -926,7 +913,6 @@ pub fn answer(
                 fingerprint: seen.joiner.clone(),
                 ssh,
             },
-            &secret,
         )?;
         Ok(Ok(Answer {
             fleet_id: here.fleet_id.clone(),
@@ -982,7 +968,7 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
     }
     let answer: Answer = serde_json::from_str(&reply)
         .map_err(|_| format!("{at} answered, but not as a skein machine port does"))?;
-    let secret = accepted(here, &code, &nonce, &seen, &answer).map_err(|why| match why {
+    accepted(here, &code, &nonce, &seen, &answer).map_err(|why| match why {
         Accepted::Itself => format!("{at} is this machine's own fleet; pair with another machine"),
         Accepted::Forged => format!(
             "{at} answered, but not as the machine that made this code; nothing was recorded. \
@@ -1001,7 +987,7 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         fingerprint: seen.offerer,
         ssh,
     };
-    locked(&here.home, |dir| record(dir, peer.clone(), &secret))?;
+    locked(&here.home, |dir| record(dir, peer.clone()))?;
     Ok(peer)
 }
 
@@ -1012,15 +998,15 @@ enum Accepted {
     Forged,
 }
 
-/// The joiner's check of the offerer's answer, and the pair secret when it holds. `seen` is what
-/// the joiner's own handshake showed, so an answer proved over another certificate is refused.
+/// The joiner's check of the offerer's answer. `seen` is what the joiner's own handshake showed, so
+/// an answer proved over another certificate is refused.
 fn accepted(
     here: &Here,
     code: &Secret,
     nonce: &str,
     seen: &Fingerprints,
     answer: &Answer,
-) -> Result<Secret, Accepted> {
+) -> Result<(), Accepted> {
     if !fleet_id_ok(&answer.fleet_id)
         || crate::fence::machine_name_problem(&answer.machine).is_some()
         || !is_hex32(&answer.nonce)
@@ -1048,14 +1034,7 @@ fn accepted(
     if !expected.same(&answer.proof.to_ascii_lowercase()) {
         return Err(Accepted::Forged);
     }
-    Ok(derive_secret(
-        code,
-        &answer.fleet_id,
-        &here.fleet_id,
-        nonce,
-        &theirs,
-        seen,
-    ))
+    Ok(())
 }
 
 /// The joiner's proof that it holds the code, over who it is, its nonce and both certificates.
@@ -1101,29 +1080,6 @@ fn accept_proof(
             seen.joiner.as_bytes(),
         ],
     )
-}
-
-/// The pair secret both sides derive, never sent.
-fn derive_secret(
-    code: &Secret,
-    offerer_fleet: &str,
-    joiner_fleet: &str,
-    joiner_nonce: &str,
-    offerer_nonce: &str,
-    seen: &Fingerprints,
-) -> Secret {
-    Secret::new(mac(
-        code,
-        &[
-            b"pair",
-            offerer_fleet.as_bytes(),
-            joiner_fleet.as_bytes(),
-            joiner_nonce.as_bytes(),
-            offerer_nonce.as_bytes(),
-            seen.offerer.as_bytes(),
-            seen.joiner.as_bytes(),
-        ],
-    ))
 }
 
 /// This machine's certificate and key, made at first need under `private/machine`.
@@ -1567,10 +1523,9 @@ mod tests {
         }
     }
 
-    /// **Both halves end with the same pair secret and each other's record, and the code is
-    /// spent.** Run through [`answer`] directly, so the property is the protocol's and not the
-    /// transport's; the two-server test in `tests/server/pair.rs` crosses a real socket. What
-    /// would make it fail: the two sides deriving the secret from different inputs, the answer
+    /// **The offerer records the joiner, the joiner takes its answer, and the code is spent.**
+    /// Run through [`answer`] directly, so the property is the protocol's and not the transport's; the two-server test in `tests/server/pair.rs` crosses a real socket. What
+    /// would make it fail: the two sides making the answer's proof from different inputs, the answer
     /// not recording the joiner, or the code still open after one pairing.
     #[test]
     fn a_right_proof_pairs_and_spends_the_code() {
@@ -1596,14 +1551,9 @@ mod tests {
             seen().joiner,
             "the offerer did not pin the joiner's certificate"
         );
-        // m3-max's side, as `join` checks the answer and derives the secret.
-        let theirs = accepted(&max, &offered.code, &nonce, &seen(), &answered)
+        // m3-max's side, as `join` checks the answer.
+        accepted(&max, &offered.code, &nonce, &seen(), &answered)
             .expect("the joiner refused a right answer");
-        let kept = pair_secret(&a, "fleet-bbbb").unwrap();
-        assert!(
-            kept.same(theirs.expose()),
-            "the two sides derived different secrets"
-        );
 
         assert_eq!(
             answer(&mini, &asked, &seen(), 1_002).unwrap_err(),
@@ -1677,7 +1627,7 @@ mod tests {
             ssh: Some(route.clone()),
         };
         let dir = ensure_dir(&a).unwrap();
-        record(&dir, known, &Secret::new("skein-test-old")).unwrap();
+        record(&dir, known).unwrap();
         let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
         let (asked, _) = asked_for(&max, &offered.code_for_the_page());
         answer(&mini, &asked, &seen(), 1_001).unwrap();
@@ -1793,12 +1743,10 @@ mod tests {
         assert!(peers(&a).is_empty());
     }
 
-    /// **Forgetting a peer removes its record and its secret, and nothing else.** What would make
-    /// it fail: the secret file left behind (`pair_secret` still answers), the record left in
-    /// `peers.json`, another peer's record or secret taken with it, or a fleet id that is a path
-    /// (`../…`) reaching outside `pair/`.
+    /// **Forgetting a peer removes its record and nothing else.** What would make it fail: the
+    /// record left in `peers.json`, or another peer's record taken with it.
     #[test]
-    fn forgetting_a_peer_removes_its_record_and_secret_and_nothing_else() {
+    fn forgetting_a_peer_removes_its_record_and_nothing_else() {
         let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
@@ -1811,37 +1759,20 @@ mod tests {
             let (asked, _) = asked_for(&joiner, &offered.code_for_the_page());
             answer(&mini, &asked, &seen(), at + 1).unwrap();
         }
-        // A file beside `pair/` that a fleet id spelled as a path would name.
-        std::fs::write(dir(&a).join("keep"), "x").unwrap();
-        assert_eq!(forget(&a, "../keep").unwrap(), None);
-        assert!(
-            dir(&a).join("keep").exists(),
-            "a path reached outside pair/"
-        );
-
         let gone = forget(&a, "fleet-bbbb")
             .unwrap()
             .expect("m3-max was paired");
         assert_eq!(gone.peer.name, "m3-max");
         // It joined with a code made here, so this machine has no address to tell it at.
         assert_eq!(gone.told, Told::NoAddress);
-        assert!(
-            pair_secret(&a, "fleet-bbbb").is_none(),
-            "the secret is still here"
-        );
-        assert!(!dir(&a).join("pair").join("fleet-bbbb").exists());
         let left: Vec<String> = peers(&a).into_iter().map(|p| p.fleet_id).collect();
         assert_eq!(left, ["fleet-cccc"], "the wrong records are left");
-        assert!(
-            pair_secret(&a, "fleet-cccc").is_some(),
-            "another peer's secret went too"
-        );
         assert_eq!(forget(&a, "fleet-bbbb").unwrap(), None, "forgotten twice");
     }
 
     /// **A peer that forgot this machine is forgotten here too, with a note, and only the pairing
     /// it was judged by; the note goes when the two pair again or the person dismisses it**
-    /// (SKEIN-1777). What would make it fail: `was_forgotten_by` leaving the record or the secret
+    /// (SKEIN-1777). What would make it fail: `was_forgotten_by` leaving the record
     /// (the page would list a machine that refuses this one), writing no note (the page could not
     /// say why it went), matching the record by fleet alone (a pairing made again since, with
     /// another certificate, would be forgotten for the old one's refusal), `record` not clearing
@@ -1870,19 +1801,12 @@ mod tests {
             ..max.clone()
         };
         assert_eq!(was_forgotten_by(&a, &stale, 1_500).unwrap(), None);
-        assert!(
-            pair_secret(&a, "fleet-bbbb").is_some(),
-            "a pairing it was not judged by went"
-        );
+        assert_eq!(peers(&a).len(), 2, "a pairing it was not judged by went");
 
         let note = was_forgotten_by(&a, &max, 2_000)
             .unwrap()
             .expect("m3-max was paired");
         assert_eq!((note.name.as_str(), note.at), ("m3-max", 2_000));
-        assert!(
-            pair_secret(&a, "fleet-bbbb").is_none(),
-            "the secret is still here"
-        );
         let left: Vec<String> = peers(&a).into_iter().map(|p| p.fleet_id).collect();
         assert_eq!(left, ["fleet-cccc"]);
         assert_eq!(forgotten_by(&a), vec![note.clone()]);
@@ -1940,7 +1864,6 @@ mod tests {
             Err(Refusal::Failed(why)) => named(why),
             other => panic!("{other:?}"),
         }
-        assert!(pair_secret(&a, "fleet-cccc").is_none(), "half a pairing");
         named(offer(&mini, "127.0.0.1", 1_200).map(drop).unwrap_err());
         // Nothing listens there: a refusal that names the file came before the call.
         named(join(&mini, "127.0.0.1:9", "7KQ2-M0P1-ABCD-EFGH-9XYZ", 1_200).unwrap_err());
@@ -1975,12 +1898,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{");
     }
 
-    /// **No secret is in a peer record or under a path a box is given.** The records are what a
-    /// route serves; the secrets are files of their own at 0600 under `private/`. What would make
-    /// it fail: the pair secret or the code written into `peers.json` or `offer.json`, or written
-    /// at a readable mode.
+    /// **The code is in no record, and is private.** The records are what a route serves; the open
+    /// code is a file of its own at 0600 under `private/`. What would make it fail: the code written
+    /// into `peers.json` or `offer.json`, or written at a readable mode.
     #[test]
-    fn the_records_carry_no_secret_and_the_secrets_are_private() {
+    fn the_records_carry_no_code_and_the_code_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let (a, b) = (tempdir(), tempdir());
@@ -1990,24 +1912,15 @@ mod tests {
         let code = offered.code.expose().to_string();
         let offer_json = std::fs::read_to_string(dir(&a).join("offer.json")).unwrap();
         assert!(!offer_json.contains(&code), "the code is in offer.json");
-        let (asked, _) = asked_for(&max, &offered.code_for_the_page());
-        answer(&mini, &asked, &seen(), 1_001).unwrap();
-        let secret = pair_secret(&a, "fleet-bbbb").unwrap();
-        let peers_json = std::fs::read_to_string(dir(&a).join("peers.json")).unwrap();
-        assert!(
-            !peers_json.contains(secret.expose()),
-            "the pair secret is in peers.json"
-        );
-        assert!(!peers_json.contains(&code));
-        let mode = std::fs::metadata(dir(&a).join("pair").join("fleet-bbbb"))
+        let mode = std::fs::metadata(offer_code_path(&dir(&a)))
             .unwrap()
             .permissions()
             .mode();
-        assert_eq!(
-            mode & 0o077,
-            0,
-            "the pair secret is readable by others: {mode:o}"
-        );
+        assert_eq!(mode & 0o077, 0, "the code is readable by others: {mode:o}");
+        let (asked, _) = asked_for(&max, &offered.code_for_the_page());
+        answer(&mini, &asked, &seen(), 1_001).unwrap();
+        let peers_json = std::fs::read_to_string(dir(&a).join("peers.json")).unwrap();
+        assert!(!peers_json.contains(&code), "the code is in peers.json");
         assert!(dir(&a).starts_with(crate::state::home::private(&a)));
     }
 }

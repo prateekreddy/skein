@@ -24,8 +24,7 @@ pub(super) struct OfferReq {
 
 /// Make a line for another machine to paste, while the switch lets it in. The code in it is the one
 /// value here that leaves its type: the person carries it to the other cockpit, which is the
-/// design's channel for it (never a chat or a box). The pair secret never leaves this machine and
-/// is not in any answer.
+/// design's channel for it (never a chat or a box).
 pub(super) async fn api_pair_offer(Json(req): Json<OfferReq>) -> Response {
     let made = tokio::task::spawn_blocking(move || {
         let here = skein::machine::pair::Here::now()?;
@@ -320,8 +319,8 @@ fn peers_moved() {
     skein::stream::stale("/api/machine/peers");
 }
 
-/// Forget a paired machine (SKEIN-1767), and tell it (SKEIN-1777): its record and its pair secret
-/// go from this machine whether or not it could be told, and the answer says which
+/// Forget a paired machine (SKEIN-1767), and tell it (SKEIN-1777): its record
+/// goes from this machine whether or not it could be told, and the answer says which
 /// (`machine::pair::Told`). The same route dismisses a note that a machine forgot this one, since
 /// that note is all that is left of it here. No answer carries a secret.
 pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
@@ -506,7 +505,7 @@ async fn machine_hello(
 
 /// The machine port's notice that the calling peer forgot this machine (SKEIN-1777). The caller is
 /// the certificate the pinned layer found, never a fleet the request names, so only the machine
-/// that paired can end its own pairing here. Its record and secret go, and a note says so on this
+/// that paired can end its own pairing here. Its record goes, and a note says so on this
 /// machine's Settings, Other machines.
 async fn machine_forget(
     axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,

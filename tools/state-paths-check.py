@@ -89,10 +89,11 @@ HOME_USERS = {
                           "the hostfloor branch, which owns this file now"),
     "src/fleet/client.rs": (1, "reads the API token through `apiauth::token_path_in`, as above"),
     "src/bin/skein-server/fenced.rs": (3, "the fence's standing, which reads the whole home"),
-    "src/bin/skein-server/main.rs": (4, "the fence check before serving, the machine port "
+    "src/bin/skein-server/main.rs": (5, "the fence check before serving, the machine port "
                                         "and the GitHub broker, which are given the home, and "
-                                        "the move of stray credential files under `private/`, "
-                                        "which `secret` is given it for"),
+                                        "the move of stray credential files under `private/` and "
+                                        "the removal of old pairing secrets, which `secret` and "
+                                        "`machine::pair` are given it for"),
     "src/bin/skein-server/ghbroker.rs": (2, "a box's egress log and its switch are the GitHub "
                                             "broker's, which is given the home"),
     "src/bin/skein-server/settings.rs": (1, "a box's GitHub broker switch, read by the broker, "
