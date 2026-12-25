@@ -39,8 +39,8 @@
 //! Under `$SKEIN_HOME/private/machine`, beside every other credential skein keeps: a box has
 //! `~/.skein/repos` and `~/.skein/boxes` bound into it and not `~/.skein` itself
 //! (`src/apiauth.rs`), so no box reads a peer's secret. The pair secrets are written by
-//! [`crate::secret::write`], the one credential writer. A whole-skein move drops the directory
-//! (it is not on `crate::volume::CARRIED`): a pairing is between two installations, and the peer
+//! [`crate::secret::write`], the one credential writer. A whole-skein move leaves the directory
+//! behind (`crate::volume`'s plan counts all of `private/` out): a pairing is between two installations, and the peer
 //! pairs again.
 
 use crate::secret::Secret;

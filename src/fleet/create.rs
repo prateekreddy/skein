@@ -716,8 +716,7 @@ pub fn fleet_workspace() -> String {
 /// in.** The `sbx ls` listing answered `None` in here by design (it is a question about the host's
 /// machine, and it is gone now, SKEIN-1513), and every caller that read that as "cannot tell" then
 /// declined to act — `skein doctor`
-/// printed its own live sandbox as *"cannot tell if it exists"*, and `volume::migrate`'s refusal
-/// stopped firing, so a volume could be moved out from under running boxes.
+/// printed its own live sandbox as *"cannot tell if it exists"*.
 ///
 /// **`false` is "not known to exist", never "absent".** From inside one sandbox there is no way to
 /// see another, so for any other name this cannot tell, and no caller may read `false` as a

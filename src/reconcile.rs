@@ -10,8 +10,7 @@
 //! one place, instead of as a line in the server's log, or nothing.
 //!
 //! A pass is one method rather than observe, diff and act: the loops moved onto this already do
-//! all three in one call, and splitting them changes no behaviour. A noun whose pass is written
-//! here new can ask an `operation::Check` before it acts.
+//! all three in one call, and splitting them changes no behaviour.
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};

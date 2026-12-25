@@ -3522,9 +3522,8 @@ mod tests {
     /// running inside the sandbox it is asking about.**
     ///
     /// What it cost, before this: `heal_fleet` skipped the launcher, the in-sandbox agent and the
-    /// docker config on every server start; the agent's own repair tick retired its watcher; doctor
-    /// printed its own live sandbox as "cannot tell if it exists"; and `volume::migrate`'s
-    /// refusal stopped firing, so a volume could be moved out from under running boxes.
+    /// docker config on every server start; the agent's own repair tick retired its watcher; and
+    /// doctor printed its own live sandbox as "cannot tell if it exists".
     ///
     /// The half that keeps this honest is the SECOND assertion. "It exists because I am in it" is
     /// only true of the one sandbox this process stands in; for any other name there is no way to

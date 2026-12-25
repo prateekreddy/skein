@@ -130,7 +130,7 @@ HOME_USERS = {
     "src/machine/pair.rs": (1, "a pairing carries the home it was made in"),
     "src/remotejob.rs": (3, "a remote job is given the home; its paths are `state::home::machine`"),
     "src/repos/visiting.rs": (1, "the visiting list is given the home"),
-    "src/volume.rs": (5, "the volume's owner and usability checks, and the move, repoint and settle, which "
+    "src/volume.rs": (4, "the volume's owner and usability checks, and the move, repoint and settle, which "
                        "act on the home as the volume it is; its files are `state::home`'s"),
     "src/volume/repo.rs": (6, "a repo's move between volumes reads the home whole and spells it in its manifest"),
     "src/volume/receive.rs": (1, "a move received onto this fleet lands skein's half in the home whole"),
@@ -141,7 +141,6 @@ HOME_USERS = {
 # not in `OWNED`. A name here must not be owned, and must still be used, so the list cannot hide an
 # owned name nor outlive its fixture.
 FIXTURE_NAMES = {
-    "gh-secret-seeded": "a file the volume move must carry because it is in the home, whatever it is",
     "layout-moved": "a marker a volume test's own migration writes, to see the migration ran",
     "app.pem": "a key file a test hands the App setup by path; skein keeps its own under `private/`",
     "upload": "a folder a test uploads from, which only happens to sit in the scratch home",

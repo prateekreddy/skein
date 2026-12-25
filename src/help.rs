@@ -42,7 +42,6 @@ usage:
                         from transcripts on disk (calls no model; prints counts, never text)
   skein announce        tell the fleet if its disk has just crossed the line (nothing is
                         deleted; silent while the figure has not moved across it)
-  skein migrate <dir>   copy this installation onto another volume (nothing is deleted)
   skein migrate plan    report what moving this whole skein would involve (changes nothing)
   skein migrate send <file> [--leave-out-build-output] [--skip-unreadable] [--stop [--now]]
                         back up this whole skein to one new file (only reads the fleet);

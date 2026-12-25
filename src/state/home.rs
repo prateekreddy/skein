@@ -299,16 +299,15 @@ pub fn version(home: &Path) -> PathBuf {
     home.join("VERSION")
 }
 
-/// Written into a volume's target before a copy starts and removed when it finishes, so that a
-/// move interrupted halfway is a directory that says so rather than one that looks complete:
-/// `MIGRATING`.
+/// Left in a volume by a copy an earlier skein started and did not finish: `MIGRATING`. Nothing
+/// writes it now; a volume holding it is refused (`volume::ensure_volume`).
 pub fn migrating(home: &Path) -> PathBuf {
     home.join("MIGRATING")
 }
 
-/// Left in a volume's *source* after a successful move, naming where it went: `moved-to`. Not a
-/// pointer skein follows; it turns the mistake of moving the volume and forgetting `$SKEIN_HOME`
-/// into a refusal naming the new path.
+/// Left in a volume an earlier skein copied elsewhere, naming where it went: `moved-to`. Nothing
+/// writes it now, and it is not a pointer skein follows: a volume holding it is refused, with the new
+/// path named.
 pub fn moved_to(home: &Path) -> PathBuf {
     home.join("moved-to")
 }

@@ -178,10 +178,8 @@ the pass ends.
 Server start also runs one-shot repairs before the loops: `fleet::heal_fleet` and the sweeps beside
 it.
 
-`src/operation.rs` is the check a reconciler would ask. `Check` is three-valued, and
-`Operation::may_drive` refuses on `unknown`, on a destructive operation, and when no doer is named.
-One operation exists, `volume::move_to`, which is destructive and names no doer, so nothing drives
-one by itself.
+`src/operation.rs` holds a box's lifecycle operations and which remembered answers each one makes
+wrong. No reconciler is handed an operation as a value.
 
 ---
 

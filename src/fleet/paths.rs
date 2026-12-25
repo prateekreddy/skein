@@ -126,8 +126,7 @@ pub fn box_pidfile(name: &Name) -> String {
 /// first.
 ///
 /// The agent went in SKEIN-573 and nothing in this tree reads the file: what still spells the name
-/// is the home's copy (`volume::INSTANCE_SCOPED`, which a migration does not carry), a classifier
-/// that knows the name is a secret (`volume::plan`), and fixtures under `private/`. But `.skein` is
+/// is a classifier that knows it is a secret (`volume::plan`), and fixtures under `private/`. But `.skein` is
 /// bound read-only into every covered box with only `private/` cut out, so on a fleet installed
 /// before the agent went, every box could read it. Removed, not moved: a credential nothing
 /// accepts is worth nothing to keep. Only a plain file or a link at that one name, never followed.

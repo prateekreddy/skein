@@ -157,11 +157,7 @@ fn main() {
                 Some("plan") if rest.len() == 1 => {
                     skein::volume::migrate_plan().map(|report| println!("{report}"))
                 }
-                Some("plan") => Err(
-                    "usage: skein migrate plan   (takes no arguments; to move the \
-                 volume into a directory named plan, write ./plan)"
-                        .into(),
-                ),
+                Some("plan") => Err("usage: skein migrate plan   (takes no arguments)".into()),
                 Some("send") => cmd_migrate_send(&rest[1..]),
                 Some("receive") => cmd_migrate_receive(&rest[1..]),
                 Some("rollback") => cmd_migrate_rollback(&rest[1..]),
@@ -169,12 +165,9 @@ fn main() {
                     .map(|report| println!("{report}")),
                 Some("unseal") => skein::volume::migrate_unseal_command(&rest[1..])
                     .map(|report| println!("{report}")),
-                Some(target) if rest.len() == 1 && !target.starts_with('-') => {
-                    skein::volume::migrate(target).map(|report| println!("{report}"))
-                }
                 _ => Err(
-                    "usage: skein migrate <directory>   (the volume moves there; nothing is \
-                 deleted)"
+                    "usage: skein migrate plan | send | receive | rollback | seal | unseal   \
+                     (skein --help says what each one does)"
                         .into(),
                 ),
             }
