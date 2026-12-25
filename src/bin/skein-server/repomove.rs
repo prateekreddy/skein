@@ -843,6 +843,32 @@ fn import_no_room(dir: &std::path::Path, bytes: u64) -> Option<String> {
     }
 }
 
+/// A file that arrived whole ([`keep_body`]). It goes when this does, so a request dropped after its
+/// last byte leaves nothing either, unless it was [`Whole::leave`]d.
+struct Whole {
+    bytes: u64,
+    path: std::path::PathBuf,
+    left: bool,
+    /// Its lock.
+    _held: std::fs::File,
+}
+
+impl Whole {
+    /// Leave the file where it is, for whoever is told of it. Its size.
+    fn leave(mut self) -> u64 {
+        self.left = true;
+        self.bytes
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        if !self.left {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Write `body` to `partial`, and move it to `path` once it is whole and on the disk. Answers its
 /// size; what is refused is worded by `cut` when the body stopped, and by `unwritten` when it could
 /// not be written.
@@ -851,18 +877,18 @@ fn import_no_room(dir: &std::path::Path, bytes: u64) -> Option<String> {
 /// terminal the server carries (SKEIN-2080). A file that does not arrive whole leaves nothing,
 /// a request that was dropped included: only [`None`] sent after its last byte says it is whole.
 ///
-/// The file is answered open, holding its lock since before its first byte: while that is held,
-/// whoever sent it is waiting here ([`abandoned_imports`]).
+/// The file is answered as [`Whole`], holding its lock since before its first byte: while that is
+/// held, whoever sent it is waiting here ([`abandoned_imports`]).
 async fn keep_body(
     body: axum::body::Body,
     partial: std::path::PathBuf,
     path: std::path::PathBuf,
     cut: &str,
     unwritten: impl Fn(&std::path::Path, std::io::Error) -> String + Send + 'static,
-) -> Result<(u64, std::fs::File), String> {
+) -> Result<Whole, String> {
     let (send, mut chunks) = tokio::sync::mpsc::channel::<Option<axum::body::Bytes>>(16);
     let writing = tokio::task::spawn_blocking(move || {
-        let mut write = || -> std::io::Result<Option<(u64, std::fs::File)>> {
+        let write = || -> std::io::Result<Option<Whole>> {
             let mut out = std::fs::File::create(&partial)?;
             let _ = skein::state::locks::try_take(&out);
             let mut total = 0u64;
@@ -870,7 +896,12 @@ async fn keep_body(
                 let Some(chunk) = next else {
                     out.sync_all()?;
                     std::fs::rename(&partial, &path)?;
-                    return Ok(Some((total, out)));
+                    return Ok(Some(Whole {
+                        bytes: total,
+                        path,
+                        left: false,
+                        _held: out,
+                    }));
                 };
                 out.write_all(&chunk)?;
                 total += chunk.len() as u64;
@@ -958,8 +989,8 @@ pub(super) async fn api_receive_import(
         Err(died) => return died.into_response(),
     };
     match wrote {
-        Ok((bytes, _)) => {
-            Json(serde_json::json!({ "ticket": ticket, "bytes": bytes })).into_response()
+        Ok(whole) => {
+            Json(serde_json::json!({ "ticket": ticket, "bytes": whole.leave() })).into_response()
         }
         Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
     }
@@ -1237,19 +1268,17 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
     let importing = Importing::begin();
     let to = path.clone();
     let kept = keep_body(body, partial, to, "the repo stopped arriving", unwritten).await;
-    let held = match kept {
-        Ok((_, held)) => held,
+    let whole = match kept {
+        Ok(whole) => whole,
         Err(why) => return machine_refused(StatusCode::BAD_REQUEST, why),
     };
     let imported = tokio::task::spawn_blocking(move || {
-        let (_held, _importing) = (held, importing);
+        let (_whole, _importing) = (whole, importing);
         let before: Vec<String> = skein::repos::reread_repos()
             .into_iter()
             .map(|r| r.id)
             .collect();
-        let said = skein::volume::receive_repo_once(&path.to_string_lossy());
-        let _ = std::fs::remove_file(&path);
-        let said = said?;
+        let said = skein::volume::receive_repo_once(&path.to_string_lossy())?;
         // The repo the import brought: the row now here that was not before, waiting to start.
         let row = skein::repos::reread_repos()
             .into_iter()
@@ -1407,6 +1436,52 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A file whose sender stopped as it ended is not kept** (SKEIN-2129): every byte came, and
+    /// nobody is there to be told of it.
+    ///
+    /// The one thread that writes files is busy until the request is gone, so the file is moved into
+    /// place for nobody each time. What would make it fail: [`Whole`] not removing it.
+    #[test]
+    fn a_file_whose_sender_stopped_as_it_ended_is_not_kept() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2129-ended");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let dir = home.join("files");
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (partial, path) = (dir.join("a.partial"), dir.join("a.bundle"));
+        let take = |body: Vec<u8>| {
+            let unwritten = |_: &std::path::Path, e: std::io::Error| e.to_string();
+            keep_body(body.into(), partial.clone(), path.clone(), "cut", unwritten)
+        };
+        rt.block_on(async {
+            let (free, busy) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || busy.recv());
+            {
+                let mut taking = Box::pin(take(vec![7; 1000]));
+                let polled = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(
+                        std::future::Future::poll(taking.as_mut(), cx).is_pending(),
+                    )
+                });
+                assert!(polled.await, "it was answered before it was written");
+            }
+            free.send(()).unwrap();
+            // Its turn on that thread comes once the file has been written.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+            assert!(left.is_empty(), "kept for nobody: {left:?}");
+
+            assert_eq!(take(vec![7; 1000]).await.unwrap().leave(), 1000);
+            assert!(path.is_file(), "a file somebody was told of went");
+        });
         let _ = std::fs::remove_dir_all(&home);
     }
 
