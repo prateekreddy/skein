@@ -92,7 +92,7 @@ pub(super) struct FleetGit {
 /// a tty nobody was watching, with no way for the owner to tell what was being asked for.
 ///
 /// Failing here is survivable and hanging is not, which is why the prompt is the bug rather than the
-/// missing token: `start_box_inner` prints a warning and brings the box up from the mirror it
+/// missing token: a box's start prints a warning and brings the box up from the mirror it
 /// already has when [`fetch_mirror`] returns `Err`. Refusing turns a dead fleet into a line of text.
 ///
 /// **The credential is chosen by the repository it covers, not by being first in the file** — and
@@ -307,7 +307,7 @@ fn refused_for_want_of_a_credential(stderr: &str) -> bool {
 ///
 /// git's last word for a missing credential is `fatal: could not read Username for
 /// 'https://github.com': terminal prompts disabled`. True, and useless: it names neither the
-/// repository nor anywhere a person could put a token, and the warning `start_box_inner` prints
+/// repository nor anywhere a person could put a token, and the warning a box's start prints
 /// around it ("is cloning from a mirror that could not be refreshed") names the box rather than the
 /// credential. So this says which repository was being reached, which files skein read looking for
 /// something to reach it with, and what to do — and then quotes git, because git's words are what a

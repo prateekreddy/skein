@@ -351,7 +351,7 @@ pub fn unfinished_starts() -> Vec<(String, String)> {
 
 /// [`unfinished_starts`] over rows already read. The board's own condition, read off the row it
 /// made of it (SKEIN-1922): a `failure` on a box that is up, which the board writes only for a last
-/// start that stopped at [`crate::fleet::StartStep::Provision`] or later. A `failed` or `starting`
+/// start that stopped with the box up ([`crate::fleet::StartStep::box_is_up`]). A `failed` or `starting`
 /// row is a box that is not up, or not up yet, and says its start its own way; an `unknown` one is
 /// not known to be running, which is what the line says of each it names.
 pub fn unfinished_of(views: &[crate::board::BoxView]) -> Vec<(String, String)> {
@@ -363,8 +363,8 @@ pub fn unfinished_of(views: &[crate::board::BoxView]) -> Vec<(String, String)> {
         })
         .filter_map(|v| {
             let start = v.start.as_ref()?;
-            ["provision", "ready"]
-                .contains(&start.step.as_str())
+            crate::fleet::start_step(&start.step)
+                .is_some_and(crate::fleet::StartStep::box_is_up)
                 .then(|| (v.name.clone(), start.doing.clone()))
         })
         .collect()
@@ -815,22 +815,19 @@ mod tests {
     /// anything but the whole box's restart, or a box with nothing wrong read as a fault.
     #[test]
     fn a_running_box_whose_last_start_did_not_finish_is_a_fault_with_its_restart() {
-        let row = |name: &str, state: &str, step: Option<crate::fleet::StartStep>| {
-            crate::board::BoxView {
-                name: name.into(),
-                state: state.into(),
-                failure: step.map(|_| "the kit could not be installed".to_string()),
-                start: step.map(|s| s.view(true)),
-                ..Default::default()
-            }
+        let row = |name: &str, state: &str, step: Option<&str>| crate::board::BoxView {
+            name: name.into(),
+            state: state.into(),
+            failure: step.map(|_| "the kit could not be installed".to_string()),
+            start: step.map(|s| crate::fleet::start_step(s).unwrap().view(true)),
+            ..Default::default()
         };
-        use crate::fleet::StartStep::{Clone, Provision};
         let views = [
             row("calm", "working", None),
-            row("half", "idle", Some(Provision)),
-            row("down", "failed", Some(Provision)),
-            row("coming", "starting", Some(Provision)),
-            row("early", "idle", Some(Clone)),
+            row("half", "idle", Some("provision")),
+            row("down", "failed", Some("provision")),
+            row("coming", "starting", Some("provision")),
+            row("early", "idle", Some("clone")),
         ];
         let unfinished = unfinished_of(&views);
         assert_eq!(
@@ -847,7 +844,10 @@ mod tests {
             format!(
                 "one box is running, but its last start did not finish, so it may be missing its \
                  kit and hooks: half (stopped at: {})",
-                Provision.doing().to_lowercase()
+                crate::fleet::start_step("provision")
+                    .unwrap()
+                    .doing
+                    .to_lowercase()
             )
         );
         assert!(

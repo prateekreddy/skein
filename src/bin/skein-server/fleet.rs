@@ -17,14 +17,14 @@ pub(super) async fn api_fleet_limits() -> Answer<serde_json::Value> {
 }
 
 /// What boxes have asked the fleet to install.
-pub(super) async fn api_substrate() -> Result<Json<Vec<skein::substrate::Request>>, Died> {
+pub(super) async fn api_substrate() -> Answer<Vec<skein::substrate::Request>> {
     // Blocking: it execs into the sandbox to read the queue.
     blocking(skein::substrate::fleet_requests).await.map(Json)
 }
 
 /// The fleet's shared Playwright browsers: each entry's size, the boxes that link it, and whether
 /// requests are waiting for room (SKEIN-1341).
-pub(super) async fn api_browsers() -> Result<Json<skein::fleet::browsers::StoreView>, Died> {
+pub(super) async fn api_browsers() -> Answer<skein::fleet::browsers::StoreView> {
     // Blocking: it walks the store and reads the queue in the sandbox.
     blocking(|| skein::fleet::browsers::store_view(&skein::place::fleet_sandbox()))
         .await
@@ -37,7 +37,7 @@ pub(super) async fn api_browsers() -> Result<Json<skein::fleet::browsers::StoreV
 /// different moments and cost different amounts: the gauge strip polls every 30 seconds and must
 /// stay cheap, while this measures a rate over half a second and is only wanted when something looks
 /// wrong. Folding it in would have put that half-second into every poll.
-pub(super) async fn api_fleet_load() -> Result<Json<Vec<skein::fleet::BoxLoad>>, Died> {
+pub(super) async fn api_fleet_load() -> Answer<Vec<skein::fleet::BoxLoad>> {
     blocking(skein::fleet::box_loads).await.map(Json)
 }
 

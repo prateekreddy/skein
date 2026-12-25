@@ -1,18 +1,16 @@
 //! Starting a visiting box (SKEIN-1742): the box another machine's heavy job runs in, and nothing a
 //! box of a person's repo is given beyond its namespace, its cgroup and its own tools area.
 //!
-//! [`crate::repos::visiting`] says what one is and whose. This is the start, and it is
-//! [`start_box`]'s with every step that hands a box something left out: no clone (its files arrive
-//! from the sending machine, `crate::jobs::remote`), no store probe (it has none), no token
-//! (`gitgate::refresh_tokens` is not called, and its repo has no identity besides), no standing
-//! rules, no launch spec, no provisioning (the kit installs the agent's hooks and links the store),
-//! and no git identity. What is left is the launcher, which reads `SKEIN_BOX_VISITING` from
-//! [`session_script`], and the placement record, with [`crate::place::Purpose::Visiting`].
+//! [`crate::repos::visiting`] says what one is and whose. Its start walks the steps every start does,
+//! and `start/steps.rs` says which it leaves out, and why: each that hands a box something. What is
+//! left is bringing the fleet into line, and the launcher, which reads `SKEIN_BOX_VISITING` from
+//! [`session_script`].
 //!
 //! **No agent.** The launcher starts the one session every box has, `skein-shell`, running a login
 //! shell, and nothing here asks for an agent's. A job runs in a window of that session
 //! ([`open_window`]).
 
+use super::start::steps::{Kind, Start};
 use super::*;
 
 /// Bring the visiting box `v` up, or leave it as it is when its session is already alive: it is
@@ -27,80 +25,12 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
     if crate::repos::visiting::for_box(name).as_ref() != Some(v) {
         return Err(not_one());
     }
-    crate::fence::ensure_may_start(&skein_home())?;
-    refuse_a_repurpose(name, crate::place::Purpose::Visiting)?;
-    // Settled as `start_box` settles it (SKEIN-1893): the box's liveness and its disk are older than
-    // this start however it ends. Without it the board kept the sweep from before the start, so a
-    // visiting box that had just come up read as not running until the next sweep (SKEIN-1901's
-    // test found it, reading the new box's row straight after the start).
-    performing(crate::operation::BoxLifecycle::Start, || {
-        start_visiting_box_inner(name)
-    })?;
-    // As `start_box` does on success (SKEIN-1916): a launch that never ran may have left a reason
-    // for this name, and the box is up now.
-    super::start::forget_start_failure(name);
-    Ok(())
-}
-
-/// [`start_visiting_box`] once the box is known to be a visiting one and this fleet's to start.
-fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
-    let sandbox = fleet_sandbox();
-    ensure_fleet(&sandbox)?;
-    let fleet = sandbox_itself(&sandbox);
-    let (_, mut has_session) = box_progress(&fleet, name)?;
-    if has_session && place_of(name).is_some() {
-        return Ok(());
+    Start {
+        purpose: crate::place::Purpose::Visiting,
+        ..Start::of(Kind::Visiting, name, None, &mut say_on_stderr)
     }
-    if has_session && crate::place::place_recorded_at(name).is_none() {
-        end_unrecorded_session(&fleet, name)?;
-        has_session = false;
-    }
-    let (launched, born, (ns_pid, generation, ns_start)) = if has_session {
-        (None, None, adopt_anchor(&sandbox, name)?)
-    } else {
-        super::start::forget_turn_state(name);
-        let spec = BoxSpec::for_box(name, &mut say_on_stderr);
-        let out = fleet.exec(
-            &spec.render(name, "skein-shell", "exec bash -l"),
-            Duration::from_secs(120),
-        )?;
-        spec.tell_notice(name, &mut say_on_stderr);
-        let pid = anchor_from_launch(&out)?;
-        let (generation, start) = stamp_anchor(&sandbox, name, pid)?;
-        (Some(out), Some(spec.born(name)), (pid, generation, start))
-    };
-    record_place(
-        name,
-        &PlaceRecord {
-            sandbox: sandbox.clone(),
-            ns_pid,
-            home: sandbox_home(&fleet)?,
-            tree: format!("{}/tree", box_root(name)),
-            sock: box_sock(name),
-            generation,
-            ns_start,
-            launcher: launched
-                .as_deref()
-                .map(launcher_from_launch)
-                .unwrap_or_default(),
-            ceiling: launched
-                .as_ref()
-                .map(|_| ceiling_said(name))
-                .unwrap_or_default(),
-            scoped: born.as_ref().map(|_| true),
-            exposure: born
-                .as_ref()
-                .map(|b| b.spec.exposure().spelled().to_string()),
-            signals: launched.as_ref().and_then(|_| signals_said(name)),
-            versions: born.as_ref().map(|b| b.spec.versions.clone()),
-            born,
-            // A visiting box is never provisioned, so no kit ran for it (SKEIN-1327).
-            kit: None,
-            purpose: crate::place::Purpose::Visiting,
-            telemetry: None,
-            walls: None,
-        },
-    )
+    .run()
+    .map(drop)
 }
 
 /// The argv that opens a new window in box `name`'s own session, running `command` in `cwd`.

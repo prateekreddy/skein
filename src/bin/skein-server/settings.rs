@@ -12,7 +12,7 @@ pub(super) async fn api_sync_status() -> Json<skein::tracking::SyncStatus> {
 /// Every box's disk ask with the host's answer over it, waiting or decided (`diskask::fleet_asks`):
 /// the Inbox lists the decided ones under "Answered today", as it does the other kinds
 /// (SKEIN-1634). A box keeps one ask, so a decision is listed until the box asks again.
-pub(super) async fn api_disk_asks() -> Result<Json<Vec<skein::diskask::Ask>>, Died> {
+pub(super) async fn api_disk_asks() -> Answer<Vec<skein::diskask::Ask>> {
     blocking(skein::diskask::fleet_asks).await.map(Json)
 }
 

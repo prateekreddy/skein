@@ -862,7 +862,7 @@ fn a_finished_box_is_listed_until_it_is_answered_or_dismissed() {
         "/api/boxes/web-main/say",
         serde_json::json!({"text": " Yes, push it. ", "finish": first["finish"]}),
     );
-    assert_eq!(code, 200, "{raw}");
+    assert_eq!(code, 204, "{raw}");
     let sent: Vec<serde_json::Value> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
         .unwrap()
         .filter_map(|f| serde_json::from_slice(&std::fs::read(f.unwrap().path()).unwrap()).ok())
@@ -879,13 +879,13 @@ fn a_finished_box_is_listed_until_it_is_answered_or_dismissed() {
     assert!(next["aside"].is_null(), "its next finish is hidden: {next}");
     let set_aside = "/api/boxes/web-main/set-aside";
     let (code, raw) = post(set_aside, serde_json::json!({"finish": first["finish"]}));
-    assert_eq!(code, 200, "{raw}");
+    assert_eq!(code, 204, "{raw}");
     assert!(
         row()["aside"].is_null(),
         "dismissing an earlier finish hid this one"
     );
     let (code, raw) = post(set_aside, serde_json::json!({"finish": next["finish"]}));
-    assert_eq!(code, 200, "{raw}");
+    assert_eq!(code, 204, "{raw}");
     assert_eq!(row()["aside"], true, "a dismissed box is still listed");
 
     let (code, raw) = post("/api/boxes/web-main/say", serde_json::json!({"text": "  "}));

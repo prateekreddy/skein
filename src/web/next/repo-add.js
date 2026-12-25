@@ -220,9 +220,9 @@ async function runAddRepo() {
       AR.at = "create"; renderAddRepo();
       const key = arMadeKey();
       try {
-        const made = (await ask("/api/github/repos", { method: "POST", ...json({
+        const made = await ask("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
-        }) })).v;
+        }) });
         AR.made = { ...made, key };
       } catch (e) { arFail("create", e.message); return; }
     }
@@ -250,7 +250,7 @@ async function runAddRepo() {
       AR.at = "clone"; renderAddRepo();
       try {
         const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity);
-        const res = (await ask("/api/repos", { method: "POST", ...json(body) }));
+        const res = await ask("/api/repos", { method: "POST", ...json(body) });
         AR.added = res.repo || res;
         AR.notes = [res.token_note, res.kept].filter(Boolean);
       } catch (e) { arFail("clone", e.message); return; }
@@ -305,7 +305,7 @@ async function arActEnded(id) {
     const route = `/api/acts/${encodeURIComponent(id)}`;
     const moved = nxStaleWait(route);
     let look;
-    try { look = (await ask(route)); } catch (e) { moved.drop(); throw e; }
+    try { look = await ask(route); } catch (e) { moved.drop(); throw e; }
     if (look.state === "ended") { moved.drop(); return look; }
     await moved;
     if (!AR.open) return null;

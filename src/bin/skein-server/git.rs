@@ -8,7 +8,7 @@ use super::*;
 /// Both in one response, because the question the panel answers is "who can write where" and a
 /// pending ask and a live grant are two states of one answer. Reading the queue execs into the
 /// sandbox; the grants are a host file, so they survive a fleet that is down.
-pub(super) async fn api_git_grants() -> Result<Json<serde_json::Value>, Died> {
+pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
     let requests = blocking(skein::gitgate::fleet_requests).await?;
     // **Your GitHub identity, per repository** (SKEIN-1179): which credential skein reads each
     // managed repository with and which it posts, merges and labels with — the same answer
@@ -410,7 +410,7 @@ pub(super) async fn api_git_credential_remove(
 ///
 /// Its own route rather than a field on the panel's GET, because it spends real round trips — one
 /// per repo — and the panel is polled. This only ever runs on a click.
-pub(super) async fn api_git_probe() -> Result<Json<Vec<skein::gitgate::ProbeResult>>, Died> {
+pub(super) async fn api_git_probe() -> Answer<Vec<skein::gitgate::ProbeResult>> {
     blocking(skein::gitgate::probe_credentials).await.map(Json)
 }
 

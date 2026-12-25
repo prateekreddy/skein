@@ -1167,9 +1167,9 @@ await check("a start says which step it is on", async () => {
 });
 // Within a step that takes minutes, what it is doing now (`BoxView.start.now`, SKEIN-409).
 await check("a start names what its step is doing now", async () => {
-  const PROV = { step: "provision", doing: "Installing the kit, hooks and approved packages", number: 6, of: 7, now: "linking the shared folder" };
+  const PROV = { step: "provision", doing: "Installing the kit and hooks", number: 6, of: 7, now: "linking the shared folder" };
   await headSays({ state: "starting", start: PROV }, "starting");
-  const want = "Step 6 of 7: Installing the kit, hooks and approved packages — linking the shared folder";
+  const want = "Step 6 of 7: Installing the kit and hooks — linking the shared folder";
   if (!(await until(async () => (await page.locator("#boxstep").count()) === 1 && (await text("#boxstep")) === want)))
     throw new Error(`the step reads ${JSON.stringify((await page.locator("#boxstep").count()) ? await text("#boxstep") : "")}`);
 });

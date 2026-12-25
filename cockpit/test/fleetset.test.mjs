@@ -170,7 +170,7 @@ test("Forget says its cost and the other machine's half before it acts, and a re
   // JSON is shown raw.
   const l = fleetForgetLines({ fleet_id: "f1", name: "m3-max" });
   assert.equal(l.ask, "Forget m3-max?");
-  assert.equal(l.cost, "This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new line, at both machines.");
+  assert.equal(l.cost, "This machine deletes its record of m3-max. To work with m3-max again, pair again with a new line, at both machines.");
   assert.equal(l.other, "m3-max is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.");
   assert.equal(l.go, "Forget m3-max");
   assert.equal(fleetForgetLines({}).go, "Forget the other machine");

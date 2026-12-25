@@ -2064,7 +2064,7 @@ function fleetPairRefused(status, text) {
 }
 
 // What Forget on a paired machine's line says before it acts (SKEIN-1767, SKEIN-1777). The cost
-// first: this machine's record and pair secret for it go, and working together again is a new
+// first: this machine's record of it goes, and working together again is a new
 // pairing at both machines. Then the other side's half: it is told when it can be reached, and
 // forgets this one too; when it cannot, the pairing goes here all the same.
 function fleetForgetLines(peer) {
@@ -2072,7 +2072,7 @@ function fleetForgetLines(peer) {
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   return {
     ask: `Forget ${name}?`,
-    cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new line, at both machines.`,
+    cost: `This machine deletes its record of ${name}. To work with ${name} again, pair again with a new line, at both machines.`,
     other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
     go: `Forget ${name}`,
   };
@@ -6473,7 +6473,7 @@ function trkSaveBody(id, { label, gateway_url, token }) {
 // `GET /api/boxes/<name>/settings` (`effective_connection`, the connection's label, and `wired`,
 // whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
 // mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
-// inside it. Choosing a connection (`POST …/tracking`) mints nothing. `state` is the box's, for the
+// inside it. Choosing a connection (`POST …/settings`) mints nothing. `state` is the box's, for the
 // one skein cannot tell about.
 function trkBoxWire(cur, running, state = "") {
   const conn = (cur && cur.effective_connection) || "";

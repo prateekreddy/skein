@@ -917,7 +917,7 @@ fn a_folder_given_up_on_is_removed_at_once_but_not_while_a_file_of_it_arrives() 
     assert_eq!(code, 200, "{said}");
     assert!(folders.join("left/src/a.txt").is_file());
     let (code, said) = delete("left");
-    assert_eq!(code, 200, "a folder given up on was not forgotten: {said}");
+    assert_eq!(code, 204, "a folder given up on was not forgotten: {said}");
     assert!(
         !folders.join("left").exists() && !folders.join(".parts-left").exists(),
         "the folder given up on is still on the server"
@@ -959,8 +959,8 @@ fn a_folder_given_up_on_is_removed_at_once_but_not_while_a_file_of_it_arrives() 
     drop(arriving);
 
     let (code, _) = delete("..");
-    assert_ne!(
-        code, 200,
+    assert_eq!(
+        code, 400,
         "a ticket that is not a name was answered as forgotten"
     );
 }

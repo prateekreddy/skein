@@ -8,7 +8,7 @@ inversions have happened. `PROVISION_BUDGET` was 300s while `skein-startup.sh` a
 (240 waiting for the image's background `apt`, then 120 to install, 120 to update, 120 to install
 again), so a box that started while apt was busy was killed at five minutes, by design. And the
 setup wait was 600s against a budget of 900, worse than it looks because that wait OPENS FIRST:
-`start_box_inner` starts the session and provisions last. Equal is not good enough.
+a start brings up the session and provisions last. Equal is not good enough.
 
 WHAT IS READ, from where it is written. `PROVISION_BUDGET` and `SETUP_WAIT_MARGIN` from
 `src/fleet/start.rs`, each a `Duration::from_secs(<n>)`; the setup wait is their sum, as

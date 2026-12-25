@@ -62,11 +62,11 @@ test("a start says its step, and a failed one where it stopped and what to do", 
 // Within a long step, what it is doing this moment (`StartView.now`, SKEIN-409), after the step's
 // name. Fails on: `now` dropped, so a stalled provisioning reads only as its step.
 test("a starting box names what its step is doing now", () => {
-  const prov = { step: "provision", doing: "Installing the kit, hooks and approved packages", number: 6, of: 7, now: "linking the shared folder" };
+  const prov = { step: "provision", doing: "Installing the kit and hooks", number: 6, of: 7, now: "linking the shared folder" };
   assert.equal(head({ state: "starting", start: prov }).step,
-    "Step 6 of 7: Installing the kit, hooks and approved packages — linking the shared folder");
+    "Step 6 of 7: Installing the kit and hooks — linking the shared folder");
   assert.equal(head({ state: "starting", start: { ...prov, now: undefined } }).step,
-    "Step 6 of 7: Installing the kit, hooks and approved packages");
+    "Step 6 of 7: Installing the kit and hooks");
 });
 
 // SKEIN-2005: a box whose agent started and has said nothing since says what it waits on, in the
@@ -413,12 +413,12 @@ test("a stopped box or a failed start has nothing to restart, and no box has no 
 test("a running box whose last start did not finish says so, and Restart is the whole box", () => {
   const box = {
     name: "a", state: "idle", agent: "claude", failure: "env exited non-zero",
-    start: { step: "provision", doing: "Installing the kit, hooks and approved packages", number: 6, of: 7 },
+    start: { step: "provision", doing: "Installing the kit and hooks", number: 6, of: 7 },
   };
   const h = head(box);
   assert.equal(h.word, labelOf("idle"));
-  assert.equal(h.detail, "It is running, but its last start stopped at step 6 of 7 (Installing the kit, hooks and "
-    + "approved packages), so its hooks may not report what it is doing: env exited non-zero. Restart restarts the "
+  assert.equal(h.detail, "It is running, but its last start stopped at step 6 of 7 (Installing the kit and "
+    + "hooks), so its hooks may not report what it is doing: env exited non-zero. Restart restarts the "
     + "whole box, which runs that step again.");
   const plan = boxRestartPlan(box, groupOf);
   assert.equal(plan.whole, true);

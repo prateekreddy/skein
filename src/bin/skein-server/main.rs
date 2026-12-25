@@ -351,6 +351,16 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         }
         Err(e) => eprintln!("skein: the removal of the old fleet agent's token stopped: {e}"),
     }
+    // The secrets each pairing used to keep, which nothing reads, removed (SKEIN-2096). A no-op once
+    // they are gone.
+    match tokio::task::spawn_blocking(|| {
+        skein::machine::pair::remove_old_secrets(&skein::config::skein_home())
+    })
+    .await
+    {
+        Ok(said) => said.iter().for_each(|line| eprintln!("skein: {line}")),
+        Err(e) => eprintln!("skein: the removal of old pairing secrets stopped: {e}"),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only
