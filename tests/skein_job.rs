@@ -1713,6 +1713,94 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
     );
 }
 
+/// **A job sent to another machine does not wait for this box's own heavy job; one that comes back
+/// to run here does, and is granted no cores until it has this box's lock** (SKEIN-2076). The first
+/// job holds the lock all along.
+///
+/// What would make it fail: the box's lock taken before the job is sent (nothing is held as
+/// `sending`), or a job sent back filed as if it had the lock (it is `granted` cores here while the
+/// first job runs).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_sent_away_does_not_wait_for_this_boxs_own_job() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let fleet = Fleet::new(
+        "skein-job-on-busy",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let tree = a_checkout(&fleet);
+    let gate = fleet.dir.path().join("gate");
+    let first = fleet
+        .wrapper()
+        .args(["run", "--cores", "1", "--", "sh", "-c"])
+        .arg(format!(
+            "while [ ! -e {} ]; do sleep 0.1; done",
+            gate.display()
+        ))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let away = || {
+        fleet
+            .wrapper()
+            .current_dir(&tree)
+            .args([
+                "run", "--cores", "1", "--on", "mini-01", "--", "echo", "ran-here",
+            ])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+
+    let sent = away();
+    let there = skein::jobs::remote::Sent {
+        machine: "mini-01".into(),
+        ..Default::default()
+    };
+    let (id, _) = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Sent(there));
+    bring_back(
+        &fleet,
+        &id,
+        b"ran-there\n",
+        &skein::remotejob::End {
+            exit: 0,
+            said: None,
+            size: 10,
+        },
+    );
+    let (out, err) = finish_within(sent, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "ran-there\n", "{err}");
+
+    let back = away();
+    let why = "mini-01 does not take jobs from other machines now; running here";
+    let (id, _) = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Here(why.into()));
+    let mine = || fleet.queue().jobs.into_iter().find(|j| j.id == id).unwrap();
+    eventually(Duration::from_secs(10), "it was not sent back", || {
+        (!mine().on_said.is_empty()).then_some(())
+    });
+    for _ in 0..20 {
+        let job = mine();
+        assert_eq!(
+            (job.state.as_str(), job.box_lock),
+            ("waiting", true),
+            "{job:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    fs::write(&gate, "").unwrap();
+    let (out, err) = finish_within(back, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "ran-here\n", "{err}");
+    assert!(
+        err.contains(&format!("not sent to mini-01: {why}")),
+        "{err}"
+    );
+    finish_within(first, Duration::from_secs(10)).unwrap();
+}
+
 /// A checkout with one tracked file, for a job asked onto another machine to list.
 fn a_checkout(fleet: &Fleet) -> PathBuf {
     let tree = fleet.dir.path().join("tree");

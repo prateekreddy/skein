@@ -76,7 +76,8 @@
 # skein sends only the files that machine lacks and starts the job there, in this box's visiting
 # box. When it cannot (the repo's switch is off, the machine is not paired, does not answer, takes
 # no jobs, is another architecture or has no room for the files) the job runs here, in this
-# machine's queue, and the wrapper says why first. Once the job runs there, the wrapper says what
+# machine's queue, and the wrapper says why first. This box's own lock is taken only then: a job
+# that runs elsewhere does not wait for this box's own. Once the job runs there, the wrapper says what
 # crossed and where, then prints the job's output as skein brings it back
 # (`$SKEIN_STATE/signals/remote/<id>.out`, which skein writes and the box can only read), its own
 # lines there as `skein-job: on mini-01: …`, and exits with the command's status (SKEIN-1744). The
@@ -353,6 +354,59 @@ def stopped_by_owner(job_id, look=0.0):
         time.sleep(0.2)
 
 
+def wait_for_send(path, body):
+    """File a job asked onto another machine, and wait until skein says where it runs: the job as
+    the view shows it once it runs there, "here" when it is to run here (the reason said), False
+    when skein is not answering, None when skein ended it first, "stopped" when the owner did.
+
+    It is filed as waiting for this box's own lock, which it does not hold: a job sent away takes
+    nothing of this box's, and one sent back is granted nothing until that lock is taken and the job
+    is filed again."""
+    on = body["on"]
+    try:
+        write_request(path, dict(body, box_lock=True))
+    except OSError as e:
+        say("could not file the job in this box's drop-box (%s), so it was not sent to %s"
+            % (e.strerror, on))
+        return False
+    said = None
+    quiet_since = None
+    while True:
+        view = read_view()
+        job = view_job(body["id"])
+        state = job.get("state") if job is not None else None
+        if state == "stopped":
+            say("%s; the command did not run" % STOPPED_BY_OWNER)
+            return "stopped"
+        if state == "sent":
+            return job
+        if state not in (None, "sending", "waiting", "granted"):
+            say("skein ended this job before it started (%s)" % state)
+            return None
+        if job is not None and job.get("on_said"):
+            say("not sent to %s: %s" % (on, job["on_said"]))
+            return "here"
+        unread = unread_said(view)
+        age = view_age(view) if isinstance(view, dict) else None
+        if job is not None and not unread and age is not None and age <= UNANSWERED_SECONDS:
+            quiet_since = None
+            line = "sending this job to %s" % on if state == "sending" else wait_line(job, [])
+            if line != said:
+                say(line)
+                said = line
+        else:
+            if quiet_since is None:
+                quiet_since = time.monotonic()
+                if unread:
+                    say("%s. Waiting %ds for it, then running outside the queue, under this box's "
+                        "lock alone" % (unread, UNANSWERED_SECONDS))
+            elif time.monotonic() - quiet_since > UNANSWERED_SECONDS:
+                say("skein has not answered for %ds, so this job was not sent to %s; running here "
+                    "under this box's lock alone" % (UNANSWERED_SECONDS, on))
+                return False
+        time.sleep(POLL_SECONDS)
+
+
 def wait_for_grant(path, body, first=False):
     """File the request and wait until skein grants it: the job as the view shows it once granted,
     False when skein is not answering, None when skein ended it first, "stopped" when the owner
@@ -365,9 +419,8 @@ def wait_for_grant(path, body, first=False):
             "alone" % e.strerror)
         return False
     filed = time.monotonic()
-    # The place last said, or "sending"; and when each kind of reason was last said there.
+    # The place last said, and when each kind of reason was last said there.
     last, kinds = None, {}
-    said_on = False
     # When skein first said it cannot read the queue, since it last could.
     unread_since = None
     while True:
@@ -381,10 +434,6 @@ def wait_for_grant(path, body, first=False):
             why = ask_bump(os.path.dirname(path), body["id"])
             if why:
                 say("could not ask skein to move this job ahead of this box's others (%s)" % why)
-        # Before the grant: a job sent back here is often granted in the tick that sent it back.
-        if job is not None and job.get("on_said") and not said_on:
-            say("not sent to %s: %s" % (job.get("on") or "the other machine", job["on_said"]))
-            said_on = True
         if job is not None and job.get("state") == "granted":
             if last is not None:
                 cores = job.get("granted_cores")
@@ -395,8 +444,6 @@ def wait_for_grant(path, body, first=False):
         if job is not None and job.get("state") == "stopped":
             say("%s; the command did not run" % STOPPED_BY_OWNER)
             return "stopped"
-        if job is not None and job.get("state") == "sent":
-            return dict(job, state="sent")
         unread = unread_said(view)
         if not unread:
             unread_since = None
@@ -411,17 +458,6 @@ def wait_for_grant(path, body, first=False):
         if unread:
             time.sleep(POLL_SECONDS)
             continue
-        if job is not None and job.get("state") == "sending":
-            age = view_age(view)
-            if age is None or age > UNANSWERED_SECONDS:
-                say("skein has not answered for %ds while sending this job, so the fleet queue is "
-                    "not running; running under this box's lock alone" % UNANSWERED_SECONDS)
-                return False
-            if last != "sending":
-                say("sending this job to %s" % (job.get("on") or "another machine"))
-                last = "sending"
-            time.sleep(POLL_SECONDS)
-            continue
         if job is not None and job.get("state") not in ("waiting", "granted"):
             say("skein ended this job before it started (%s)" % job.get("state"))
             return None
@@ -431,7 +467,8 @@ def wait_for_grant(path, body, first=False):
             say("skein has not answered for %ds, so the fleet queue is not running; "
                 "running under this box's lock alone" % UNANSWERED_SECONDS)
             return False
-        if job is not None:
+        # Filed with this box's lock held, so that reason is from before.
+        if job is not None and job.get("reason") != BEHIND_OWN_BOX:
             holders = [h for h in view.get("holders") or [] if isinstance(h, dict)]
             place, kind = (job.get("position"),), reason_kind(job.get("reason"))
             if place != last:
@@ -936,6 +973,31 @@ def run(args):
     return status
 
 
+def refile(request, body):
+    """File `request` again as `body`; one that cannot be written stays as it was."""
+    try:
+        write_request(request, body)
+    except OSError:
+        pass
+
+
+def cancel(request, body):
+    refile(request, dict(body, state="cancelled"))
+
+
+def follow_there(request, body, sent):
+    """Follow a job that runs on another machine to its end, and answer its status. Cancelled here,
+    skein stops it there too."""
+    machine = said_sent(sent)
+    try:
+        status = follow_sent(body["id"], machine)
+    except KeyboardInterrupt:
+        cancel(request, body)
+        raise
+    refile(request, dict(body, state="done", exit=status))
+    return status
+
+
 def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     granted = False
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
@@ -943,20 +1005,39 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
                 **counts)
     request = os.path.join(drop, job_id + ".json") if drop is not None else None
     on = (on or "").strip()
+    filed = []
+    # Whether skein was asked already and did not answer, so it is not waited for again.
+    unanswered = False
     if on and drop is None:
         say("not sent to %s: %s; running here" % (on, unqueued))
     elif on:
         listed = list_files(os.path.join(drop, job_id + ".files"))
         if listed is None:
-            body["on"] = on
+            # Before this box's own lock, which a job that runs elsewhere does not wait for.
+            try:
+                answer = wait_for_send(request, dict(body, on=on))
+            except KeyboardInterrupt:
+                cancel(request, body)
+                raise
+            if answer is None:
+                return NOT_FOLLOWED
+            if answer == "stopped":
+                return STOPPED_STATUS
+            if isinstance(answer, dict):
+                return follow_there(request, body, answer)
+            filed.append(request)
+            unanswered = answer is False
+            if unanswered:
+                # Filed again without the other machine's name, so skein does not send a job that
+                # runs here if it answers later.
+                refile(request, dict(body, box_lock=True))
         else:
             say("not sent to %s: %s; running here" % (on, listed))
-    filed = []
 
     def behind():
         # Filed before the wait on the box's own lock, so the queue shows it behind this box's own
         # job; skein grants it nothing until it is filed again without `box_lock` (SKEIN-1608).
-        if request is not None:
+        if request is not None and not unanswered:
             try:
                 write_request(request, dict(body, box_lock=True))
                 filed.append(request)
@@ -971,21 +1052,17 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
         lock = take_box_lock(behind)
     except KeyboardInterrupt:
         for path in filed:
-            try:
-                write_request(path, dict(body, state="cancelled"))
-            except OSError:
-                pass
+            cancel(path, body)
         raise
     if unqueued is not None:
         say("not waiting for a fleet slot: " + unqueued)
-    if drop is not None:
+    if unanswered:
+        refile(request, body)
+    elif drop is not None:
         try:
             granted = wait_for_grant(request, body, first)
         except KeyboardInterrupt:
-            try:
-                write_request(request, dict(body, state="cancelled"))
-            except OSError:
-                pass
+            cancel(request, body)
             raise
         if granted is None:
             return 75
@@ -993,25 +1070,6 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
             if lock is not None:
                 os.close(lock)
             return STOPPED_STATUS
-        if isinstance(granted, dict) and granted.get("state") == "sent":
-            if lock is not None:
-                os.close(lock)
-            machine = said_sent(granted)
-            status = NOT_FOLLOWED
-            try:
-                status = follow_sent(job_id, machine)
-            except KeyboardInterrupt:
-                # Cancelled here: skein stops it there too.
-                try:
-                    write_request(request, dict(body, state="cancelled"))
-                except OSError:
-                    pass
-                raise
-            try:
-                write_request(request, dict(body, state="done", exit=status))
-            except OSError:
-                pass
-            return status
         if granted is False and not os.path.exists(request):
             request = None
     if isinstance(granted, dict):

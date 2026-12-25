@@ -1026,7 +1026,9 @@ pub fn merge(
                 _ => None,
             };
         }
-        job.box_lock = job.state == "waiting" && req.is_some_and(|r| r.box_lock);
+        // Kept while it is `sending` too: a job sent back to run here waits for that lock then.
+        job.box_lock =
+            matches!(job.state.as_str(), "waiting" | "sending") && req.is_some_and(|r| r.box_lock);
     }
     for (name, mine) in requests {
         let mut active = queue
