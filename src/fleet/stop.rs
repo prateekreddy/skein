@@ -356,12 +356,14 @@ pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
 /// **`python3`, because a shell has no way to open an `AF_UNIX` socket** — no redirection, no
 /// builtin. There is deliberately no `tmux` fallback for a fleet without python3: a fallback that
 /// restores the exposure is a way to ask for it.
+///
+/// `EINVAL` is the empty path of a record that names no socket.
 pub(super) fn session_socket_probe(sock: &str) -> String {
     format!(
         "python3 -c 'import errno,socket,sys; \
            e=socket.socket(socket.AF_UNIX).connect_ex(sys.argv[1]); \
            sys.exit(0 if e == 0 else {NOTHING_ANSWERS} if e in (errno.ENOENT, errno.ECONNREFUSED, \
-           errno.ENOTSOCK, errno.ENOTDIR) else 2)' {sock} 2>/dev/null",
+           errno.ENOTSOCK, errno.ENOTDIR, errno.EINVAL) else 2)' {sock} 2>/dev/null",
         sock = sh_quote(sock)
     )
 }

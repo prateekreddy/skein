@@ -2489,6 +2489,7 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         // Nothing configured: the error has to name which half is missing, because "not configured"
         // sends someone to re-check the field they already filled in.
         let e = sync_provision_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err();

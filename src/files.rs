@@ -703,6 +703,8 @@ mod tests {
         // The box's checkout, as its placement record names it (SKEIN-1954).
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         crate::testutil::placed_with_tree("bx", &ws.to_string_lossy());
+        // Its directory has no socket, so it is known to be stopped.
+        fs::create_dir_all(home.join("fleet/bx")).unwrap();
         register_store(&home, &["bx"]);
         assert!(
             list_box_files("bx", "").is_ok(),

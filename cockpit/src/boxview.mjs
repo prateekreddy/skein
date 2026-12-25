@@ -414,7 +414,7 @@ export function boxNotUpWhy(box, groupOf, verb) {
   if (state === "starting") return `It is still starting, so there is nothing to ${verb} yet. ${Verb} comes back once it is up.`;
   if (state === "failed") return `Its last start failed, so nothing is running to ${verb}. Opening its Agent or Shell tab starts it again.`;
   if (state === "stale") return `It is not running, so there is nothing to ${verb}. Opening its Agent or Shell tab starts it again, as it was left.`;
-  return `skein cannot tell whether it is running, so ${Verb} is held back. ${Verb} comes back once skein can tell that it is.`;
+  return `skein cannot tell whether it is running, so ${Verb} is held back. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.`;
 }
 
 // What Stop and Delete say while the other's press is in flight, which is why the other is held

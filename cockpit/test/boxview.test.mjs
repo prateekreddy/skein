@@ -315,13 +315,13 @@ test("a box that is not up says why Stop and Restart are held back, and what to 
   }
   for (const state of ["unknown", "some-new-state"]) {
     assert.equal(boxNotUpWhy({ name: "a", state }, groupOf, "restart"),
-      "skein cannot tell whether it is running, so Restart is held back. Restart comes back once skein can tell that it is.");
+      "skein cannot tell whether it is running, so Restart is held back. Opening its Agent or Shell tab starts it, or reconnects to it if it is up after all.");
   }
   assert.equal(boxNotUpWhy({ name: "a", state: "failed" }, groupOf, "stop"),
     "Its last start failed, so nothing is running to stop. Opening its Agent or Shell tab starts it again.");
   assert.equal(boxNotUpWhy({ name: "a", state: "starting" }, groupOf, "restart"),
     "It is still starting, so there is nothing to restart yet. Restart comes back once it is up.");
-  for (const state of ["stale", "failed"]) assert.match(boxNotUpWhy({ state }, groupOf, "stop"), /Opening its Agent or Shell tab/);
+  for (const state of ["stale", "unknown", "failed"]) assert.match(boxNotUpWhy({ state }, groupOf, "stop"), /Opening its Agent or Shell tab/);
   for (const state of ["working", "idle", "not-reporting"]) assert.equal(boxNotUpWhy({ name: "a", state }, groupOf, "stop"), "");
   assert.equal(boxNotUpWhy(null, groupOf, "stop"), "");
   // The plan carries it, so the header's line and tooltip read the same words.

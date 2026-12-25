@@ -164,16 +164,6 @@ pub(crate) fn local_liveness(
             None => {}
         }
     }
-    // A placed box with no directory is not in the listing. Its anchor is from an earlier boot, or
-    // it would be decided above, and a socket that is not there is one nothing answers.
-    for (name, ..) in anchors {
-        if out.contains_key(name) || unread.contains(&name) {
-            continue;
-        }
-        if let Some(live) = answers(&Path::new(root).join(name).join("session.sock")) {
-            out.insert(name.clone(), live);
-        }
-    }
     out
 }
 
@@ -800,14 +790,6 @@ mod tests {
             Some(&false),
             "an anchor from another boot was believed: {cycled:?}"
         );
-
-        // So does one whose directory is gone: nothing is at its socket (SKEIN-2095). Left out, it
-        // read as a box skein cannot tell about, for ever.
-        let gone = local_liveness(
-            root.to_string_lossy().as_ref(),
-            &[("no-directory".into(), me, "not-this-boot".into(), start)],
-        );
-        assert_eq!(gone.get("no-directory"), Some(&false), "{gone:?}");
     }
 
     /// **A look that failed for skein's own reason is "cannot tell", never "stopped"**

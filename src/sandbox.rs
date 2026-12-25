@@ -1897,9 +1897,12 @@ mod tests {
         assert_eq!(stop(&sock), "");
         assert!(!sock.exists(), "a dead session's socket was kept");
 
+        assert_eq!(stop(Path::new("")), "", "a record that names no socket");
+
         // One skein may not ask is not one nothing answers (SKEIN-2095). Root may ask any.
         // SAFETY: takes nothing and cannot fail.
         if unsafe { libc::geteuid() } == 0 {
+            crate::testutil::skip("root may connect to any socket");
             return;
         }
         use std::os::unix::fs::PermissionsExt as _;
