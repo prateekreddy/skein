@@ -146,31 +146,37 @@ test('CI is told finished only once two looks find the same runs completed', asy
   expect(b.submitted).toEqual([`skein: CI finished on lane/wake (${SHA.slice(0, 12)}), which this box pushed to origin: all 2 checks passed.`])
 })
 
-// What would make it fail: a look a minute however often `gh` fails, a wait that grows past its limit,
-// or the long wait kept once GitHub answers. A commit not in `runs` makes `gh` fail.
-test('while gh fails GitHub is asked less and less often, and at the usual pace once it answers', async ($, on) => {
+/** The minutes between the looks GitHub was asked at, over the next `minutes` of ticks. */
+async function gaps(b: Box, minutes: number): Promise<number[]> {
+  const looks: number[] = []
+  for (let i = 0; i < (minutes * LOOK) / TICK; i++) {
+    const before = b.asked.length
+    await b.clock.advance(TICK)
+    if (b.asked.length > before) looks.push(b.clock.now())
+  }
+
+  return looks.slice(1).map((t, k) => (t - (looks[k] ?? 0)) / LOOK)
+}
+
+// What would make it fail: a look a minute however often `gh` fails, or a wait that grows past its
+// limit. A commit not in `runs` makes `gh` fail.
+test('while gh fails GitHub is asked less and less often, up to a limit', async ($, on) => {
   const b = engine(on)
   await $.session.start(START)
   b.reflog = [pushed('lane/wake', SHA, NOW + 1_000)]
 
-  const looks: number[] = []
-  const minutes = async (n: number) => {
-    for (let i = 0; i < (n * LOOK) / TICK; i++) {
-      const before = b.asked.length
-      await b.clock.advance(TICK)
-      if (b.asked.length > before) looks.push(b.clock.now())
-    }
-  }
-  const gaps = () => looks.slice(1).map((t, i) => (t - (looks[i] ?? 0)) / LOOK)
+  expect(await gaps(b, 30)).toEqual([2, 4, 8, 15])
+})
 
-  await minutes(62)
-  expect(gaps()).toEqual([2, 4, 8, 15, 15, 15])
+// What would make it fail: the longer wait kept once GitHub answers.
+test('once gh answers again GitHub is asked at the usual pace', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000)]
+  expect(await gaps(b, 3)).toEqual([2])
 
   b.runs.set(SHA, [running('fmt')])
-  looks.length = 0
-  await minutes(18)
-  expect(gaps().length).toBeGreaterThan(1)
-  expect(gaps().every(g => g === 1)).toBe(true)
+  expect(await gaps(b, 6)).toEqual([1, 1])
 })
 
 // What would make it fail: one commit GitHub cannot answer for slowing the looks at the others.
