@@ -442,17 +442,17 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// in its own home (`repos::launch_spec_path`, SKEIN-1954), is this box's branch and runtime.
 ///
 /// The `session.json` report, the last thing the agent said (`box-session.sh`), for the same reason
-/// (SKEIN-1856). `signals::session_signal` reads it as the row's headline and `classify_message`
-/// as why the box paused, and its `box` field names only the box *name*, so a later box of the same
+/// (SKEIN-1856). The row's headline and why the box paused are read from it
+/// (`signals::Reports::session`), and its `box` field names only the box *name*, so a later box of the same
 /// name passes `signal_is_ours` and shows the dead box's last words as its own until its agent
 /// first stops or asks. A restart keeps it (`fleet::start`'s `forget_turn_state`): that is the same box, and
 /// the file is overwritten each turn, so it is no record of a run once the box is gone.
 ///
 /// The `task.json` report, the in-progress TodoWrite item (`box-task.sh`), for that reason again
-/// (SKEIN-1862). `signals::current_task` reads it as what the row says the box is doing, and its
+/// (SKEIN-1862). `signals::Reports::doing` is what the row says the box is doing, and its
 /// `box` field names only the box name too, so a later box of the name showed the dead box's last
 /// task as its own until its agent next wrote a todo list. It was once kept here as history, but
-/// nothing reads it as history: its one other reader, `signals::hook_signal_misfiled`, asks only
+/// nothing reads it as history: its one other reader, `signals::hook_health`, asks only
 /// whose it is, and each TodoWrite overwrites it (to `""` once nothing is in progress), so it never
 /// held more than the last item of a run.
 ///
@@ -2119,7 +2119,7 @@ mod tests {
         let named = |n: &str| crate::util::Name::new(n).unwrap();
         plant("demo-task");
         assert_eq!(
-            crate::signals::current_task("demo-task").as_deref(),
+            crate::signals::Reports::read("demo-task").doing.as_deref(),
             Some("wiring the reducer"),
             "the planted task is not read as the box's task, so its absence below would prove nothing"
         );
@@ -2129,7 +2129,7 @@ mod tests {
             assert!(!f.exists(), "a destroyed box left {} behind", f.display());
         }
         assert_eq!(
-            crate::signals::current_task("demo-task"),
+            crate::signals::Reports::read("demo-task").doing,
             None,
             "a later box named demo-task would show the destroyed box's last task as its own"
         );
@@ -2507,6 +2507,8 @@ mod tests {
         agentless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, the fleet cannot see the repo's store.
         storeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// While set, a launch cannot give the box the GitHub broker, and routes it direct.
+        routeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         _crossing: crate::place::seam::Installed,
         _env: crate::testutil::EnvPins,
         _home: TempDir,
@@ -2554,6 +2556,9 @@ mod tests {
         let no_agent = agentless.clone();
         let storeless = Arc::new(AtomicBool::new(false));
         let no_store = storeless.clone();
+        let routeless = Arc::new(AtomicBool::new(false));
+        let no_route = routeless.clone();
+        let at = home.to_path_buf();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
             // First, since a crossing into the box also names its anchor's `/proc/<pid>/stat`.
@@ -2581,6 +2586,13 @@ mod tests {
                              attach thing-x' >&2; exit 4"
                         .into(),
                     false => {
+                        // As a launch leaves it: by what it is told, whatever was expected of it.
+                        let name = crate::util::Name::new("thing-x").unwrap();
+                        let direct = crate::fleet::gh_broker(&name).is_empty()
+                            || no_route.load(Ordering::SeqCst);
+                        let route = crate::state::boxes::gh_broker_route(&at, "thing-x");
+                        fs::create_dir_all(route.parent().unwrap()).unwrap();
+                        fs::write(route, if direct { "direct\n" } else { "broker\n" }).unwrap();
                         *session = Some(listen());
                         by.lock().unwrap().push(std::thread::current().id());
                         format!(
@@ -2629,6 +2641,7 @@ mod tests {
             unstoppable,
             agentless,
             storeless,
+            routeless,
             _crossing: crossing,
             _env: env,
             _home: home,
@@ -2833,7 +2846,7 @@ mod tests {
         type Start = fn(&crate::util::Name) -> Result<(), String>;
         let starts: [(&str, Start); 4] = [
             ("a terminal", |name| {
-                crate::fleet::ensure_box_session_telling(name, &mut |_| {})
+                crate::fleet::ensure_box_session_telling(name, &mut |_| {}).map(drop)
             }),
             ("skein start", |name| bring_box_up(name, None).map(drop)),
             ("a restart", |name| {
@@ -3262,6 +3275,127 @@ mod tests {
         );
     }
 
+    /// **No way of starting a box gives it a GitHub identity, or a kind of token, that a start asked
+    /// for would not** (SKEIN-2116), and a box opened again is on its new route at once, with the
+    /// kind of token that works there. What the owner may have changed in between is
+    /// `gitgate::mint`'s to test, case by case; here it is the four ways of starting, run whole.
+    ///
+    /// What would make it fail: a relaunch not saying its route before the launch, or not placing
+    /// what the box holds again (it keeps its token behind the broker, or a placeholder on the direct
+    /// route), before the launch or after one that went another way; or the credentials step run for
+    /// a visiting box.
+    #[test]
+    fn no_way_of_starting_gives_a_box_more_of_github_than_an_asked_for_start() {
+        use std::sync::atomic::Ordering;
+        const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
+        const TOKEN: &str = "skein-test-pat-write";
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        let home = &fleet._home;
+        // A box of a repo of this machine alone, given an identity and write access to `a/one`.
+        crate::gitgate::set_write_credential("mine", "one repo", &["a/one".into()]).unwrap();
+        crate::gitgate::set_credential_token("mine", TOKEN).unwrap();
+        let mine = crate::gitgate::identity_of_credential("mine").expect("an identity");
+        crate::repos::update_repos(|repos| {
+            repos[0].machine_only = true;
+            repos[0].identity = Some(mine);
+            Ok(())
+        })
+        .unwrap();
+        // Its one copy, which a start of its box looks for.
+        let made = std::process::Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(crate::state::home::repo_master(home, "thing"))
+            .status();
+        assert!(made.unwrap().success());
+        crate::state::access::update_grants(&crate::state::access::grants_path(home), |all| {
+            all.push(crate::state::access::Grant {
+                box_name: "thing-x".into(),
+                repo: "a/one".into(),
+                made: crate::state::declared::made(home, "thing-x"),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        crate::ghbroker::ca::Ca::in_dir(&crate::ghbroker::book::dir(home)).unwrap();
+        let listen = crate::ghbroker::listen_path(home);
+        fs::write(listen, format!("4321 {}\n", std::process::id())).unwrap();
+
+        let switch = |on: bool| crate::ghbroker::set_for(home, &fleet.name, on).unwrap();
+        // The route the box is on, and what is in its file for `a/one`.
+        let has = || {
+            let route = crate::state::boxes::gh_broker_route(home, "thing-x");
+            let file = crate::gitgate::token_file(&fleet.name, "a/one");
+            let [route, held] = [route.as_path(), Path::new(&file)].map(|at| {
+                fs::read_to_string(at)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            });
+            match crate::ghbroker::book::is_placeholder(&held) {
+                true => (route, "a placeholder".to_string()),
+                false => (route, held),
+            }
+        };
+        let reopen = || {
+            stop_box(&fleet.name, WHY).expect("a stop");
+            assert_eq!(
+                crate::fleet::ensure_box_session(&fleet.name),
+                Ok(crate::fleet::Opened::Again)
+            );
+            has()
+        };
+        let direct = ("direct".to_string(), TOKEN.to_string());
+        let brokered = ("broker".to_string(), "a placeholder".to_string());
+
+        fleet.start().expect("a start");
+        assert_eq!(has(), direct, "asked for");
+        switch(true);
+        assert_eq!(reopen(), brokered, "opened again, the switch on");
+        restart_box(&fleet.name, None, WHY).expect("a restart");
+        assert_eq!(has(), brokered, "restarted");
+        switch(false);
+        assert_eq!(reopen(), direct, "opened again, the switch off");
+        switch(true);
+        fleet.routeless.store(true, Ordering::SeqCst);
+        assert_eq!(reopen(), direct, "opened again, and not given the broker");
+
+        stop_box(&fleet.name, WHY).expect("a stop");
+        let v = crate::repos::visiting::ensure(home, "f1ee7abc", "m3-max", "web", "web-a").unwrap();
+        crate::fleet::start_visiting_box(&v).expect("another machine's job's");
+        let tokens = crate::state::boxes::git_tokens(home, &v.box_name);
+        assert!(!tokens.exists(), "a visiting box was given tokens");
+    }
+
+    /// **A box opened again has the standing rules it was not given before** (SKEIN-2116), as one
+    /// that is started has, by the time it is up.
+    ///
+    /// What would make it fail: the credentials step left out for a relaunch.
+    #[test]
+    fn a_box_opened_again_has_the_rules_set_since_it_was_last_started() {
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        fleet.start().expect("a start");
+        stop_box(&fleet.name, crate::reports::StopReason::Restart).expect("a stop");
+        crate::box_rules::change_box_rules(
+            &fleet.name,
+            &crate::box_rules::Change {
+                action: "add".into(),
+                text: "every thing box".into(),
+                scope: "repo".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The copy the box reads, as it is when the rule could not be copied into it then.
+        let record = crate::box_rules::owner_record(&fleet.name);
+        fs::remove_file(&record).unwrap();
+        crate::fleet::ensure_box_session(&fleet.name).expect("a terminal's");
+        let rules = fs::read_to_string(&record).unwrap_or_default();
+        assert!(rules.contains("every thing box"), "{rules:?}");
+    }
+
     #[test]
     fn stop_box_runs_command_without_delisting() {
         let _g = env_lock();
@@ -3336,7 +3470,8 @@ mod tests {
     #[test]
     fn a_stop_says_who_stopped_the_box_once_it_has_run() {
         use crate::reports::StopReason;
-        use crate::signals::{agent_launch, launch_line, LaunchEvent, StatusFrom};
+        use crate::signals::{launch_line, LaunchEvent, Reports, StatusFrom};
+        let agent_launch = |name: &str| Reports::read(name).launch;
         let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();

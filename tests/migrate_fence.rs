@@ -375,7 +375,11 @@ fn opening_a_box_on_a_fleet_stopped_for_a_move_starts_nothing() {
         );
     }
     let (opened, _, _) = open("thing-up");
-    assert_eq!(opened, Ok(()), "a box that is up opens");
+    assert_eq!(
+        opened,
+        Ok(skein::fleet::Opened::AsItWas),
+        "a box that is up opens"
+    );
 
     fs::remove_file(fence::moving_out_path(&v.home)).unwrap();
     let (opened, _, crossed) = open("thing-stopped");

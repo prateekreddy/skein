@@ -435,6 +435,7 @@ record alone is read. The record and both files go 24 h after the end.
 | The visiting box or its session stops mid-job | exits 75 with the output so far: "mini-01 lost this job before it ended: its box or session there stopped, or it was killed. How far its command got is not known" |
 | mini-01 stops answering mid-job | waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
+| The visiting box does not start | "its visiting box would not start: " and why; running here. The job on m3-max keeps it, and mini-01's record of the job keeps it for a sender that lost the answer (`FarJob::why`); mini-01's board shows no visiting box, so it says nothing there |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |
 | The job reads git history | no `.git` is sent, so git commands in it fail; said in the job's first line |
 | The two machines run different skein versions | "mini-01 runs a different skein from the machine asking it, so no job or repo goes between them until both are updated; running here" (no older protocol is spoken) |

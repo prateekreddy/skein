@@ -98,7 +98,7 @@ HOME_USERS = {
                                             "given the home"),
     "src/bin/skein-server/boxsettings.rs": (3, "a box's GitHub broker switch, the broker's to read "
                                                "and write, which is given the home"),
-    "src/gitgate/mint.rs": (1, "the GitHub broker's half of a box's tokens reads the box's token "
+    "src/gitgate/mint.rs": (2, "the GitHub broker's half of a box's tokens reads the box's token "
                                "directory and the broker's own `private/ghbroker/`, so it is given "
                                "the home"),
     "src/fleet/spec.rs": (2, "the GitHub broker a box goes through: its switch, its listen file "

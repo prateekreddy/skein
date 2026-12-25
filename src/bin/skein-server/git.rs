@@ -355,6 +355,17 @@ pub(super) fn refresh_every_box_behind() {
     });
 }
 
+/// The tokens of a box just opened again, refreshed without keeping its terminal waiting: it was
+/// started on those it had (`gitgate::fit_tokens_to_route`).
+pub(super) fn refresh_box_behind(name: skein::util::Name) {
+    tokio::task::spawn_blocking(move || {
+        let problems = skein::gitgate::refresh_tokens(&name);
+        for problem in skein::gitgate::unchosen_said_once(&name, problems) {
+            eprintln!("skein: git token for {name}: {problem}");
+        }
+    });
+}
+
 /// [`refresh_every_box`] after a token is forgotten: **waited for**, so the reply comes once every
 /// box's copy has been taken back, and what could not be is the reply (SKEIN-1278). `problems` is
 /// empty when there was nothing to say.

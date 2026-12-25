@@ -6,6 +6,7 @@
 
 use crate::place::located;
 use crate::place::shared_record;
+use crate::readagain::{ReadAgain, BOUNDARY};
 use crate::repos::agent_for_box;
 use crate::util::*;
 use serde::Serialize;
@@ -133,12 +134,6 @@ fn queued(v: &serde_json::Value) -> Option<&serde_json::Value> {
     (a.get("type")?.as_str()? == "queued_command").then_some(a)
 }
 
-/// Whether `v` is a [`queued`] record that `seen` already holds: a compaction writes the part of
-/// the conversation it keeps into the record again, with every such attachment as it was.
-fn read_again(v: &serde_json::Value, seen: &mut HashSet<String>) -> bool {
-    queued(v).is_some_and(|a| !seen.insert(a.to_string()))
-}
-
 /// **Whose words a `user` or a [`queued`] record holds**, for every reader of one: Claude Code gives
 /// either to what the person typed and to what it, a plugin or another agent says to the agent.
 ///
@@ -223,6 +218,7 @@ fn results(v: &serde_json::Value) -> bool {
 /// because search reads it — or `None` for a line that is not the conversation. A notice from the
 /// harness reads as its [`notice_summary`].
 ///
+/// A copy a compaction wrote is read like any other: each reader asks [`ReadAgain`] first.
 /// Of what a running turn was given ([`queued`]), only the person's words are the conversation.
 fn parse_line(v: &serde_json::Value, at: u64) -> Option<TranscriptMsg> {
     let role = match v.get("type").and_then(|t| t.as_str()) {
@@ -302,7 +298,7 @@ pub(crate) fn parse_transcript_jsonl(body: &str) -> Vec<TranscriptMsg> {
 /// the ones around it, so a window opened at an older message still holds that message.
 fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptMsg> {
     let mut out: Vec<TranscriptMsg> = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = ReadAgain::default();
     let mut at = base;
     for line in body.split_inclusive(|b| *b == b'\n') {
         let here = at;
@@ -310,7 +306,10 @@ fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptM
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue; // a half-written last line, or a shape we don't read
         };
-        if let Some(mut msg) = parse_line(&v, here).filter(|_| !read_again(&v, &mut seen)) {
+        if seen.is_copy(&v) {
+            continue;
+        }
+        if let Some(mut msg) = parse_line(&v, here) {
             msg.text = clip(&msg.text, TRANSCRIPT_MAX_TEXT);
             out.push(msg);
         }
@@ -685,14 +684,15 @@ pub fn read_transcript_before(
         };
         let mut earlier = Vec::new();
         let mut later = false;
-        let mut seen = HashSet::new();
+        let mut seen = ReadAgain::default();
         let mut at = from + start as u64;
         for line in buf[start..].split_inclusive(|b| *b == b'\n') {
             let here = at;
             at += line.len() as u64;
             let Some(msg) = serde_json::from_slice::<serde_json::Value>(line)
                 .ok()
-                .and_then(|v| parse_line(&v, here).filter(|_| !read_again(&v, &mut seen)))
+                .filter(|v| !seen.is_copy(v))
+                .and_then(|v| parse_line(&v, here))
                 .filter(|m| !m.sidechain)
             else {
                 continue;
@@ -785,8 +785,16 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
         let mut then: HashSet<String> = HashSet::new();
         // Each turn after, and whether it is only the harness's: no line of it is the person's.
         let mut after: HashMap<String, bool> = HashMap::new();
+        let mut seen = ReadAgain::default();
         for line in buf[start..].split_inclusive(|b| *b == b'\n') {
-            let Some((at, turn, by)) = turn_of(line) else {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
+                continue;
+            };
+            // A copy has the time of what it copies, and may name the turn it was copied in.
+            if seen.may_be_copy(&v) {
+                continue;
+            }
+            let Some((at, turn, by)) = turn_of(&v) else {
                 continue;
             };
             if at <= since {
@@ -863,11 +871,12 @@ pub fn answered_late(name: &str, asked: &str, session: &str) -> bool {
             .is_ok_and(|at| moved_on_since(name, at.with_timezone(&chrono::Utc)) == Some(true))
 }
 
-/// A main-thread `user` line's time, the turn it is in and whose words it holds
-/// ([`moved_on_since`]), or `None` for any other line: the assistant's, a subagent's, bookkeeping,
+/// A main-thread `user` record's time, the turn it is in and whose words it holds
+/// ([`moved_on_since`]), or `None` for any other: the assistant's, a subagent's, bookkeeping,
 /// one with no `promptId` or no time. A tool's result is nobody's words.
-fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String, Option<Whose>)> {
-    let v = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+fn turn_of(
+    v: &serde_json::Value,
+) -> Option<(chrono::DateTime<chrono::Utc>, String, Option<Whose>)> {
     if v.get("type")?.as_str()? != "user"
         || v.get("isSidechain").and_then(|s| s.as_bool()) == Some(true)
     {
@@ -875,7 +884,7 @@ fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String, Option
     }
     let turn = v.get("promptId")?.as_str().filter(|p| !p.is_empty())?;
     let at = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?;
-    let by = parse_line(&v, 0).map(|m| match m.role == "harness" {
+    let by = parse_line(v, 0).map(|m| match m.role == "harness" {
         true => Whose::Harness,
         false => Whose::Person,
     });
@@ -1125,7 +1134,8 @@ fn search_record(
     let session = session_of(path);
     let mut reader = std::io::BufReader::with_capacity(256 * 1024, file.take(meta.len()));
     let mut found = std::collections::VecDeque::new();
-    let mut seen = HashSet::new();
+    let mut seen = ReadAgain::default();
+    let boundary = Needle::new(BOUNDARY);
     let mut total = 0;
     let mut offset = 0u64;
     let mut line = Vec::new();
@@ -1160,13 +1170,16 @@ fn search_record(
         if offset == start {
             break;
         }
-        if over || !needle.may_be_in(&line) {
+        // A boundary is a short line, and says it is one near its start.
+        let head = &line[..line.len().min(4096)];
+        if over || !(needle.may_be_in(&line) || boundary.may_be_in(head)) {
             continue;
         }
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else {
             continue;
         };
-        let Some(msg) = parse_line(&v, start) else {
+        let copy = seen.is_copy(&v);
+        let Some(msg) = parse_line(&v, start).filter(|_| !copy) else {
             continue;
         };
         if !who.takes(&msg.role) {
@@ -1175,9 +1188,6 @@ fn search_record(
         let Some((from, to)) = needle.find(&msg.text) else {
             continue;
         };
-        if read_again(&v, &mut seen) {
-            continue;
-        }
         total += 1;
         if keep == 0 {
             continue;
@@ -2032,8 +2042,9 @@ mod tests {
                 json!({"origin": null, "commandMode": "task-notification"}),
             ),
             claude("2026-10-02T09:00:07Z", "done"),
+            compacted("2026-10-02T09:00:08Z"),
             typed,
-            taken_in("2026-10-02T09:00:08Z", "check the hinges".into(), json!({})),
+            taken_in("2026-10-02T09:00:09Z", "check the hinges".into(), json!({})),
         ];
         fs::write(slug.join("session.jsonl"), lines.join("\n") + "\n").unwrap();
         stamp(&slug.join("session.jsonl"), 60);
@@ -2073,12 +2084,176 @@ mod tests {
         assert_eq!(
             hits,
             [
-                ("user", "2026-10-02T09:00:08Z"),
+                ("user", "2026-10-02T09:00:09Z"),
                 ("user", "2026-10-02T09:00:03Z"),
                 ("user", "2026-10-02T09:00:02Z"),
             ],
             "search"
         );
+    }
+
+    /// The line a compaction leaves where it cut the conversation.
+    fn compacted(ts: &str) -> String {
+        serde_json::json!({"type": "system", "subtype": "compact_boundary", "timestamp": ts,
+            "content": "Conversation compacted"})
+        .to_string()
+    }
+
+    /// `line` as a compaction writes it again: a record of its own, in the turn it is written in,
+    /// which newer versions of Claude Code say is a copy, and of what.
+    fn again(line: &str, of: Option<&str>) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+        v["uuid"] = format!("again-{}", v["uuid"]).into();
+        v["promptId"] = "p-latest".into();
+        if v["type"] == "assistant" {
+            v["message"]["usage"] = serde_json::json!({"input_tokens": 0, "output_tokens": 0});
+        }
+        if let Some(of) = of {
+            v["copyOf"] = of.into();
+        }
+        v.to_string()
+    }
+
+    /// **What a compaction kept is shown once** (SKEIN-2113), where it was said: in the tab, in
+    /// "what led up to this" and in search, whether or not the copy says it is one. What was said
+    /// twice is shown twice: queued together, so sent in the same millisecond, or said again after
+    /// the compaction. **A part of the record that starts after the original shows the copy**, and
+    /// one that reaches back to the original shows that and not the copy, so nothing kept is
+    /// missing from either.
+    ///
+    /// What would make it fail: a reader of the three not asking what is a copy; the words and the
+    /// time alone taken for one; or a copy left out whose original was not read.
+    #[test]
+    fn what_a_compaction_kept_is_shown_once() {
+        use serde_json::json;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let record = searchable_box(&home).join("session.jsonl");
+        let name = crate::util::Name::new("web-main").unwrap();
+        let with_id = |line: String, id: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            v["uuid"] = id.into();
+            v.to_string()
+        };
+        let call = json!({"type": "assistant", "timestamp": "2026-10-02T09:00:03Z", "message": {
+            "id": "m2", "content": [{"type": "tool_use", "name": "Bash",
+                "input": {"command": "oil the hinge"}}]}});
+        let kept = [
+            with_id(user("2026-10-02T09:00:01Z", "the same hinge"), "u1"),
+            with_id(user("2026-10-02T09:00:01Z", "the same hinge"), "u2"),
+            with_id(claude("2026-10-02T09:00:02Z", "oiling the hinge"), "a1"),
+            with_id(call.to_string(), "a2"),
+        ];
+        // More than the smallest part of a record that is read.
+        let bulk = json!({"type": "user", "timestamp": "2026-10-02T09:00:04Z", "message": {
+            "content": [{"type": "tool_result", "content": "x".repeat(300 * 1024)}]}});
+        let after = [
+            user("2026-10-02T09:00:07Z", "the same hinge"),
+            claude("2026-10-02T09:00:08Z", "oiled"),
+        ];
+        let said = |v: TranscriptView| -> Vec<String> {
+            let one = |m: TranscriptMsg| format!("{} {}{}", m.ts, m.text, m.tools.join(","));
+            v.messages.into_iter().map(one).collect()
+        };
+        let four = [
+            "2026-10-02T09:00:01Z the same hinge",
+            "2026-10-02T09:00:01Z the same hinge",
+            "2026-10-02T09:00:02Z oiling the hinge",
+            "2026-10-02T09:00:03Z Bash(oil the hinge)",
+        ];
+        let two = [
+            "2026-10-02T09:00:07Z the same hinge",
+            "2026-10-02T09:00:08Z oiled",
+        ];
+        for marked in [false, true] {
+            let mut lines = Vec::from(kept.clone());
+            lines.push(bulk.to_string());
+            lines.push(compacted("2026-10-02T09:00:05Z"));
+            for (line, id) in kept.iter().zip(["u1", "u2", "a1", "a2"]) {
+                lines.push(again(line, marked.then_some(id)));
+            }
+            lines.extend(after.clone());
+            fs::write(&record, lines.join("\n") + "\n").unwrap();
+            stamp(&record, 60);
+            let once = [&four[..], &two[..]].concat();
+
+            let whole = read_transcript("web-main", 1 << 20).unwrap();
+            assert!(whole.complete);
+            assert_eq!(said(whole), once, "the tab, marked: {marked}");
+            let part = read_transcript("web-main", TRANSCRIPT_MIN_BYTES).unwrap();
+            assert!(!part.complete, "the original is not in this part");
+            assert_eq!(said(part), once, "a part of it, marked: {marked}");
+
+            let at = |s: &str| {
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .unwrap()
+                    .with_timezone(&chrono::Utc)
+            };
+            let led = read_transcript_before(&name, at("2026-10-02T09:00:09Z"), 20).unwrap();
+            assert_eq!(said(led), once, "what led up to it, marked: {marked}");
+
+            let hits = search_transcript(&name, "hinge", Who::Both, false)
+                .unwrap()
+                .hits;
+            let times: Vec<&str> = hits.iter().map(|h| &h.ts[17..19]).collect();
+            assert_eq!(times, ["07", "02", "01", "01"], "search, marked: {marked}");
+            let original = fs::read_to_string(&record).unwrap();
+            assert!(
+                hits.iter()
+                    .skip(1)
+                    .all(|h| h.at < original.find(&"x".repeat(9)).unwrap() as u64),
+                "a result opens the record where it was said: {hits:?}"
+            );
+        }
+    }
+
+    /// **What a compaction wrote again does not hide that a box moved on** (SKEIN-2113): a copy has
+    /// its original's time and can name the turn it was copied in, which began after the question.
+    ///
+    /// What would make it fail: `moved_on_since` reading a copy as a line of its turn, whether its
+    /// original is in the part that was read or before it.
+    #[test]
+    fn a_copy_does_not_put_a_later_turn_before_the_question() {
+        use serde_json::json;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let record = searchable_box(&home).join("session.jsonl");
+        let line = |s: u32, id: &str, prompt: &str, content: serde_json::Value| {
+            json!({"type": "user", "uuid": id, "promptId": prompt,
+                "timestamp": format!("2026-10-02T09:00:{s:02}Z"), "message": {"content": content}})
+            .to_string()
+        };
+        let result = |of: &str| json!([{"type": "tool_result", "content": of}]);
+        let ask = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:00:05Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        for marked in [false, true] {
+            for bulk in [1, 300 * 1024] {
+                let kept = line(1, "r1", "p-ask", result("ok"));
+                let lines = [
+                    line(0, "u0", "p-ask", "paint the door".into()),
+                    kept.clone(),
+                    line(6, "r2", "p-ask", result(&"x".repeat(bulk))),
+                    line(10, "u1", "p-latest", "now the window".into()),
+                    compacted("2026-10-02T09:00:11Z"),
+                    again(&kept, marked.then_some("r1")),
+                    line(12, "r3", "p-latest", result("ok")),
+                ];
+                fs::write(&record, lines.join("\n") + "\n").unwrap();
+                stamp(&record, 60);
+                assert_eq!(
+                    moved_on_since("web-main", ask),
+                    Some(true),
+                    "marked: {marked}, {bulk} bytes between"
+                );
+            }
+        }
     }
 
     /// **A notice reads as its summary sentence** (SKEIN-2108), as it was before Claude Code escaped

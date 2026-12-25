@@ -36,6 +36,12 @@ filesystem while the directory exists, so no register of ids is kept and none ca
 volume moved by a fleet resize gives every directory a new inode, and the next start moves the box
 into the new project. `quota::project_for` reads it; a number over `u32` is walked instead.
 
+Every way of starting a box does it, a job's visiting box included, while nothing in the box runs
+(`Start::adopt_disk`, SKEIN-2116). It never stops a start. A box over its allowance is only measured
+by it: an allowance is asked about and stops no write. A box that already holds as much as the
+limit itself, the volume less the floor, is not put in its project and is walked until a start finds
+it holding less, since a box over its limit can write nothing and would not come up.
+
 **Who may do what, measured on a loop-mounted ext4 and XFS on the owner's Oracle VM** (kernel
 6.17, `~/skein-v03/softdisk`, the commands in `tests/disk_quota.rs`):
 

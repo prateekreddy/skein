@@ -156,6 +156,9 @@ const until = async (f, ms = 8000) => {
   return !!(await f());
 };
 const rows = () => page.locator("#inboxlist .qrow .qtext").allInnerTexts();
+// The answers offered, read in one step: a locator finds them and reads them in two, and one the page
+// drew again in between reads without its layout, as "1Deny".
+const answerLabels = () => detail.evaluate(d => [...d.querySelectorAll(".opt .ot")].map(o => o.innerText.replace(/\s+/g, " ").trim()));
 const detail = page.locator("#inboxdetail");
 const hostAnswer = () => {
   const f = path.join(home, "asks", BOX, "q-00000001.json");
@@ -305,7 +308,7 @@ await check("the first item is open beside the list, in the box's words as plain
   const ask = await detail.locator(".idask").innerText();
   if (ask !== "Should the enclave tests run against <b>staging</b> or the local stub?") throw new Error(`ask: ${ask}`);
   if (await detail.locator(".idask b, .opt i").count()) throw new Error("markup the box wrote was rendered");
-  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const labels = await answerLabels();
   if (JSON.stringify(labels) !== JSON.stringify(["1 <i>Local</i> stub", "2 Staging"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
   const marked = await detail.locator(".opt.rec").allInnerTexts();
   if (marked.length !== 1 || !/<i>Local<\/i> stub/.test(marked[0]) || !/Recommended/.test(marked[0])) {
@@ -523,7 +526,7 @@ await check("a permission prompt is one item, and the identity question reads as
 await check("a prompt shows what it would run and what Always allow would save", async () => {
   await page.locator("#inboxlist .qrow").first().click();
   if (!(await until(async () => (await detail.locator(".opt").count()) === 3))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
-  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const labels = await answerLabels();
   if (JSON.stringify(labels) !== JSON.stringify(["1 Allow", "2 Always allow", "3 Deny"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
   if (await detail.locator(".idinput").innerText() !== "git push origin main") throw new Error(`input: ${await detail.locator(".idinput").innerText()}`);
   if (await detail.locator(".idsaves code").innerText() !== "allow Bash(git push:*)") throw new Error("the saved rule is not shown");
@@ -632,7 +635,7 @@ await check("a box's ask to change a rule shows the box, the rule before and aft
   if (await detail.locator(".idafter").innerText() !== "branch from <b>master</b>") throw new Error(`after: ${await detail.locator(".idafter").innerText()}`);
   if (await detail.locator(".idafter b").count()) throw new Error("the box's markup was rendered");
   if (!(await detail.innerText()).includes("main was renamed")) throw new Error("the box's reason is not shown");
-  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const labels = await answerLabels();
   if (JSON.stringify(labels) !== JSON.stringify(["1 Accept", "2 Decline"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
 });
 // What would make this fail: the 409's reason swallowed or shown as a bare status.
@@ -830,7 +833,7 @@ await check("a machine-only box's write request says why it cannot be granted, a
   if (!said.includes("alpha-main belongs to no GitHub repository")) throw new Error(`says: ${said}`);
   if (!said.includes("denying it is the only answer")) throw new Error(`no next step: ${said}`);
   if (await detail.locator("[data-setting-open]").count()) throw new Error("it offers a page whose token would not change this");
-  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const labels = await answerLabels();
   if (JSON.stringify(labels) !== JSON.stringify(["1 Deny"])) throw new Error(`answers: ${JSON.stringify(labels)}`);
 });
 // What would make this fail: Deny not sent, or refused, while the grants are withheld.
@@ -936,7 +939,7 @@ await check("a write request offers always for this pair of repos, and pressing 
   if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   await page.locator("#inboxlist .qrow").first().click();
   if (!(await until(async () => (await detail.locator(".opt").count()) === 5))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
-  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const labels = await answerLabels();
   if (labels[3] !== "4 Always for this pair of repos") throw new Error(`labels: ${JSON.stringify(labels)}`);
   const before = answers.length;
   await detail.locator(".opt", { hasText: "Always for this pair of repos" }).click();
@@ -1001,7 +1004,7 @@ await check("a dead fleet login is an Inbox item that says when and how, and off
   if (tag.toLowerCase() !== "sign in") throw new Error(`tag: ${tag}`);
   if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);
   if (JSON.stringify(await headline()) !== JSON.stringify(["1 needs you", "(1) skein", 1])) throw new Error(`headline: ${JSON.stringify(await headline())}`);
-  const opts = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const opts = await answerLabels();
   if (JSON.stringify(opts) !== JSON.stringify(["1 Log in to claude"])) throw new Error(`answers: ${JSON.stringify(opts)}`);
   if (!/Log in to claude, below, opens its sign-in in a terminal here/.test(await detail.innerText())) throw new Error("the detail does not say what clears it");
 });
@@ -1071,7 +1074,7 @@ await check("a box at the sign-in screen offers the login only while the fleet h
   if ((await detail.locator(".opt").count()) !== 0) throw new Error("a login is offered while the fleet holds one");
   signIn.live = false;
   await page.evaluate(() => loadInboxLists());
-  const opts = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  const opts = answerLabels;
   if (!(await until(async () => (await opts()).includes("1 Log in to claude")))) throw new Error(`answers: ${JSON.stringify(await opts())}`);
   await page.evaluate(() => { window.WebSocket = window.__realWS; });
 });
@@ -1102,7 +1105,6 @@ await page.route(`**/api/boxes/*/restart*`, async route => {
   const { clears, ...sent } = answer;
   route.fulfill({ status: sent.error ? 409 : 200, json: sent });
 });
-const answerLabels = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
 signIn.live = true;
 signIn.boxes = [BOX];
 fakeQueue = [SIGNIN_ROW];

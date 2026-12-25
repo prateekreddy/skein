@@ -483,7 +483,7 @@ mod tests {
                 // Before the stop: a tree and a session. After it: a tree and no session, which is
                 // what sends the relaunch.
                 if stop_at.exists() {
-                    *by.lock().unwrap() = crate::signals::stopped_by("wedged-box");
+                    *by.lock().unwrap() = crate::signals::Reports::read("wedged-box").stopped_by();
                 }
                 format!(
                     "if [ -f {s} ]; then echo 10; else echo 11; fi",
@@ -524,7 +524,10 @@ mod tests {
             Some(crate::reports::StopReason::Orphan),
             "the orphan's stop did not say who stopped it"
         );
-        assert_eq!(crate::signals::stopped_by("wedged-box"), None);
+        assert_eq!(
+            crate::signals::Reports::read("wedged-box").stopped_by(),
+            None
+        );
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         // `cgroup.kill` and not `kill-server`: the stop no longer runs a tmux client on a socket
         // under the box's own root (ISO-6), so the cgroup write IS the stop.

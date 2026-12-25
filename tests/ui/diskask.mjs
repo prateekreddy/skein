@@ -106,8 +106,10 @@ try {
     why: (await detail.locator(".idwhy", { hasText: "Its reason" }).locator("span").nth(1).innerText()).trim(),
     bold: await detail.locator(".idwhy b").count(),
   }, { from: BOX, shape: true, why: "the search index is <b>14G</b> and grows", bold: 0 });
+  // Read in one step: a locator finds them and reads them in two, and one the page drew again in between
+  // reads without its layout, as "1Deny".
   check("its answers are Approve and Deny",
-    (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim()), ["1 Approve", "2 Deny"]);
+    await detail.evaluate(d => [...d.querySelectorAll(".opt .ot")].map(o => o.innerText.replace(/\s+/g, " ").trim())), ["1 Approve", "2 Deny"]);
 
   // **What would make this fail:** the press not reaching the reply path (`/api/queue/:ref`), the
   // server not going through `set_box_disk_limit`, or the Inbox not redrawn once it has

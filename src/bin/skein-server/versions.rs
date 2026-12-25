@@ -131,11 +131,9 @@ impl skein::fleet::versions::Boxes for Live {
             .unwrap_or_default()
     }
     fn now(&self, name: &str) -> skein::fleet::versions::BoxNow {
-        skein::fleet::versions::BoxNow {
-            state: skein::board::engine_state(name),
-            exact: skein::board::engine_exact(name),
-            name: name.to_string(),
-        }
+        let (state, exact, _) = skein::board::engine_now(name);
+        let name = name.to_string();
+        skein::fleet::versions::BoxNow { state, exact, name }
     }
     fn waits_on_owner(&self, name: &str) -> Result<bool, String> {
         skein::queue::waits_on_owner(name)

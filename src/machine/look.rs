@@ -12,9 +12,9 @@
 //!
 //! # Finding the way back
 //!
-//! A status says where its machine is reached ([`super::pair::Hello::reached_at`]). A look that has
-//! no address for a peer, or whose address did not answer, tries those ([`super::pair::find_way`]):
-//! that is how pairing once, on one machine, ends with both reaching each other where they can.
+//! A status says where its machine is reached ([`super::pair::Hello::reached_at`]). Whatever asks a
+//! peer it has no address for, or whose address did not answer, tries those
+//! ([`super::call::Link`]), and a look asks every peer: that is how pairing once, on one machine, ends with both reaching each other where they can.
 //!
 //! # Kept in this process, not on the volume
 //!
@@ -146,26 +146,17 @@ pub fn look_once(home: &Path, ours: &Hello, now: impl Fn() -> u64 + Sync) {
 
 fn look_at(home: &Path, peer: &Peer, ours: &Hello, now: &impl Fn() -> u64) {
     let id = &peer.fleet_id;
-    let mut asked = peer
-        .address
-        .is_some()
-        .then(|| super::pair::hello(home, id, ours));
-    if !matches!(asked, Some(Ok(_) | Err(Unheard::Forgot(_)))) {
-        let said = heard(id).and_then(|h| h.status).unwrap_or_default();
-        match super::pair::find_way(home, peer, &said.reached_at) {
-            Ok(Some(_)) => asked = Some(super::pair::hello(home, id, ours)),
-            Ok(None) => {}
-            Err(why) => eprintln!("skein: the way to {} was not recorded: {why}", peer.name),
-        }
-    }
+    // Asked at the address on record, or wherever else it answers (`Link`).
+    let asked = super::pair::hello(home, id, ours);
     match asked {
-        None => {}
-        Some(Ok(status)) => heard_from(id, status, Came::Answered, now()),
-        Some(Err(Unheard::Forgot(why))) => match super::pair::was_forgotten_by(home, peer, now()) {
+        Ok(status) => heard_from(id, status, Came::Answered, now()),
+        Err(Unheard::Forgot(why)) => match super::pair::was_forgotten_by(home, peer, now()) {
             Ok(_) => drop_heard(id),
             Err(e) => missed(id, &format!("{why}; and {e}"), now()),
         },
-        Some(Err(Unheard::Missed(why))) => missed(id, &why, now()),
+        // It has no address to have missed it at: it is the one that asks.
+        Err(Unheard::Missed(_)) if peer.address.is_none() => {}
+        Err(Unheard::Missed(why)) => missed(id, &why, now()),
     }
 }
 

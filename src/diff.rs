@@ -216,13 +216,8 @@ pub fn box_unpushed(name: &Name) -> Option<Unpushed> {
 /// box already wrote it to its own reports' `diff.json`; this runs on every fleet tick and must
 /// never fork anything. Not the repo's store, where it was until SKEIN-1948: any box of the repo
 /// can write that, so any of them could set this box's badge.
-pub(crate) fn read_diffstat_file(name: &str) -> Option<DiffStat> {
-    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::DIFF);
-    // Through `boxfile`, because this runs on every board poll and the box writes this directory:
-    // a FIFO here parked a blocking-pool thread per poll per tab (SKEIN-1257).
-    let s = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
-    let get = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+pub(crate) fn reported(said: &serde_json::Value) -> Option<DiffStat> {
+    let get = |k: &str| said.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
     let stat = DiffStat {
         files: get("files"),
         ins: get("ins"),
@@ -559,29 +554,5 @@ mod tests {
             fs::read_dir(&*marks).unwrap().flatten().next().is_some(),
             "the box's config never runs even in the box, so this test proves nothing"
         );
-    }
-
-    // The board reads the box's `diff.json` report on every poll, and the box writes that directory.
-    // Fails if the read opens the path plainly again: with no writer, the FIFO open waits for ever
-    // and `within` fails after five seconds.
-    #[test]
-    fn a_fifo_where_the_diff_badge_is_read_is_no_badge_rather_than_a_hang() {
-        let _g = env_lock();
-        let dir = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        register_store(&dir, &["fifo"]);
-        fs::write(
-            dir.join("sandboxes.json"),
-            r#"{"fifo-box":{"branch":"b","lastSeen":"","status":""}}"#,
-        )
-        .unwrap();
-        fs::create_dir_all(crate::reports::box_reports_dir("fifo-box")).unwrap();
-        let fifo = crate::reports::report("fifo-box", crate::reports::DIFF);
-        crate::boxfile::plant_fifo(&fifo);
-        let stat =
-            crate::boxfile::within(&fifo, "the diff badge", || read_diffstat_file("fifo-box"));
-        assert_eq!(stat, None);
     }
 }

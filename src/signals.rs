@@ -8,19 +8,13 @@
 //! docs/architecture.md §11.1 lists what the screen said that nothing says now.
 
 use crate::digest::read_journal;
-use crate::jobs::pulse::{Clocks, Pulse, PULSE};
-use crate::registry::store_for_box;
+use crate::jobs::pulse::{Clocks, Pulse};
 use crate::util::*;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
-/// A signal file out of the shared store, which every box of the repo can write. Read through
-/// [`crate::boxfile`], because these are read on every board poll and a FIFO or a link to a device
-/// at one of these paths parked or exhausted the reader (SKEIN-1257).
-fn read_signal(path: &Path) -> std::io::Result<String> {
-    crate::boxfile::read_text(path, crate::boxfile::SIGNAL_CAP)
-}
+mod reported;
+pub use reported::{Report, Reports, Turn};
 
 /// **Did this box's session load hook wiring older than this build's?** — the revision this build
 /// installs ([`crate::probes::probe_revision`]) against the one the box's start recorded in its own
@@ -30,17 +24,10 @@ fn read_signal(path: &Path) -> std::io::Result<String> {
 /// every box of the repo can write: one rewrite of `skein/probe-revision` made every row of the repo
 /// read `stale`, and a box's `skein/boot/<box>.json` could be rewritten by any of its siblings. The
 /// box still writes its own boot report, and can say what it likes about itself there.
-pub(crate) fn probe_is_stale(name: &str) -> bool {
-    let Some(name) = Name::new(name) else {
-        return false;
-    };
-    let current = crate::probes::probe_revision();
-    let booted = read_signal(&crate::reports::report(name.as_str(), crate::reports::BOOT))
-        .ok()
-        .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-        .and_then(|value| value.get("probe_revision")?.as_str().map(str::to_string))
-        .filter(|value| !value.is_empty());
-    booted.is_some_and(|booted| booted != current)
+fn probe_is_stale(said: &Reports) -> bool {
+    let boot = said.boot.as_ref();
+    let booted = boot.and_then(|boot| boot.get("probe_revision")?.as_str());
+    booted.is_some_and(|rev| !rev.is_empty() && rev != crate::probes::probe_revision())
 }
 
 /// **Is this signal the box's own?** — the filename says so, and this is what checks it.
@@ -69,7 +56,7 @@ pub(crate) fn signal_is_ours(v: &serde_json::Value, name: &str) -> bool {
 /// The narrative signal a box writes on each turn-end (box-session.sh): the last assistant
 /// message (Stop) or the prompt it's blocked on (Notification). The free digest source —
 /// the agent already wrote the words, so reading them costs no model tokens.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 pub struct SessionSignal {
     #[serde(default)]
     pub ts: String,
@@ -85,43 +72,14 @@ pub struct SessionSignal {
     pub box_name: String,
 }
 
-/// Read the box's `session.json` report ([`crate::reports::SESSION`]) — the last narrative signal
-/// the box reported.
-///
-/// `None` rather than the wrong box's words when the file turns out to be another box's: this is
-/// the headline the row shows, so a misfiled one reads as this box having said something it never
-/// said, and there is nothing in the sentence itself that could give that away.
-pub fn session_signal(name: &str) -> Option<SessionSignal> {
-    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::SESSION);
-    let txt = read_signal(&path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
-    if !signal_is_ours(&v, name) {
-        return None;
-    }
-    serde_json::from_value(v).ok()
-}
-
-/// The box's *current task* — what it's doing right now, for the fleet's peripheral view. Prefers
-/// the live signal (`box-task.sh` writes the in-progress TodoWrite item to its `task.json` report)
-/// and falls back to the `next …` clause of the box's most recent journal line. No model call.
-pub fn current_task(name: &str) -> Option<String> {
-    let checked = Name::new(name)?;
-    let p = crate::reports::report(checked.as_str(), crate::reports::TASK);
-    if let Ok(txt) = read_signal(&p) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
-            // Another box's task is not this box's live signal, so fall through to the journal
-            // rather than show it. The row would otherwise carry a plausible sentence about
-            // work this box is not doing, which is indistinguishable from a correct one.
-            if signal_is_ours(&v, name) {
-                if let Some(t) = v.get("task").and_then(|t| t.as_str()).map(str::trim) {
-                    if !t.is_empty() {
-                        return first_line(t);
-                    }
-                }
-            }
+impl SessionSignal {
+    /// What the row says of it: the prompt it is blocked on, else the last message.
+    pub fn gist(&self) -> &str {
+        match self.kind == "notification" && !self.prompt.trim().is_empty() {
+            true => &self.prompt,
+            false => &self.last_message,
         }
     }
-    journal_next(name)
 }
 
 /// **A box's turn state, as every surface shows it**: the shell that ran the agent when it says
@@ -131,8 +89,8 @@ pub fn current_task(name: &str) -> Option<String> {
 /// its `turn.json` report, as written. Every one of them is written about the agent by skein's
 /// plugin or its launch shell; the box's screen is not read (SKEIN-1523).
 ///
-/// One function, asked only by `board::load_views`, which every surface reads (the board, the
-/// Inbox, `skein doctor`, a rollout's list of boxes): a second reader is how a surface comes to say
+/// A function of what the box reported ([`Reports`]), asked only by `board::load_views`, which every
+/// surface reads (the board, the Inbox, `skein doctor`, a rollout's list of boxes): a second reader is how a surface comes to say
 /// something the board beside it does not.
 pub(crate) struct TurnState {
     /// The status key, or `None` when nothing says anything.
@@ -144,85 +102,50 @@ pub(crate) struct TurnState {
     /// When the box entered `status`, as whatever decided it says: the engine's `at`, when the
     /// hook edge was written, or when the launch record was. `None` when it gives no time.
     pub since: Option<DateTime<Utc>>,
-    /// What the box's own engine last said, through skein's mod ([`engine_signal`]), and whether
-    /// it is still being said. [`engine_health`] needs it to say "mod not loaded".
-    pub engine: EngineRead,
-    /// What the shell that ran the agent last said of its process ([`agent_launch`]), whether or
-    /// not it decided the status: the row's headline says the exit status when it did.
-    pub launch: Option<AgentLaunch>,
 }
 
 /// See [`TurnState`]. `agent` is the box's runtime, which the launch record must name.
-pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
-    let edge = status_edge(name);
-    let engine = engine_signal(name);
+pub(crate) fn turn_state(said: &Reports, agent: &str) -> TurnState {
+    let at = |secs: i64| DateTime::from_timestamp(secs, 0);
     // The agent's process, from the shell that ran it (SKEIN-1678): gone, with nothing of a later
     // session written since, is `ended` whatever the engine last said. Before the engine, because a
     // process that was killed never said `ended`, and its engine file would read `working` and
     // then `not-reporting` about a process that is not there.
-    let launch = agent_launch(name);
-    if launch_decides(
-        launch.as_ref(),
-        agent,
-        &engine,
-        edge_as_written(name).as_ref(),
-    ) {
-        return TurnState {
-            status: Some("ended".to_string()),
-            blocked_kind: "",
-            from: StatusFrom::Launcher,
-            since: launch
-                .as_ref()
-                .and_then(|l| DateTime::from_timestamp(l.at, 0)),
-            engine,
-            launch,
-        };
-    }
-    // An agent process that started and has said nothing since: no hook, no engine beat, no edge
+    //
+    // Or an agent process that started and has said nothing since: no hook, no engine beat, no edge
     // later than its start. It is starting for [`MOD_GRACE_SECS`], and past that it is held at a
     // screen before its session: the trust and sign-in screens come before any hook
     // (docs/architecture.md §11.1), so this is the one place the row can know it; the board says which
     // of them, when the box's files predict one (`board::not_started_line`).
-    if let Some(status) = before_first_hook(
-        launch.as_ref(),
-        agent,
-        &engine,
-        edge_as_written(name).as_ref(),
-        hook_fired_at(name),
-        Utc::now().timestamp(),
-    ) {
-        return TurnState {
-            status: Some(status.to_string()),
-            blocked_kind: "",
-            from: StatusFrom::Launcher,
-            since: launch
-                .as_ref()
-                .and_then(|l| DateTime::from_timestamp(l.at, 0)),
-            engine,
-            launch,
+    if let Some(launch) = said.launch.as_ref().filter(|l| l.agent == agent) {
+        let word = match launch_decides(launch, said) {
+            true => Some("ended"),
+            false => before_first_hook(launch, said),
         };
+        if let Some(status) = word {
+            return TurnState {
+                status: Some(status.to_string()),
+                blocked_kind: "",
+                from: StatusFrom::Launcher,
+                since: at(launch.at),
+            };
+        }
     }
     // The engine's own word first: it is the one source that saw the moment rather than inferring
     // it (SKEIN-1360), and since SKEIN-1580 it decides every state it writes and its own silence.
-    if let Some((status, blocked_kind)) = engine_decides(&engine) {
+    if let Some((status, blocked_kind)) = engine_decides(&said.engine) {
         // A main loop whose turn is over with its agents still at work is a box at work, not one
         // waiting on its person (SKEIN-1987): the row says how many beside it (`engine_agents`).
-        let status = match status == "waiting" && engine_agents(&engine).is_some() {
+        let status = match status == "waiting" && engine_agents(&said.engine).is_some() {
             true => "working",
             false => status,
         };
+        let entered = said.engine.last().map(|sig| sig.at.as_str());
         return TurnState {
             status: Some(status.to_string()),
             blocked_kind,
             from: StatusFrom::Engine,
-            since: match &engine {
-                EngineRead::Fresh(sig) | EngineRead::Stale(sig) => {
-                    DateTime::parse_from_rfc3339(&sig.at).ok().map(Into::into)
-                }
-                EngineRead::Absent => None,
-            },
-            engine,
-            launch,
+            since: entered.and_then(|at| Some(DateTime::parse_from_rfc3339(at).ok()?.into())),
         };
     }
     // No word from the engine: a session with no mod, a state from a newer mod than this build, or
@@ -238,16 +161,14 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // off loads no module from either. An older CLI is not one: the depot binds only a Claude Code
     // at or above the floor that passed `tools/plugin-check.sh`, which loads the module
     // (`fleet::versions::candidate`).
+    let edge = status_edge(said);
     TurnState {
         since: edge
-            .as_ref()
             .filter(|(_, at)| *at > 0)
-            .and_then(|(_, at)| DateTime::from_timestamp(*at, 0)),
-        status: edge.map(|(status, _)| status),
+            .and_then(|(_, secs)| at(secs)),
+        status: edge.map(|(status, _)| status.to_string()),
         blocked_kind: "",
         from: StatusFrom::Edge,
-        engine,
-        launch,
     }
 }
 
@@ -325,97 +246,25 @@ impl AgentLaunch {
     }
 }
 
-/// Read [`AgentLaunch`] for `name`. `None` for no record, one this build cannot read, and one
-/// that is not this box's.
-pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
-    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::LAUNCH);
-    let v: serde_json::Value = serde_json::from_str(&read_signal(&path).ok()?).ok()?;
-    // Named, and named this box: the script always writes the name box-self.sh gave it.
-    if v.get("from")?.as_str()? != "launch" || v.get("box")?.as_str()? != name {
-        return None;
-    }
-    let event = match v.get("event")?.as_str()? {
-        "started" => LaunchEvent::Started,
-        "exited" => LaunchEvent::Exited(v.get("code")?.as_i64()?),
-        "missing" => LaunchEvent::Missing {
-            cli: v.get("cli")?.as_str()?.to_string(),
-            waited: v.get("waited")?.as_i64()?,
-        },
-        "closed" => LaunchEvent::Closed,
-        "stopped" => LaunchEvent::Stopped(crate::reports::StopReason::from_key(
-            v.get("by")?.as_str()?,
-        )?),
-        _ => return None,
-    };
-    // Names and 0/1 only, as box-launch.sh writes them; a value it would not write is no claim.
-    let set = |env: &serde_json::Value, key: &str| match env.get(key)?.as_i64()? {
-        0 => Some(false),
-        1 => Some(true),
-        _ => None,
-    };
-    let trust_env = v
-        .get("env")
-        .filter(|_| event == LaunchEvent::Started)
-        .and_then(|env| {
-            Some(TrustEnv {
-                sandboxed: set(env, "CLAUDE_CODE_SANDBOXED")?,
-                ignore_persisted_trust: set(env, "CLAUDE_CODE_IGNORE_PERSISTED_TRUST")?,
-            })
-        });
-    let resume_failed = v
-        .get("resume_failed")
-        .filter(|_| event == LaunchEvent::Started)
-        .and_then(serde_json::Value::as_i64)
-        .filter(|code| (1..=255).contains(code));
-    Some(AgentLaunch {
-        agent: v.get("agent")?.as_str()?.to_string(),
-        event,
-        trust_env,
-        resume_failed,
-        at: DateTime::parse_from_rfc3339(v.get("ts")?.as_str()?)
-            .ok()?
-            .timestamp(),
-    })
-}
-
 /// Whether the launch record says this box's agent process is gone and nothing has run since.
 ///
-/// It does when the record is this runtime's and an exit or a CLI never found, and neither the hooks nor the engine
+/// It does when the record is an exit or a CLI never found, and neither the hooks nor the engine
 /// wrote anything after it. Something written later is a session the record knows nothing of: a
 /// person who typed the agent's command into the shell the exit left. Then the record is history,
 /// and the engine or the hooks decide as before. A `started` record decides nothing: a process
 /// that is running says its own state.
 ///
-/// The edge is taken as written ([`edge_as_written`]), not as [`status_edge`] believes it: an
+/// The edge is taken as written ([`Reports::edge`]), not as [`status_edge`] believes it: an
 /// old `working` is not believed as a state, and is still something written after the exit.
-fn launch_decides(
-    launch: Option<&AgentLaunch>,
-    agent: &str,
-    engine: &EngineRead,
-    edge: Option<&(String, i64)>,
-) -> bool {
-    let Some(launch) = launch else {
-        return false;
-    };
-    if launch.agent != agent || !launch.gone() {
-        return false;
-    }
-    if edge.is_some_and(|(_, at)| *at > launch.at) {
-        return false;
-    }
-    let beaten_since = match engine {
-        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => {
-            DateTime::parse_from_rfc3339(&sig.seen).is_ok_and(|seen| seen.timestamp() > launch.at)
-        }
-        EngineRead::Absent => false,
-    };
-    !beaten_since
+fn launch_decides(launch: &AgentLaunch, said: &Reports) -> bool {
+    let later = |at: i64| at > launch.at;
+    launch.gone() && !said.edge().is_some_and(|(_, at)| later(at)) && !said.engine.beat(later)
 }
 
 /// What the launch record says of a Claude agent that started and from which nothing has come
-/// since: no hook ran (`hook_fired`, when the hook heartbeat was last appended to), the engine has
-/// not beaten, and the hook edge was not written. [`AGENT_STARTING`] for the first
-/// [`MOD_GRACE_SECS`] after its start, [`NOT_STARTED`] after that; `None` for any other agent.
+/// since: no hook ran ([`Reports::hook_ran`]), the engine has not beaten, and the hook edge was not
+/// written. [`AGENT_STARTING`] for the first [`MOD_GRACE_SECS`] after its start, [`NOT_STARTED`]
+/// after that; `None` for any other agent.
 ///
 /// Every hook a Claude session runs appends to the heartbeat first (`probe/box-status.sh`,
 /// `probe/box-session.sh`), and its `SessionStart` runs one, so a session that started has written
@@ -425,47 +274,19 @@ fn launch_decides(
 /// shows. Only Claude: it is the runtime whose session start runs a hook, as [`mod_load`] assumes
 /// too. Times are compared in whole seconds, and a write in the second the record was written
 /// counts as after it, since the record is written before the agent's command runs.
-fn before_first_hook(
-    launch: Option<&AgentLaunch>,
-    agent: &str,
-    engine: &EngineRead,
-    edge: Option<&(String, i64)>,
-    hook_fired: Option<i64>,
-    now: i64,
-) -> Option<&'static str> {
-    let launch = launch?;
-    if agent != "claude" || launch.agent != agent || launch.event != LaunchEvent::Started {
+fn before_first_hook(launch: &AgentLaunch, said: &Reports) -> Option<&'static str> {
+    if launch.agent != "claude" || launch.event != LaunchEvent::Started {
         return None;
     }
     let since = |at: i64| at >= launch.at;
-    let beaten = match engine {
-        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => {
-            DateTime::parse_from_rfc3339(&sig.seen).is_ok_and(|seen| since(seen.timestamp()))
-        }
-        EngineRead::Absent => false,
-    };
-    if beaten || edge.is_some_and(|(_, at)| since(*at)) || hook_fired.is_some_and(since) {
+    let edge = said.edge().is_some_and(|(_, at)| since(at));
+    if said.engine.beat(since) || edge || said.hook_ran.is_some_and(since) {
         return None;
     }
-    Some(match now - launch.at < MOD_GRACE_SECS {
+    Some(match said.at.timestamp() - launch.at < MOD_GRACE_SECS {
         true => AGENT_STARTING,
         false => NOT_STARTED,
     })
-}
-
-/// When a hook last ran in box `name`: the modification time of its hook heartbeat
-/// ([`crate::reports::HOOK_LOG`]), in epoch seconds. `None` when there is none.
-fn hook_fired_at(name: &str) -> Option<i64> {
-    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::HOOK_LOG);
-    let modified = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
-    Some(DateTime::<Utc>::from(modified).timestamp())
-}
-
-/// The kit's boot record for box `name` (the `boot.json` report, written at each start by
-/// `skein-startup.sh`), or `None` when there is none that reads.
-pub fn boot_record(name: &str) -> Option<serde_json::Value> {
-    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::BOOT);
-    serde_json::from_str(&read_signal(&path).ok()?).ok()
 }
 
 /// The turn states of a box whose agent started and has said nothing since ([`turn_state`]):
@@ -528,11 +349,13 @@ pub fn stopped_words(why: crate::reports::StopReason) -> &'static str {
     }
 }
 
-/// What the launch record says stopped `name`, when it says skein stopped it (SKEIN-2008).
-pub fn stopped_by(name: &str) -> Option<crate::reports::StopReason> {
-    match agent_launch(name)?.event {
-        LaunchEvent::Stopped(why) => Some(why),
-        _ => None,
+impl Reports {
+    /// What the launch record says stopped the box, when it says skein stopped it (SKEIN-2008).
+    pub fn stopped_by(&self) -> Option<crate::reports::StopReason> {
+        match self.launch.as_ref()?.event {
+            LaunchEvent::Stopped(why) => Some(why),
+            _ => None,
+        }
     }
 }
 
@@ -549,7 +372,7 @@ pub enum TrustPrompt {
 /// What one box's boot record predicts Claude Code will ask about trusting its tree. `unknown`
 /// and an absent field are no claim, never a fault.
 ///
-/// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
+/// `launch` is the box's launch record ([`Reports::launch`]). A `started` one that
 /// says the agent's environment and is not older than the boot record decides the trust half: a
 /// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
 /// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
@@ -678,16 +501,6 @@ pub struct EngineWatcher {
 const WATCHERS_CAP: usize = 20;
 const WATCHER_CAP: usize = 200;
 
-/// The turn facts of a box whose mod is beating and writes them, or `None`: an older mod, a stale
-/// or absent signal, or a file that is not this box's. A decision that acts on a box unattended
-/// reads `None` as not knowing (`fleet::idle::unattended`).
-pub fn engine_turn(name: &str) -> Option<EngineTurn> {
-    match engine_signal(name) {
-        EngineRead::Fresh(sig) => sig.turn,
-        _ => None,
-    }
-}
-
 /// **What a box at work is working on, in its person's own words**: the first line of the prompt
 /// that started the turn now running, from the engine. `None` unless the engine is beating and says
 /// a turn is running (`working`, or `compacting` in the middle of one): once the turn is over the
@@ -704,15 +517,15 @@ pub fn engine_task(engine: &EngineRead) -> Option<String> {
     }
 }
 
-/// What box `name`'s engine held in the background when its main loop last stopped, one line
+/// What a box's engine held in the background when its main loop last stopped, one line
 /// each (`shell: npm run dev`), from a beating mod; none otherwise.
 ///
 /// **A box's words, made safe to repeat.** The file is in the repo's store, which every box of
 /// the repo can write, and these lines are told to the box's agent after a restart. So each is
 /// one line with no control character, [`WATCHER_CAP`] characters at most, at most
 /// [`WATCHERS_CAP`] of them, and whoever tells them says they are the box's own report.
-pub fn engine_watchers(name: &str) -> Vec<String> {
-    let EngineRead::Fresh(sig) = engine_signal(name) else {
+pub fn engine_watchers(engine: &EngineRead) -> Vec<String> {
+    let EngineRead::Fresh(sig) = engine else {
         return Vec::new();
     };
     let plain = |text: &str, cap: usize| -> String {
@@ -821,7 +634,7 @@ pub fn engine_limit_line(engine: &EngineRead, now: DateTime<Utc>) -> Option<Stri
     ))
 }
 
-/// What [`engine_signal`] found.
+/// What a box's engine signal says ([`Reports::engine`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum EngineRead {
     /// The mod is beating, and this is what it says.
@@ -832,6 +645,23 @@ pub enum EngineRead {
     /// does not read. For a running Claude box that is a session whose mod did not load.
     #[default]
     Absent,
+}
+
+impl EngineRead {
+    /// What the mod last wrote, whether or not it still beats.
+    pub fn last(&self) -> Option<&EngineSignal> {
+        match self {
+            EngineRead::Fresh(sig) | EngineRead::Stale(sig) => Some(sig),
+            EngineRead::Absent => None,
+        }
+    }
+
+    /// Whether its last heartbeat was at a time that is `when`, in epoch seconds.
+    pub fn beat(&self, when: impl Fn(i64) -> bool) -> bool {
+        self.last()
+            .and_then(|sig| DateTime::parse_from_rfc3339(&sig.seen).ok())
+            .is_some_and(|seen| when(seen.timestamp()))
+    }
 }
 
 /// Whether a mod that last beat at `seen` is still beating at `at`: no more than
@@ -845,43 +675,13 @@ fn beating(seen: DateTime<Utc>, pulse: &Pulse, kept: &std::path::Path, at: Clock
     fresh(silent) || fresh(silent.saturating_sub(pulse.paused_since(kept, seen, at)))
 }
 
-/// Read [`EngineSignal`] for `name`, freshness applied. A future `seen` is accepted: clock skew
-/// between the box and the host must not blind the signal.
-pub(crate) fn engine_signal(name: &str) -> EngineRead {
-    let Some(checked) = Name::new(name) else {
-        return EngineRead::Absent;
-    };
-    let path = crate::reports::report(checked.as_str(), crate::reports::ENGINE);
-    let Some(sig) = read_signal(&path)
-        .ok()
-        .and_then(|txt| serde_json::from_str::<EngineSignal>(&txt).ok())
-    else {
-        return EngineRead::Absent;
-    };
-    // Named, and named this box: the mod always writes the name box-self.sh gave it, so a file
-    // that names nobody did not come from it.
-    if sig.from != "mod" || sig.shape != ENGINE_SHAPE || sig.box_name != name {
-        return EngineRead::Absent;
-    }
-    let fresh = DateTime::parse_from_rfc3339(&sig.seen).is_ok_and(|t| {
-        let kept = crate::state::home::pauses(&crate::config::skein_home());
-        beating(t.with_timezone(&Utc), &PULSE, &kept, Clocks::now())
-    });
-    match fresh {
-        true => EngineRead::Fresh(sig),
-        false => EngineRead::Stale(sig),
-    }
-}
-
 /// **The session box `name`'s engine names, and whether it is beating** (SKEIN-1566): from
-/// [`engine_signal`], `None` when there is none. What an answer is judged late on
+/// [`Reports::engine`], `None` when there is none. What an answer is judged late on
 /// (`transcript::session_ended`), which the server hands this to as `transcript::ENGINE_SESSION`.
 pub fn engine_session(name: &str) -> Option<(String, bool)> {
-    match engine_signal(name) {
-        EngineRead::Fresh(sig) => Some((sig.session, true)),
-        EngineRead::Stale(sig) => Some((sig.session, false)),
-        EngineRead::Absent => None,
-    }
+    let engine = Reports::read(name).engine;
+    let beating = matches!(engine, EngineRead::Fresh(_));
+    engine.last().map(|sig| (sig.session.clone(), beating))
 }
 
 /// The status the engine signal decides, with its blocking kind, or `None` to leave the decision to
@@ -934,33 +734,8 @@ pub use crate::registry::NOT_REPORTING;
 /// every decision that acts on a box unattended reads (the idle test, `fleet::idle`), so that a box
 /// is never restarted on an inference. `None` when the engine says nothing this build reads, which
 /// such a decision must treat as not knowing.
-pub fn engine_turn_state(name: &str) -> Option<String> {
-    engine_decides(&engine_signal(name)).map(|(status, _)| status.to_string())
-}
-
-/// Whether skein's mod is reporting for this box, said quietly beside the row: [`mod_load`] as the
-/// row's key, with the box's hook edge and the clock read here. `"absent"` is what the cockpit says
-/// as "mod not loaded" (SKEIN-1381).
-///
-/// Not a fault in either case, and not in `skein doctor`: the board falls back to the inference it
-/// had before the mod existed, and says where its state came from through [`StatusFrom`].
-pub fn engine_health(
-    name: &str,
-    agent: &str,
-    engine: &EngineRead,
-    launch: Option<&AgentLaunch>,
-    running: bool,
-) -> &'static str {
-    let edge = edge_as_written(name);
-    mod_load(
-        agent,
-        running,
-        engine,
-        launch,
-        edge.as_ref(),
-        Utc::now().timestamp(),
-    )
-    .key()
+pub fn engine_turn_state(engine: &EngineRead) -> Option<&'static str> {
+    engine_decides(engine).map(|(status, _)| status)
 }
 
 /// How long after the agent's process started a session with no word from its mod waits before
@@ -986,7 +761,9 @@ pub enum ModLoad {
 }
 
 impl ModLoad {
-    /// The row's `engine_health`: `"absent"` for [`ModLoad::NotLoaded`], `"stale"`, else `""`.
+    /// The row's `engine_health`: `"absent"` for [`ModLoad::NotLoaded`], which the cockpit says as
+    /// "mod not loaded" (SKEIN-1381), `"stale"`, else `""`. Not a fault, and not in `skein doctor`:
+    /// the board falls back to the hook edge, and says so through [`StatusFrom`].
     pub fn key(self) -> &'static str {
         match self {
             ModLoad::NotLoaded => "absent",
@@ -1002,11 +779,11 @@ impl ModLoad {
 ///
 /// Two records, neither of them new, and both keyed to the current agent process:
 ///
-/// * **the process**: `launch`, the shell that ran the agent ([`agent_launch`]). Its `at` is when
+/// * **the process**: `launch`, the shell that ran the agent ([`Reports::launch`]). Its `at` is when
 ///   the current process started (or the last one ended), so anything written before it belongs to
 ///   a previous session. A mod file a restart left behind therefore never reads as this session's
 ///   mod: its last `seen` is older than the start. With no launch record, nothing is set aside.
-/// * **the session**: `edge`, the hook edge as written ([`edge_as_written`]). The settings'
+/// * **the session**: `edge`, the hook edge as written ([`Reports::edge`]). The settings'
 ///   `SessionStart` runs `box-status.sh started`, a command hook that runs whatever the flag says,
 ///   and it writes `waiting` where the edge was absent (a box start removes it) or `ended`. An edge
 ///   written after the process started, and not `ended`, is a session of this process the hooks saw.
@@ -1021,43 +798,31 @@ impl ModLoad {
 /// What it does not see: a process killed without its `SessionEnd` and started again leaves the
 /// edge at its last turn state, which `started` does not rewrite, so the new session is
 /// [`ModLoad::NoSession`] until its first prompt writes the edge. That errs quiet, never loud.
-pub fn mod_load(
-    agent: &str,
-    running: bool,
-    engine: &EngineRead,
-    launch: Option<&AgentLaunch>,
-    edge: Option<&(String, i64)>,
-    now: i64,
-) -> ModLoad {
+pub fn mod_load(said: &Reports, agent: &str, running: bool) -> ModLoad {
     if !running || agent != "claude" {
         return ModLoad::NotExpected;
     }
-    let since = launch.filter(|l| l.agent == agent).map(|l| l.at);
+    let launch = said.launch.as_ref().filter(|l| l.agent == agent);
+    let since = launch.map(|l| l.at);
     let this_process = |at: i64| since.is_none_or(|p| at > p);
-    if let EngineRead::Fresh(sig) | EngineRead::Stale(sig) = engine {
-        let seen = DateTime::parse_from_rfc3339(&sig.seen).map(|t| t.timestamp());
-        if seen.is_ok_and(this_process) {
-            return match engine {
-                EngineRead::Fresh(_) => ModLoad::Loaded,
-                _ => ModLoad::Stale,
-            };
+    if said.engine.beat(this_process) {
+        return match said.engine {
+            EngineRead::Fresh(_) => ModLoad::Loaded,
+            _ => ModLoad::Stale,
+        };
+    }
+    let edge = said.edge();
+    match edge.filter(|(status, at)| *status != "ended" && *at > 0 && this_process(*at)) {
+        Some((_, at)) if said.at.timestamp() - since.unwrap_or(at) >= MOD_GRACE_SECS => {
+            ModLoad::NotLoaded
         }
+        _ => ModLoad::NoSession,
     }
-    let Some((_, at)) =
-        edge.filter(|(status, at)| status != "ended" && *at > 0 && this_process(*at))
-    else {
-        return ModLoad::NoSession;
-    };
-    if now - since.unwrap_or(*at) < MOD_GRACE_SECS {
-        return ModLoad::NoSession;
-    }
-    ModLoad::NotLoaded
 }
 
 /// The plugin's hook edge, the box's `turn.json` report, with the time it was written at (epoch
-/// seconds), and a busy claim past its age dropped. `ts` is 0 when the probe wrote none.
-pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
-    let (status, at) = edge_as_written(name)?;
+/// seconds), and a busy claim past its age dropped. The time is 0 when the probe wrote none.
+fn status_edge(said: &Reports) -> Option<(&str, i64)> {
     // A *busy* status is a claim of current activity — trust it only while fresh. If the agent
     // process dies mid-turn (crash/OOM: no hook fires again), "working" would otherwise stick to a
     // Running sandbox forever and the user would dutifully leave it alone. Past the threshold,
@@ -1065,99 +830,53 @@ pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
     // rewrites the file and the state snaps back. Outcome states (waiting/blocked/error/ended)
     // stay sticky: they describe how the turn ENDED, and age is expected.
     // `at` is 0 for an edge with no readable time, which is believed as it always was.
-    let busy = matches!(status.as_str(), "working" | "compacting");
-    if busy && at != 0 && Utc::now().timestamp() - at > 45 * 60 {
-        return None;
-    }
-    Some((status, at))
-}
-
-/// The hook edge as the probe wrote it, with no judgement of its age: what [`status_edge`]
-/// believes or not, and what [`launch_decides`] reads to tell whether anything was written after
-/// an agent's exit. `ts` is 0 when the probe wrote none.
-fn edge_as_written(name: &str) -> Option<(String, i64)> {
-    let p = crate::reports::report(Name::new(name)?.as_str(), crate::reports::TURN);
-    let v: serde_json::Value = serde_json::from_str(&read_signal(&p).ok()?).ok()?;
-    // Before the status is read at all, because attribution is prior to every other question about
-    // it: another box's "working" is not a stale claim about this box, it is not a claim about this
-    // box, and showing it on this box's row would say a turn state this box is not in.
-    if !signal_is_ours(&v, name) {
-        return None;
-    }
-    let at = v
-        .get("ts")
-        .and_then(|t| t.as_str())
-        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| t.timestamp())
-        .unwrap_or(0);
-    let status = v
-        .get("status")
-        .and_then(|s| s.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())?;
-    Some((status, at))
-}
-
-/// **Is a hook signal filed under this box's name actually another box's?** — the edge's
-/// attribution question, asked over the three files the hooks write.
-///
-/// `status_edge`, `current_status_detail`, `session_signal` and `current_task` each refuse such a
-/// file (`signal_is_ours`), and each refuses it *silently* — the value they return for "somebody
-/// else's" is the value they return for "nothing there". This is the question those refusals were
-/// answering, asked once more so the row can say which of the two happened. The `turn.json`,
-/// `session.json` and `task.json` reports and no others: the engine's own file names its box
-/// and is refused as absent ([`engine_signal`]), which `engine_health` says.
-///
-/// A file that names nobody is not a misfiling — same rule as everywhere else attribution is
-/// checked, and the reason is in [`signal_is_ours`].
-fn hook_signal_misfiled(name: &str) -> bool {
-    use crate::reports::{report, SESSION, TASK, TURN};
-    [TURN, SESSION, TASK].iter().any(|file| {
-        read_signal(&report(name, file))
-            .ok()
-            .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok())
-            .is_some_and(|v| !signal_is_ours(&v, name))
+    said.edge().filter(|(status, at)| {
+        let busy = matches!(*status, "working" | "compacting");
+        !busy || *at == 0 || said.at.timestamp() - at <= 45 * 60
     })
 }
 
 /// Whether the plugin's **command hooks** are contributing for this box, and if not, why: a missing
 /// signal is otherwise invisible, since a row with no turn state looks like a quiet box.
 ///
+/// `in_repo` is whether the box's repo has a store (`registry::store_for_box`): with none, nothing
+/// wires its hooks.
+///
 /// * `""` — the hooks are reporting (or the box isn't running, where they cannot be).
 /// * `"never"` — nothing has ever been written: the probes are not wired. Restart the box.
-/// * `"misfiled"` — a signal under this box's name says it belongs to a different box, so it is
-///   refused. Distinct from `never` in the part that decides what a person does: `never` is a box
-///   to reattach, this is a store to clean, and the file on disk is somebody else's turn state.
+/// * `"misfiled"` — an edge, a last word or a task under this box's name says it belongs to a
+///   different box, so it is refused ([`Report::Misfiled`]). The engine's file is not one: another
+///   box's is no engine signal, which [`mod_load`] says. Distinct from `never` in
+///   the part that decides what a person does: `never` is a box to reattach, this is a store to
+///   clean, and the file on disk is somebody else's turn state.
 ///   Asked FIRST, because attribution is prior to every other question — a refused signal
 ///   tells us nothing about whether this box's probes are wired, so calling it `never` or `stale`
 ///   would send somebody to restart a box whose probes are fine.
 /// * `"stale"` — the session predates the installed probe contract, so it may emit a payload shape
 ///   this host misreads.
-///
-/// One definition, in the same file as the predicate it applies, because the alternative is what
-/// this item found: the refusal lived in `signals.rs` and the disclosure was spelled out by hand in
-/// `board.rs`, so a signal could be dropped on one side and still announced as healthy on the other.
-pub fn hook_health(name: &str, running: bool) -> &'static str {
+pub fn hook_health(said: &Reports, running: bool, in_repo: bool) -> &'static str {
     if !running {
         return "";
     }
-    if Name::new(name)
-        .and_then(|name| store_for_box(&name))
-        .is_none()
-    {
+    if !in_repo {
         return "never";
     }
-    if hook_signal_misfiled(name) {
+    let misfiled = [
+        said.turn == Report::Misfiled,
+        said.session == Report::Misfiled,
+        said.task == Report::Misfiled,
+    ];
+    if misfiled.contains(&true) {
         return "misfiled";
     }
     // Silence alone is normal between lifecycle events; nothing ever having been written is not.
     // Both in the box's own reports, so no other box can make this one's hooks look wired
     // (SKEIN-1948): the heartbeat was in the repo's store, which every box of the repo can write.
-    use crate::reports::{report, HOOK_LOG, TURN};
-    if !report(name, HOOK_LOG).exists() && !report(name, TURN).exists() {
+    // An edge that cannot be read was still written.
+    if said.hook_ran.is_none() && said.turn == Report::Absent {
         return "never";
     }
-    if probe_is_stale(name) {
+    if probe_is_stale(said) {
         return "stale";
     }
     ""
@@ -1191,11 +910,11 @@ pub enum StatusFrom {
     /// whose mod is not writing, or a state from a newer mod than this build reads. An edge no hook
     /// clears stays until the next one, which the row's `engine_health` (`absent`) says beside it.
     Edge,
-    /// The box's own engine said it, through skein's mod ([`engine_signal`]): the event itself, at
+    /// The box's own engine said it, through skein's mod ([`Reports::engine`]): the event itself, at
     /// the moment it happened. Also the engine's silence: a signal that stopped beating is `ended`
     /// or `not-reporting` by what it last said ([`engine_decides`]).
     Engine,
-    /// The shell that ran the box's agent said its process is gone ([`agent_launch`]), and nothing
+    /// The shell that ran the box's agent said its process is gone ([`Reports::launch`]), and nothing
     /// has been written by a session since ([`launch_decides`]); or said it started, and nothing
     /// has come from it since ([`before_first_hook`]). The engine was not asked.
     Launcher,
@@ -1209,24 +928,6 @@ impl StatusFrom {
             StatusFrom::Launcher => "launcher",
         }
     }
-}
-
-/// The human-readable `detail` the probe attaches to a state that carries one — the StopFailure
-/// `error` ("API error: rate limit") or the SessionEnd `reason` ("session ended: logout").
-/// Empty/absent for the common states. Surfaced as the box's headline so the row says *why*.
-pub fn current_status_detail(name: &str) -> Option<String> {
-    let p = crate::reports::report(Name::new(name)?.as_str(), crate::reports::TURN);
-    let v: serde_json::Value = serde_json::from_str(&read_signal(&p).ok()?).ok()?;
-    // The same file `status_edge` reads, so it must refuse it for the same reason and at the same
-    // moment. A detail that survives a status that was rejected is how a row comes to say "API
-    // error: rate limit" about a box that never hit one.
-    if !signal_is_ours(&v, name) {
-        return None;
-    }
-    v.get("detail")
-        .and_then(|s| s.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 /// The `next …` clause of the box's most recent journal line (the ritual is `did … / next … /
@@ -1531,20 +1232,20 @@ mod tests {
         box_booted(&current);
         sibling_writes("forged");
         assert!(
-            !probe_is_stale("web-main"),
+            !probe_is_stale(&Reports::read("web-main")),
             "a sibling's store files made a current box read stale"
         );
 
         box_booted("old");
         sibling_writes("old");
         assert!(
-            probe_is_stale("web-main"),
+            probe_is_stale(&Reports::read("web-main")),
             "a box whose start loaded old hooks read current, because the store agreed with it"
         );
 
         // A box that has reported no start is not known to be stale.
         fs::remove_file(&boot).unwrap();
-        assert!(!probe_is_stale("web-main"));
+        assert!(!probe_is_stale(&Reports::read("web-main")));
         *crate::repos::REPOS_CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
@@ -1573,11 +1274,12 @@ mod tests {
         .unwrap();
         register_store(&dir, &["thing"]);
 
-        let s = session_signal("thing-x").expect("signal present");
+        let s = Reports::read("thing-x").session;
+        let s = s.says().expect("signal present");
         assert_eq!(s.kind, "stop");
         assert_eq!(s.last_message, "hi");
-        assert!(session_signal("thing-missing").is_none());
-        assert!(session_signal("../escape").is_none());
+        assert_eq!(Reports::read("thing-missing").session, Report::Absent);
+        assert_eq!(Reports::read("../escape").session, Report::Absent);
     }
 
     #[test]
@@ -1597,13 +1299,14 @@ mod tests {
         placed_with_tree("thing-x", &work.to_string_lossy());
         register_store(&dir, &["thing"]);
 
+        let doing = |name: &str| Reports::read(name).doing;
         // journal-only fallback: the `next …` clause of the last line, stopping at the blocked-on part.
         fs::write(
             work.join(".skein").join("journal.md"),
             "did: scaffolded api / next: wire the reducer / blocked-on: nothing\n",
         )
         .unwrap();
-        assert_eq!(current_task("thing-x").as_deref(), Some("wire the reducer"));
+        assert_eq!(doing("thing-x").as_deref(), Some("wire the reducer"));
 
         // the live task signal wins over the journal.
         let task = crate::reports::report("thing-x", crate::reports::TASK);
@@ -1613,42 +1316,65 @@ mod tests {
             r#"{"ts":"2026-06-29T00:00:00Z","task":"Running the tests"}"#,
         )
         .unwrap();
-        assert_eq!(
-            current_task("thing-x").as_deref(),
-            Some("Running the tests")
-        );
+        assert_eq!(doing("thing-x").as_deref(), Some("Running the tests"));
 
         // an empty live task falls back to the journal again.
         fs::write(&task, r#"{"ts":"2026-06-29T00:00:00Z","task":""}"#).unwrap();
-        assert_eq!(current_task("thing-x").as_deref(), Some("wire the reducer"));
+        assert_eq!(doing("thing-x").as_deref(), Some("wire the reducer"));
 
-        assert!(current_task("../escape").is_none()); // name guard
+        assert!(doing("../escape").is_none()); // name guard
 
         std::env::remove_var("SKEIN_HOME");
     }
 
-    // Every board poll reads a box's hook signals out of the store, which the boxes write. Fails
-    // if `read_signal` opens the path plainly again: the FIFO open waits for a writer, and
-    // `within` fails after five seconds.
+    // The board reads every report on every poll, and the box writes them. Fails if one is opened
+    // plainly again: the FIFO open waits for a writer, and `within` fails after five seconds.
     #[test]
-    fn a_fifo_where_a_hook_signal_is_read_is_no_signal_rather_than_a_hang() {
+    fn a_fifo_where_a_report_is_read_is_no_report_rather_than_a_hang() {
+        use crate::reports::*;
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
             .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         register_store(&dir, &["fifo"]);
-        fs::write(
-            dir.join("sandboxes.json"),
-            r#"{"fifo-box":{"branch":"b","lastSeen":"","status":""}}"#,
-        )
-        .unwrap();
-        let fifo = crate::reports::report("fifo-box", crate::reports::SESSION);
-        fs::create_dir_all(fifo.parent().unwrap()).unwrap();
-        crate::boxfile::plant_fifo(&fifo);
-        let signal = crate::boxfile::within(&fifo, "the session signal", || {
-            session_signal("fifo-box").is_some()
-        });
-        assert!(!signal);
+        fs::create_dir_all(box_reports_dir("fifo-box")).unwrap();
+        for file in [
+            TURN, SESSION, TASK, ENGINE, LAUNCH, BOOT, DIFF, REGISTRY, JOURNAL,
+        ] {
+            let fifo = report("fifo-box", file);
+            crate::boxfile::plant_fifo(&fifo);
+            let said = crate::boxfile::within(&fifo, file, || Reports::read("fifo-box"));
+            fs::remove_file(&fifo).unwrap();
+            assert_eq!(said.turn == Report::Unreadable, file == TURN, "{file}");
+            assert_eq!(
+                said.session == Report::Unreadable,
+                file == SESSION,
+                "{file}"
+            );
+            assert_eq!(said.task == Report::Unreadable, file == TASK, "{file}");
+            assert_eq!(said.engine, EngineRead::Absent, "{file}");
+            assert!(said.launch.is_none() && said.boot.is_none(), "{file}");
+            assert!(said.diff.is_none() && said.doing.is_none(), "{file}");
+        }
+    }
+
+    /// **A link where a report should be is not followed to say whether it is there**: a hook's
+    /// heartbeat that is a link to nothing is a heartbeat to the turn state and to the hooks'
+    /// health alike. Fails if either asks what the link points at.
+    #[test]
+    fn a_heartbeat_that_is_a_link_is_one_answer() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        fs::create_dir_all(crate::reports::box_reports_dir("a-box")).unwrap();
+        assert_eq!(hook_health(&Reports::read("a-box"), true, true), "never");
+        let heartbeat = crate::reports::report("a-box", crate::reports::HOOK_LOG);
+        std::os::unix::fs::symlink(dir.join("nothing"), heartbeat).unwrap();
+        let said = Reports::read("a-box");
+        assert!(said.hook_ran.is_some());
+        assert_eq!(hook_health(&said, true, true), "");
     }
 }

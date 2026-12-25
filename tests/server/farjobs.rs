@@ -61,7 +61,9 @@ fn mini_server(home: &Scratch) -> (Kid, String) {
         .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("SKEIN_MACHINE_LOOK", "1")
-        .env("SKEIN_MACHINE_ADDR", "127.0.0.1:0")
+        // On every address, so the one it tells m3-max is where they paired, the test's link: told
+        // its own port, m3-max would go round a cut.
+        .env("SKEIN_MACHINE_ADDR", "0.0.0.0:0")
         .env("HOME", &user)
         .stdout(Stdio::null())
         .stderr(Stdio::null());

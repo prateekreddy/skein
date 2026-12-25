@@ -7,7 +7,8 @@
 //! speak, and what is said when any of that fails.
 
 use super::pair::{
-    identity, other_protocol, peers, reach_of, Address, Peer, PROTOCOL, PROTOCOL_HEADER,
+    find_way, identity, other_protocol, parse_address, peers, reach_of, Address, Peer, PROTOCOL,
+    PROTOCOL_HEADER,
 };
 use super::tls::{Identity, Pin};
 use serde::de::DeserializeOwned;
@@ -141,11 +142,7 @@ impl<'a> Link<'a> {
     ) -> Result<Reply, String> {
         let mut open = match self.kept.take().filter(Open::lasts) {
             Some(open) => open,
-            None => {
-                let at = reach_of(self.peer)?;
-                let pin = Pin::Exactly(self.peer.fingerprint.clone());
-                Open::to(&identity(self.home)?, &at, pin)?
-            }
+            None => self.open()?,
         };
         let (reply, speaks) = open.send(route, len, write, go_on)?;
         if reply.status == 200 {
@@ -158,6 +155,25 @@ impl<'a> Link<'a> {
             }
         }
         Ok(reply)
+    }
+}
+
+impl Link<'_> {
+    /// Connect where the peer is recorded to be reached, or else at another address it is known by
+    /// ([`find_way`]). Nothing has been asked yet, so a second try asks nothing twice.
+    fn open(&self) -> Result<Open, String> {
+        let id = identity(self.home)?;
+        let at = |at: Address| Open::to(&id, &at, Pin::Exactly(self.peer.fingerprint.clone()));
+        reach_of(self.peer).and_then(at).or_else(|why| {
+            let said = super::look::heard(&self.peer.fleet_id).and_then(|h| h.status);
+            match find_way(self.home, self.peer, &said.unwrap_or_default().reached_at) {
+                Ok(Some(other)) => at(parse_address(&other)?),
+                Ok(None) => Err(why),
+                Err(e) => Err(format!(
+                    "{why}; and another way to it was not recorded: {e}"
+                )),
+            }
+        })
     }
 }
 
@@ -472,6 +488,29 @@ pub(crate) mod tests {
         let (said, again) = ask("three");
         assert_eq!(said, Ok(Some("three".to_string())));
         assert_ne!(again, first);
+    }
+
+    /// **A machine that left the address on record is asked at another it is known by**, at once and
+    /// not only after the next look, and that one is on record from then on. What would make it
+    /// fail: only the recorded address tried (whatever was pressed fails for up to a look).
+    #[test]
+    fn a_machine_that_moved_is_asked_where_it_is() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut peer = stand_in(
+            &home,
+            Some(PROTOCOL),
+            Box::new(|_, _| Some((200, b"yes".to_vec()))),
+        );
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        peer.first_address = peer.address.replace(gone.local_addr().unwrap().to_string());
+        drop(gone);
+        let record = crate::state::home::machine(&home).join("peers.json");
+        crate::jobs::write_json(&record, &[&peer]).unwrap();
+
+        let reply = Link::to(&home, &peer).ask(&MADE_UP, &());
+        assert_eq!(reply.map(|r| r.status), Ok(200));
+        assert_eq!(peers(&home)[0].address, peer.first_address);
     }
 
     /// An answer is one once all of it is there. What would make it fail: a length not waited for
