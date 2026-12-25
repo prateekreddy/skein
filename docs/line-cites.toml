@@ -1636,19 +1636,19 @@ cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 line = "rp = sh_quote(&crate::boxgit::far_side("
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:155"]
+["src/repos/backwards.rs:156"]
 line = "\"--no-prune\","
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:233"]
+["src/repos/backwards.rs:234"]
 line = "pub fn accept_new_history("
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:362"]
+["src/repos/backwards.rs:363"]
 line = "fn a_rewritten_or_deleted_branch_is_kept_and_reported_and_a_fast_forward_still_moves() {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:502"]
+["src/repos/backwards.rs:503"]
 line = "fn the_old_tip_comes_back_by_the_command_shown_or_the_new_history_is_accepted() {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
@@ -1708,20 +1708,20 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"committing the folder's files: {}. Nothing was added.\\n git's words say what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:143"]
+["src/repos/mirror.rs:144"]
 line = "\"{} has nothing to mirror from: its record in {} has no address. Put the repository's \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:276"]
+["src/repos/mirror.rs:282"]
 line = "fetch_machine_only(repo, &mirror)?;"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/mirror.rs:317"]
+["src/repos/mirror.rs:324"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
 distant = "the doc comment that opens `repos::Tree`'s item; the `pub struct Tree` it documents is at :312, past the comment's own fourteen lines (SKEIN-1131)"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/the-volume-is-the-only-thing-that-persists.md"]
 
-["src/repos/mirror.rs:373"]
+["src/repos/mirror.rs:380"]
 line = "\"the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1930,71 +1930,71 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/mo
 line = "pub fn cgroup_root() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/util.rs:1609"]
+["src/util.rs:1655"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1832"]
+["src/util.rs:1878"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:157"]
+["src/volume.rs:158"]
 line = "pub fn schema_of(home: &Path) -> Option<u32> {"
 cited_by = ["docs/architecture.md"]
 
-["src/volume.rs:215"]
+["src/volume.rs:216"]
 line = "return Err(format!("
 window = "if let Some(target) = moved_to() {\u000breturn Err(format!(\u000b\"this installation was moved to {target}, and $SKEIN_HOME still points at {}.\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:224"]
+["src/volume.rs:225"]
 line = "return Err(format!("
 window = "if crate::state::home::migrating(home).exists() {\u000breturn Err(format!(\u000b\"{} holds a half-finished move: something copied into it and did not finish, so what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:240"]
+["src/volume.rs:241"]
 line = "Some(found) if found > newest => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:248"]
+["src/volume.rs:249"]
 line = "Some(found) if found < SCHEMA => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:291"]
+["src/volume.rs:304"]
 line = "Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:548"]
+["src/volume.rs:561"]
 line = "// on the commonest refusal (the fleet is up, which is now always) it left one on every attempt."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:586"]
+["src/volume.rs:599"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:606"]
+["src/volume.rs:619"]
 line = "return Err(format!("
 window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:674"]
+["src/volume.rs:687"]
 line = "return Err(format!("
 window = "if have < want {\u000breturn Err(format!(\u000b\"{} has {} free and this needs about {} ({} plus a tenth). Free some room or choose \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:703"]
+["src/volume.rs:716"]
 line = "\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:795"]
+["src/volume.rs:808"]
 line = "pub const INSTANCE_SCOPED: &[&str] = &[\"fleet-agent.token\", \"fleet-agent.port\", \"warden/secret\"];"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:807"]
+["src/volume.rs:820"]
 line = "pub const CARRIED: &[&str] = &["
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:851"]
+["src/volume.rs:864"]
 line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2006,7 +2006,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md", "docs/designs/move-a-repo
 line = "const MODE_MASK: u32 = 0o1777;"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume/bundle.rs:788"]
+["src/volume/bundle.rs:791"]
 line = "pub(super) fn extract("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
@@ -2018,11 +2018,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md", "docs/designs/move-a-repo
 line = "pub(super) fn stays_inside(tree: &Path, relative: &Path) -> bool {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume/receive.rs:452"]
+["src/volume/receive.rs:480"]
 line = "pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/receive.rs:499"]
+["src/volume/receive.rs:527"]
 line = "Git worktrees here still point at their original paths, so do not run git \\"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2034,23 +2034,23 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{} holds a half-finished move of the whole skein. Nothing was written. Delete it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:609"]
+["src/volume/repo.rs:619"]
 line = "fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:786"]
+["src/volume/repo.rs:796"]
 line = "\"{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:798"]
+["src/volume/repo.rs:808"]
 line = "\"{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:888"]
+["src/volume/repo.rs:905"]
 line = "\"the free space at {} could not be read. Nothing was imported. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:963"]
+["src/volume/repo.rs:979"]
 line = "\"refused: {why}. {id} is not registered here. Pack it again on the machine it \\"
 cited_by = ["docs/designs/move-a-repo.md", "docs/recovery-survey.md"]
 
@@ -2062,31 +2062,31 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "const SETTINGS: &[&str] = &["
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:266"]
+["src/volume/send.rs:297"]
 line = "if part == \"claude-projects\" {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:301"]
+["src/volume/send.rs:333"]
 line = "let mut unit = Unit::new(format!(\"repo:{}\", plain(&name.to_string_lossy())));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:325"]
+["src/volume/send.rs:357"]
 line = "let mut unit = Unit::new(format!(\"box:{}\", plain(&text)));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:715"]
+["src/volume/send.rs:747"]
 line = "fn docker_note() -> DockerNote {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:865"]
+["src/volume/send.rs:898"]
 line = "if !url_credentials.is_empty() {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:989"]
+["src/volume/send.rs:1022"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:1069"]
+["src/volume/send.rs:1102"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 

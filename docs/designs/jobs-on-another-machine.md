@@ -103,8 +103,8 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:59`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:795`): under `private/`, only what
-`src/volume.rs:807` names travels (SKEIN-1152). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:808`): under `private/`, only what
+`src/volume.rs:820` names travels (SKEIN-1152). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -216,7 +216,7 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    are never sent.
 4. **Unpack.** mini-01 unpacks into the checkout of a **visiting box**, one per sending box, kept
    between jobs so its build output stays warm. The bundle's extractor already trusts nothing it
-   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:788`)
+   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:791`)
    and no set-uid bit is restored (`src/volume/bundle.rs:39`).
 5. **Run.** mini-01 starts `skein-job run -- <argv>` in a new window of the visiting box's own
    session, so the wrapper is a child of the box's tmux server and inside the box's cgroup **[U]**:
