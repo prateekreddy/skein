@@ -8,6 +8,7 @@
 //! docs/inventory.md §9.1 lists what the screen said that nothing says now.
 
 use crate::digest::read_journal;
+use crate::jobs::pulse::{Clocks, Pulse, PULSE};
 use crate::registry::store_for_box;
 use crate::util::*;
 use chrono::{DateTime, Utc};
@@ -561,6 +562,7 @@ pub(crate) const ENGINE_SHAPE: &str = "attention-1";
 /// How long the mod's word is believed after its last heartbeat: three of its heartbeats (30s
 /// each), so one late beat, or one torn read of a file being rewritten, does not flicker the row.
 /// A session that died stops beating, and within this the board is back on its own reading.
+/// Counted in time the sandbox ran ([`beating`]).
 pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 
 /// **The box's engine's own word on whether it needs you** — its `mod.json` report,
@@ -813,6 +815,19 @@ pub enum EngineRead {
     Absent,
 }
 
+/// Whether a mod that last beat at `seen` is still beating at `at`: no more than
+/// [`ENGINE_FRESH_SECS`] of the time since is time the sandbox ran. While the computer sleeps no
+/// mod can beat, so the first look after it woke would call every box `not-reporting` until its
+/// next beat (SKEIN-2070). What `pulse` knows of pauses is skein-server's alone to know: a command
+/// run just after one counts the pause as silence.
+fn beating(seen: DateTime<Utc>, pulse: &Pulse, at: Clocks) -> bool {
+    let silent = (at.wall - seen).to_std().unwrap_or_default();
+    silent
+        .saturating_sub(pulse.paused_since(seen, at))
+        .as_secs()
+        <= ENGINE_FRESH_SECS as u64
+}
+
 /// Read [`EngineSignal`] for `name`, freshness applied. A future `seen` is accepted: clock skew
 /// between the box and the host must not blind the signal.
 pub(crate) fn engine_signal(name: &str) -> EngineRead {
@@ -832,7 +847,7 @@ pub(crate) fn engine_signal(name: &str) -> EngineRead {
         return EngineRead::Absent;
     }
     let fresh = DateTime::parse_from_rfc3339(&sig.seen)
-        .is_ok_and(|t| (Utc::now() - t.with_timezone(&Utc)).num_seconds() <= ENGINE_FRESH_SECS);
+        .is_ok_and(|t| beating(t.with_timezone(&Utc), &PULSE, Clocks::now()));
     match fresh {
         true => EngineRead::Fresh(sig),
         false => EngineRead::Stale(sig),
@@ -1312,6 +1327,40 @@ pub fn classify_message(msg: &str, blocked: bool) -> Pause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A box is not `not-reporting` because the computer slept** (SKEIN-2070): after ten minutes
+    /// in which nothing ran, a mod that had just beaten still counts as beating, until it has had
+    /// its ninety seconds of running time and has said nothing.
+    ///
+    /// What would make it fail: the silence counted on the wall clock alone, which is every box
+    /// stale at once on waking; or a pause that excuses a mod for good, or one already silent.
+    #[test]
+    fn a_mod_that_could_not_beat_while_the_sandbox_was_paused_is_still_beating() {
+        use crate::jobs::pulse::{PAUSED_AFTER, STALLED_AFTER};
+        use std::time::Duration;
+        let every = Duration::from_secs(2);
+        let pulse = Pulse::new(every, PAUSED_AFTER, STALLED_AFTER);
+        let start = Clocks::now();
+        // The guest's clock stops while it is paused, and the wall clock is put right after.
+        let after = |ran: u64, paused: i64| Clocks {
+            mono: start.mono + Duration::from_secs(ran),
+            wall: start.wall + chrono::Duration::seconds(ran as i64 + paused),
+        };
+        pulse.began(start);
+        pulse.ended(start);
+        let beat = start.wall - chrono::Duration::seconds(10);
+        assert!(beating(beat, &pulse, after(1, 600)), "before the next look");
+        pulse.began(after(2, 600));
+        pulse.ended(after(2, 600));
+        assert!(beating(beat, &pulse, after(3, 600)), "and after it");
+        let dead = start.wall - chrono::Duration::seconds(100);
+        assert!(!beating(dead, &pulse, after(3, 600)), "silent before it");
+        for ran in (4..=90).step_by(2) {
+            pulse.began(after(ran, 600));
+            pulse.ended(after(ran, 600));
+        }
+        assert!(!beating(beat, &pulse, after(91, 600)), "silent since");
+    }
     #[allow(unused_imports)]
     use crate::testutil::*;
     #[allow(unused_imports)]
