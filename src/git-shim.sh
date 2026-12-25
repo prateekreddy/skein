@@ -102,8 +102,10 @@ esac
 
 # Where the push goes: the first bare word after the verb, else what `--repo` names, else what the
 # configuration says. An option of `push` that takes a separate value is not the remote, and a push
-# asked for its help is not a push.
+# asked for its help is not a push. Git takes options after the remote too, so every word is read.
 remote=''
+dry=''
+bare=''
 repo=''
 n=0
 skip=''
@@ -115,15 +117,30 @@ for arg in "$@"; do
     skip=''
     continue
   fi
+  if [ -n "$bare" ]; then
+    [ -n "$remote" ] || remote="$arg"
+    continue
+  fi
   case "$arg" in
     -h | --help) exec "$skein_git" "$@" ;;
+    --) bare=1 ;;
     --repo) skip=repo ;;
     --repo=*) repo="${arg#--repo=}" ;;
-    -o | --push-option | --receive-pack | --exec | --recurse-submodules) skip=value ;;
-    -*) ;;
-    *) remote="$arg"; break ;;
+    --push-option | --receive-pack | --exec | --recurse-submodules) skip=value ;;
+    # The shortest of it git takes is `--dr`, and the last of the two said is the one that counts.
+    --dr*) dry=1 ;;
+    --no-dr*) dry='' ;;
+    --*) ;;
+    # Short options can share a word (`-nv`), and `o` takes the rest of its word, or the next one.
+    -*)
+      flags="${arg%%o*}"
+      case "$flags" in *n*) dry=1 ;; esac
+      [ "$arg" != "${flags}o" ] || skip=value ;;
+    *) [ -n "$remote" ] || remote="$arg" ;;
   esac
 done
+# A dry run pushes nothing, so there is nothing to ask for.
+[ -z "$dry" ] || skein_git_run "$@"
 [ -n "$remote" ] || remote="$repo"
 # No command of git's names the remote of a bare push on every HEAD (`@{push}` and `for-each-ref`
 # need a branch with a commit, and the first a branch the other side has), so its settings are read

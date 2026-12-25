@@ -1434,6 +1434,54 @@ fn a_push_asks_for_the_repository_git_pushes_to() {
     assert_eq!(went, ["acme/held"], "{said}");
 }
 
+/// **A push that only says what it would do asks for nothing** (SKEIN-2103): git runs it as it was
+/// given, and the other side keeps what it had. Git reads an option of a push wherever it stands,
+/// so the option is found after the remote, in a word it shares, and shortened.
+///
+/// What makes it fail: the dry run asked for like a push; an option after the remote not read; a
+/// push option's own value, or a word after `--`, or a dry run taken back, read as a dry run.
+#[test]
+fn a_dry_run_push_files_no_ask() {
+    let p = Pushes::new("dryrun");
+    let here = p.repo("here", "main", &["origin", "fork"]);
+    let mut wrong = String::new();
+    for args in [
+        &["push", "--dry-run"][..],
+        &["push", "-n", "fork"],
+        &["push", "origin", "HEAD", "--dry-run"],
+        &["push", "origin", "-fnv", "HEAD"],
+        &["push", "--dry", "-o", "x", "origin"],
+        &["push", "-no", "x", "origin"],
+        &["push", "--no-dry-run", "-n", "origin"],
+    ] {
+        // How it exits is git's: one with a push option is now and then ended by the pipe the other
+        // side closed first.
+        let (asked, went, _, said) = p.run(&here, args);
+        let ran = fs::read_to_string(&p.ran).unwrap_or_default();
+        if !asked.is_empty() || went.len() != 1 || ran.trim_end() != args.join(" ") {
+            wrong += &format!("\ngit {args:?}: asked {asked:?}, tried {went:?}, ran {ran:?}: {said}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    let kept = fs::read_dir(p.b.root.join("pushed.git/refs/heads"))
+        .unwrap()
+        .count();
+    assert_eq!(kept, 0, "a dry run pushed");
+
+    let to_fork = "acme/main-fork pushing main";
+    p.each_asks(&[
+        (&here, &["push", "-o", "-n", "fork"], to_fork),
+        (&here, &["push", "-on", "fork"], to_fork),
+        (
+            &here,
+            &["push", "--dry-run", "--no-dry-run", "fork"],
+            to_fork,
+        ),
+        (&here, &["push", "--", "fork", "HEAD"], to_fork),
+        (&here, &["push", "fork", "HEAD", "-o", "origin"], to_fork),
+    ]);
+}
+
 /// **A command that only names `push` is git's, run once as it was given, and files no ask**
 /// (SKEIN-2091): git shows a page, a version or a path, and pushes nothing.
 ///
