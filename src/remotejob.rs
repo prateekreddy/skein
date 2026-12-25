@@ -1232,12 +1232,15 @@ pub struct Offers {
 }
 
 /// The paired machines a job here could go to at `now` (Unix seconds): heard from within
-/// `look::FRESH_FOR`, taking jobs, of this architecture and protocol, with cores free. The same
-/// checks a send makes, so a machine is never offered that the send would refuse.
+/// `look::FRESH_FOR`, taking jobs, of this architecture and protocol, with cores free, and that
+/// this machine can reach: one that paired with a code made here is heard from when it asks, and
+/// has no address here until it makes a code itself. The same checks a send makes, so a machine is
+/// never offered that the send would refuse.
 pub fn offerable(home: &Path, now: u64) -> Vec<Offer> {
     let fresh = crate::machine::look::FRESH_FOR.as_secs();
     crate::machine::pair::peers(home)
         .into_iter()
+        .filter(|p| crate::machine::pair::reach_of(p).is_ok())
         .filter_map(|p| {
             let heard = crate::machine::look::heard(&p.fleet_id)?;
             let at = heard.at.filter(|at| now.saturating_sub(*at) < fresh)?;
@@ -1843,6 +1846,46 @@ mod tests {
             "a running job's output went"
         );
         assert!(!back.join("j-9.out").exists());
+    }
+
+    /// **A machine heard from that this one has no address for is not offered**, and one it has an
+    /// address for is. What would make it fail: `offerable` not asking `reach_of` (both are
+    /// offered, and a job sent to the first cannot be).
+    #[test]
+    fn a_machine_with_no_address_here_is_not_offered() {
+        let (_g, _env, home) = pinned();
+        let peer = |fleet: &str, address: Option<&str>| crate::machine::pair::Peer {
+            fleet_id: fleet.into(),
+            name: fleet.into(),
+            address: address.map(str::to_string),
+            paired_at: 0,
+            fingerprint: "ab".repeat(32),
+            ssh: None,
+        };
+        let peers = [
+            peer("offer-joined-here", None),
+            peer("offer-reached", Some("127.0.0.1:1")),
+        ];
+        let path = crate::state::home::machine(&home).join("peers.json");
+        crate::jobs::write_json(&path, &peers).unwrap();
+        for p in &peers {
+            let status = crate::machine::pair::Hello {
+                fleet_id: p.fleet_id.clone(),
+                machine: p.name.clone(),
+                protocol: crate::machine::pair::PROTOCOL,
+                arch: std::env::consts::ARCH.into(),
+                cores: 8,
+                cores_free: Some(6),
+                holds_repos: true,
+                takes_jobs: true,
+            };
+            crate::machine::look::heard_from(&p.fleet_id, status, 100);
+        }
+        let offered: Vec<String> = offerable(&home, 101).into_iter().map(|o| o.name).collect();
+        for p in &peers {
+            crate::machine::look::drop_heard(&p.fleet_id);
+        }
+        assert_eq!(offered, ["offer-reached"]);
     }
 
     /// **A box whose repo lets its jobs leave is told the machines it may offer; every other box
