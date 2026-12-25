@@ -21,13 +21,13 @@
 //
 // - Forget's click calling `fsForget` at once instead of asking: "Forget asks in the page, with what
 //   it costs and what the other machine keeps, and Keep it leaves the pairing".
-// - `fsForget` not reading the peers again: "Forget removes the record and the secret file here,
+// - `fsForget` not reading the peers again: "Forget removes the record here,
 //   and says the other machine could not be told".
 // - `fsForget` sending POST instead of DELETE: the same check, as "Not forgotten: Method Not
 //   Allowed".
 // - `fsPair` not reading the peers again after a join: "a pairing that takes is said, and the
 //   machine is listed from the real peers answer".
-// What removes the record and the secret on disk is held by `tests/server/pair.rs` and
+// What removes the record on disk is held by `tests/server/pair.rs` and
 // `machine::pair`'s own test, each broken in turn there.
 //
 // A peer's status and a machine that forgot this one (SKEIN-1741, SKEIN-1777):
@@ -229,7 +229,6 @@ await a.open();
 // Port 1 on loopback, where nothing answers: the server's look at its peers (every ten seconds,
 // SKEIN-1741) and Forget's notice to the other machine (SKEIN-1777) both reach nothing, and say so.
 const PEER = { fleet_id: "fleet-m3max", name: "m3-max", address: "127.0.0.1:1", paired_at: 1_765_000_000, fingerprint: "ab".repeat(32) };
-const peerSecret = path.join(machineDir, "pair", PEER.fleet_id);
 const peersOnDisk = () => { try { return JSON.parse(fs.readFileSync(path.join(machineDir, "peers.json"), "utf8")); } catch { return []; } };
 const deletes = [];
 page.on("request", req => { if (req.method() === "DELETE") deletes.push(req.url()); });
@@ -237,8 +236,6 @@ const dialogs = [];
 page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
 await check("a pairing that takes is said, and the machine is listed from the real peers answer", async () => {
   await page.route("**/api/machine/pair/join", route => {
-    fs.mkdirSync(path.join(machineDir, "pair"), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(peerSecret, "f".repeat(64), { mode: 0o600 });
     fs.writeFileSync(path.join(machineDir, "peers.json"), JSON.stringify([PEER]));
     route.fulfill(json({ peer: PEER }));
   });
@@ -253,16 +250,16 @@ const forgetButton = () => page.locator(`#othermachines button[data-fsforget="${
 await check("Forget asks in the page, with what it costs and what the other machine keeps, and Keep it leaves the pairing", async () => {
   await forgetButton().click();
   const asked = await text(`#othermachines [data-peer="${PEER.fleet_id}"]`);
-  want(asked, "Forget m3-max? This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new line, at both machines.", "the question");
+  want(asked, "Forget m3-max? This machine deletes its record of m3-max. To work with m3-max again, pair again with a new line, at both machines.", "the question");
   want(asked, "m3-max is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.", "the other side's half");
   if (await forgetButton().count()) throw new Error("Forget is still offered beside the question");
   await page.locator(`#othermachines button[data-fsforgetkeep="${PEER.fleet_id}"]`).click();
   if (deletes.length) throw new Error(`asking sent ${deletes.join(", ")}`);
   if (dialogs.length) throw new Error(`a browser dialog was raised: ${dialogs.join(" | ")}`);
-  if (!fs.existsSync(peerSecret) || peersOnDisk().length !== 1) throw new Error("Keep it removed the pairing");
+  if (peersOnDisk().length !== 1) throw new Error("Keep it removed the pairing");
   if ((await forgetButton().count()) !== 1) throw new Error("Forget is not offered again after Keep it");
 });
-await check("Forget removes the record and the secret file here, and says the other machine could not be told", async () => {
+await check("Forget removes the record here, and says the other machine could not be told", async () => {
   await forgetButton().click();
   await page.locator(`#othermachines button[data-fsforgetgo="${PEER.fleet_id}"]`).click();
   if (!(await until(async () => /^Forgot m3-max, but it could not be told \(nothing answered at 127\.0\.0\.1:1 .*[^.]\)\. It still lists this machine until it next reaches this one, or until you forget this one in its own Settings, Other machines\.$/.test(await text("#fsforgetsaid"))))) {
@@ -270,7 +267,6 @@ await check("Forget removes the record and the secret file here, and says the ot
   }
   if (deletes.length !== 1 || !deletes[0].endsWith(`/api/machine/peers/${PEER.fleet_id}`)) throw new Error(`sent ${JSON.stringify(deletes)}`);
   if (peersOnDisk().length) throw new Error(`peers.json still has ${JSON.stringify(peersOnDisk())}`);
-  if (fs.existsSync(peerSecret)) throw new Error("the pair secret's file is still there");
   want(await text("#fspeers"), "None yet.", "Paired machines");
   if (dialogs.length) throw new Error(`a browser dialog was raised: ${dialogs.join(" | ")}`);
 });

@@ -712,7 +712,7 @@ impl Act {
                 "{peer} is reached through SSH, and skein in its sandbox has no SSH keys and \
                  should not have any. This line, run in a terminal on this Mac, uses this Mac's \
                  own keys to carry :{local_port} here to {peer}'s machine port on its own \
-                 loopback. skein's pinned certificate and pair secret still run inside it, so SSH \
+                 loopback. skein's pinned certificate still holds inside it, so SSH \
                  is only the road. Leave it running; the page notices when it is up."
             ),
             Act::Untunnel {

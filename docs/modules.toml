@@ -589,9 +589,9 @@ depends_on = ["boxfile", "probes", "util"]
 # `config` and `fence` for the machine's status (SKEIN-1739): its two switches, its name and its
 # fleet's id, which is what this machine says about itself, not about a box.
 #
-# `secret` and `util` for pairing with another machine (SKEIN-1740, `machine::pair`): each pair
-# secret and the open code are `Secret`s written by the one credential writer, and the HMAC that
-# proves a code is built on `util`'s SHA-256 rather than on a crate.
+# `secret` and `util` for pairing with another machine (SKEIN-1740, `machine::pair`): the open
+# code is a `Secret` written by the one credential writer, and the HMAC that proves a code is built
+# on `util`'s SHA-256 rather than on a crate.
 #
 # `warden_client` for a machine reached through SSH (SKEIN-1752, `machine::tunnel`): the tunnel is
 # a privileged host act, so it is `warden_client::Act::Tunnel` put through `perform`, the warden's
