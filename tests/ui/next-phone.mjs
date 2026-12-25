@@ -368,6 +368,16 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     if (await page.locator("#phkeys").isVisible()) throw new Error("the keys are under a page that is no terminal");
     await p.press('#boxtabs [data-pane="agent"]');
   });
+  // What would make this fail: the card of a dropped terminal drawn over the settings, so their
+  // buttons take no press.
+  await check(`a box's settings are over the card of a terminal that dropped (${how})`, async () => {
+    await p.terminals.get("web-checkout").close();
+    await page.locator(".thost.on .disco-card").waitFor();
+    await p.press("#boxsetbtn");
+    await page.locator("#bsdel").waitFor();
+    await p.reach("#bsstop, #bsdel");
+    await p.press("#boxsetbtn");
+  });
   // What would make this fail: a wider window left with nothing in it, or the bar kept.
   await check(`made wider on Boxes, the page is the wide one (${how})`, async () => {
     await p.press(bar("boxes"));
