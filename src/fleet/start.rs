@@ -1438,7 +1438,15 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
         ..Start::of(Kind::Reopened, name, repo.as_ref(), tell)
     }
     .run()
-    .map(drop)
+    .map(|warnings| tell_each(warnings, tell))
+}
+
+/// Hand what a start answered for the person ([`start_box`]) to `tell`, which adds the `skein: ` a
+/// warning already begins with.
+fn tell_each(warnings: Vec<String>, tell: &mut dyn FnMut(&str)) {
+    for warning in warnings {
+        tell(warning.strip_prefix("skein: ").unwrap_or(&warning));
+    }
 }
 
 /// **The one hold on starting a box**, until the answer is dropped (SKEIN-2059): taken by a restart
@@ -1616,10 +1624,8 @@ fn start_without_checkout(
          again. That can take minutes; its row shows each step",
         record.sandbox, repo.id
     ));
-    for warning in start_box(name, &repo, &branch, "exec bash -l", record.purpose)? {
-        tell(&warning);
-    }
-    Ok(())
+    start_box(name, &repo, &branch, "exec bash -l", record.purpose)
+        .map(|warnings| tell_each(warnings, tell))
 }
 
 /// The sandbox user's `$HOME`, which is the HOME every command in a box must run with.

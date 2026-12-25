@@ -2692,20 +2692,29 @@ mod tests {
     }
 
     /// **What a terminal is told of the relaunch it made**: that the box was restarted, and what
-    /// provisioning it installs, which is the kit and hooks. The approved packages are the fleet's,
-    /// installed before any box launches.
+    /// provisioning it installs, which is the kit and hooks (the approved packages are the fleet's,
+    /// installed before any box launches), and that the box has no memory ceiling when the launcher
+    /// gave it none, as the person who starts or restarts a box is told.
     ///
-    /// What would make it fail: either line not handed to the terminal, or the provisioning said to
-    /// install packages.
+    /// What would make it fail: any of the three not handed to the terminal, or the provisioning said
+    /// to install packages.
     #[test]
     fn a_terminal_is_told_what_its_relaunch_did() {
         let _g = env_lock();
         let fleet = one_box(false, || {});
+        let left = crate::state::boxes::limits_state(&fleet._home, "thing-x");
+        fs::create_dir_all(left.parent().unwrap()).unwrap();
+        fs::write(&left, "uncapped no-limit-computed\n").unwrap();
         let mut told = Vec::new();
         crate::fleet::ensure_box_session_telling(&fleet.name, &mut |said| {
             told.push(said.to_string())
         })
         .expect("the relaunch");
+        let uncapped = told.pop().expect("nothing was told");
+        assert!(
+            uncapped.starts_with("thing-x is running WITHOUT a memory ceiling (no-limit-computed)"),
+            "{uncapped}"
+        );
         for line in [
             "thing-x had no live session, so it was restarted (its work is untouched)",
             "provisioning thing-x (kit and hooks) — up to 15 minutes",
