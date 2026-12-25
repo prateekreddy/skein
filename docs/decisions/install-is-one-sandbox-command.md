@@ -9,7 +9,8 @@ warden is optional, not removed: it audits and observes, and keeps a tunnel open
 **Reversed in part, 2026-12-21.** For the fleet skein boots itself under libkrun, there is a skein
 program on the host, `skein-fleet`, installed by one readable curl line:
 [the-host-runs-skein-fleet.md](the-host-runs-skein-fleet.md). The rest of this record holds for the
-sbx install until sbx is retired.
+sbx install, which stays as one of the ways to run a fleet:
+[a-fleet-runs-in-one-of-three-ways.md](a-fleet-runs-in-one-of-three-ways.md).
 
 **Date.** 2026-08-25.
 

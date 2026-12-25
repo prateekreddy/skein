@@ -181,14 +181,14 @@ pub(crate) fn proxy_injection_line(seen: ProxyCredential, fleet: &str) -> Health
                  that routes through $HTTPS_PROXY reaches every repository the account can, \
                  whatever token that box holds"
             ),
-            match crate::place::Way::here().set_gh_token {
-                Some(set) => format!(
+            match &crate::place::Way::here().gh_token {
+                Some(secret) => format!(
                     "on your HOST, set what this sandbox injects — `{}` — to a token bounded to \
                      the repositories the fleet should reach, or to a dummy value, which turns \
                      injection off and leaves each box on the token skein gives it. Set it again \
-                     after any fleet rebuild: `sbx rm` deletes a sandbox-scoped secret along with \
-                     the sandbox",
-                    set(fleet)
+                     after any fleet rebuild: {}",
+                    (secret.set)(fleet),
+                    secret.lost
                 ),
                 None => "skein set no proxy here: take the GitHub credential out of the one \
                          $HTTPS_PROXY names, or stop skein's server using it"

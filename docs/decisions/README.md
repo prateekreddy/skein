@@ -42,6 +42,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add, existing SSH repos moved at start |
 | [github-through-one-interface.md](github-through-one-interface.md) | once the GitHub broker is on, a box reaches GitHub only through it, holding placeholders, and the old routes are absent |
 | [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) | the install is one file handed to `sbx`, with nothing built or run on the host; reversed in part for the libkrun fleet by the-host-runs-skein-fleet.md |
+| [a-fleet-runs-in-one-of-three-ways.md](a-fleet-runs-in-one-of-three-ways.md) | sbx stays beside skein's own VM and the Incus container, and each is one record in the source |
 | [pr-summary-calibration.md](pr-summary-calibration.md) | the depth of a pull request summary, and saying what was not read |
 | [propagation-is-not-reporting.md](propagation-is-not-reporting.md) | the shared login moves on presence and is reported on liveness |
 | [login-is-judged-by-its-last-refresh.md](login-is-judged-by-its-last-refresh.md) | which copy of a rotating login is the working one |

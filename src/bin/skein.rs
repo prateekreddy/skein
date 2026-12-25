@@ -1373,11 +1373,12 @@ fn cmd_doctor() -> Result<(), String> {
     };
     println!("{mark} fleet owner   {DIM}{owner}{RESET}");
     // Second, because it is about every line below: what stands between this fleet and the host.
-    if let Some(warning) = skein::health::shared_kernel_warning(&skein::place::machine_root()) {
+    let way = skein::place::Way::here();
+    if let Some(warning) = way.weaker_wall {
         println!("{WARN} boundary      {warning}");
-        if let Some(rules) = skein::health::incus_bridge_rules_line() {
-            println!("{DIM}·{RESET} firewall      {rules}");
-        }
+    }
+    if let Some(rules) = way.bridge.and_then(skein::health::bridge_rules) {
+        println!("{DIM}·{RESET} firewall      {rules}");
     }
     let addr = env::var("SKEIN_ADDR")
         .ok()
@@ -1768,7 +1769,6 @@ fn cmd_doctor() -> Result<(), String> {
         //
         // Only where a create is what gives the machine its mounts: elsewhere what shows it a
         // directory is printed instead.
-        let way = skein::place::Way::here();
         if let Some(show) = way.show_dir {
             println!(
                 "{DIM}·{RESET} mounts        a repo whose store is outside ~/.skein: {}",
@@ -1780,8 +1780,9 @@ fn cmd_doctor() -> Result<(), String> {
                 skein::fleet::create_line(&fleet)
             );
             println!(
-                "{DIM}              sbx fixes mounts at create, so a repo registered later \
-                 from outside ~/.skein needs this line run again{RESET}"
+                "{DIM}              {} fixes mounts at create, so a repo registered later \
+                 from outside ~/.skein needs this line run again{RESET}",
+                way.key
             );
         }
 
@@ -1823,8 +1824,9 @@ fn cmd_doctor() -> Result<(), String> {
                         "{WARN} fleet size    nobody stated this fleet's memory or CPUs; it has {cpus} CPUs"
                     );
                     println!(
-                        "{DIM}              sbx fixes both at create and has no resize, so changing them \
-                         means rebuilding the sandbox{RESET}"
+                        "{DIM}              {} fixes both at create and has no resize, so changing them \
+                         means rebuilding the {}{RESET}",
+                        way.key, way.machine
                     );
                 }
             }
@@ -2569,6 +2571,7 @@ fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
 /// that refused must not quietly change what the next create does, so they are said back instead
 /// and the person edits the flags in the line they are given.
 fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
+    let way = skein::place::Way::here();
     let why = skein::fleet::fleet_lifecycle_refusal("resize", true);
     let asked = [("memory", memory), ("cpus", cpus), ("disk", disk)]
         .iter()
@@ -2577,24 +2580,21 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(", ");
     if let Some(line) = skein::fleet::resize_line(memory, cpus, disk) {
-        // Resized in place, so the size asked for can be the line itself; disk is the one thing
-        // Incus's `limits.*` does not carry.
-        let incus = skein::place::Way::here().key == skein::place::INCUS.key;
-        let disk = match disk.trim() {
-            _ if !incus => String::new(),
-            "" => String::new(),
-            _ => " The disk is the storage pool's, not a limit on the container, so it is not in \
-                  that line."
-                .to_string(),
-        };
+        // Resized in place, so the size asked for can be the line itself.
+        let disk = way
+            .disk_apart
+            .filter(|_| !disk.trim().is_empty())
+            .map(|said| format!(" {said}"))
+            .unwrap_or_default();
         return Err(format!(
             "{why}\n\nFor the size you asked for ({asked}), on the host: `{line}`.{disk}"
         ));
     }
     let note = format!(
         "\n\nThe size you asked for ({asked}) is not in that create line — it renders the size \
-         this installation is configured for, and sbx fixes all three at create. Edit the flags in \
-         the line to the size you want."
+         this installation is configured for, and {} fixes all three at create. Edit the flags in \
+         the line to the size you want.",
+        way.key
     );
     Err(format!("{why}{note}"))
 }

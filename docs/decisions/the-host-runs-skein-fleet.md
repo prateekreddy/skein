@@ -10,7 +10,8 @@ starts at login and ends at logout, with `skein-krun` signed ad hoc and only the
 `com.apple.security.hypervisor` entitlement. skein itself is not on the host: the VM's first boot
 builds it with `bootstrap.sh`, as the sandbox's did. This reverses the part of
 [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) that says "no skein binary or
-service on the host", for the libkrun fleet; the sbx install keeps that record until sbx is retired.
+service on the host", for the libkrun fleet; the sbx install keeps that record, and sbx stays
+([a-fleet-runs-in-one-of-three-ways.md](a-fleet-runs-in-one-of-three-ways.md)).
 
 **Date.** 2026-12-21 (SKEIN-2000).
 
@@ -57,18 +58,27 @@ answers recorded in own-the-vm.md §12.
 
 - *A move from sbx is one command, and moves only the boxes* (SKEIN-2021). `skein-fleet migrate`
   runs `skein migrate send --stop` inside the sbx sandbox (its boxes stop once idle and their
-  starts are held), copies the backup out of the sandbox into `~/.skein/.skein-move`, and restarts
-  the VM, whose next boot restores the boxes onto its `skein-boxes` volume, each in a project quota
+  starts are held), copies the backup out of the sandbox into `~/.skein/.skein-move`, stops the
+  sandbox, and starts the VM, whose boot restores the boxes onto its `skein-boxes` volume, each in a project quota
   of its own, takes the volume over with `skein fleet-owner claim`, and then opens the door
   (`image/mkosi.extra/usr/lib/skein/skein-cockpit`). The volume is the one both fleets mount, so
   skein's settings, repos, stores, rules, reports, conversations, logins and GitHub tokens never
   move: they stay where the broker and everything else already find them, and a credential is
-  never copied, printed or put in a backup. The sandbox is left as it was, the way back; the
-  cutover's message gives the commands that stop or remove it, and runs neither. This is the
+  never copied, printed or put in a backup. The sandbox's disk is left as it was, the way back; the
+  cutover's message gives the command that removes it, and does not run it. This is the
   same-machine move `tests/migrate_fleetmove.rs` names, driven from the host. `skein-fleet
   migrate` says all of this, and how to go back, before it stops anything. The VM can write that
   folder, so the host opens nothing in it by name: `skein-krun handoff` does each read and write and
   follows no link (`krunboot/src/handoff.rs`).
+
+- *An sbx fleet and the VM take turns on 127.0.0.1:7878* (SKEIN-2079). Both publish the cockpit
+  there, so a VM started beside a running sandbox gets no network and does not start, while the
+  sandbox's cockpit answers in its place. So `create` and `start`, and the install with them, start
+  nothing while something else has the port, and say what has it and what to run. An install beside
+  an sbx fleet therefore ends with the VM installed and not started, and names `skein-fleet migrate`,
+  which stops the sandbox once the backup is out of it. `migrate` never runs a command in a stopped
+  sandbox while the VM runs, because that starts the sandbox. Only the sandbox named in the move is
+  ever stopped.
 
 - *The way back is the same move the other way* (SKEIN-2021). `skein-fleet migrate --back`
   restarts the VM, whose boot runs `skein migrate send --stop` before the door opens and puts the
@@ -79,7 +89,8 @@ answers recorded in own-the-vm.md §12.
   sandbox's skein could not read before it changes anything. The volume has one owner throughout,
   the VM until that claim and the sandbox after it, and the claim checks that the VM stopped its
   boxes for this very backup. A kill at any step leaves `.skein-move/back.request`, and the rerun
-  finishes from where it stopped. The VM's service is then disabled, so it does not boot at the
+  finishes from where it stopped. The sandbox is then started detached, which is how it stays up
+  and gets its cockpit back. The VM's service is disabled, so it does not boot at the
   next login, and a later `skein-fleet migrate` enables it again. Nothing deletes the set-aside
   copies by itself: the closing lines say how much space they take and that they still hold the
   boxes' own logins, which a move never carries, so a person knows why to delete them.
@@ -99,12 +110,14 @@ answers recorded in own-the-vm.md §12.
   127.0.0.1:7878, through a resize, a stop of the person's whole user manager, a stop during a boot
   and the loss of passt, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
   fails on any file, link, unit, AppArmor profile or package left behind or taken away.
-- `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, moved by
-  `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read
+- `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, holding
+  127.0.0.1:7878 while it runs (`krunboot/ci/sbx-stub`), which the install must not start a VM
+  beside, moved by `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read
   off the VM's disk image, with its project quota), no credential travelled or is readable by
   others, and the sbx fleet's root is byte for byte as it was; then, after work on the VM and a
   `skein-fleet migrate --back` killed half way and run again, fails unless the sandbox owns the
   volume, the VM's file, rule, memory and login are back, and the old copy is set aside whole.
+- `krunboot/tests/skein_fleet.rs`: who has the port, in each order of starts, against stand-ins.
 - `.github/workflows/fleet-macos.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
   the one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
   nested virtualisation, so it waits for the Mac trial (own-the-vm.md §10).

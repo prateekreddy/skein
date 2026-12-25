@@ -33,11 +33,11 @@ pub(crate) fn renew_recipe(source: crate::gitgate::GhToken, fleet: &str) -> Stri
         Environment => format!(
             "regenerate it on github.com under Settings → Developer settings → personal access \
              tokens, with the same repositories and Contents + Pull requests read/write, then {}",
-            match crate::place::Way::here().set_gh_token {
-                Some(set) => format!(
-                    "on your HOST run:  {}   — and again after any fleet rebuild, because `sbx rm` \
-                     deletes a sandbox-scoped secret along with the sandbox",
-                    set(fleet)
+            match &crate::place::Way::here().gh_token {
+                Some(secret) => format!(
+                    "on your HOST run:  {}   — and again after any fleet rebuild, because {}",
+                    (secret.set)(fleet),
+                    secret.lost
                 ),
                 // Not a bare `None`, which is `GhToken::None` here.
                 Option::None =>

@@ -13,7 +13,7 @@
 #   skein-fleet update [--release-url URL]    fetch a newer release and restart on it
 #   skein-fleet rollback                      go back to the release before the last update
 #   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
-#   skein-fleet migrate [--sandbox NAME]      move an sbx fleet onto this one; the sbx one is kept
+#   skein-fleet migrate [--sandbox NAME]      move an sbx fleet onto this one; the sandbox is stopped, and kept
 #   skein-fleet migrate --back [--sandbox NAME]   move the fleet back to that sbx sandbox
 #   skein-fleet run                           what the service runs: boot the VM in the foreground
 #   skein-fleet halt                          what the service runs to stop: power off, and wait
@@ -79,7 +79,8 @@ state="$data/state"
 manifest="$data/installed"
 link="$HOME/.local/bin/skein-fleet"
 share="$HOME/.skein"
-url=http://127.0.0.1:7878
+port=7878
+url=http://127.0.0.1:$port
 libexec=/usr/local/libexec
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
 plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
@@ -400,12 +401,84 @@ cmd_create() {
     fi
     mkdirs userdir "$state"
     write_service
-    if [ "$os" = Linux ]; then service_enable; fi
+    if port_taken; then
+        # A launch agent is started at login once its file is there, unless it is turned off.
+        [ "$os" = Linux ] || service_disable
+        port_refused create
+    fi
+    service_enable
     cmd_start
+}
+
+# ## The cockpit's port
+#
+# The VM's cockpit is published on 127.0.0.1:$port, and nothing else can be there. An sbx fleet's
+# cockpit is on the same one, so the two never run at once: a VM whose port is taken has no network
+# and does not start, and whoever looks there finds the other fleet's cockpit.
+
+# Whether something that is not this fleet's VM has the port, and what, in $holder. curl's exit
+# code for a connection refused is 7.
+port_taken() {
+    if vm_running || [ -n "$(vm_state)" ]; then return 1; fi
+    got=0
+    curl -s -o /dev/null --noproxy '*' -m 5 "$url/" || got=$?
+    [ "$got" != 7 ] || return 1
+    holder='' holder_sandbox=''
+    for n in $(sandboxes | sed -n 's/ running.*//p'); do
+        if sandbox_publishes "$n"; then
+            holder_sandbox=$n
+            holder="the sbx sandbox $n"
+            return 0
+        fi
+    done
+    # The programs of this person that listen there; root's and others' are not theirs to see.
+    if command -v ss >/dev/null 2>&1; then
+        holder=$(ss -ltnpH "sport = :$port" 2>/dev/null \
+            | sed -n 's/.*(("\([^"]*\)",pid=\([0-9]*\).*/\1 (process \2)/p' | head -n 1)
+    elif command -v lsof >/dev/null 2>&1; then
+        holder=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null \
+            | awk 'NR == 2 { print $1 " (process " $2 ")" }')
+    fi
+    : "${holder:=a program this account cannot see (sudo lsof -nP -iTCP:$port -sTCP:LISTEN names it)}"
+    return 0
+}
+
+# Say what has the port and what to do, and end the command. $1 is the command to run again.
+port_refused() {
+    if [ -z "$holder_sandbox" ]; then
+        die "the VM was not started: $holder has 127.0.0.1:$port, which the VM's cockpit needs.
+Stop it, and then run: skein-fleet $1"
+    fi
+    if [ "$(handoff show status 2>/dev/null)" = 0 ]; then
+        move_it=''
+    else
+        move_it="
+To move that fleet onto this VM, which stops the sandbox and keeps it:
+    skein-fleet migrate --sandbox $holder_sandbox"
+    fi
+    die "the VM was not started: $holder has 127.0.0.1:$port, which the VM's cockpit needs.$move_it
+To stop the sandbox, with everything running in it, and start the VM without its boxes:
+    sbx stop $holder_sandbox && skein-fleet $1"
+}
+
+# The sbx sandboxes on this computer, one a line: its name, and what `sbx ls --json` says of it.
+sandboxes() {
+    command -v sbx >/dev/null 2>&1 || return 0
+    sbx ls --json 2>/dev/null | tr -d ' \t\n' | tr '{' '\n' \
+        | sed -n 's/^"name":"\([^"]*\)".*"status":"\([^"]*\)".*/\1 \2/p'
+}
+
+# What sbx says of the sandbox $1, `running` or `stopped`, and nothing when there is none.
+sandbox_state() { sandboxes | sed -n "s/^$1 //p"; }
+
+# Whether the sandbox $1 has the port. `sbx ports` prints the host's address and port first.
+sandbox_publishes() {
+    sbx ports "$1" 2>/dev/null | awk -v p="$port" '$2 == p { found = 1 } END { exit !found }'
 }
 
 cmd_start() {
     passt_check
+    if port_taken; then port_refused start; fi
     if [ "$os" = Linux ]; then
         run systemctl --user start skein-fleet.service
     else
@@ -432,8 +505,10 @@ service_disable() {
 }
 if [ "$os" = Linux ]; then
     enable_line="systemctl --user enable skein-fleet.service"
+    disable_line="systemctl --user disable skein-fleet.service"
 else
     enable_line="launchctl enable gui/$(id -u)/$label"
+    disable_line="launchctl disable gui/$(id -u)/$label"
 fi
 
 cmd_stop() {
@@ -587,10 +662,12 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
     done
 }
 
-# Whether the cockpit answers on 127.0.0.1:7878. An HTTP status, any status, is the answer. passt
+# Whether the VM's cockpit answers on 127.0.0.1:7878: the VM is there, so the port is its own, and
+# there is an HTTP status, any status. passt
 # accepts a connection on the host's side whether or not anything in the guest listens, and then
 # closes it, so a connection alone says nothing; curl reports that as code 000.
 cockpit_answers() {
+    [ -n "$(vm_state)" ] || return 1
     code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
     [ "${code:-000}" != 000 ]
 }
@@ -680,11 +757,11 @@ cmd_install() {
     [ -f "$settings" ] || write_settings
     use_release "$rel"
     linger
-    cmd_create
     case ":$PATH:" in
         *":$(dirname "$link"):"*) ;;
         *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
     esac
+    cmd_create
     say "installed. The VM has $SKEIN_FLEET_CPUS CPUs and $SKEIN_FLEET_MEMORY_MIB MiB of memory, and its disks grow to $SKEIN_FLEET_DISK_GIB GiB each. To change that:"
     say "    skein-fleet resize --cpus N --memory MIB --disk GIB"
     if [ "$os" = Darwin ]; then
@@ -827,12 +904,16 @@ cmd_uninstall() {
 #      starts, and writes a backup of the fleet to the sandbox's own disk (never into the volume,
 #      which the backup reads); a backup never holds a credential;
 #   2. the backup is copied out of the sandbox into ~/.skein/.skein-move, and deleted inside it;
-#   3. this fleet restarts, and its next boot restores the boxes onto its skein-boxes volume, each
+#   3. the sandbox stops, which frees the cockpit's port, its memory and its CPUs;
+#   4. this fleet starts, and that boot restores the boxes onto its skein-boxes volume, each
 #      in a project quota of its own, and takes the volume over (image: skein-cockpit).
 #
 # The sandbox itself is not touched beyond that: its boxes' directories are as they were, so it is
-# the way back (`skein-fleet migrate --back`, below). The cutover's message says how to stop or
-# remove it, and nothing here does either.
+# the way back (`skein-fleet migrate --back`, below). The cutover's message says how to remove it,
+# and nothing here does.
+#
+# A command in a stopped sandbox starts it, and it takes the cockpit's port as it starts. So nothing
+# here runs one in a stopped sandbox while this VM is running.
 #
 # The VM can write everything in .skein-move, so nothing here opens a file in it by name:
 # `skein-krun handoff` does each read and write, and follows no link there (krunboot/src/handoff.rs).
@@ -866,6 +947,25 @@ inside_removed() {
     trap - EXIT HUP INT TERM
 }
 
+# The two lines that start the sandbox so that it stays up, as the README gives them.
+sandbox_start_line() {
+    echo "sbx stop $sandbox; sbx run -d --name $sandbox --kit $share/fleet-kit"
+}
+
+# From when the sandbox is stopped until its move is received: say how things stand, however this
+# command ends.
+stopped_for_move() {
+    trap 'say "the move is not finished. The sandbox $sandbox is stopped, with its boxes as they were."
+          say "\`skein-fleet log\` shows how far the VM has come. If it has taken the fleet over, then"
+          say "skein-fleet migrate --back --sandbox $sandbox goes back. If it has not, this does:"
+          say "    skein-fleet stop; $disable_line"
+          say "    rm -r $move $share/moving-out.json"
+          say "    $(sandbox_start_line)"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
 cmd_migrate() {
     sandbox=skein-fleet back=''
     while [ $# -gt 0 ]; do
@@ -886,39 +986,65 @@ cmd_migrate() {
     if has status; then
         die "a move was already received here ($move/result says how it went); remove $move to move again"
     fi
+    [ -n "$(sandbox_state "$sandbox")" ] \
+        || die "sbx lists no sandbox $sandbox to move from (name it with --sandbox), so nothing changed"
     say "moving the sbx fleet in sandbox $sandbox onto this VM:"
     say "  1. the sandbox's skein stops its boxes once idle and writes them to a backup inside it;"
-    say "  2. the backup is copied into $move, and this VM restarts and restores the boxes;"
-    say "  3. this VM takes $share over, and the sandbox keeps its copies, stopped."
+    say "  2. the backup is copied into $move, and the sandbox is stopped, with its copies kept;"
+    say "  3. this VM starts, restores the boxes and takes $share over. A VM that has not run before"
+    say "     builds skein first, which takes minutes."
     say "to go back afterwards: skein-fleet migrate --back --sandbox $sandbox"
+    if port_taken && [ "$holder_sandbox" != "$sandbox" ]; then port_refused "migrate --sandbox $sandbox"; fi
+    if vm_running; then
+        case $(sandbox_state "$sandbox") in
+            running*) ;;
+            *)
+                say "this VM stops first, because the sandbox starts for this and takes its port"
+                cmd_stop ;;
+        esac
+    fi
     inside=/var/tmp/skein-move.bundle
     inside_made
     run sbx exec "$sandbox" skein migrate send "$inside" --stop
     # Copied as bytes through sbx: the backup holds every box's work, so it is never printed.
     run "$current/skein-krun" handoff put --share "$share" move.bundle -- sbx exec "$sandbox" cat "$inside"
     inside_removed
+    run sbx stop "$sandbox" || die "the sandbox did not stop, so the VM was not started on its boxes. Run this again
+once it stops. To call the move off, delete $move and $share/moving-out.json
+(the second lets the sandbox's boxes start again)."
+    stopped_for_move
     cmd_stop
+    # sbx may take a moment to let the port go.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        port_taken || break
+        sleep 1
+    done
     service_enable
     cmd_start
     say "the fleet is receiving the move; waiting for it ($move/result will say how it went)"
     watch_vm move_received "the move to be received ($move/result will say how it went)" 3600 3600
     handoff show result >&2
-    [ "$(handoff show status)" = 0 ] || die "the move was not received. The sbx fleet stopped its boxes for it, and their
-directories are as they were; to call the move off and start them there again, delete
-$share/moving-out.json (skein says the same when a box there is started)."
+    [ "$(handoff show status)" = 0 ] || die "the move was not received; the VM says why above"
+    trap - EXIT HUP INT TERM
     run "$current/skein-krun" handoff rm --share "$share" move.bundle
-    say "moved. The cockpit is at http://127.0.0.1:7878 once the fleet has opened its door."
+    say "moved. The cockpit is at $url once the fleet has opened its door."
+    say "the sandbox $sandbox is stopped, and holds its boxes as they were."
     say "skein-fleet migrate --back --sandbox $sandbox moves it back, with what is done here."
 }
 
+# Whether the sandbox's fleet owns the volume. It starts the sandbox if it is stopped.
+sandbox_owns() { sbx exec "$sandbox" skein fleet-owner check >/dev/null 2>&1; }
+
 # Move the fleet back to the sbx sandbox it came from, through the same share (`migrate --back`):
 #
-#   1. this VM restarts, and before its door opens its skein stops its boxes, holds their starts,
-#      and writes them to ~/.skein/.skein-move/back.bundle (image: skein-cockpit). The volume is
-#      still this VM's, so its skein refuses anything it cannot carry, and nothing changed;
-#   2. this VM stops, and the backup is copied into the sandbox, whose skein checks it can read the
-#      volume, sets aside its own copies from before the move (kept whole, never deleted), places
-#      the VM's, which hold everything done here, and takes the volume over.
+#   1. the sandbox stops if it is running and has the cockpit's port, and this VM restarts. Before
+#      the VM's door opens its skein stops its boxes, holds their starts, and writes them to
+#      ~/.skein/.skein-move/back.bundle (image: skein-cockpit). The volume is still this VM's, so its
+#      skein refuses anything it cannot carry, and nothing changed;
+#   2. this VM stops, and the backup is copied into the sandbox, which starts for it. Its skein
+#      checks it can read the volume, sets aside its own copies from before the move (kept whole,
+#      never deleted), places the VM's, which hold everything done here, and takes the volume over;
+#   3. the sandbox is started again so that it stays up, with its cockpit.
 #
 # The volume has one owner throughout: this VM until the sandbox's claim, the sandbox after it,
 # each named in ~/.skein/fleet-owner and changed only by that claim. A kill at any step leaves
@@ -926,22 +1052,27 @@ $share/moving-out.json (skein says the same when a box there is started)."
 # redone until its status says it is done, and the restore in step 2 continues from its receipt.
 migrate_back() {
     inside=/var/tmp/skein-back.bundle
-    sbx exec "$sandbox" true >/dev/null 2>&1 \
-        || die "there is no sbx sandbox $sandbox to move back to (name it with --sandbox), so nothing changed"
-    if sbx exec "$sandbox" skein fleet-owner check >/dev/null 2>&1; then
+    up=''
+    case $(sandbox_state "$sandbox") in
+        '') die "sbx lists no sandbox $sandbox to move back to (name it with --sandbox), so nothing changed" ;;
+        running*) up=yes ;;
+    esac
+    # A stopped sandbox is asked once this VM has stopped, below.
+    if [ -n "$up" ] && sandbox_owns; then
         has back.request \
             || die "the sbx fleet in $sandbox already owns $share, so there is nothing to move back"
         say "the sbx fleet in $sandbox owns $share again; finishing the move back"
     else
         say "moving this VM's fleet back to the sbx fleet in sandbox $sandbox:"
         say "  1. this VM restarts, and its skein stops its boxes and writes them to $move/back.bundle;"
-        say "  2. this VM stops, and the sandbox's skein sets aside its copies from before the move,"
-        say "     places these, and takes $share over."
+        say "  2. this VM stops, and the sandbox starts. Its skein sets aside its copies from before"
+        say "     the move, places these, and takes $share over."
         say "a kill at any step leaves one owner of $share; run this again to finish."
         say "to move to this VM again afterwards: skein-fleet migrate --sandbox $sandbox"
         run "$current/skein-krun" handoff put --share "$share" back.request -- echo "$sandbox"
         if [ "$(handoff show back.status)" != 0 ]; then
             run "$current/skein-krun" handoff rm --share "$share" back.status back.result
+            if [ -n "$up" ] && sandbox_publishes "$sandbox"; then run sbx stop "$sandbox"; fi
             cmd_stop
             cmd_start
             say "this VM is writing its boxes out; waiting for it ($move/back.result will say how it went)"
@@ -952,30 +1083,39 @@ migrate_back() {
                 sleep 1
             done
             handoff show back.result >&2
-            [ "$(handoff show back.status)" = 0 ] || die "this VM did not write its boxes out, so nothing moved: it still owns $share,
-and its boxes' work is where it was. Fix what it says above and run this again. To call the move
-back off, delete $move and $share/moving-out.json (the second lets this VM's boxes start again)."
+            [ "$(handoff show back.status)" = 0 ] || die "this VM did not write its boxes out, so nothing moved, and its boxes' work
+is where it was. Fix what it says above and run this again. To call the move back off, delete $move and $share/moving-out.json (the second lets this VM's boxes start again)."
         fi
         cmd_stop
-        # Copied as bytes through sbx: the backup holds every box's work, so it is never printed.
-        inside_made
-        run "$current/skein-krun" handoff get --share "$share" back.bundle -- sbx exec -i "$sandbox" sh -c "cat > $inside"
-        printf '+ sbx exec %s skein migrate receive %s --here\n' "$sandbox" "$inside" >&2
-        said=$(sbx exec "$sandbox" skein migrate receive "$inside" --here 2>&1) || {
-            printf '%s\n' "$said" | "$current/skein-krun" handoff clean >&2
-            die "the sandbox did not restore the boxes, so it did not take $share over: this VM still owns it,
+        if sandbox_owns; then
+            say "the sbx fleet in $sandbox owns $share again; finishing the move back"
+        else
+            # Copied as bytes through sbx: the backup holds every box's work, so it is never printed.
+            inside_made
+            run "$current/skein-krun" handoff get --share "$share" back.bundle -- sbx exec -i "$sandbox" sh -c "cat > $inside"
+            printf '+ sbx exec %s skein migrate receive %s --here\n' "$sandbox" "$inside" >&2
+            said=$(sbx exec "$sandbox" skein migrate receive "$inside" --here 2>&1) || {
+                printf '%s\n' "$said" | "$current/skein-krun" handoff clean >&2
+                die "the sandbox did not restore the boxes, so it did not take $share over: this VM still owns it,
 and its boxes' work is in $move/back.bundle. Fix what it says above and run this again."
-        }
-        said=$(printf '%s\n' "$said" | "$current/skein-krun" handoff clean)
-        printf '%s\n' "$said" >&2
-        from=$(printf '%s\n' "$said" | sed -n 's/.*skein fleet-owner claim \([^ ]*\)$/\1/p' | tail -n 1)
-        [ -n "$from" ] || die "the sandbox's restore named no owner to take $share over from; run this again"
-        run sbx exec "$sandbox" skein fleet-owner claim "$from"
+            }
+            said=$(printf '%s\n' "$said" | "$current/skein-krun" handoff clean)
+            printf '%s\n' "$said" >&2
+            from=$(printf '%s\n' "$said" | sed -n 's/.*skein fleet-owner claim \([^ ]*\)$/\1/p' | tail -n 1)
+            [ -n "$from" ] || die "the sandbox's restore named no owner to take $share over from; run this again"
+            run sbx exec "$sandbox" skein fleet-owner claim "$from"
+        fi
     fi
     inside_removed
     cmd_stop
     service_disable
     run "$current/skein-krun" handoff clear --share "$share"
+    # Started by the commands above, it would stop with the last of them, and it has no cockpit yet.
+    run sbx stop "$sandbox"
+    if ! run sbx run -d --name "$sandbox" --kit "$share/fleet-kit"; then
+        say "the sandbox did not start. The move back is done; to start its cockpit:"
+        say "    $(sandbox_start_line)"
+    fi
     say "moved back: the sbx fleet in $sandbox owns $share, with this VM's boxes."
     say "this VM is stopped, and does not start at login any more; $enable_line"
     say "turns that on again, and skein-fleet migrate --sandbox $sandbox, which moves to this VM"

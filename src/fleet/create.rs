@@ -120,111 +120,72 @@ pub fn create_line(sandbox: &str) -> String {
 /// remove the old one first, a first create has nothing to remove, and printing `sbx rm -f` for the
 /// second would be a line that destroys whatever else answers to that name. So [`destroy_costs`]
 /// and the destroy line arrive together or not at all.
+///
+/// **What differs by how the fleet runs is [`crate::place::Way`]'s**: whether its size changes in
+/// place, which is then said first, and whether and how it is made again.
 pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
-    // **Always** (SKEIN-576). This used to return `None` on a host, where the destroy could be
-    // driven from here; skein runs inside the fleet, so a destroy takes the machine this process
-    // is on and the answer is the line to run out there. A `String` since SKEIN-788: it was an
-    // `Option` with one exit, a `Some`, and every caller carried a fallback sentence for a `None`
-    // that no input could produce — [`create_line`] cannot fail either (SKEIN-787).
+    use crate::warden_client::Act;
     let way = crate::place::Way::here();
-    if way.key == crate::place::INCUS.key {
-        return incus_lifecycle_refusal(what, replacing, &crate::place::incus_container());
-    }
-    if let Some(resize) = way.resize {
-        return resized_in_place(what, way, &resize(&size_from_settings()));
-    }
-    let sandbox = crate::place::fleet_sandbox();
+    let machine = way.machine;
+    let fleet = crate::place::fleet_sandbox();
     let mut why = format!(
-        "skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \
-         is the machine this process is on, and destroying it takes skein down before anything is \
-         left to bring the boxes back. Fleet lifecycle lives on the host (docs/architecture.md \
-         \u{a7}7.5)."
+        "skein is running inside the fleet's {machine}, so it cannot {what} it from here: the \
+         {machine} is the machine this process is on. Fleet lifecycle lives on the host \
+         (docs/architecture.md \u{a7}7.5)."
     );
-    if replacing {
-        why.push_str(&format!("\n\n{}", destroy_costs(&sandbox, "sbx rm -f")));
+    let mut declined = format!("the {machine} keeps the size it has, and nothing stops.");
+    if let Some(resize) = way.resize {
         why.push_str(&format!(
-            "\n\nOn the host, destroy it first: `{}`.",
-            crate::warden_client::Act::Destroy {
-                sandbox: sandbox.clone()
-            }
-            .command()
+            "\n\nTo change its size, nothing has to be destroyed: {}. On the host: `{}`.",
+            way.resized,
+            resize(&size_from_settings())
         ));
     }
-    why.push_str(&format!(
-        " Then create it on the host with: `{}`.",
-        create_line(&sandbox)
-    ));
-    // **What saying no leaves** (SKEIN-452): the third part of every prompt, taken from the act the
-    // first line belongs to, so this refusal and the warden's prompt for the same command cannot
-    // give two answers. A rebuild's first line is the destroy; a first create's is the create.
-    let declined = match replacing {
-        true => crate::warden_client::Act::Destroy {
-            sandbox: sandbox.clone(),
-        }
-        .if_declined(),
-        false => crate::warden_client::Act::Create {
+    let remake = way
+        .remake
+        .as_ref()
+        .filter(|_| replacing || way.resize.is_none());
+    if let Some(remake) = remake {
+        let sandbox = (remake.name)(&fleet);
+        // **What saying no leaves** (SKEIN-452): the third part of every prompt, taken from the act
+        // the first line belongs to, so this refusal and the warden's prompt for the same command
+        // cannot give two answers.
+        declined = Act::Create {
             sandbox: sandbox.clone(),
             argv: Vec::new(),
             env: Vec::new(),
         }
-        .if_declined(),
-    };
+        .if_declined();
+        if replacing {
+            let destroy = Act::Destroy {
+                sandbox: sandbox.clone(),
+            };
+            declined = destroy.if_declined();
+            // The census is of skein's fleet name, which its placement records carry; the lines
+            // name the machine as the host knows it.
+            why.push_str(&format!(
+                "\n\n{}{}\n\nOn the host, destroy it first: `{}`.",
+                match way.resize {
+                    Some(_) => "To rebuild it from nothing instead: ",
+                    None => "",
+                },
+                destroy_costs(&fleet, remake.destroy),
+                match remake.steps {
+                    Some(_) => format!("{} {sandbox}", remake.destroy),
+                    None => destroy.command(),
+                }
+            ));
+        }
+        why.push_str(&match remake.steps {
+            Some(steps) => format!(" Then create it again with {steps}."),
+            None => format!(
+                " Then create it on the host with: `{}`.",
+                create_line(&fleet)
+            ),
+        });
+    }
     why.push_str(&format!("\n\nIf you don't: {declined}"));
     why
-}
-
-/// [`fleet_lifecycle_refusal`] for a fleet that is an Incus container (README.md, "Linux without
-/// virtualisation"), detected as `skein doctor` detects it.
-///
-/// **A resize is not a destroy here.** Incus applies `limits.cpu` and `limits.memory` to a running
-/// container, so the size is one `incus config set` on the host, with every box still in place —
-/// the line sbx has no equivalent for, and the first one said. A rebuild is still a destroy and a
-/// create, and the create is the README's steps rather than one line, so it is pointed at rather
-/// than retyped; what the destroy costs is [`destroy_costs`]'s, as for sbx.
-fn incus_lifecycle_refusal(what: &str, replacing: bool, container: &str) -> String {
-    let config = load_config();
-    let mut why = format!(
-        "skein is running inside the fleet's Incus container, so it cannot {what} it from here: \
-         the container is the machine this process is on. Fleet lifecycle lives on the host \
-         (docs/architecture.md \u{a7}7.5).\n\nTo change its size, nothing has to be destroyed: \
-         Incus resizes a running container. On the host: `{}`.",
-        crate::place::INCUS
-            .resize
-            .map(|line| line(&asked_size(&config.fleet_memory, &config.fleet_cpus, "")))
-            .unwrap_or_default()
-    );
-    if replacing {
-        let destroy = format!("incus delete --force {container}");
-        // The census is of skein's fleet name, which its placement records carry; the lines name
-        // the container Incus knows.
-        why.push_str(&format!(
-            "\n\nTo rebuild it from nothing instead: {}\n\nOn the host, destroy it first: \
-             `{destroy}`. Then create it again with the steps in README.md, under \"Linux without \
-             virtualisation: an Incus container\".",
-            destroy_costs(&crate::place::fleet_sandbox(), "incus delete --force")
-        ));
-        let declined = crate::warden_client::Act::Destroy {
-            sandbox: container.to_string(),
-        }
-        .if_declined();
-        why.push_str(&format!("\n\nIf you don't: {declined}"));
-    }
-    why
-}
-
-/// [`fleet_lifecycle_refusal`] for a machine whose own command changes its size and that nothing
-/// needs to be made again: skein's VM. No destroy is offered: what would take the VM away is an
-/// uninstall, and its size, its release and its programs all change without one.
-fn resized_in_place(what: &str, way: &crate::place::Way, line: &str) -> String {
-    let machine = way.machine;
-    format!(
-        "skein is running inside its own {machine}, so it cannot {what} it from here: the \
-         {machine} is the machine this process is on. Fleet lifecycle lives on the host \
-         (docs/architecture.md \u{a7}7.5).\n\nTo change its size, nothing has to be destroyed: \
-         the {machine} stops, takes the new size and starts again, with every box's work kept. \
-         What is running in the boxes ends with the stop. On the host: `{line}`.\n\nIf you \
-         don't: the {machine} keeps the size it has, and nothing stops."
-    )
 }
 
 /// The host command that gives the fleet's machine this size, each part as typed and any of them
@@ -240,19 +201,21 @@ fn asked_size(memory: &str, cpus: &str, disk: &str) -> crate::place::Size {
         memory: memory.trim().into(),
         memory_mib: parse_mib(memory),
         disk_gib: parse_mib(disk).map(|mib| mib.div_ceil(1024)),
+        memory_unchosen: false,
     }
 }
 
-/// The size Settings → Fleet holds, less what nobody chose. The build's own `26g` is written by any
-/// save of any setting, so it is no choice, and as a VM's memory it can be more than the host has.
-/// The disk only when it is larger than the one here: a disk only grows, and `skein-fleet resize`
-/// refuses the whole line over a smaller one, which is what an sbx fleet's size is after a move.
+/// The size Settings → Fleet holds. The disk only when it is larger than the one here: a disk only
+/// grows, and `skein-fleet resize` refuses the whole line over a smaller one, which is what an sbx
+/// fleet's size is after a move.
 fn size_from_settings() -> crate::place::Size {
-    let set = |key: &str| crate::config::configured_field(key).unwrap_or_default();
-    let memory = Some(set("fleet_memory"))
-        .filter(|m| *m != crate::state::settings::default_fleet_memory())
-        .unwrap_or_default();
-    let mut size = asked_size(&memory, &set("fleet_cpus"), &set("fleet_disk"));
+    let config = load_config();
+    let mut size = asked_size(
+        &config.fleet_memory,
+        &config.fleet_cpus,
+        &crate::config::configured_field("fleet_disk").unwrap_or_default(),
+    );
+    size.memory_unchosen = config.fleet_memory == crate::state::settings::default_fleet_memory();
     let here = super::quota::volume_bytes(std::path::Path::new(&fleet_root()));
     size.disk_gib = size
         .disk_gib
@@ -1092,11 +1055,15 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
+        let (root, lxc) = (tempdir(), tempdir());
+        crate::testutil::mark_way(&lxc, "incus");
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", &*root)
+            .set("SKEIN_LXC_PROBE_ROOT", &*lxc);
         let lines = || {
             (
                 create_argv("skein-fleet", &[]).join(" "),
-                incus_lifecycle_refusal("resize", false, "skein"),
+                fleet_lifecycle_refusal("resize", false),
             )
         };
         let (sbx, incus) = lines();

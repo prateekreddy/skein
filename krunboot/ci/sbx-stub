@@ -1,19 +1,67 @@
 #!/bin/sh
-# `sbx`, as far as `skein-fleet migrate` uses it, for the fixture sbx fleet install.yml's `migrate`
-# job lays out on the runner. `sbx exec NAME CMD...` runs CMD as sbx runs a command in a sandbox:
-# with the sandbox's name in SANDBOX_NAME, and skein's volume and fleet root where that sandbox
-# has them ($SBX_STUB_HOME, $SBX_STUB_FLEET). `sbx ls` lists the one sandbox, running.
+# `sbx`, as far as `skein-fleet` uses it, for the fixture sbx fleet install.yml's `migrate` job lays
+# out on the runner: one sandbox, $SBX_STUB_NAME, whose cockpit is published on 127.0.0.1:7878 for
+# as long as it runs (a web server that says it is the sandbox's).
+#
+#   sbx exec [-i] NAME CMD...   runs CMD as sbx runs a command in a sandbox: with the sandbox's name
+#                               in SANDBOX_NAME, and skein's volume and fleet root where that
+#                               sandbox has them ($SBX_STUB_HOME, $SBX_STUB_FLEET). A stopped
+#                               sandbox starts for it.
+#   sbx run -d --name NAME --kit DIR | stop NAME | ls --json | ports NAME
+#
+# What sbx itself does when a sandbox starts and its port is taken has not been measured, so this one
+# refuses, which is the case `skein-fleet` must never meet.
 set -eu
-case ${1:-} in
-    exec)
+run=$(dirname "$SBX_STUB_FLEET")/sbx-run
+
+running() { [ -f "$run/pid" ] && kill -0 "$(cat "$run/pid")" 2>/dev/null; }
+start() {
+    running && return 0
+    mkdir -p "$run/www"
+    echo "the sandbox's cockpit" > "$run/www/index.html"
+    setsid nohup python3 -m http.server 7878 --bind 127.0.0.1 --directory "$run/www" \
+        </dev/null >"$run/log" 2>&1 &
+    echo $! > "$run/pid"
+    for _ in $(seq 50); do
+        running || break
+        curl -fsS http://127.0.0.1:7878/ 2>/dev/null | grep -q "the sandbox's cockpit" && return 0
+        sleep 0.2
+    done
+    cat "$run/log" >&2
+    echo "sbx (stub): $SBX_STUB_NAME cannot start: 127.0.0.1:7878 is taken" >&2
+    exit 1
+}
+ours() { [ "$1" = "$SBX_STUB_NAME" ] || { echo "sbx: no sandbox $1" >&2; exit 1; }; }
+
+case "$*" in
+    "exec "*)
         shift
         [ "${1:-}" != -i ] || shift
-        name=$1
+        ours "$1"
         shift
-        [ "$name" = "$SBX_STUB_NAME" ] || { echo "sbx: no sandbox $name" >&2; exit 1; }
-        exec env SANDBOX_NAME="$name" SKEIN_HOME="$SBX_STUB_HOME" SKEIN_FLEET_ROOT="$SBX_STUB_FLEET" \
+        start
+        exec env SANDBOX_NAME="$SBX_STUB_NAME" SKEIN_HOME="$SBX_STUB_HOME" SKEIN_FLEET_ROOT="$SBX_STUB_FLEET" \
             PATH="$SBX_STUB_BIN:$PATH" "$@"
         ;;
-    ls) printf 'SANDBOX  STATUS\n%s  running\n' "$SBX_STUB_NAME" ;;
-    *) echo "sbx (stub): $* is not something skein-fleet migrate runs" >&2; exit 2 ;;
+    "run -d --name $SBX_STUB_NAME --kit $SBX_STUB_HOME/fleet-kit")
+        test -d "$SBX_STUB_HOME/fleet-kit"
+        start
+        ;;
+    "stop $SBX_STUB_NAME")
+        if running; then
+            pid=$(cat "$run/pid")
+            kill "$pid"
+            while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+        fi
+        rm -f "$run/pid"
+        ;;
+    "ls --json")
+        if running; then state=running; else state=stopped; fi
+        printf '{\n  "sandboxes": [\n    { "name": "%s", "id": "59eb", "agent": "shell",\n      "status": "%s",\n' "$SBX_STUB_NAME" "$state"
+        printf '      "ports": [{"host_ip":"127.0.0.1","host_port":7878,"sandbox_port":7878,"protocol":"tcp"}] }\n  ]\n}\n'
+        ;;
+    "ports $SBX_STUB_NAME")
+        printf 'HOST IP    HOST PORT  SANDBOX PORT  PROTOCOL\n127.0.0.1  7878       7878          tcp\n'
+        ;;
+    *) echo "sbx (stub): $* is not something skein-fleet runs" >&2; exit 2 ;;
 esac

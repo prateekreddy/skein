@@ -847,11 +847,13 @@ mod tests {
             "incus" => ["sbx ", "skein-fleet resize"],
             _ => ["incus ", "skein-fleet resize"],
         };
-        for (way, resize) in [
-            ("vm", "skein-fleet resize --cpus N"),
-            ("incus", "incus config set "),
-            ("sbx", "sbx rm "),
-        ] {
+        for way in crate::place::WAYS.map(|way| way.key) {
+            let resize = match way {
+                "vm" => "skein-fleet resize --cpus N",
+                "incus" => "incus config set ",
+                "sbx" => "sbx rm ",
+                other => panic!("bootstrap.sh does not know {other}"),
+            };
             let root = scratch.join(way);
             let (ok, said, _) = install_sized(&root, way, "4", 4 * GIB_KB, stated("4g", "4"));
             assert!(ok, "{way}: the first install was refused:\n{said}");
