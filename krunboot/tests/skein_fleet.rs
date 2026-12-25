@@ -829,3 +829,88 @@ fn an_earlier_starts_failure_is_not_this_ones() {
     let (out, _) = r.run(&["log"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("a full disk"));
 }
+
+/// **An install that this computer cannot run says so before the long download**: with no /dev/kvm,
+/// with one this account cannot open, and with no passt where the install does not bring it.
+///
+/// What would make it fail: the kvm group given as the answer where there is no /dev/kvm to open;
+/// passt looked for only once the release is here.
+#[test]
+fn an_install_says_what_is_missing_before_it_downloads() {
+    let install = ["install", "--release-url", "http://127.0.0.1:8765"];
+    let r = Rig::installed("missing", "1");
+    let first = r.top.join("first");
+    fs::remove_dir_all(r.data()).unwrap();
+
+    let text = fs::read_to_string(&first).unwrap();
+    fs::write(&first, text.replace("v passt ", "v no-such-passt ")).unwrap();
+    let (out, said) = r.sh(&first, &install);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("passt is the VM's network"), "{said}");
+    assert!(!r.data().exists(), "{said}");
+    fs::write(&first, text).unwrap();
+
+    fs::remove_file(r.top.join("kvm")).unwrap();
+    let (out, said) = r.sh(&first, &install);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("turn virtualisation on"), "{said}");
+    assert!(!said.contains("usermod"), "{said}");
+    assert!(!r.data().exists(), "{said}");
+}
+
+/// **What a person is told to run is there to run**: `status` of a stopped VM says what starts it,
+/// and an uninstall that keeps the data names a command that still works once `skein-fleet` has gone,
+/// which takes the data away and not a `~/.skein` that was there before.
+///
+/// What would make it fail: the socket's own error as the last word; `skein-fleet uninstall
+/// --delete-data` named by the command that has just removed itself; the directories the first
+/// install made forgotten by the uninstall that kept the data.
+#[test]
+fn a_stopped_vm_and_an_uninstall_say_what_to_run_next() {
+    let r = Rig::installed("next", "1");
+    // As the real one, which has nothing to ask once the VM has gone.
+    r.script(
+        "krun",
+        &format!("[ -f {}/active ] && echo ok state=ready", r.top.display()),
+    );
+    let (out, said) = r.run(&["status"]);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("not running"), "{said}");
+    r.run(&["stop"]);
+    let (out, said) = r.run(&["status"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("the VM is not running; skein-fleet start starts it"),
+        "{said}"
+    );
+
+    // Installed where nothing of it was, so its directory is the install's to take away.
+    let first = r.top.join("first");
+    let install = ["install", "--release-url", "http://127.0.0.1:8765"];
+    fs::remove_dir_all(r.data()).unwrap();
+    let (out, said) = r.sh(&first, &install);
+    assert!(out.status.success(), "{said}");
+    fs::create_dir_all(r.data().join("state/volumes")).unwrap();
+    let (out, said) = r.run(&["uninstall"]);
+    assert!(out.status.success(), "{said}");
+    assert!(r.data().join("state/volumes").exists(), "{said}");
+    assert!(!r.top.join("home/.local/bin/skein-fleet").exists());
+    let line = said
+        .lines()
+        .find_map(|l| l.strip_prefix("skein-fleet:     rm -rf "))
+        .unwrap_or_else(|| panic!("no command: {said}"));
+    let gone: Vec<&str> = line.split(' ').collect();
+    let home = r.top.join("home");
+    let want = [
+        home.join(".local/share/skein-fleet"),
+        home.join(".config/skein-fleet"),
+    ];
+    assert_eq!(gone, want.map(|p| p.display().to_string()), "{said}");
+
+    // Installed again on that data, it is still all taken away when that is asked for.
+    let (out, said) = r.sh(&first, &install);
+    assert!(out.status.success(), "{said}");
+    let (out, said) = r.run(&["uninstall", "--delete-data"]);
+    assert!(out.status.success(), "{said}");
+    assert!(!r.data().exists(), "{said}");
+}
