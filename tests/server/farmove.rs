@@ -208,25 +208,13 @@ impl Machines {
         }
     }
 
-    /// Begin the move, once mac-studio answers: started again it is on another port, which the
-    /// laptop learns at its next look when it had left the link for the port of before.
     fn move_it(&self) {
-        let deadline = Instant::now() + Duration::from_secs(40);
-        loop {
-            let (status, raw) = post(
-                &self.from,
-                "/api/repos/web/move-to-machine",
-                serde_json::json!({ "machine": "mac-studio" }),
-            );
-            if status == 200 {
-                return;
-            }
-            assert!(
-                status == 409 && raw.contains("did not answer") && Instant::now() < deadline,
-                "{status}: {raw}"
-            );
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        let (status, raw) = post(
+            &self.from,
+            "/api/repos/web/move-to-machine",
+            serde_json::json!({ "machine": "mac-studio" }),
+        );
+        assert_eq!(status, 200, "{raw}");
     }
 
     /// Wait until the stream to mac-studio has begun and is not whole.
