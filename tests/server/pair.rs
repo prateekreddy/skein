@@ -210,7 +210,7 @@ pub(super) fn pair_through_the_pages(mini: &str, max: &str, port: &str) {
 }
 
 /// Copy a machine's records into another home, leaving its certificate and key behind: a machine
-/// that knows everything the real one knows, the pair secrets included, and answers with a
+/// that knows everything the real one knows, and answers with a
 /// certificate of its own.
 fn impostor_of(real: &Scratch, tag: &str) -> Scratch {
     let fake = token_home(tag);
@@ -242,25 +242,17 @@ fn copy_tree(from: &Path, to: &Path, leave: &[&str]) {
     }
 }
 
-fn pair_secret(home: &Scratch, peer: &str) -> String {
-    std::fs::read_to_string(home.join("private/machine/pair").join(peer))
-        .unwrap_or_default()
-        .trim()
-        .to_string()
-}
-
-/// **Two machines pair once with a code typed in the other's cockpit, each records the other, and
-/// both hold the same pair secret, which no answer carries.** A wrong code pairs nobody, a used
+/// **Two machines pair once with a code typed in the other's cockpit, and each records the
+/// other.** A wrong code pairs nobody, a used
 /// code pairs nobody again, and the machine port serves none of the cockpit's routes.
 ///
 /// What would make each part fail: the machine port not started or its number not recorded (no
 /// port file); `answer` taking any proof (the wrong code pairs); the joiner not recording the
-/// answer, or the offerer not recording the joiner (an empty peers list on that side); the two
-/// sides deriving the secret from different inputs (the secrets differ); a secret serialised into
-/// a route's answer (found in a body); the code left open after pairing (the second join pairs);
+/// answer, or the offerer not recording the joiner (an empty peers list on that side); the
+/// code left open after pairing (the second join pairs);
 /// the machine port routed to the cockpit's router (its `/api/` answers).
 #[test]
-fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
+fn two_machines_pair_once_and_each_records_the_other() {
     let (mini_home, max_home) = (token_home("pair-mini"), token_home("pair-max"));
     let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
     let (_max, max) = machine(&max_home, "m3-max", None);
@@ -315,32 +307,6 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     assert_eq!(on_max_v[0]["fleet_id"], mini_id.as_str(), "{on_max}");
     assert_eq!(on_max_v[0]["address"], port.as_str(), "{on_max}");
 
-    let (kept_on_mini, kept_on_max) = (
-        pair_secret(&mini_home, &max_id),
-        pair_secret(&max_home, &mini_id),
-    );
-    assert_eq!(
-        kept_on_mini.len(),
-        64,
-        "mini-01 holds no pair secret for m3-max"
-    );
-    // Compared without printing either: a failure message is a log line too.
-    assert!(
-        kept_on_mini == kept_on_max,
-        "the two machines derived different pair secrets"
-    );
-    for (what, body) in [
-        ("offer", offered.to_string()),
-        ("join", joined.clone()),
-        ("peers on mini-01", on_mini.clone()),
-        ("peers on m3-max", on_max.clone()),
-    ] {
-        assert!(
-            !body.contains(&kept_on_mini),
-            "the {what} answer carries the pair secret"
-        );
-    }
-
     let (status, again) = post_json(
         &max,
         "/api/machine/pair/join",
@@ -358,6 +324,41 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     }
 }
 
+/// **A pairing made while each machine kept a secret beside it goes on working once both are
+/// updated, and the secrets are removed at the first start** (SKEIN-2096): what a peer is known by is
+/// the certificate it paired with. The files are planted as that version left them, one per peer
+/// under `private/machine/pair/`.
+///
+/// What would make it fail: the server not removing them as it starts (they are still there), or
+/// removing anything else of the pairing (either machine refuses the other, or lists nobody).
+#[test]
+fn a_pairing_made_with_the_old_secret_keeps_working_and_the_secret_goes() {
+    let (mini_home, max_home) = (token_home("oldsec-mini"), token_home("oldsec-max"));
+    let (mini_kid, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (max_kid, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    drop((mini_kid, max_kid));
+    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+    let old = |home: &Scratch| home.join("private/machine/pair");
+    for (home, peer) in [(&mini_home, &max_id), (&max_home, &mini_id)] {
+        std::fs::create_dir_all(old(home)).unwrap();
+        std::fs::write(old(home).join(peer), "0".repeat(64)).unwrap();
+    }
+
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some(port.as_str()));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    until("the old secrets are still there", || {
+        !old(&mini_home).exists() && !old(&max_home).exists()
+    });
+    assert_eq!(peers_on(&mini)[0]["fleet_id"], max_id.as_str());
+    assert_eq!(peers_on(&max)[0]["fleet_id"], mini_id.as_str());
+    let hello =
+        skein::machine::pair::hello(max_home.path(), &mini_id, &a_status(&max_id, "m3-max"))
+            .expect("mini-01 no longer answers m3-max");
+    assert_eq!(hello.fleet_id, mini_id);
+}
+
 fn http_delete(addr: &str, path: &str) -> (u16, String) {
     let raw = format!(
         "DELETE {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\
@@ -373,7 +374,7 @@ fn http_delete(addr: &str, path: &str) -> (u16, String) {
 /// so on its page until the person dismisses it.
 ///
 /// What would make each part fail: the notice not sent (mini-01 still lists m3-max after m3-max
-/// forgot it); `machine_forget` not removing the record or the secret (either is still on mini-01);
+/// forgot it); `machine_forget` not removing the record (it is still on mini-01);
 /// no note written (`forgotten_by` empty); `told` not reported (the answer's `told` is not `yes`);
 /// the look not treating a refusal from the pinned machine as having been forgotten (m3-max still
 /// lists mini-01 after mini-01 forgot it with no address); `forget` stopping at an unreachable
@@ -390,8 +391,6 @@ fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
         (fleet_id(&mini_home), fleet_id(&max_home))
     };
     let max_identity = max_home.join("private/machine");
-    let secret = pair_secret(&mini_home, &max_id);
-    assert_eq!(secret.len(), 64, "mini-01 holds no pair secret for m3-max");
     assert_eq!(
         hello_from(&port, &max_identity, &max_id).0,
         200,
@@ -404,10 +403,6 @@ fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
     let gone_v = json_body(&gone);
     assert_eq!(gone_v["forgotten"]["name"], "mini-01", "{gone}");
     assert_eq!(gone_v["told"]["told"], "yes", "{gone}");
-    assert!(
-        !gone.contains(&secret),
-        "the forget answer carries the pair secret"
-    );
     assert_eq!(
         peers_on(&max),
         serde_json::json!([]),
@@ -417,20 +412,6 @@ fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
         peers_on(&mini),
         serde_json::json!([]),
         "mini-01 was told and still lists m3-max"
-    );
-    assert!(
-        !mini_home
-            .join("private/machine/pair")
-            .join(&max_id)
-            .exists(),
-        "mini-01 kept the pair secret's file"
-    );
-    assert!(
-        !max_home
-            .join("private/machine/pair")
-            .join(&mini_id)
-            .exists(),
-        "m3-max kept the pair secret's file"
     );
     let notes = notes_on(&mini);
     assert_eq!(
@@ -473,13 +454,6 @@ fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
     until("m3-max never found out that mini-01 forgot it", || {
         peers_on(&max) == serde_json::json!([]) && !notes_on(&max)[0]["name"].is_null()
     });
-    assert!(
-        !max_home
-            .join("private/machine/pair")
-            .join(&mini_id)
-            .exists(),
-        "m3-max kept the pair secret's file once it found out"
-    );
     let notes = notes_on(&max);
     assert_eq!(
         notes[0]["name"], "mini-01",
@@ -510,8 +484,9 @@ fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
         serde_json::json!([]),
         "an unreachable machine was not forgotten"
     );
-    assert!(
-        pair_secret(&mini_home, &max_id).len() == 64,
+    assert_eq!(
+        skein::machine::pair::peers(mini_home.path()).len(),
+        1,
         "mini-01, switched off, lost its record anyway"
     );
 }
@@ -760,7 +735,7 @@ fn paired_machines_pin_each_others_certificate() {
     assert_eq!(hello.fleet_id, mini_id);
     assert_eq!(hello.machine, "mini-01");
 
-    // m3-max's records and pair secret, without its key.
+    // m3-max's records, without its key.
     let fake_max = impostor_of(&max_home, "pin-fake-max");
     let refused = skein::machine::pair::hello(fake_max.path(), &mini_id, &ours)
         .expect_err("mini-01 answered a certificate it never pinned");
@@ -773,7 +748,7 @@ fn paired_machines_pin_each_others_certificate() {
     let (status, raw) = hello_from(&port, &fake_max.join("private/machine"), &max_id);
     assert_eq!(status, 403, "{raw}");
 
-    // mini-01's records and pair secret, at mini-01's address, without its key.
+    // mini-01's records, at mini-01's address, without its key.
     drop(mini_kid);
     let fake_mini = impostor_of(&mini_home, "pin-fake-mini");
     let impostor = machine(&fake_mini, "mini-01", Some(port.as_str()));
@@ -991,7 +966,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     assert_eq!(rows[0]["up"], false, "{rows}");
     assert_eq!(rows[0]["tunnel"]["command"], line.as_str());
 
-    // Something else answers at the tunnel's near end: mini-01's records and pair secret, with a
+    // Something else answers at the tunnel's near end: mini-01's records, with a
     // certificate of its own. The pin refuses it through the tunnel as it would at an address.
     let fake_mini = impostor_of(&mini_home, "ssh-fake-mini");
     let _fake = machine(&fake_mini, "mini-01", Some("127.0.0.1:0"));

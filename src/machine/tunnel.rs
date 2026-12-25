@@ -7,7 +7,7 @@
 //! destination where an address goes: `ssh://agent@mini-01.example.net`, or `agent@mini-01.example.net`. This
 //! Mac then needs `ssh -N -L 127.0.0.1:LOCAL:127.0.0.1:7879` open, and skein reaches the other
 //! machine's port at LOCAL on this Mac. Everything that crosses is what crosses a direct address:
-//! TLS with the pinned certificate and the pair secret ([`super::pair`]), so the tunnel adds a
+//! TLS with the pinned certificate ([`super::pair`]), so the tunnel adds a
 //! road and takes no part in deciding who is at the other end. The far Mac opens nothing beyond
 //! its loopback and Remote Login.
 //!

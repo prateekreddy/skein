@@ -176,7 +176,7 @@ EXPOSED = {
     "stdin like `config` above, so it never reaches argv",
     "src/machine/pair.rs::code_for_the_page": "a pairing code, shown once on the cockpit page that "
     "made it so the person can type it into the other machine's: the design's only channel for it "
-    "(SKEIN-1740). The pair secret derived from it never leaves its type",
+    "(SKEIN-1740)",
     "src/machine/pair.rs::mac": "the key of an HMAC computed in this process; the bytes go into "
     "the hash and nowhere else, and only the digest is returned",
     "src/fleet/client.rs::request": "the fleet's API token as the `Authorization` header of a CLI "

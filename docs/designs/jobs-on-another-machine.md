@@ -100,8 +100,8 @@ status, so the others draw them and never offer a machine that would refuse.
 ### Finding and trusting each other without a hub
 
 Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs`
-already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
-pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
+already gives a fleet), the name you gave it, its address and its certificate's fingerprint. The
+record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs`), and never in a box. A whole-skein move must not carry it, any more than it
 carries the warden's pairing secret (`src/volume.rs`): under `private/`, only what
 `src/volume.rs` names travels (SKEIN-1152). The peer pairs again.
@@ -133,8 +133,8 @@ cockpit's port, its token and its page must stay out of reach of other machines.
   The first pinned route is `GET /machine/hello`, a machine saying who it is. rustls 0.23.48
   deprecates the ring backend because ring has no post-quantum key exchange, so the exchange is
   classical X25519.
-- **Authentication.** Every request carries the pair secret. A machine with no record for the
-  caller, or a wrong secret, answers nothing.
+- **Authentication.** Every request is made with the certificate its machine paired with, which
+  proves the key behind it. A machine with no record for the caller's certificate refuses it.
 - **Reachability [U].** (For skein's own VM this is settled, under "As built: the switch and the
   line".) The cockpit's mapping is published by the create line, `-p 7878:7878`
   (`src/fleet/create.rs`). The machine port needs a mapping other Macs reach. That is a host
@@ -179,7 +179,7 @@ not published, the pairing records "through SSH" with a host, user and port. The
 Mac, keeps an `ssh -N -L` tunnel open from a loopback port to the peer's machine port on the
 peer's own loopback, using this Mac's own SSH keys and known_hosts: the key never enters the
 sandbox, and no box reaches the tunnel (it is the warden's, on the host). Everything inside it is
-unchanged: TLS with the pinned certificate and the pair secret, so SSH is only the road, never the
+unchanged: TLS with the pinned certificate, so SSH is only the road, never the
 trust. The far Mac then needs no port opened beyond loopback, only SSH (Remote Login). This is
 machine-to-machine only; skein still speaks only HTTPS to git hosts
 (`docs/decisions/https-only.md`). A tunnel that drops is reopened by the warden, and until it is
@@ -215,10 +215,11 @@ hears from it whenever it asks (`src/machine/look.rs`). It carries the fleet id,
 architecture, the cores, the cores free from the heavy-work queue's last recent tick, and the two
 switches; a status is fresh for 30 s (`FRESH_FOR`), and is kept in the server's memory rather than
 on the volume, so a restart reads "not heard from yet" until its first look. Three things differ
-from the text above. **The pin replaces the pair secret on each request**: every pinned request is
-mutual TLS against the certificate the other side paired with, which proves the key that the
-secret would only have repeated, and a machine holding every record and the secret but not the key
-is refused (`tests/server/pair.rs`). **"Stepped back" is not in the status**: a stepped-back
+from the text above. **The pin is the whole of the authentication** (the design had each request
+carry a secret made at the pairing, which was made and never read, and is gone, SKEIN-2096): every
+pinned request is mutual TLS against the certificate the other side paired with, which proves the
+key, and a machine holding every record but not the key is refused (`tests/server/pair.rs`).
+**"Stepped back" is not in the status**: a stepped-back
 server serves only the take-over page and starts no machine port, so its peers read "not heard
 from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
 forgets here first whatever the notice meets; when it has no address, the other machine finds out
