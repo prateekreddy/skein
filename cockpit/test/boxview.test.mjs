@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
+  BOX_PANES, boxEngineState, boxHeadState, boxPane, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
   boxCanStop, boxStopAsk, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
@@ -187,96 +187,6 @@ test("a file is shown as an image, as markdown or as text, by its extension", ()
   assert.equal(fileKind("Makefile"), "text");
   assert.equal(fileKind(".bashrc"), "text");
   assert.equal(fileKind("x.svg"), "text", "an SVG is a document, never drawn inline");
-});
-
-// Screen 12: every setting says when it takes effect. The words are the readers' (see the comment
-// on BOX_SETTING_WHEN); disk is the one that applies at once.
-test("each setting says when it takes effect", () => {
-  const rows = boxSettingRows({ repo: "alpha", effective_disk_mb: 12288 }, []);
-  const when = Object.fromEntries(rows.map(r => [r.key, r.when]));
-  assert.equal(when.disk, "Applies at once.");
-  for (const k of ["identity", "privileged"]) assert.equal(when[k], "From this box's next start.", k);
-  assert.match(when.tracking, /token/);
-  assert.equal(when.agent, "From the agent's next start.");
-  for (const r of rows) assert.equal(r.when, BOX_SETTING_WHEN[r.key]);
-  assert.equal(rows.find(r => r.key === "disk").placeholder, "12 GB");
-  // The fleet-wide GitHub scope is gone (SKEIN-1643): every box is scoped, so there is no choice.
-  assert.equal(rows.find(r => r.key === "git-scope"), undefined);
-});
-
-// SKEIN-1698: the privileged switch is named for what it is, skein's developer box, as the classic
-// page names it, and says what it is for before what it grants.
-test("the privileged switch is called the skein developer box", () => {
-  const on = boxSettingRows({ repo: "alpha", privileged: true }, []).find(r => r.key === "privileged");
-  const off = boxSettingRows({ repo: "alpha", privileged: false }, []).find(r => r.key === "privileged");
-  assert.equal(on.label, "skein developer box");
-  assert.match(on.hint, /^For developing and debugging skein itself/);
-  // SKEIN-1763: and every grant it makes, as the old page's switch named them.
-  for (const grant of ["credentials and conversations", "acts at fleet scope", "the mount cover is off for it"]) {
-    assert.ok(on.hint.includes(grant), `the developer box's hint does not name "${grant}": ${on.hint}`);
-  }
-  for (const r of [on, off]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
-});
-
-// SKEIN-863: the switch that lets a box start uncovered is under Mount cover, and only where it
-// means something: a box that matches no repo, or one already allowed (so it can be taken back).
-test("Start uncovered is offered only for an uncovered box, or one already allowed", () => {
-  const keys = cur => boxSettingRows(cur, []).map(r => r.key);
-  const covered = keys({ repo: "alpha", exposure: "covered" });
-  assert.ok(!covered.includes("uncovered"), "a covered box is offered the switch");
-  assert.ok(!keys({ exposure: "workshop" }).includes("uncovered"), "the developer box is offered the switch");
-  const adrift = keys({ exposure: "uncovered" });
-  assert.equal(adrift[adrift.indexOf("exposure") + 1], "uncovered", `the switch is not right under Mount cover: ${adrift}`);
-  const stale = boxSettingRows({ repo: "alpha", exposure: "covered", uncovered_allowed: true }, []).find(r => r.key === "uncovered");
-  assert.ok(stale && stale.value === true, "an allowed box that is covered now cannot have the permission taken back");
-  const off = boxSettingRows({ exposure: "uncovered" }, []).find(r => r.key === "uncovered");
-  assert.equal(off.label, "Start uncovered");
-  assert.equal(off.kind, "switch");
-  assert.equal(off.value, false);
-  // The repo is the fix and is said first; the switch is the way round it.
-  assert.ok(off.hint.indexOf("repo it is for") < off.hint.indexOf("On starts it anyway"), off.hint);
-  for (const r of [off, stale]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
-  assert.deepEqual(boxSettingWrite("uncovered", true), { path: "uncovered", body: { on: true } });
-  assert.deepEqual(boxSettingWrite("uncovered", false), { path: "uncovered", body: { on: false } });
-});
-
-// SKEIN-2002: each box's own switch for the GitHub broker, off unless set, from its next start.
-test("GitHub through the broker is a switch of the box's own, saved through its route", () => {
-  const off = boxSettingRows({ repo: "alpha" }, []).find(r => r.key === "gh_broker");
-  const on = boxSettingRows({ repo: "alpha", gh_broker: true }, []).find(r => r.key === "gh_broker");
-  assert.equal(off.label, "GitHub through the broker");
-  assert.equal(off.kind, "switch");
-  assert.equal(off.value, false);
-  assert.equal(on.value, true);
-  assert.equal(on.when, "From this box's next start.");
-  assert.match(on.hint, /placeholders/);
-  assert.deepEqual(boxSettingWrite("gh_broker", true), { path: "gh-broker", body: { on: true } });
-  assert.deepEqual(boxSettingWrite("gh_broker", false), { path: "gh-broker", body: { on: false } });
-});
-
-test("an inherited choice names what inheriting means, and tracking tells none from inherit", () => {
-  const conns = [{ id: "c1", label: "Plane", ready: true }, { id: "c2", label: "Other", ready: false }];
-  const inherit = boxSettingRows({ repo_connection: "Plane", has_tracking_override: false }, conns);
-  const track = inherit.find(r => r.key === "tracking");
-  assert.equal(track.value, "");
-  assert.equal(track.options[0].label, "Repo default: Plane");
-  assert.deepEqual(track.options.slice(2).map(o => o.label), ["Plane", "Other (not ready)"]);
-  const none = boxSettingRows({ connection: "", has_tracking_override: true }, conns);
-  assert.equal(none.find(r => r.key === "tracking").value, "none");
-});
-
-// One write per setting, and the absent/empty grammar each route reads.
-test("saving a setting sends that setting alone, with a cleared field inheriting again", () => {
-  assert.deepEqual(boxSettingWrite("tracking", ""), { path: "tracking", body: { connection: null } });
-  assert.deepEqual(boxSettingWrite("tracking", "none"), { path: "tracking", body: { connection: "" } });
-  assert.deepEqual(boxSettingWrite("tracking", "c1"), { path: "tracking", body: { connection: "c1" } });
-  assert.deepEqual(boxSettingWrite("identity", [" A Dev ", "a@x"]), { path: "identity", body: { name: "A Dev", email: "a@x" } });
-  assert.deepEqual(boxSettingWrite("identity", ["", " "]), { path: "identity", body: {} });
-  assert.deepEqual(boxSettingWrite("disk", " 10g "), { path: "disk", body: { limit: "10g" } });
-  assert.deepEqual(boxSettingWrite("disk", ""), { path: "disk", body: { limit: null } });
-  assert.equal(boxSettingWrite("git-scope", "fleet"), null, "a removed setting has no route");
-  assert.deepEqual(boxSettingWrite("privileged", true), { path: "privileged", body: { on: true } });
-  assert.equal(boxSettingWrite("agent", "codex"), null, "the agent has no route of its own here");
 });
 
 test("the Rules tab counts the rules once read", () => {

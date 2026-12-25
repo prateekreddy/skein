@@ -17,8 +17,9 @@
 //! 2. `POST /api/fleet/git-grants/<id> {"approve":true,"hours":0}` approves it, permanently.
 //! 3. The host mints a write token for that repository and places it in the box.
 //!
-//! Or more directly: `POST /api/boxes/<name>/privileged {"on":true}` makes a box the workshop box,
-//! which skips every isolation bind, and it takes effect at the box's next start with nobody asked.
+//! Or more directly: `POST /api/boxes/<name>/settings` with
+//! `{"setting":"privileged","value":true}` makes a box the workshop box, which skips every
+//! isolation bind, and it takes effect at the box's next start with nobody asked.
 //! (`POST /api/boxes/<name>/git-scope` un-scoped a box's GitHub credential the same way, until that
 //! scope was removed, SKEIN-1643.)
 //!
@@ -761,6 +762,8 @@ mod tests {
             (Method::GET, "/api/queue/a7k3m", false),
             (Method::POST, "/api/boxes/web-main/stop/x", false),
             (Method::POST, "/api/boxes/web-main/destroy", false),
+            (Method::GET, "/api/boxes/web-main/settings", false),
+            (Method::POST, "/api/boxes/web-main/settings", false),
             (Method::GET, "/api/queuex", false),
             (Method::POST, "/api/boxes//stop", false),
             (Method::POST, "/api/boxes/../stop", false),

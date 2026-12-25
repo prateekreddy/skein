@@ -79,7 +79,7 @@ const inbox = () => {
 };
 const allowance = () => page.evaluate(async box => {
   const r = await fetch(`/api/boxes/${box}/settings`);
-  return r.ok ? (await r.json()).effective_disk_mb : `HTTP ${r.status}`;
+  return r.ok ? (await r.json()).settings.find(s => s.key === "disk").placeholder : `HTTP ${r.status}`;
 }, BOX);
 
 try {
@@ -94,7 +94,7 @@ try {
   // believed, or the row not one of the Inbox's items.
   check("the Inbox lists the box's disk ask, its own `approved` notwithstanding",
     await until(async () => (await row.count()) === 1), true);
-  check("before anything is pressed the box has the fleet's 10 GB", await allowance(), 10240);
+  check("before anything is pressed the box has the fleet's 10 GB", await allowance(), "10 GB");
 
   // **What would make this fail:** the headline not `diskask::headline`'s, the box not named, or
   // the reason drawn without `esc` — `<b>` then becomes bold.
@@ -115,7 +115,7 @@ try {
   await detail.locator(".opt", { hasText: "Approve" }).click();
   check("once approved the Inbox has nothing waiting",
     await until(async () => (await page.locator(".icalm").count()) === 1, 5000), true);
-  check("the box's allowance is 20 GB at once", await allowance(), 20480);
+  check("the box's allowance is 20 GB at once", await allowance(), "20 GB");
   await until(async () => inbox().length === 1);
   check("the box's inbox got the approved line once", inbox(), [`answer: disk request ${ID} "a disk allowance of 20g", approved`]);
 

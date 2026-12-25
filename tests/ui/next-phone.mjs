@@ -77,9 +77,6 @@ async function phone(width, height, touch) {
   await page.route("**/api/fleet/resources", r => r.fulfill(json({ cpus: 8, cpu_busy: 2, mem_total: 32768, mem_used: 8192, disk_total: 1024000, disk_used: 204800 })));
   await page.route("**/api/boxes/*/transcript?*", r => r.fulfill(json({ messages: [
     { role: "user", ts: ago(20 * MIN), text: "let a guest pay without an account" }, { role: "assistant", ts: ago(10 * MIN), text: "The form is in its own step now." }] })));
-  await page.route("**/api/boxes/*/settings", r => r.fulfill(json({
-    name: "web-checkout", repo: "web", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "", privileged: false, exposure: "covered", own_disk: "",
-    effective_connection: "", effective_git_name: "A Dev", effective_git_email: "dev@example.com", effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "" })));
   const taken = async route => {
     const where = new URL(route.request().url()).pathname;
     p.sent.push({ where, body: JSON.parse(route.request().postData() || "null") });

@@ -4,10 +4,10 @@
 // The box is real (placed, as in next.mjs) and so are both its terminals: the Agent is
 // `$SKEIN_ATTACH_CMD` and the Shell `$SKEIN_SHELL_CMD`, each a real PTY on the server behind its
 // own marker line, so a marker on screen is the route's `?agent=` or `?shell=1` answered by the
-// command it names. Files, the transcript, the rules and the settings are faked in the BROWSER:
+// command it names. Files, the transcript and the rules are faked in the BROWSER:
 // what they read lives inside a box (its whole `/`, its private HOME), which this fixture has none
 // of. The shapes faked are the ones the Rust tests pin (`files::tests::the_whole_box_is_listed_…`,
-// `box_rules::tests::…`, `TranscriptView`, `api_box_settings`). What is under test is what the
+// `box_rules::tests::…`, `TranscriptView`). What is under test is what the
 // PAGE asks and what it does with the answer. The header's states are the real `/api/boxes` row
 // with its `state`, `failure` and `engine_seen` rewritten, as the engine would send them.
 //
@@ -18,7 +18,6 @@
 // - the Shell socket sent `?agent=` like the Agent's: "the Shell is the box's shell, beside the
 //   agent's session".
 // - `showFiles` asking without `scope=box`: "Files opens the whole box at its checkout".
-// - `boxSettingWrite("disk")` sending the identity's body too: "a changed setting is saved alone".
 // - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
 // - SKEIN-2059: `restartHolds` and the header reading one restart shared by every box, as box.js once
 //   kept it: "two boxes restarting at once each keep their terminals closed, their own answer and
@@ -41,12 +40,6 @@
 //   the sentence without `destroyNotice`, so a clean delete says "but undefined" ("a delete the
 //   server accepts closes the box"); `closeNotice` not removing (the first again, at "Close left
 //   the notice"); the strip put inside `#place-box` (the same, at "inside the box's view").
-// - SKEIN-864, each alone, the page rebuilt: the Mount cover row not pushed ("the settings say what
-//   the mount cover is", at "covered: no mount cover row"); the cover read from `repo` instead of
-//   `exposure` (the same, at "uncovered: Mount cover: on").
-// - SKEIN-863, each alone, the page rebuilt: the row's `exposure === "uncovered"` test dropped
-//   ("Start uncovered is drawn…", at "no Start uncovered switch"); `boxSettingWrite("uncovered")`
-//   sending `on: true` always (the same, at "turning it off left the flag on disk").
 // - SKEIN-1994, against next.css before the fix, the page and the server rebuilt: "a long list of
 //   rules scrolls to its last rule…" (the list shrank to the pane and clipped its rows) and "a long
 //   listing and a long file each scroll to their end" (the listing grew past the pane, unscrollable).
@@ -208,34 +201,19 @@ await page.route(`**/api/boxes/${BOX}/rules`, route => {
   ruleApply(c);
   route.fulfill(json(rules));
 });
-let settings = {
-  name: BOX, repo: "alpha", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "",
-  privileged: false, exposure: "covered",
-  own_disk: "", effective_connection: "", effective_git_name: "A Dev", effective_git_email: "dev@example.com",
-  effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "",
-};
-// `uncovered_allowed` is the one field read from what the REAL server wrote: the Start uncovered
-// switch POSTs to the real `/api/boxes/<box>/uncovered` (SKEIN-863), which writes
-// `declared/<box>/uncovered` under this fixture's SKEIN_HOME, and the panel is redrawn from that.
-const uncoveredFlag = path.join(home, "declared", BOX, "uncovered");
-const allowedOnDisk = () => fs.existsSync(uncoveredFlag) && fs.readFileSync(uncoveredFlag, "utf8").trim() === "1";
-// `gh_broker` likewise (SKEIN-2002): its switch POSTs to the real `/api/boxes/<box>/gh-broker`,
-// which writes `declared/<box>/gh-broker`.
-const brokerFlag = path.join(home, "declared", BOX, "gh-broker");
-const brokerOnDisk = () => fs.existsSync(brokerFlag) && fs.readFileSync(brokerFlag, "utf8").trim() === "1";
-await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.fulfill(json({ ...settings, uncovered_allowed: allowedOnDisk(), gh_broker: brokerOnDisk() })); });
-await page.route("**/api/sync", route => route.fulfill(json({ connections: [{ id: "c1", label: "Plane", ready: true }], ready: true })));
+// The settings are the real server's, whose changes are checked on disk under this fixture's
+// SKEIN_HOME. A check of a box that matches no repo has the server asked about ADRIFT in its place.
+const ADRIFT = "adrift-box";
+let settingsOf = BOX;
+const flagOnDisk = (box, flag) => { const f = path.join(home, "declared", box, flag); return fs.existsSync(f) && fs.readFileSync(f, "utf8").trim() === "1"; };
+const allowedOnDisk = () => flagOnDisk(ADRIFT, "uncovered");
+const brokerOnDisk = () => flagOnDisk(BOX, "gh-broker");
 const posts = [];
-let refuseDisk = false;
-for (const what of ["tracking", "identity", "disk", "privileged"]) {
-  await page.route(`**/api/boxes/${BOX}/${what}`, route => {
-    if (route.request().method() !== "POST") return route.continue();
-    posts.push({ what, body: JSON.parse(route.request().postData() || "null") });
-    if (what === "disk" && refuseDisk) return route.fulfill({ status: 400, contentType: "text/plain", body: "\"lots\" is not a size — try 10g, 512m, or `none` for unlimited" });
-    if (what === "disk") settings = { ...settings, own_disk: posts.at(-1).body.limit || "" };
-    route.fulfill({ status: 204, body: "" });
-  });
-}
+await page.route(`**/api/boxes/${BOX}/settings`, route => {
+  seen(route);
+  if (route.request().method() === "POST") posts.push(route.request().postDataJSON());
+  return route.continue({ url: route.request().url().replace(BOX, settingsOf) });
+});
 
 const base = `http://127.0.0.1:${door.port}`;
 const until = async (f, ms = 8000) => {
@@ -784,20 +762,18 @@ await check("a changed setting is saved alone", async () => {
   await page.locator('#boxset [data-set="disk"]').fill("10g");
   await page.locator('#boxset [data-set="disk"]').blur();
   if (!(await until(() => posts.length > 0))) throw new Error("nothing was saved");
-  if (JSON.stringify(posts) !== JSON.stringify([{ what: "disk", body: { limit: "10g" } }])) throw new Error(`sent ${JSON.stringify(posts)}`);
+  if (JSON.stringify(posts) !== JSON.stringify([{ setting: "disk", value: "10g" }])) throw new Error(`sent ${JSON.stringify(posts)}`);
   if (!(await until(async () => (await text('#boxset [data-said="disk"]')).includes("Saved")))) throw new Error(`the row says ${await text('#boxset .bsrow[data-row="disk"]')}`);
 });
 await check("a setting the server refuses says why, and the rest stay as they were", async () => {
-  refuseDisk = true;
   await page.locator('#boxset [data-set="disk"]').fill("lots");
   await page.locator('#boxset [data-set="disk"]').blur();
   if (!(await until(async () => (await text('#boxset [data-said="disk"]')).includes("Not saved: \"lots\" is not a size")))) throw new Error(`the row says ${await text('#boxset .bsrow[data-row="disk"]')}`);
-  if (posts.some(p => p.what !== "disk")) throw new Error(`sent ${JSON.stringify(posts)}`);
+  if (posts.some(p => p.setting !== "disk")) throw new Error(`sent ${JSON.stringify(posts)}`);
   await page.locator("#boxsetbtn").click();
   if (await page.locator("#boxset").isVisible()) throw new Error("Settings did not close the panel");
 });
-// SKEIN-864: the route serves `exposure` (`api_box_settings`) so the panel can say what the mount
-// cover is; read as one sentence from the row's label, value and hint, for a box that matches a
+// SKEIN-864: the panel says what the mount cover is; read as one sentence from the row's label, value and hint, for a box that matches a
 // repository and one that matches none.
 //
 // **Waited for, not read at the first row** (CI run 49277073324). Reopened on the same box,
@@ -812,8 +788,8 @@ const openFreshSettings = async () => {
   await page.evaluate(() => { document.getElementById("boxset").innerHTML = ""; });
   await page.locator("#boxsetbtn").click();
 };
-const coverSays = async (exposure, want) => {
-  settings = { ...settings, exposure };
+const coverSays = async (of, want) => {
+  settingsOf = of;
   await openFreshSettings();
   const row = '#boxset .bsrow[data-row="exposure"]';
   const read = async () => ((await page.locator(row).count())
@@ -826,10 +802,10 @@ const coverSays = async (exposure, want) => {
 };
 await check("the settings say what the mount cover is, from the box's exposure", async () => {
   const coveredWant = "Mount cover: on. This box sees only its own repo's folders.";
-  const covered = await coverSays("covered", coveredWant);
+  const covered = await coverSays(BOX, coveredWant);
   if (covered !== coveredWant) throw new Error(`covered: ${covered}`);
   const uncoveredWant = "Mount cover: off. This box matches no repo, so it sees every repo.";
-  const uncovered = await coverSays("uncovered", uncoveredWant);
+  const uncovered = await coverSays(ADRIFT, uncoveredWant);
   if (uncovered !== uncoveredWant) throw new Error(`uncovered: ${uncovered}`);
 });
 
@@ -839,13 +815,13 @@ await check("the settings say what the mount cover is, from the box's exposure",
 const uncoveredRow = '#boxset .bsrow[data-row="uncovered"]';
 const uncoveredSwitch = `${uncoveredRow} button.sw[data-set="uncovered"]`;
 await check("Start uncovered is drawn for an uncovered box only, and flips the box's flag", async () => {
-  settings = { ...settings, exposure: "covered" };
+  settingsOf = BOX;
   await openFreshSettings();
   if (!(await until(async () => (await page.locator('#boxset .bsrow[data-row="exposure"]').count()) > 0))) throw new Error(`no Mount cover row: ${await text("#boxset")}`);
   if (await page.locator(uncoveredRow).count()) throw new Error("a covered box is offered Start uncovered");
   await page.locator("#boxsetbtn").click();
 
-  settings = { ...settings, exposure: "uncovered" };
+  settingsOf = ADRIFT;
   await openFreshSettings();
   if (!(await until(async () => (await page.locator(uncoveredSwitch).count()) === 1))) throw new Error(`no Start uncovered switch for an uncovered box: ${await text("#boxset")}`);
   const order = await page.locator("#boxset .bsrow").evaluateAll(els => els.map(e => e.dataset.row));
@@ -860,10 +836,10 @@ await check("Start uncovered is drawn for an uncovered box only, and flips the b
   if (!(await until(async () => (await text(`${uncoveredRow} .bssaid`)).includes("Saved")))) throw new Error(`the row says ${await text(uncoveredRow)}`);
 
   await page.locator(uncoveredSwitch).click();
-  if (!(await until(() => !fs.existsSync(uncoveredFlag)))) throw new Error("turning it off left the flag on disk");
+  if (!(await until(() => !allowedOnDisk()))) throw new Error("turning it off left the flag on disk");
   if (!(await until(async () => (await page.locator(uncoveredSwitch).getAttribute("aria-checked")) === "false"))) throw new Error(`the switch is not drawn off: ${await text(uncoveredRow)}`);
   await page.locator("#boxsetbtn").click();
-  settings = { ...settings, exposure: "covered" };
+  settingsOf = BOX;
 });
 
 // SKEIN-2002: each box's own switch for the GitHub broker, saved to the real server, which writes
@@ -883,7 +859,7 @@ await check("GitHub through the broker shows, says when it applies, and flips th
   if (!(await until(async () => (await text(`${brokerRow} .bssaid`)).includes("Saved")))) throw new Error(`the row says ${await text(brokerRow)}`);
 
   await page.locator(brokerSwitch).click();
-  if (!(await until(() => !fs.existsSync(brokerFlag)))) throw new Error("turning it off left the flag on disk");
+  if (!(await until(() => !brokerOnDisk()))) throw new Error("turning it off left the flag on disk");
   if (!(await until(async () => (await page.locator(brokerSwitch).getAttribute("aria-checked")) === "false"))) throw new Error(`the switch is not drawn off: ${await text(brokerRow)}`);
   await page.locator("#boxsetbtn").click();
 });
@@ -1034,7 +1010,6 @@ await check("what came of a Stop or a Delete is said of its own box, and the pan
   const row = (await page.evaluate(() => NX.boxes)).find(b => b.name === BOX);
   const list = route => route.fulfill(json([BOX, TWO].map(name => ({ ...row, name, state: "idle", agent: "claude" }))));
   await page.route("**/api/boxes", list);
-  await page.route(`**/api/boxes/${TWO}/settings`, route => route.fulfill(json({ ...settings, name: TWO })));
   let held = null;
   const hold = route => { held = route; };
   await page.route(`**/api/boxes/${BOX}/stop`, hold);
@@ -1083,7 +1058,6 @@ await check("what came of a Stop or a Delete is said of its own box, and the pan
     await untouched("after the delete");
   } finally {
     await page.unroute("**/api/boxes", list);
-    await page.unroute(`**/api/boxes/${TWO}/settings`);
     await page.unroute(`**/api/boxes/${BOX}/stop`, hold);
     await page.unroute(`**/api/boxes/${BOX}/destroy`, hold);
     await page.evaluate(([one, two]) => { notices.length = 0; renderNotices(); closeBox(two); loadBoxes(); openBox(one); }, [BOX, TWO]);
@@ -1110,7 +1084,6 @@ await check("after a delete the page moves to another box, and what is typed nex
   let names = [BOX, GONE];
   const list = route => route.fulfill(json(names.map(name => ({ ...row, name, state: "idle", agent: "claude" }))));
   await page.route("**/api/boxes", list);
-  await page.route(`**/api/boxes/${GONE}/settings`, route => route.fulfill(json({ ...settings, name: GONE })));
   await page.route(`**/api/boxes/${GONE}/unpushed`, route => route.fulfill(json({ known: true, commits: 0, changes: 0, stashes: 0, from: "box" })));
   await page.route(`**/api/boxes/${GONE}/destroy`, route => { names = [BOX]; route.fulfill(json({})); });
   const typedNowhere = async (words, how) => {
@@ -1138,7 +1111,7 @@ await check("after a delete the page moves to another box, and what is typed nex
     if (!(await until(async () => (await screenOf("agent", BOX)).includes("zyzy")))) throw new Error("gone to by the person, its terminal does not take what is typed");
   } finally {
     await page.unroute("**/api/boxes", list);
-    for (const r of ["settings", "unpushed", "destroy"]) await page.unroute(`**/api/boxes/${GONE}/${r}`);
+    for (const r of ["unpushed", "destroy"]) await page.unroute(`**/api/boxes/${GONE}/${r}`);
     await page.evaluate(([one, two]) => { closeBox(two); loadBoxes(); openBox(one); }, [BOX, GONE]);
   }
 });

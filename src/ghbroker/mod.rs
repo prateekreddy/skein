@@ -56,15 +56,12 @@ pub const SWITCH: &str = "gh-broker";
 /// Whether `box_name` goes to GitHub through the broker: its [`SWITCH`] is on. Read at each start
 /// and each token refresh, so turning it on applies from the box's next start.
 pub fn on_for(home: &Path, box_name: &str) -> bool {
-    crate::state::declared::read(home, box_name, SWITCH).is_some_and(|v| v.trim() == "1")
+    crate::state::declared::is_on(home, box_name, SWITCH)
 }
 
 /// Turn `name`'s [`SWITCH`] on or off.
 pub fn set_for(home: &Path, name: &crate::util::Name, on: bool) -> Result<(), String> {
-    match on {
-        true => crate::state::declared::write(home, name.as_str(), SWITCH, b"1"),
-        false => crate::state::declared::clear(home, name.as_str(), SWITCH),
-    }
+    crate::state::declared::turn(home, name.as_str(), SWITCH, on)
 }
 
 /// **Whether `box_name`'s namespace reaches GitHub through the broker** (SKEIN-2024): what its

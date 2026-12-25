@@ -3,8 +3,6 @@
 
 use super::answer::*;
 use axum::extract::Query;
-use axum::http::StatusCode;
-use axum::Json;
 
 /// Start the broker, on this runtime, beside the cockpit, on the listener the doorway handed in
 /// when it handed one (`doorway::gh_broker_listener`). Always: it is idle while no box's switch is
@@ -24,22 +22,6 @@ pub(super) fn start_gh_broker(home: std::path::PathBuf) {
             ),
         }
     });
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct SwitchReq {
-    on: bool,
-}
-
-/// `POST /api/boxes/:name/gh-broker` `{"on": bool}`: the box's "GitHub through the broker" switch,
-/// from its next start. Behind the router's `gate`, as every box setting is: a box turning its own
-/// off would put its tokens back in it.
-pub(super) async fn api_set_box_gh_broker(
-    BoxName(name): BoxName,
-    Json(r): Json<SwitchReq>,
-) -> Result<StatusCode, Refused> {
-    skein::ghbroker::set_for(&skein::config::skein_home(), &name, r.on).map_err(failed)?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Deserialize)]

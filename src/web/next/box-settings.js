@@ -1,12 +1,10 @@
 // ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
 //
-// The existing routes: `GET /api/boxes/<name>/settings` for what is set and what is in force, and
-// one POST per setting (`tracking`, `identity`, `disk`, `privileged`, `uncovered`, the Start
-// uncovered switch drawn under Mount cover only for a box that matches no repo, SKEIN-863, and
-// `gh-broker`, GitHub through the broker, SKEIN-2002). Each change is
-// saved as it is made, alone, and its row says whether it saved or the server's reason it did not.
-// Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
-// `BOX_SETTING_WHEN`, from the code that reads each one.
+// `GET /api/boxes/<name>/settings` answers every setting as a row, with its words, when a change takes
+// effect and what its control holds, and a POST there changes one: src/bin/skein-server/boxsettings.rs
+// has a record for each. This draws the rows it is given, and knows only work tracking by name, for
+// Wire up under it. Each change is saved as it is made, alone, and its row says whether it saved or
+// the server's reason it did not.
 //
 // Below them, Stop and Delete (plan 1.10, SKEIN-1596). Delete first says what goes with the box,
 // from `GET /api/boxes/<name>/unpushed` (asked of a running box, read from a stopped one's
@@ -68,12 +66,9 @@ async function loadBoxSettings(name, again = false) {
   if (!again) boxSetSaid = {};
   boxSetFor = name;
   if (boxEnd.name !== name) boxEnd = boxEnding.get(name) || boxEndFresh(name);
-  let cur, sync;
+  let cur;
   try {
-    [cur, sync] = await Promise.all([
-      boxAsk(`/api/boxes/${encodeURIComponent(name)}/settings`),
-      boxAsk("/api/sync").catch(() => ({ connections: [] })),
-    ]);
+    cur = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/settings`);
   } catch (e) {
     if (again) return e.message;
     if (ticket === boxSetTicket) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note" id="bsnote">could not read ${esc(name)}'s settings: ${esc(e.message)}</div>`;
@@ -82,7 +77,7 @@ async function loadBoxSettings(name, again = false) {
   if (ticket !== boxSetTicket) return;
   boxSetCur = cur;
   if (boxWiring.name !== name) boxWiring = { name, busy: "", said: "", tone: "", restart: false };
-  renderBoxSettings(name, boxSettingRows(cur, (sync && sync.connections) || []));
+  renderBoxSettings(name, cur.settings);
 }
 function settingControl(r) {
   const dis = r.disabled ? " disabled" : "";
@@ -373,23 +368,21 @@ async function saveFromDelete(name) {
 let boxSetSaving = Promise.resolve();
 const boxSetLast = new Map();       // box and setting -> its latest save, the one the row speaks of
 function saveBoxSetting(name, key, value, fields = []) {
-  const w = boxSettingWrite(key, value);
-  if (!w) return;
   const settle = rdSent(fields), row = `${name} ${key}`;
   boxSetLast.set(row, settle);
   boxSetSays(key, "saving…");
   boxSetSaving = boxSetSaving.then(async () => {
-    const said = await sendBoxSetting(name, key, w, settle);
+    const said = await sendBoxSetting(name, key, value, settle);
     if (boxSetLast.get(row) !== settle) return;
     boxSetLast.delete(row);
     if (boxSetFor === name) boxSetSays(key, said.text, said.tone);
     else if (said.tone === "bad") notice(`In ${name}'s settings: ${said.text}`, "warn");
   });
 }
-async function sendBoxSetting(name, key, w, settle) {
+async function sendBoxSetting(name, key, value, settle) {
   let warning = "";
   try {
-    warning = (await ask(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, { method: "POST", json: w.body, line: true }) || {}).warning || "";
+    warning = (await ask(`/api/boxes/${encodeURIComponent(name)}/settings`, { method: "POST", json: { setting: key, value }, line: true }) || {}).warning || "";
   } catch (e) {
     settle(false);
     // The choice refused is drawn as the server has it.
@@ -439,8 +432,8 @@ boxSetEl.addEventListener("change", e => {
   const el = e.target.closest("[data-set]");
   if (!el) return;
   const key = el.dataset.set;
-  if (key === "identity") {
-    const [n, m] = boxSetEl.querySelectorAll('[data-set="identity"]');
+  if (el.dataset.i) {
+    const [n, m] = boxSetEl.querySelectorAll(`[data-set="${key}"]`);
     saveBoxSetting(boxSetFor, key, [n.value, m.value], [n, m]);
   } else saveBoxSetting(boxSetFor, key, el.value, [el]);
 });
