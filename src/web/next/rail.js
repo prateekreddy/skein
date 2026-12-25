@@ -59,6 +59,7 @@ function renderRail() {
     count.textContent = String(n);
     count.hidden = !n;
   }
+  renderPhoneBar(groups.needs.length, groups.finished.length);
   // The heavy jobs running and waiting (`fleetRailCount`), from the list the stream says changed.
   document.getElementById("fleetnote").textContent = fleetRailCount(NX.jobs);
   // Memory (SKEIN-2025): hidden with no repo, and naming the repo whose page it opens.

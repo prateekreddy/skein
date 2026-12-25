@@ -6,12 +6,10 @@
 // `elementFromPoint` finds at its own centre, inside the window, not merely present in the DOM.
 //
 // What it measures:
-// - at 390, the rail and the tab strip with no sideways scroll on the page, on the Inbox, on a box
-//   and with the box's settings open;
+// - at 390, a box's page and its settings (SKEIN-2086: a phone's own screens, its bar and its Inbox
+//   are next-phone.mjs's);
 // - at 1280 and 1600, a box's header with Restart beside it, and its settings with Stop and Delete;
-// - the narrow window SKEIN-1597 built (screen 16): an Inbox item opens as a panel over the list
-//   rather than beside it. `next-inbox.mjs` drives that panel's keys at 820px; this measures it at a
-//   phone's width and checks the wide window still puts the item beside the list.
+// - at 1280 and 1600, the Inbox item beside the list. `next-inbox.mjs` drives the panel it is at 820px.
 // - at 390 and 1280, the repo page, its move dialog, Fleet and Settings (SKEIN-1828): neither the
 //   page nor the place's own scroller scrolls sideways, and its primary controls are on screen,
 //   reached by a scroll down and never by a sideways one (New box, the jobs switch and Move; the
@@ -34,14 +32,8 @@
 //
 // Each was broken, the page rebuilt and the suite run; the check named went red:
 //
-// - `.tab`'s `min-height` taken out, so a wrapped strip shares its 34px among its rows: "every
-//   open box's tab is on screen, a full row tall" at 390 (the tabs were 14px).
-// - the 720px media query's `#app { flex-direction:column }` taken out, so the 236px rail squeezes
-//   the work area to 154px: "the rail is above the work area, the full width" at 390.
-// - `.tab .tn` given a 600px min-width: "the page does not scroll sideways" at 390.
+// - phone.css's `#rail { display:none }` taken out: "a box fills the screen, …" at 390.
 // - `.bsend`'s `position:sticky` taken out: "Settings has Stop and Delete on screen" at 1280.
-// - the 900px media query's `.idetail { position:absolute }` taken out: "an Inbox item opens as a
-//   panel over the list" at 390.
 // - `#rpnew` given a 600px min-width: "the repo page does not scroll sideways, …" at 390 (the page
 //   scrolled 226px).
 // - `.mvleft` given a 600px min-width: "the move dialog is inside the window, …" at 390 (its overlay
@@ -361,30 +353,11 @@ try {
   console.log("\nat 390px");
   {
     const page = await cockpit(390, 844);
-    await check("the rail is above the work area, the full width, with Inbox, Fleet and Settings on screen", async () => {
-      const rail = await rect(page, "#rail"), main = await rect(page, "#main");
-      if (rail.width !== 390 || main.width !== 390) throw new Error(`the rail is ${rail.width}px wide and the work area ${main.width}px`);
-      if (main.top < rail.bottom) throw new Error(`the work area starts at ${main.top}, inside the rail (ends ${rail.bottom})`);
-      await hitAll(page, ["#nav-inbox", "#nav-fleet"]);
-      await page.locator("#nav-settings").scrollIntoViewIfNeeded();
-      await hitAll(page, ["#nav-settings"]);
-    });
-    await check("every open box's tab is on screen, a full row tall, inside the window", async () => {
-      await page.locator("#tabs").scrollIntoViewIfNeeded();
-      await hitAll(page, [...tabs, ...tabs.map(t => `${t} .tx`), "#tabs .tabadd"]);
-      for (const t of tabs) {
-        const r = await rect(page, t);
-        if (r.height < 28) throw new Error(`${t} is ${r.height}px tall`);
-        if (r.left < 0 || r.right > 390) throw new Error(`${t} runs from ${r.left} to ${r.right}`);
-      }
-    });
-    await check("on a box, the page does not scroll sideways", async () => {
-      const over = await sideways(page);
-      if (over > 0) throw new Error(`the page scrolls ${over}px sideways`);
-    });
-    await check("the box's header has Restart and Settings on screen", async () => {
-      await page.locator("#boxhead").scrollIntoViewIfNeeded();
+    await check("a box fills the screen, with Restart and Settings in its header, and no sideways scroll", async () => {
+      const main = await rect(page, "#main");
+      if (main.left !== 0 || main.top !== 0 || main.width !== 390) throw new Error(`the box is at ${JSON.stringify(main)}`);
       await hitAll(page, ["#boxrestartbtn", "#boxsetbtn"]);
+      await noSideways(page, []);
     });
     await check("its settings open over the box inside the window, with Stop and Delete reachable, and no sideways scroll", async () => {
       await openSettings(page);
@@ -394,30 +367,8 @@ try {
         await page.locator(s).scrollIntoViewIfNeeded();
         await hitAll(page, [s]);
       }
-      const over = await sideways(page);
-      if (over > 0) throw new Error(`the page scrolls ${over}px sideways`);
+      await noSideways(page, []);
       await closeSettings(page);
-    });
-    await page.evaluate(() => go("inbox"));
-    await check("on the Inbox, the page does not scroll sideways and the item is not beside the list", async () => {
-      await page.locator("#inboxlist .qrow").first().waitFor();
-      if (await page.locator("#inboxdetail").isVisible()) throw new Error("the item is drawn beside a phone-wide list");
-      const over = await sideways(page);
-      if (over > 0) throw new Error(`the page scrolls ${over}px sideways`);
-    });
-    await check("an Inbox item opens as a panel over the list, inside the window, its answers on screen", async () => {
-      await page.locator("#inboxlist .qrow").first().click();
-      await page.locator("#inboxdetail .opt").first().waitFor();
-      const how = await page.evaluate(() => getComputedStyle(document.getElementById("inboxdetail")).position);
-      if (how !== "absolute") throw new Error(`the item is ${how}, not over the list`);
-      const d = await rect(page, "#inboxdetail");
-      if (d.left < 0 || d.right > 390) throw new Error(`the panel runs from ${d.left} to ${d.right}`);
-      await page.locator("#inboxdetail .opt").first().scrollIntoViewIfNeeded();
-      await hitAll(page, ["#inboxdetail .opt"]);
-      const over = await sideways(page);
-      if (over > 0) throw new Error(`the page scrolls ${over}px sideways with the panel open`);
-      await page.keyboard.press("Escape");
-      await page.locator("#inboxdetail").waitFor({ state: "hidden" });
     });
     await placesAt(page, 390);
     await check("the page raised no errors at 390", () => {

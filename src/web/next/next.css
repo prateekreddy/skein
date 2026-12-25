@@ -100,7 +100,7 @@
   #tabs { flex:none; display:flex; flex-wrap:wrap; align-items:stretch; min-height:34px; background:var(--panel);
           border-bottom:1px solid var(--line); }
   /* A tab is a full row tall even when the strip wraps: the strip's 34px is its least height, which a
-     wrapped strip would otherwise share among its rows (14px tabs at 390px, SKEIN-1789). */
+     wrapped strip would otherwise share among its rows (SKEIN-1789). */
   .tab { display:flex; align-items:center; gap:8px; min-height:34px; padding:0 6px 0 12px; border:0; border-right:1px solid var(--line);
          background:transparent; color:var(--text-2); cursor:pointer; }
   .tab .tn { font-family:var(--mono); font-size:12px; }
@@ -239,7 +239,8 @@
   .idfact .k { flex:0 0 48px; color:var(--dim); }
   .idfact .v { flex:1 1 0; min-width:0; color:var(--text-2); overflow-wrap:anywhere; }
   .idpast { font-size:12px; color:var(--text-2); overflow-wrap:anywhere; }
-  /* A narrow window: the list is the page, and the item opens as a panel over it. */
+  /* A narrow window: the list is the page, and the item opens as a panel over it (all of it on a
+     phone, phone.css). */
   @media (max-width: 900px) {
     .ilist { max-width:none; border-right:0; }
     .idetail { display:none; position:absolute; top:0; right:0; bottom:0; width:min(520px, 92%); z-index:5;
@@ -558,16 +559,6 @@
     #tabs { flex-wrap:nowrap; overflow:hidden; }
     #tabs .tab, #tabs .tabadd { flex:none; }
     #tabs .tabkeys { display:none; }
-  }
-
-  /* A narrow window: the rail goes above the work area rather than squeezing it. */
-  @media (max-width: 720px) {
-    #app { flex-direction:column; height:auto; min-height:100vh; overflow:visible; }
-    body.lost { display:block; height:auto; }
-    #lost { position:sticky; top:0; z-index:5; }
-    #rail { flex:none; border-right:0; border-bottom:1px solid var(--line); }
-    #railbody { max-height:40vh; }
-    #main { min-height:70vh; }
   }
 
 /* Markdown a box wrote, in the Inbox (SKEIN-2028): its real link addresses, and images as words. */

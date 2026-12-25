@@ -176,11 +176,15 @@ const BROWSER_SUITES: [&str; 44] = [
     // that matter, and Stop asking first of a box at work (SKEIN-2085).
     "next-inboxgroups",
     // The cockpit at a phone's, a laptop's and a desktop's width (390, 1280, 1600px), measured as
-    // rectangles and hit tests: the rail and the tab strip at 390 with no sideways scroll and every
-    // tab a full row tall, a box's header with Restart and its settings with Stop and Delete on
-    // screen, and an Inbox item as a panel over the list on a phone, beside it on a laptop
-    // (SKEIN-1789, SKEIN-1597).
+    // rectangles and hit tests: no sideways scroll, a box's header with Restart and its settings with
+    // Stop and Delete on screen, the rail and one row of tabs beside the work area, and an Inbox item
+    // beside its list on a laptop (SKEIN-1789, SKEIN-1597).
     "next-layout",
+    // The cockpit on a phone, by touch at 390 and 360px and by mouse: one screen at a time over the
+    // bar, every control 44px tall and nothing scrolling sideways, an ask with its answers at the
+    // foot, the reply above the keyboard, a double tap that answers one ask, the terminal's keys, and
+    // where Back leads (SKEIN-2086).
+    "next-phone",
     // Every place of /next opened with each answer and stream event held back, then let through
     // one at a time at 1280, 820 and 390: no control on screen moves or changes place under a press,
     // and no scroller loses where it was (SKEIN-2030).

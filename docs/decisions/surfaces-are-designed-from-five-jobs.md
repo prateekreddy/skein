@@ -24,6 +24,12 @@ at most.
   the server, for the reasons §11.3 below gives.
 - The first answer key is the narrowest yes. A gauge or a key hint is shown when it matters.
 
+On a phone, up to 720px wide, the cockpit shows one screen at a time over a bar with Inbox, Boxes and
+Fleet (the owner, 2026-12-25, SKEIN-2086). An ask fills the screen with its answers held at the
+bottom, a terminal has Esc, up, down and Enter, every control is 44px tall, and the first Inbox row is
+on the first screen. This takes back the 2026-12 review's cut of the phone's terminal keys, for those
+four.
+
 **Date.** Designed in August 2026 with the in-fleet rewrite. The change view it planned was
 withdrawn by the owner on 2026-11-24 (SKEIN-1607). The Inbox's groups were approved by the owner on
 2026-12-25.
@@ -45,6 +51,7 @@ string matches.
 headline and counts what the Inbox lists (`cockpit::tests::the_headline_counts_what_the_inbox_lists`,
 SKEIN-1961); `inboxBoxes` in `cockpit/src/inbox.mjs`, which puts each box in its group, and
 `src/seen.rs`, which keeps the visit and the dismissals, with `tests/ui/next-inboxgroups.mjs` over
-the page and `tests/server/reply.rs` over the routes; `cockpit/build.mjs` and its `--check`; the node suites over `cockpit/src`.
+the page and `tests/server/reply.rs` over the routes; `src/web/next/phone.css` and `src/web/next/phone.js`, with `tests/ui/next-phone.mjs` over
+them; `cockpit/build.mjs` and its `--check`; the node suites over `cockpit/src`.
 
 **The design text behind this record** is in `git show 1de8092f:docs/architecture.md`.

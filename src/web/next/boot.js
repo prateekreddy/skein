@@ -289,7 +289,7 @@ const NX_KEY_ACTS = {
   palette: () => (pal.classList.contains("open") && palMode === "" ? closePalette() : openPalette()),
   "new-box": () => (pal.classList.contains("open") && palMode === "new-box" ? closePalette() : openPalette("new-box")),
   "close-dialog": () => closePalette(),
-  filter: () => { railFilter.focus(); railFilter.select(); },
+  filter: () => focusFilter(),
   keys: () => openKeySheet(),
   "tab-1": () => jumpTab(1), "tab-2": () => jumpTab(2), "tab-3": () => jumpTab(3),
   "tab-4": () => jumpTab(4), "tab-5": () => jumpTab(5), "tab-6": () => jumpTab(6),
@@ -327,6 +327,7 @@ renderAll();
 if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
 else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
 if (NX.place === "memories") openMemories(NX.repo);
+phBegin();
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
 // The board, the Inbox and the gauges arrive as the stream opens (follow); the jobs are named when
 // they move.

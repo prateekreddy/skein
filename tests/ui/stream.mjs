@@ -409,7 +409,7 @@ await check("it says so with the time, at every width, and calls neither a box n
       return { top: r.top, right: r.right, hit: hit === el, wide: document.documentElement.scrollWidth, tall: document.documentElement.scrollHeight };
     });
     if (!seen.hit || seen.top < 0 || seen.right > width || seen.wide > width) throw new Error(`at ${width}px: ${JSON.stringify(seen)}`);
-    if (width > 720 && seen.tall > 800) throw new Error(`at ${width}px the page grew to ${seen.tall}px`);
+    if (seen.tall > 800) throw new Error(`at ${width}px the page grew to ${seen.tall}px`);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   // A repo not in hand.

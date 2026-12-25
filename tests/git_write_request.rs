@@ -1094,7 +1094,9 @@ impl Pushes {
         let b = Box_::new(what);
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|d| d.join("git"))
-            .find(|p| p.is_file())
+            // Not a script: in a box the first `git` is skein's own shim, which would file these
+            // pushes as asks of the box the test runs in.
+            .find(|p| fs::read(p).is_ok_and(|b| !b.starts_with(b"#!")))
             .expect("git");
         let boxes = b.root.join("boxes");
         // What the shim files its ask through, there before the start that names it: it writes down

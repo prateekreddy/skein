@@ -21,7 +21,7 @@ const NX = {
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
   reconcilers: null,  // /api/reconcilers, each loop skein runs by itself and its last pass
-  place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
+  place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js) | boxes (phone.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
   repo: "",           // the repo on screen when place is "repo" (repo.js)
@@ -50,7 +50,7 @@ function loadView() {
     const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
     if (!v) return;
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
-    if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup"].includes(v.place)) NX.place = v.place;
+    if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup", "boxes"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
     if (settingPage(v.setting)) NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
@@ -62,10 +62,14 @@ function loadView() {
 // Go to a place. Every view change goes through here so the rail, the strip and the view agree.
 // `asked` when the person chose this box (`showBox`), rather than the page coming to it.
 function go(place, box, asked = false) {
+  if (place === "boxes" && !phOn()) place = "inbox";
+  // A phone comes to the Inbox by its list (phone.js).
+  if (place === "inbox" && NX.place !== "inbox" && phOn()) { IB.open = false; renderInbox(); }
   NX.place = place;
   boxMovedTo = "";
   if (place === "box") NX.box = box;
   if (place === "repo" && box) NX.repo = box;
+  document.body.classList.toggle("atboxes", place === "boxes");
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
   if (place === "box") showTerm(box, asked);
@@ -75,4 +79,5 @@ function go(place, box, asked = false) {
   renderTabs();
   renderRail();
   saveView();
+  phNote();
 }

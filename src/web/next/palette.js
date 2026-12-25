@@ -42,7 +42,7 @@ function palCommands() {
   const repos = [...NX.repos].sort().map(id => ({ sec: "Repos", label: id, run: () => openRepo(id) }));
   repos.push(...memoryCommands());
   const acts = [
-    { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
+    { sec: "Actions", label: "Filter boxes", meta: "/", run: () => focusFilter() },
     { sec: "Actions", label: "New box…", meta: "n", run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
   ];
