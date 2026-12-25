@@ -102,6 +102,12 @@ pub mod seam {
 
     static INSTALLED: Mutex<Option<Stand>> = Mutex::new(None);
 
+    /// Whatever a stand-in that panicked left: a test may plant one, and the next still installs its
+    /// own.
+    fn standing() -> std::sync::MutexGuard<'static, Option<Stand>> {
+        INSTALLED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Put a substitution in place until the returned guard is dropped.
     ///
     /// A guard rather than a bare `install`/`clear` pair: a test that panics between them would
@@ -112,7 +118,7 @@ pub mod seam {
     }
 
     fn stand(what: Stand) -> Installed {
-        *INSTALLED.lock().unwrap() = Some(what);
+        *standing() = Some(what);
         Installed
     }
 
@@ -146,9 +152,7 @@ pub mod seam {
 
     impl Drop for Installed {
         fn drop(&mut self) {
-            if let Ok(mut held) = INSTALLED.lock() {
-                *held = None;
-            }
+            *standing() = None;
         }
     }
 
@@ -164,7 +168,7 @@ pub mod seam {
 
     /// `nothing` is the script [`doing_nothing`] runs in this command's place.
     fn taken_as(argv: &[String], nothing: &str) -> Option<Vec<String>> {
-        match INSTALLED.lock().ok()?.as_ref()? {
+        match standing().as_ref()? {
             Stand::Rewrite(f) => f(argv),
             Stand::Nothing => Some(vec!["sh".to_string(), "-c".into(), nothing.into()]),
         }
@@ -178,7 +182,7 @@ pub mod seam {
     /// fixture that never thought about it. [`super::Place::spawning`] refuses the second and
     /// allows the first, so it has to be able to tell them apart.
     pub fn installed() -> bool {
-        INSTALLED.lock().is_ok_and(|held| held.is_some())
+        standing().is_some()
     }
 
     static REAL: AtomicUsize = AtomicUsize::new(0);

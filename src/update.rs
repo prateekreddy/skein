@@ -698,9 +698,11 @@ pub fn start(sandbox: &str) -> Result<(), String> {
 
     // The shutter is held across the whole launch rather than around the `detach_named` alone,
     // because the state `settle` would misread is created by the first line inside.
-    LAUNCHING.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Held rather than set and cleared, so a panic inside opens it again (SKEIN-2097): left shut, a
+    // run that died would read as going until the server restarts.
+    let launching = crate::util::Held::take(&LAUNCHING);
     let out = launch(sandbox, &log, &done);
-    LAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    drop(launching);
 
     let Err(why) = out else {
         return Ok(());
@@ -824,14 +826,13 @@ pub fn cancel(sandbox: &str, run: &str) -> Result<Cancelled, String> {
             "that update has already ended, and a different one is running now".to_string(),
         );
     }
-    CANCELLING.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Held, for the reason [`start`] gives.
+    let _cancelling = crate::util::Held::take(&CANCELLING);
     // Through `fleet`, which already owns the session's other two verbs (`detach_named`,
     // `detached_alive`): which sandbox a command runs in is not this module's business
     // (docs/modules.toml, `[current.update]`).
     let out = crate::fleet::stop_detached(sandbox, &session());
-    let ended = out.map(|()| finish_cancelled());
-    CANCELLING.store(false, std::sync::atomic::Ordering::SeqCst);
-    ended
+    out.map(|()| finish_cancelled())
 }
 
 /// Write down that the run was cancelled — unless it wrote its own ending first.
@@ -1237,6 +1238,32 @@ mod tests {
         );
 
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A panic in a launch or a cancel does not leave its flag set** (SKEIN-2097): with either set
+    /// no dead run is ever told from a live one, until the server restarts.
+    ///
+    /// What would make it fail: `start` or `cancel` clearing its flag by hand after the crossing,
+    /// which the panic skips.
+    #[test]
+    fn a_panic_in_a_launch_or_a_cancel_lets_go_of_its_flag() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::atomic::Ordering::SeqCst;
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let _crossing = crate::place::seam::install(Box::new(|_: &[String]| {
+            panic!("a crossing that panics, which the test plants")
+        }));
+        let launched = catch_unwind(AssertUnwindSafe(|| start("example")));
+        assert!(launched.is_err(), "nothing panicked: {launched:?}");
+        assert!(!LAUNCHING.load(SeqCst), "the launch left its flag set");
+        // The files are as that launch left them, a run believed to be going.
+        let stopped = catch_unwind(AssertUnwindSafe(|| cancel("example", &run_id())));
+        assert!(stopped.is_err(), "nothing panicked: {stopped:?}");
+        assert!(!CANCELLING.load(SeqCst), "the cancel left its flag set");
     }
 
     /// **A run whose log has not moved for five minutes reads as stalled — and only such a run**
