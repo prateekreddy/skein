@@ -169,6 +169,7 @@ pub(crate) mod tests {
             fleet_id: "f1ee7mini".into(),
             name: "mini-01".into(),
             address: Some(listener.local_addr().unwrap().to_string()),
+            first_address: None,
             paired_at: 0,
             fingerprint: id.fingerprint.clone(),
             ssh: None,

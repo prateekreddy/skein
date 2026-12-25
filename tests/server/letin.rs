@@ -2,6 +2,7 @@
 //! the one line, as a person pairs them with both pages open. The machine port is opened by the
 //! switch and by nothing else, and turning it off refuses the machine that used it a moment before.
 
+use super::link::Link;
 use super::pair::*;
 use super::*;
 
@@ -195,6 +196,7 @@ fn an_address_another_machine_answers_at_is_not_the_paired_ones() {
         fleet_id: "fleet-studio".into(),
         name: "studio".into(),
         address: None,
+        first_address: None,
         paired_at: 1,
         fingerprint,
         ssh: None,
@@ -217,6 +219,48 @@ fn an_address_another_machine_answers_at_is_not_the_paired_ones() {
         assert_eq!(got, found);
         assert_eq!(skein::machine::pair::peers(seeker.path())[0].address, found);
     }
+}
+
+/// **The address a machine was paired at is tried again after another took its place.** The
+/// machine cannot say it: here it is a link in front of the port, as a forwarded port or a name is.
+///
+/// What would make it fail: `find_way` recording the new address over the old and keeping only it.
+#[test]
+fn the_address_a_machine_was_paired_at_is_found_again() {
+    let home = token_home("ways-first");
+    let (_kid, addr) = install(&home, "studio", &[]);
+    turn(&addr, true);
+    let port = machine_port(&home);
+    let link = Link::to(&port);
+    let seeker = Scratch::temp("skein-it-ways-first-seeker");
+    let peer = skein::machine::pair::Peer {
+        fleet_id: "fleet-studio".into(),
+        name: "studio".into(),
+        address: Some(link.port.clone()),
+        first_address: None,
+        paired_at: 1,
+        fingerprint: skein::machine::tls::fingerprint(
+            &std::fs::read(home.join("private/machine/cert.der")).unwrap(),
+        ),
+        ssh: None,
+    };
+    let dir = seeker.path().join("private/machine");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("peers.json"),
+        serde_json::to_string(&[&peer]).unwrap(),
+    )
+    .unwrap();
+    let recorded = || skein::machine::pair::peers(seeker.path()).remove(0);
+    let find =
+        |said: &[String]| skein::machine::pair::find_way(seeker.path(), &recorded(), said).unwrap();
+    // The link is down, and the machine is reached at the address it says.
+    link.cut();
+    assert_eq!(find(std::slice::from_ref(&port)), Some(port));
+    // That one is gone, the link is back, and nothing it says answers.
+    link.mend();
+    assert_eq!(find(&["127.0.0.1:1".into()]), Some(link.port.clone()));
+    assert_eq!(recorded().address, Some(link.port.clone()));
 }
 
 /// **In skein's own VM the switch asks the launcher for the port, only once the server holds it,
