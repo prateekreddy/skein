@@ -284,6 +284,24 @@ fn in_the_vm_the_launcher_is_asked_for_the_port_and_asked_to_close_it() {
     );
 }
 
+/// The boxes `home` was sent jobs in, ended with the test however it ends: one left running holds the
+/// test process's output open, and a failure would then be a run that never finishes.
+struct Visitors<'a>(&'a Scratch);
+impl Drop for Visitors<'_> {
+    fn drop(&mut self) {
+        let _env = common::env_lock();
+        let mut pins = common::env_pins();
+        pins.set("SKEIN_HOME", self.0.path())
+            .set("SKEIN_FLEET_ROOT", fleet_root_in(self.0))
+            .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+            .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+        let _real = skein::place::seam::real_crossings();
+        for v in skein::repos::visiting::all(self.0.path()) {
+            let _ = skein::sandbox::destroy_box(&skein::util::Name::new(&v.box_name).unwrap());
+        }
+    }
+}
+
 /// **The whole of it: the switch, the line, and a job that runs on the other machine** in a real
 /// visiting box, sent by the wrapper an agent runs. Then the switch goes off, and the next job is
 /// not sent.
@@ -342,6 +360,7 @@ fn a_job_runs_across_and_the_switch_off_refuses_the_next() {
         peers_on(&max)[0]["heard"]["status"]["takes_jobs"] == true
     });
 
+    let _visitors = Visitors(&mini_home);
     let job = || {
         let out = Command::new("timeout")
             .args(["240", "python3"])
@@ -383,15 +402,4 @@ fn a_job_runs_across_and_the_switch_off_refuses_the_next() {
         "a job went across with the switch off: {said}"
     );
     assert_eq!(exit, Some(3), "it did not run here instead: {said}");
-
-    let _env = common::env_lock();
-    let mut pins = common::env_pins();
-    pins.set("SKEIN_HOME", mini_home.path())
-        .set("SKEIN_FLEET_ROOT", fleet_root_in(&mini_home))
-        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
-        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
-    let _real = skein::place::seam::real_crossings();
-    for v in skein::repos::visiting::all(mini_home.path()) {
-        let _ = skein::sandbox::destroy_box(&skein::util::Name::new(&v.box_name).unwrap());
-    }
 }
