@@ -26,6 +26,8 @@ use std::process::Command;
 struct Fleet {
     dir: Scratch,
     pins: common::EnvPins,
+    /// The PATH doctor is run with, when it is not this process's.
+    doctors_path: Option<PathBuf>,
 }
 
 impl Fleet {
@@ -117,6 +119,7 @@ type Plant = fn(&mut Fleet);
 /// Each fault, and how it is planted. The first is the fleet with none.
 const CASES: &[(&str, Plant)] = &[
     ("no fault", |_| {}),
+    // Only for doctor, which is a process of its own: every thread here shares one PATH.
     ("git is not installed", |f| {
         let bin = f.dir.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -132,7 +135,7 @@ const CASES: &[(&str, Plant)] = &[
                 let _ = std::os::unix::fs::symlink(tool.path(), bin.join(tool.file_name()));
             }
         }
-        f.pins.set("PATH", bin);
+        f.doctors_path = Some(bin);
     }),
     ("GitHub cannot be reached", |f| {
         f.pins.set("SKEIN_GITHUB_REACH_URL", "http://127.0.0.1:1/");
@@ -276,6 +279,7 @@ fn told(plant: Plant) -> Vec<(String, String)> {
     let mut f = Fleet {
         dir,
         pins: common::env_pins(),
+        doctors_path: None,
     };
     let (home, root) = (f.home(), f.root());
     let (disk, figures) = common::roomy_disk();
@@ -332,7 +336,7 @@ fn told(plant: Plant) -> Vec<(String, String)> {
 
     let report = serde_json::to_value(skein::health::health_report()).unwrap();
     let inbox = skein::queue::who_needs_you();
-    let doctor = doctor(f.dir.path());
+    let doctor = doctor(&f);
     let said = |v: &serde_json::Value, key: &str| v[key].as_str().unwrap_or("").to_string();
     let mut out = Vec::new();
     for l in report["labels"].as_array().unwrap() {
@@ -393,13 +397,14 @@ fn told(plant: Plant) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What `skein doctor` prints, run in `dir`.
-fn doctor(dir: &Path) -> String {
-    let said = Command::new(env!("CARGO_BIN_EXE_skein"))
-        .arg("doctor")
-        .current_dir(dir)
-        .output()
-        .unwrap();
+/// What `skein doctor` prints, run in the fleet's folder.
+fn doctor(f: &Fleet) -> String {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_skein"));
+    run.arg("doctor").current_dir(f.dir.path());
+    if let Some(path) = &f.doctors_path {
+        run.env("PATH", path);
+    }
+    let said = run.output().unwrap();
     plain(&String::from_utf8_lossy(&said.stdout))
 }
 

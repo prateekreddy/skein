@@ -89,8 +89,8 @@ pub(crate) fn probe_github_reach_at(target: &str) -> GithubReach {
 
 /// The `gh` health line: curl is present (the caller has checked), so this answers reachability.
 ///
-/// **It must not spend the box's shared api.github.com budget from a test** (SKEIN-693),
-/// so a test that wants to exercise this
+/// **It must not spend the box's shared api.github.com budget from a test** (SKEIN-693), so
+/// a test that wants to exercise this
 /// pins `$SKEIN_GITHUB_REACH_URL` at its own listener, and without that pin an in-test call reports
 /// reachable rather than reaching out. In production it probes `github.com` — the web host, not the
 /// rate-limited REST API — because all that matters is whether a connection to GitHub can be made.

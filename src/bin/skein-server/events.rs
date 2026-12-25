@@ -144,7 +144,8 @@ fn start_producing() {
             let reconcilers =
                 skein::stream::reconcilers_due().then_some(|| skein::reconcile::registry().view());
             // The board, then the Inbox from the same read (`who_needs_you_from`), which is not
-            // waited for, then the mailbox look and the reconcilers: nothing slow goes ahead of the picture a page is waiting for.
+            // waited for, then the mailbox look and the reconcilers: nothing slow goes ahead of the
+            // picture a page is waiting for.
             let build = skein::queue::who_needs_you_from;
             skein::stream::finish_turn(views, &mut inbox, inbox_due, build, mailbox, reconcilers)
                 .await;

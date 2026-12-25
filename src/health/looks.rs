@@ -605,6 +605,14 @@ mod tests {
                 ..made_up::LOOK
             },
         ];
+        // However this ends, or the runtime waits for the one that hangs.
+        struct LetGo;
+        impl Drop for LetGo {
+            fn drop(&mut self) {
+                LET_GO.store(true, SeqCst);
+            }
+        }
+        let _let_go = LetGo;
         let registry: &'static Registry = Box::leak(Box::default());
         let kept: &'static Kept = Box::leak(Box::default());
         for look in &BOTH {
@@ -627,6 +635,5 @@ mod tests {
             .caught_up(|_| true, Duration::from_millis(50))
             .await;
         assert!(asked.elapsed() < Duration::from_secs(10));
-        LET_GO.store(true, SeqCst);
     }
 }

@@ -28,12 +28,8 @@ agent_login = satisfied: no box is waiting at Claude Code's sign-in screen
     doctor: ✓ same words
 ok = true for 13
 == git is not installed
-git = unsatisfied: `git` is not on PATH, and skein needs it
-    clears: install git in a directory on the server's PATH: <dir>/bin
-    costs: everything skein does here with git fails — for git, reading a box's branch and diff on this side — until git is installed where the server's PATH finds it
-    inbox: same words
-    doctor: ✗ same words
-ok = false for 13
+git = satisfied: available
+    doctor: ✗ `git` is not on PATH, and skein needs it
 == GitHub cannot be reached
 gh = unsatisfied: GitHub is blocked by the sandbox's network policy
     clears: this is a wall, not a fault, and nothing inside the fleet can lift it. It is a command for the owner to run on their host:  sbx policy allow network --sandbox skein-fleet github.com,api.github.com

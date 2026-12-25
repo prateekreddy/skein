@@ -135,9 +135,10 @@ fn fleet_disk_health() -> HealthCheck {
 ///
 /// Each sweep walks every build folder in the fleet, and between them they list most of its
 /// directories: tens of seconds of a core over two million entries. The disk is looked at every
-/// minute, so a disk past its line would otherwise keep the server listing without a pause. Once in thirty minutes a minute's sweep is 3%
-/// of a core. What they find moves in days (`stale_build_days`, a worktree removed), the words say
-/// when it was found, and [`still_true`] drops what a report would now be wrong to offer.
+/// minute, so a disk past its line would otherwise keep the server listing without a pause. Once in
+/// thirty minutes a minute's sweep is 3% of a core. What they find moves in days
+/// (`stale_build_days`, a worktree removed), the words say when it was found, and [`still_true`]
+/// drops what a report would now be wrong to offer.
 const SWEPT_FRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// What the three sweeps found, and when they began.
