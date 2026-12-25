@@ -174,7 +174,7 @@ fn clone_mirror(
     // "repository … does not exist" before the option can act. Checked at git 2.53.0, both
     // `--upload-pack=<cmd>` and `-u<cmd>`. That is one argument order away from being untrue, and
     // the separator costs nothing.
-    command.args(["clone", "--mirror"]);
+    command.args(["clone", "--mirror", "--progress"]);
     // A master copy is on this disk, where git would link or copy the files under it itself: files
     // the repo's boxes can write, under a mirror they must not be able to change. Asked for over
     // the transport instead, its far side confined as [`fleet_git`] does for a fetch: a clone takes
@@ -184,7 +184,7 @@ fn clone_mirror(
         command.args(["--no-local", "--upload-pack", &far]);
     }
     command.arg("--").arg(from).arg(&making);
-    let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;
+    let out = transfer(&mut command, "git clone --mirror")?;
     if !out.status.success() {
         let _ = fs::remove_dir_all(&making);
         return Err(git_refusal(
@@ -289,12 +289,13 @@ pub(super) fn fetch_mirror_with(repo: &Repo, git_env: &[(&str, &Path)]) -> Resul
     command.envs(git_env.iter().copied());
     command.arg("-C").arg(&mirror).args([
         "fetch",
+        "--progress",
         "--prune",
         "origin",
         "+refs/heads/*:refs/heads/*",
         "+refs/tags/*:refs/tags/*",
     ]);
-    let out = bounded_output(&mut command, "git fetch --prune", Duration::from_secs(300))?;
+    let out = transfer(&mut command, "git fetch --prune")?;
     if !out.status.success() {
         return Err(git_refusal(
             &format!("fetching {}", repo.id),

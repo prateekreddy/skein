@@ -1147,7 +1147,7 @@ fn start_box_inner(
     starting.reached(name, StartStep::Fleet);
     let sandbox = fleet_sandbox();
     // The mirror's refresh starts NOW and is waited for at the mirror step (SKEIN-407): it is a
-    // host-side `git fetch` of up to 300 seconds, and bringing the fleet into line is sandbox
+    // host-side `git fetch` that runs for as long as it goes on moving, and bringing the fleet into line is sandbox
     // crossings of its own minute or more, and the two share nothing. See [`MirrorRefresh`].
     let refresh = MirrorRefresh::begin(repo, fetch);
     // The fleet first: this refreshes the launcher, the in-sandbox agent and the docker config
@@ -1561,7 +1561,7 @@ fn unmountable_path(mount: &str) -> String {
 ///
 /// A start that fails before the mirror step drops this unjoined, and the fetch finishes on its
 /// own: it is the same `git fetch` a later start would run, into the same mirror, and making a
-/// failed start wait up to 300 seconds to say why it failed would cost the person for nothing.
+/// failed start wait for it to say why it failed would cost the person for nothing.
 enum MirrorRefresh {
     Running(std::thread::JoinHandle<Result<(), Unrefreshed>>),
     /// No thread could be made. That is not a reason to refuse a start: the refresh then runs at

@@ -450,7 +450,7 @@ pub(crate) fn output_with_timeout_why(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, None, timeout, None)
+    run_bounded(cmd, None, Limit::Whole(timeout), None)
 }
 
 /// The same run, handing each line of the child's **stderr** to `line` as it arrives rather than
@@ -465,7 +465,7 @@ pub(crate) fn output_with_timeout_watched(
     timeout: Duration,
     line: &mut dyn FnMut(&str),
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, None, timeout, Some(line))
+    run_bounded(cmd, None, Limit::Whole(timeout), Some(line))
 }
 
 /// The same run, with `feed` written to the child's stdin and the pipe then closed.
@@ -494,7 +494,26 @@ pub(crate) fn output_with_timeout_fed(
     feed: Vec<u8>,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, Some(feed), timeout, None)
+    run_bounded(cmd, Some(feed), Limit::Whole(timeout), None)
+}
+
+/// The same run for a command that says on **stderr** how far it is, with no bound on how long it
+/// takes: it is killed once it has said nothing for `quiet` (SKEIN-2075). For work whose length is
+/// the size of what it was given, where any total is too short for somebody's.
+pub(crate) fn output_while_heard(
+    cmd: &mut Command,
+    quiet: Duration,
+) -> Result<std::process::Output, String> {
+    run_bounded(cmd, None, Limit::Quiet(quiet), None)
+}
+
+/// When [`run_bounded`] gives a command up.
+#[derive(Clone, Copy)]
+enum Limit {
+    /// This long after it started.
+    Whole(Duration),
+    /// This long after it last wrote to stderr, or started.
+    Quiet(Duration),
 }
 
 /// The body both of the above share: spawn, drain, wait, kill on expiry.
@@ -506,7 +525,7 @@ pub(crate) fn output_with_timeout_fed(
 fn run_bounded(
     cmd: &mut Command,
     feed: Option<Vec<u8>>,
-    timeout: Duration,
+    limit: Limit,
     mut watch: Option<&mut dyn FnMut(&str)>,
 ) -> Result<std::process::Output, String> {
     use std::io::Read as _;
@@ -579,8 +598,29 @@ fn run_bounded(
     // and the loop below hands it on. Unwatched, the drain is the plain read it always was.
     let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
     let watched = watch.is_some();
+    let start = std::time::Instant::now();
+    // When stderr last said anything, in milliseconds since `start`.
+    let heard = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let hears = matches!(limit, Limit::Quiet(_)).then(|| heard.clone());
     let err_h = match start_thread(move || {
         let mut v = Vec::new();
+        if let Some(heard) = hears {
+            // By what arrives and not by the line: a command redraws its progress on one line.
+            let mut some = [0u8; 4096];
+            loop {
+                match err_pipe.read(&mut some) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let now = start.elapsed().as_millis() as u64;
+                        heard.store(now, std::sync::atomic::Ordering::Relaxed);
+                        v.extend_from_slice(&some[..n]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            return v;
+        }
         if watched {
             use std::io::BufRead as _;
             let mut reader = std::io::BufReader::new(err_pipe);
@@ -600,7 +640,6 @@ fn run_bounded(
             return Err(no_thread(cmd, &e));
         }
     };
-    let start = std::time::Instant::now();
     let mut interrupted_at: Option<std::time::Instant> = None;
     let status = loop {
         // The interrupt arm is checked first and deliberately does NOT call `try_wait`: the child's
@@ -629,15 +668,22 @@ fn run_bounded(
         }
         match child.try_wait() {
             Ok(Some(st)) => break st,
-            Ok(None) if start.elapsed() >= timeout => {
-                end_group(&mut child);
-                return Err(format!(
-                    "{} did not finish within {} and was killed",
-                    program_of(cmd),
-                    budget(timeout)
-                ));
+            Ok(None) => {
+                let over = match limit {
+                    Limit::Whole(timeout) => (start.elapsed() >= timeout)
+                        .then(|| format!("did not finish within {}", budget(timeout))),
+                    Limit::Quiet(quiet) => {
+                        let last = heard.load(std::sync::atomic::Ordering::Relaxed);
+                        (start.elapsed() >= Duration::from_millis(last) + quiet)
+                            .then(|| format!("made no progress for {}", budget(quiet)))
+                    }
+                };
+                if let Some(over) = over {
+                    end_group(&mut child);
+                    return Err(format!("{} {over} and was killed", program_of(cmd)));
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => {
                 end_group(&mut child);
                 return Err(format!("waiting for {}: {e}", program_of(cmd)));
@@ -2196,6 +2242,30 @@ mod tests {
             !why.contains("start"),
             "a slow command was reported as one that did not start: {why}"
         );
+    }
+
+    /// **A command that goes on saying how far it is is not cut off, and one that stops is**
+    /// (SKEIN-2075). The first runs for twice the time it may be quiet, redrawing one line as git
+    /// does.
+    ///
+    /// What would make it fail: a bound on the whole run (the first is killed), progress read by the
+    /// line (it never ends one), or no bound at all (the second runs its 30 seconds and passes).
+    #[test]
+    fn a_command_is_cut_off_only_once_it_has_gone_quiet() {
+        let quiet = Duration::from_secs(2);
+        let mut moving = Command::new("sh");
+        moving.args([
+            "-c",
+            "for i in 1 2 3 4 5 6 7 8; do printf 'at %s\\r' $i >&2; sleep 0.5; done; echo whole",
+        ]);
+        let out = output_while_heard(&mut moving, quiet).expect("it was moving all the time");
+        assert_eq!(out.stdout, b"whole\n");
+        assert!(out.stderr.ends_with(b"at 8\r"), "{:?}", out.stderr);
+
+        let mut stalled = Command::new("sh");
+        stalled.args(["-c", "printf 'at 1\\r' >&2; exec sleep 30"]);
+        let why = output_while_heard(&mut stalled, quiet).expect_err("it stalled");
+        assert_eq!(why, "`sh` made no progress for 2s and was killed");
     }
 
     /// **A machine that will not give skein a thread is an error, not a panic** (SKEIN-1823), and

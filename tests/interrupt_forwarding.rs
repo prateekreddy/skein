@@ -9,7 +9,7 @@
 //!
 //! **The command under the interrupt is a real one.** `skein add <url>` mirrors the repository a
 //! person names, while they wait at the terminal: `repos::add_repo` -> `repos::mirror` ->
-//! `util::bounded_output("git clone --mirror", 300s)` -> `run_bounded`. So the fixture is a `git` of
+//! `util::output_while_heard`, 300s of quiet -> `run_bounded`. So the fixture is a `git` of
 //! this test's own first on PATH: every other git call passes through to the real one, and the
 //! clone is a shell that backgrounds its work and waits — the shape every wrapper skein runs has,
 //! and the shape that makes the difference visible: POSIX has a non-interactive shell set `SIGINT`
@@ -22,7 +22,7 @@
 //! **Why the deadline matters to the reading.** The deadline would end the group too. An assertion
 //! that waited for it would pass against a skein that forwards nothing, so everything below is
 //! timed: the interrupt lands about a second in, and what it claims has to have happened long
-//! before the clone's 300s budget could have.
+//! before the clone's 300s of quiet could have.
 
 mod common;
 
