@@ -961,9 +961,12 @@ if [ -f "$server" ] && [ ! -L "$server" ] && [ ! -L "$skein_dir/current" ]; then
   relink "releases/$before" "$skein_dir/current"
 fi
 
-# The swap: what was current becomes previous, and the new build becomes current.
+# The swap: the new build becomes current, and what was current becomes previous. A current that
+# never answered (it has no `answered`, which the doorway writes) does not take the place of a
+# previous that did: after two bad updates that one is still the build the doorway falls back to.
 was=$(readlink "$skein_dir/current" 2>/dev/null || true)
-if [ -n "$was" ] && [ -d "$skein_dir/$was" ]; then
+if [ -n "$was" ] && [ -d "$skein_dir/$was" ] \
+  && { [ -e "$skein_dir/$was/answered" ] || [ ! -e "$skein_dir/previous/answered" ]; }; then
   relink "$was" "$skein_dir/previous"
 fi
 relink "releases/$release" "$skein_dir/current"

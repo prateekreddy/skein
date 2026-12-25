@@ -1694,6 +1694,54 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
     );
 }
 
+/// **After two updates in a row that never answered, the last build that did is still kept, and it
+/// is the one started** (SKEIN-2077).
+///
+/// The first bad update ends with neither build answering, which leaves the bad one as `current`:
+/// the good build is made unable to start for the length of it, as one would be that finds its port
+/// or its volume busy. It is mended, and a second bad update follows.
+///
+/// What would make it fail: the swap making whatever was `current` the `previous` build, answered
+/// or not. The second update then keeps `broken2`, deletes `aaaa111`, and nothing is left to serve.
+#[test]
+fn two_bad_updates_in_a_row_leave_the_last_build_that_answered() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let good = fs::canonicalize(fleet.fleet_root.join(".skein/current")).unwrap();
+    let serves = fs::read_to_string(good.join("skein-server")).unwrap();
+    let put = |body: &str| {
+        let staged = good.join("skein-server.tmp");
+        crate::common::write_executable(&staged, body);
+        fs::rename(&staged, good.join("skein-server")).unwrap();
+    };
+
+    put("#!/bin/sh\nexit 3\n");
+    let (ok, said) = fleet.bootstrap("broken2", 30);
+    assert!(
+        !ok && fleet.link("current").starts_with("releases/broken2"),
+        "the fixture is wrong: the first bad update did not end with neither build answering:\n{said}"
+    );
+
+    put(&serves);
+    let (_, said) = fleet.bootstrap("broken3", 30);
+    assert!(
+        good.join("skein-server").is_file(),
+        "the last build that answered was deleted by the second bad update:\n{said}"
+    );
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "the last build that answered was not started again; the cockpit answers as {:?}:\n{said}",
+        fleet.answering()
+    );
+}
+
 /// What `release-state` says, one `key=value` a line, or empty when there is none.
 fn release_state(fleet: &Install) -> String {
     fs::read_to_string(fleet.fleet_root.join(".skein/release-state")).unwrap_or_default()
