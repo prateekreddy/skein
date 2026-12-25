@@ -213,7 +213,7 @@ reaches = { doorway = 1, fleet = 5, ghbroker = 8, github = 1, health = 3, machin
 # is `warden/sightings`', from the host side, and the rest of skein's listing went with SKEIN-1513.
 #
 # `health` came off this list with its `sbx` row (SKEIN-1513). Its two were not reaches at all:
-# they were the check's own name, in `CHECK_LABELS` and in `checks_with_banner`. A third used to be
+# they were the check's own name, in two lists of the report. A third used to be
 # `program_on_path("sbx")`, and SKEIN-576 deleted the question along with the answer: whether `sbx`
 # is on `$PATH` decides nothing from inside the fleet, since `sbx ls` asks about the HOST's machine
 # and this process is not standing on it.

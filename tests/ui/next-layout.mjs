@@ -204,15 +204,6 @@ async function cockpit(w, h) {
   const page = await browser.newPage({ viewport: { width: w, height: h } });
   page.setDefaultTimeout(8000);
   page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
-  await page.route("**/api/boxes/*/settings", route => {
-    const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
-    route.fulfill(json({
-      name, repo: "alpha", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "",
-      privileged: false, exposure: "covered", own_disk: "", effective_connection: "", effective_git_name: "A Dev",
-      effective_git_email: "dev@example.com", effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "",
-    }));
-  });
-  await page.route("**/api/sync", route => route.fulfill(json({ connections: [], ready: true })));
   // The move dialog's measurements and paired machines, so it draws in full: the plan's shape is
   // `volume::carry::MovePlan`, the peers' `next-move.mjs`'s.
   const part = (bytes, size) => ({ bytes, size });

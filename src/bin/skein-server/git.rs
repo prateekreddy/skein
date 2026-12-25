@@ -422,12 +422,15 @@ pub(super) async fn api_git_credential_remove(
 /// Its own route rather than a field on the panel's GET, because it spends real round trips — one
 /// per repo — and the panel is polled. This only ever runs on a click.
 pub(super) async fn api_git_probe() -> Answer<Vec<skein::gitgate::ProbeResult>> {
-    blocking(skein::gitgate::probe_credentials).await.map(Json)
+    let tried = blocking(skein::gitgate::probe_credentials).await.map(Json);
+    skein::reconcile::happened(skein::reconcile::Happened::Credentials);
+    tried
 }
 
 /// Withdraw a grant. Effective immediately for the decision, and within a tick for the token.
 pub(super) async fn api_git_grant_revoke(
-    Path((name, repo)): Path<(String, String)>,
+    BoxName(name): BoxName,
+    Path((_, repo)): Path<(String, String)>,
 ) -> Result<StatusCode, Refused> {
     // The repo arrives percent-encoded (`owner%2Fname`) because it is one path segment holding a
     // slash. axum decodes it before it reaches here.
@@ -453,35 +456,6 @@ pub(super) async fn api_git_pair_withdraw(Json(r): Json<PairReq>) -> Result<Stat
     blocking(move || skein::gitgate::withdraw_pair(&r.from, &r.repo))
         .await?
         .map_err(bad)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct PrivilegedReq {
-    on: bool,
-}
-
-/// Make one box the workshop box, or return it to being ordinary. Next start.
-pub(super) async fn api_set_box_privileged(
-    BoxName(name): BoxName,
-    Json(r): Json<PrivilegedReq>,
-) -> Result<StatusCode, Refused> {
-    skein::fleet::set_box_privileged(&name, r.on).map_err(bad)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Let one box start with no mount cover, or take that permission away (SKEIN-863). Next start.
-///
-/// The cockpit's half of `skein start <box> --uncovered`: the same `declared/<box>/uncovered` flag
-/// through the same [`skein::fleet::allow_uncovered`], so the refusal in `fleet::refuse_if_uncovered`
-/// can name a switch as well as a command. The body is privileged's, and so is the guard: the
-/// router's `gate` layer, which a box fails because the fleet's token is out of its reach. A box
-/// granting itself this would hand itself every other repository's files.
-pub(super) async fn api_set_box_uncovered(
-    BoxName(name): BoxName,
-    Json(r): Json<PrivilegedReq>,
-) -> Result<StatusCode, Refused> {
-    skein::fleet::allow_uncovered(&name, r.on).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

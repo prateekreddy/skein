@@ -544,7 +544,6 @@ fn run_bounded(
     limit: Limit,
     mut watch: Option<&mut dyn FnMut(&str)>,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read as _;
     use std::io::Write as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
@@ -577,8 +576,7 @@ fn run_bounded(
     // Registered before this side can block on anything, so a Ctrl-C arriving between the spawn
     // and the first `try_wait` finds the group rather than an empty table.
     let forwarding = forwarding(child.id() as libc::pid_t);
-    let (Some(mut out_pipe), Some(mut err_pipe)) = (child.stdout.take(), child.stderr.take())
-    else {
+    let (Some(out_pipe), Some(err_pipe)) = (child.stdout.take(), child.stderr.take()) else {
         end_group(&mut child);
         return Err(format!("{} started without pipes", program_of(cmd)));
     };
@@ -599,61 +597,53 @@ fn run_bounded(
             return Err(no_thread(cmd, &e));
         }
     }
-    let out_h = match start_thread(move || {
-        let mut v = Vec::new();
-        let _ = out_pipe.read_to_end(&mut v);
-        v
-    }) {
-        Ok(h) => h,
-        Err(e) => {
-            end_group(&mut child);
-            return Err(no_thread(cmd, &e));
-        }
-    };
-    // Line by line only when somebody is watching: each line goes down the channel as it is read,
-    // and the loop below hands it on. Unwatched, the drain is the plain read it always was.
+    // Line by line as well when somebody is watching: each line goes down the channel as it is read,
+    // and the loop below hands it on.
     let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
     let watched = watch.is_some();
     let start = std::time::Instant::now();
-    // When stderr last said anything, in milliseconds since `start`.
+    // When stderr last said anything, in milliseconds since `start`. By what arrives and not by the
+    // line: a command redraws its progress on one line.
     let heard = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let hears = matches!(limit, Limit::Quiet(_)).then(|| heard.clone());
-    let err_h = match start_thread(move || {
-        let mut v = Vec::new();
-        if let Some(heard) = hears {
-            // By what arrives and not by the line: a command redraws its progress on one line.
-            let mut some = [0u8; 4096];
-            loop {
-                match err_pipe.read(&mut some) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let now = start.elapsed().as_millis() as u64;
-                        heard.store(now, std::sync::atomic::Ordering::Relaxed);
-                        v.extend_from_slice(&some[..n]);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
+    let hears = heard.clone();
+    let kept = || std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let (stdout, stderr) = (kept(), kept());
+    let (keep_out, keep_err) = (stdout.clone(), stderr.clone());
+    let keep = |kept: &std::sync::Mutex<Vec<u8>>, piece: &[u8]| {
+        kept.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(piece)
+    };
+    let drain = crate::drain::Drain::default();
+    let mut cut = crate::drain::Lines::default();
+    let read = drain
+        .read(out_pipe, move |piece| keep(&keep_out, piece), start_thread)
+        .and_then(|()| {
+            let each = move |piece: &[u8]| {
+                let now = start.elapsed().as_millis() as u64;
+                hears.store(now, std::sync::atomic::Ordering::Relaxed);
+                keep(&keep_err, piece);
+                if watched {
+                    cut.take(piece, |line| {
+                        let line = String::from_utf8_lossy(line).trim_end().to_string();
+                        let _ = lines_tx.send(line);
+                    });
                 }
-            }
-            return v;
-        }
-        if watched {
-            use std::io::BufRead as _;
-            let mut reader = std::io::BufReader::new(err_pipe);
-            let mut one = Vec::new();
-            while reader.read_until(b'\n', &mut one).unwrap_or(0) > 0 {
-                let _ = lines_tx.send(String::from_utf8_lossy(&one).trim_end().to_string());
-                v.append(&mut one);
-            }
-        } else {
-            let _ = err_pipe.read_to_end(&mut v);
-        }
-        v
-    }) {
-        Ok(h) => h,
-        Err(e) => {
-            end_group(&mut child);
-            return Err(no_thread(cmd, &e));
+            };
+            drain.read(err_pipe, each, start_thread)
+        });
+    if let Err(e) = read {
+        end_group(&mut child);
+        return Err(no_thread(cmd, &e));
+    }
+    // Why it is given up now, if it is: `more` past what the caller allowed.
+    let over = |more: Duration| match limit {
+        Limit::Whole(timeout) => (start.elapsed() >= timeout + more)
+            .then(|| format!("did not finish within {}", budget(timeout))),
+        Limit::Quiet(quiet) => {
+            let last = heard.load(std::sync::atomic::Ordering::Relaxed);
+            (start.elapsed() >= Duration::from_millis(last) + quiet + more)
+                .then(|| format!("made no progress for {}", budget(quiet)))
         }
     };
     let mut interrupted_at: Option<std::time::Instant> = None;
@@ -685,16 +675,7 @@ fn run_bounded(
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
-                let over = match limit {
-                    Limit::Whole(timeout) => (start.elapsed() >= timeout)
-                        .then(|| format!("did not finish within {}", budget(timeout))),
-                    Limit::Quiet(quiet) => {
-                        let last = heard.load(std::sync::atomic::Ordering::Relaxed);
-                        (start.elapsed() >= Duration::from_millis(last) + quiet)
-                            .then(|| format!("made no progress for {}", budget(quiet)))
-                    }
-                };
-                if let Some(over) = over {
+                if let Some(over) = over(Duration::ZERO) {
                     end_group(&mut child);
                     return Err(format!("{} {over} and was killed", program_of(cmd)));
                 }
@@ -707,21 +688,29 @@ fn run_bounded(
         }
     };
     // Dropped here rather than at the end of the scope: between the reap inside `try_wait` above
-    // and this line the table still names a pid the kernel may now reuse, and the joins below are
+    // and this line the table still names a pid the kernel may now reuse, and the wait below is
     // not instant. See [`FORWARD_TO`].
     drop(forwarding);
-    let stdout = out_h.join().unwrap_or_default();
-    let stderr = err_h.join().unwrap_or_default();
-    // What the drain read after the loop's last look: the drain has ended, so this is the rest.
+    // The command has answered, and everything it wrote is in its pipes. What it left behind may
+    // hold them open, and is waited for no longer than the command itself would have been: past that,
+    // what was read is the answer (SKEIN-2120). It is not killed: its group's leader is reaped, so
+    // the group's number may be another's by now.
+    drain.finish(|| match over(crate::drain::DRAIN) {
+        Some(_) => None,
+        None => Some(Duration::from_millis(50)),
+    });
     if let Some(see) = watch.as_mut() {
         for said in lines.try_iter() {
             see(&said);
         }
     }
+    let read = |kept: &std::sync::Mutex<Vec<u8>>| {
+        std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner()))
+    };
     Ok(std::process::Output {
         status,
-        stdout,
-        stderr,
+        stdout: read(&stdout),
+        stderr: read(&stderr),
     })
 }
 
@@ -742,6 +731,16 @@ pub(crate) fn process_now(pid: u64) -> Option<(String, u64)> {
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     Some((boot.trim().to_string(), parse_proc_starttime(&stat)?))
+}
+
+/// Whether the process `who` names ([`process_now`]) still runs. One that ended and nobody reaped
+/// does not.
+pub fn still_runs(who: &(u32, String, u64)) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", who.0)).unwrap_or_default();
+    let ended = stat
+        .rsplit_once(')')
+        .is_none_or(|(_, rest)| rest.trim_start().starts_with('Z'));
+    !ended && process_now(who.0.into()) == Some((who.1.clone(), who.2))
 }
 
 /// End the whole process group `child` leads, and reap `child`.
@@ -1846,6 +1845,13 @@ fn shorten_under(p: &str, home: Option<&str>) -> String {
     }
 }
 
+/// The message of a caught panic.
+pub fn panic_said(panic: &(dyn std::any::Any + Send)) -> String {
+    let said = panic.downcast_ref::<&str>().map(|s| s.to_string());
+    said.or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".into())
+}
+
 /// A duration in seconds as the fleet says it: `12s ago`, `4m ago`, `3h ago`, `2d ago`.
 ///
 /// One copy, because three had grown — the fleet row, the verify chip and now provenance — and
@@ -2322,6 +2328,29 @@ mod tests {
         stalled.args(["-c", "printf 'at 1\\r' >&2; exec sleep 30"]);
         let why = output_while_heard(&mut stalled, quiet).expect_err("it stalled");
         assert_eq!(why, "`sh` made no progress for 2s and was killed");
+    }
+
+    /// **A command whose output something it left behind holds open still ends by its bound**, with
+    /// what it said (SKEIN-2120). What would make this fail: the pipes waited for with no limit,
+    /// which takes the thirty seconds the `sleep` lives.
+    #[test]
+    fn a_command_ends_by_its_bound_whatever_it_left_holding_its_output() {
+        let dir = tempdir();
+        let left = dir.join("left.pid");
+        let mut sh = Command::new("sh");
+        sh.arg("-c").arg(format!(
+            "sleep 30 & echo $! > {}; echo said",
+            left.display()
+        ));
+        let began = std::time::Instant::now();
+        let ran = output_with_timeout_why(&mut sh, Duration::from_secs(1));
+        let took = began.elapsed();
+        let pid = probe::pid_in(&left).expect("the command wrote down what it left");
+        assert!(probe::alive_named(pid, "sleep"), "nothing held the output");
+        // SAFETY: `kill` has no memory effects, and the pid is the `sleep` this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(took < Duration::from_secs(15), "it took {took:?}");
+        assert_eq!(ran.unwrap().stdout, b"said\n");
     }
 
     /// **A machine that will not give skein a thread is an error, not a panic** (SKEIN-1823), and

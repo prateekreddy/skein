@@ -114,7 +114,9 @@ pub fn identities_unread() -> Option<Unread> {
 pub(super) fn update_identities<R>(
     f: impl FnOnce(&mut Identities) -> Result<R, String>,
 ) -> Result<R, String> {
-    crate::state::identities::update(&crate::config::skein_home(), first_identities, f)
+    let done = crate::state::identities::update(&crate::config::skein_home(), first_identities, f);
+    crate::reconcile::happened(crate::reconcile::Happened::Identities);
+    done
 }
 
 /// Every write token across every identity, in order, with the derived fields settled.

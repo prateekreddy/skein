@@ -48,7 +48,9 @@ State comes in four kinds, and each has its own rule:
 
 - **declared**: what the person told skein. `config.json` and `repos.json` are written under a lock
   (`config::update_config`, `repos::update_repos`, both through `state::locks::hold`). A box's placement
-  record is declared state too (§4).
+  record is declared state too (§4), and so is what the person set for one box, each setting one
+  record in `SETTINGS` (`src/bin/skein-server/boxsettings.rs`): its words, when a change takes
+  effect, its reader and its writer, behind one route.
 - **recorded**: what skein and the boxes write as they work: transcripts, status, the mailbox. Many
   writers, so one file per writer or a lock.
 - **requested**: what a box files in its outbox. It is input, never authoritative (§2.2).
@@ -146,7 +148,9 @@ A reconciler compares what is with what should be, and closes the gap. `reconcil
 one: a name, what it keeps, the wait between passes, and one pass, which returns what it closed or
 why it could not. `reconcile::start` runs each on a task of its own and records every pass in the
 server's `reconcile::Registry`: last start and end, `ok` or `failed`, the reason, what was closed,
-and failures in a row. A pass that errs or panics is recorded and the next one runs; nothing a pass
+and failures in a row. A reconciler can name what it does not wait out its period for
+(`Reconciler::on`): whatever did it says so with `reconcile::happened`, which knows no loop by name.
+A pass that errs or panics is recorded and the next one runs; nothing a pass
 does ends its loop. `GET /api/reconcilers` lists every registered reconciler with that status, so an
 unattended job's last run and result are in one place rather than in the server's log
 (`src/bin/skein-server/reconcilers.rs`). Every unattended loop is on it. Three run on clocks of
@@ -167,10 +171,12 @@ the pass ends.
 | `pairs` (`gitgate::answer_by_pairs`, `gitgate::close_unanswerable`), every thirty seconds | a write request a standing pair grant covers, granted, and one that could only be denied, closed with the reason |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
 | `disk-asks` (`diskask::settle_covered`, carrying out `state::disk::reconcile`), each minute | no disk ask left waiting once the allowance covers it |
-| `revocations`, `moves`, `uploads`, every five minutes | a revocation retried, a finished move's sealed file and an abandoned upload removed |
+| `moves` (`drive_moves` in `src/bin/skein-server/repomove.rs`), every thirty seconds | each repo's move going on from its record, or called off; the file of one that is over removed |
+| `revocations`, `uploads`, every five minutes | a revocation retried, an abandoned upload removed |
 | `heavy-jobs` (`jobs::watch_jobs`), its own clock | the fleet's heavy-work queue |
 | `paired-machines` (`machine::look::look_once`) | the machine port as its switch says, each paired machine told this one's status, and its own heard |
 | `fleet-disk` (`announce::watch_fleet_disk`), `box-resources` | the fleet's disk and each box's resource file |
+| `git-check` to `repairs-check` (`health::LOOKS`), each on its own period | the last result of each health check, which the report, `/api/health` and the Inbox read |
 | `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |
@@ -180,7 +186,8 @@ the pass ends.
 | `docker` (`dockerd::look_once`), its own thread | the sandbox's Docker daemon alive |
 
 Server start also runs one-shot repairs before the loops: `fleet::heal_fleet` and the sweeps beside
-it.
+it. The port answers meanwhile, with the page and a 503 that says which step it is on, and does
+nothing it is asked until they are done (`src/bin/skein-server/starting.rs`, SKEIN-2120).
 
 `src/operation.rs` holds a box's lifecycle operations and which remembered answers each one makes
 wrong. No reconciler is handed an operation as a value.

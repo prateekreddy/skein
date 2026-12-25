@@ -436,7 +436,6 @@ mod tests {
         for f in [
             "skein/bin/box-status.sh",
             "skein/bin/box-journal.sh",
-            "skein/bin/box-token-usage.sh",
             "skein/bin/sandbox-bootstrap.sh",
             "skein/bin/shared-home.sh",
             "skein/bin/agent-guide.sh",

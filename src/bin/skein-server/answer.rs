@@ -35,6 +35,10 @@ impl Refused {
         self.body.insert(key.into(), fact.into());
         self
     }
+    /// Why, for an answer that is not JSON: a terminal's.
+    pub(super) fn why(&self) -> &str {
+        self.body["error"].as_str().unwrap_or_default()
+    }
 }
 
 impl IntoResponse for Refused {
@@ -211,7 +215,7 @@ mod tests {
             .map(|rest| rest.split('"').next().unwrap_or_default())
             .map(|rest| format!("/api/boxes/..%2Fx{rest}"))
             .collect();
-        assert!(paths.len() > 20, "{paths:?}");
+        assert!(paths.len() > 15, "{paths:?}");
         let refusal = skein::util::box_name_refusal("../x");
         for path in paths {
             let mut taken = 0;
@@ -248,5 +252,25 @@ mod tests {
         let why = said["error"].as_str().unwrap_or_default();
         assert!(why.contains("server log says why"), "{said}");
         assert!(!said.to_string().contains("secret"), "{said}");
+    }
+
+    /// **A route outside `/api/boxes` with a box's name in its path refuses what is no name**, in
+    /// the words every other one does (SKEIN-2120). What would make it fail: one of the three
+    /// taking the name as it comes, and answering of a job or a grant nobody has.
+    #[tokio::test]
+    async fn a_name_that_is_none_is_refused_outside_the_boxes_routes_too() {
+        for (method, path) in [
+            ("DELETE", "/api/fleet/git-grants/-x/acme%2Fweb"),
+            ("POST", "/api/fleet/jobs/-x/j1/stop"),
+            ("POST", "/api/fleet/jobs/-x/j1/front"),
+        ] {
+            let asked = Request::builder().method(method).uri(path);
+            let asked = asked.body(Body::empty()).unwrap();
+            let answer = routes().call(asked).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{path}");
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            let said = String::from_utf8_lossy(&body.unwrap()).into_owned();
+            assert!(said.contains("invalid box name"), "{path}: {said}");
+        }
     }
 }

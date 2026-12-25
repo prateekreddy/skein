@@ -171,71 +171,40 @@ fn days_said(n: i64) -> String {
     }
 }
 
-/// The line itself: ask GitHub about every credential skein holds, and say what it answered.
-///
-/// **Behind a gate, and the gate is not an optimisation.** `/api/health` is polled every fifteen
-/// seconds by every open board, and this costs one HTTP request per stored credential — so without
-/// one, a fleet with three tokens and four tabs open would spend a thousand requests an hour asking
-/// a question whose answer changes once a day. **An hour, not the six that a date's own pace would
-/// justify**, because the gate remembers an `unknown` exactly as readily as an answer: a moment's
-/// unreachable GitHub would otherwise sit on the board saying so all afternoon.
+/// The look at every GitHub credential skein holds: when each stops working, one request each. Its
+/// readings are kept for the GitHub line, which says when one is refused ([`credential_readings`]).
 ///
 /// **It does not reach out from a test.** Same rule and same reason as `github_reach_health`: a
 /// test must not spend the box's shared api.github.com budget, and a unit test that depends on a
 /// network is a test that fails for somebody else's reason. The sentences are proven through
 /// [`token_expiry_line`], which needs neither.
-pub fn token_expiry_health() -> HealthCheck {
-    match credential_readings() {
-        Some(lives) => token_expiry_line(&lives, &crate::place::fleet_sandbox()),
-        Option::None if crate::util::in_test() => HealthCheck::unknown("not asked from a test"),
-        Option::None => HealthCheck::unknown("skein has not been able to ask GitHub yet"),
-    }
-}
-
-/// What GitHub said about every credential skein holds, behind the hourly gate
-/// [`token_expiry_health`] describes — one reading, read by the expiry line and by the GitHub line
-/// ([`credential_refusal_line`]), so asking it for both costs nothing more (SKEIN-1277).
-///
-/// **Asked again at once when a credential is stored, replaced or forgotten**: a reading that says
-/// a token is refused must not outlive the token, or the person who just replaced it is told for
-/// an hour that the new one is refused. `None` from a test, which must not reach GitHub.
-pub(crate) fn credential_readings() -> Option<Vec<crate::gitgate::CredentialLife>> {
-    static GATE: crate::util::Gate<Vec<crate::gitgate::CredentialLife>> = crate::util::Gate::new();
-    static READ_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    // Whether the reading the gate holds has a refusal in it, which decides how long it is believed.
-    static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) fn look_at_the_tokens() -> Found {
     if crate::util::in_test() {
-        return Option::None;
+        return HealthCheck::unknown("not asked from a test").into();
     }
-    let now = crate::gitgate::credentials_generation();
-    if READ_AT.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
-        GATE.invalidate();
+    let lives = crate::gitgate::credential_lives(chrono::Utc::now());
+    let line = token_expiry_line(&lives, &crate::place::fleet_sandbox());
+    let refused = lives.iter().any(|c| c.life.refused());
+    *READINGS.lock().unwrap_or_else(|e| e.into_inner()) = lives;
+    Found {
+        again: refused.then_some(REFUSED_AGAIN),
+        ..line.into()
     }
-    let fresh = readings_fresh(REFUSED.load(std::sync::atomic::Ordering::Relaxed));
-    GATE.get(fresh, || {
-        let lives = crate::gitgate::credential_lives(chrono::Utc::now());
-        REFUSED.store(
-            lives.iter().any(|c| c.life.refused()),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        Some(lives)
-    })
 }
 
-/// How long a credential reading is believed: an hour, or **five minutes when GitHub refused a
-/// credential in it** (SKEIN-1277).
-///
-/// Storing, replacing or forgetting a token in Settings re-reads at once
-/// ([`crate::gitgate::credentials_generation`]), but the commonest fix happens where skein cannot
-/// see it — `gh auth login` again, a new `$GH_TOKEN` for the sandbox — and an hour-long refusal
-/// would go on calling a fixed fleet broken. A healthy reading keeps the hour: it is only an
-/// expiry date, and asking every five minutes would spend a request per credential for nothing.
-pub(crate) fn readings_fresh(refused: bool) -> std::time::Duration {
-    match refused {
-        true => std::time::Duration::from_secs(5 * 60),
-        false => std::time::Duration::from_secs(60 * 60),
-    }
+/// What GitHub last said of each credential.
+static READINGS: std::sync::Mutex<Vec<crate::gitgate::CredentialLife>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// [`READINGS`] as last read, asking GitHub nothing (SKEIN-1277); empty before the first look.
+pub(super) fn credential_readings() -> Vec<crate::gitgate::CredentialLife> {
+    READINGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+
+/// How soon a refused credential is asked about again (SKEIN-1277). One replaced in Settings is
+/// asked about at once, but the commonest fix is where skein cannot see it: `gh auth login` again,
+/// or a new `$GH_TOKEN` for the sandbox.
+pub(super) const REFUSED_AGAIN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// **The GitHub line is not satisfied while GitHub refuses a credential skein holds** (SKEIN-1277).
 ///
@@ -501,20 +470,15 @@ mod tests {
 
     /// **A refusal is re-read within minutes; a healthy reading keeps the hour** (SKEIN-1277).
     ///
-    /// A token fixed outside skein — `gh auth login`, a new `$GH_TOKEN` — bumps nothing skein can
-    /// see, so a refused reading must age out on its own and soon. What makes this fail: one TTL for
-    /// both (either assertion, depending on which), e.g. `true => 60 * 60`.
+    /// A token fixed outside skein (`gh auth login`, a new `$GH_TOKEN`) is nothing skein can see,
+    /// so a refused reading must age out on its own and soon. What makes this fail: the look's
+    /// period cut below the hour, or [`REFUSED_AGAIN`] raised to it.
     #[test]
     fn a_refused_reading_is_re_read_within_minutes_and_a_healthy_one_keeps_the_hour() {
         use std::time::Duration;
-        assert!(
-            readings_fresh(true) <= Duration::from_secs(5 * 60),
-            "a refusal must not stand for an hour after the token is fixed outside skein"
-        );
-        assert!(
-            readings_fresh(false) >= Duration::from_secs(60 * 60),
-            "a healthy reading is only an expiry date, and keeps the hourly gate"
-        );
+        let look = LOOKS.iter().find(|l| l.answers[0].key == "token_expiry");
+        assert!(look.unwrap().every >= Duration::from_secs(60 * 60));
+        assert!(REFUSED_AGAIN <= Duration::from_secs(5 * 60));
     }
 
     /// **A reading skein could not take is never a pass, and never hides a fault** (SKEIN-928).

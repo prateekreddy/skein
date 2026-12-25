@@ -1070,14 +1070,6 @@ pub fn migrate_send_for_move(
             why
         }
     })?;
-    // Or the new fleet and this one would each hold, and file, what a box that ended with its
-    // machine had not.
-    for why in super::rollback::file_runs(&home) {
-        said.push(format!(
-            "A box's run could not be filed, so if the move is rolled back some of its turns may \
-             be counted twice. {why}"
-        ));
-    }
     let read = take_stock(&fleet, &home);
     let (report, created) =
         send(file, options, true).map_err(|why| format!("{why}\n{held_line}"))?;
@@ -1141,7 +1133,7 @@ fn send(file: &str, options: &SendOptions, stopped: bool) -> Result<(String, Str
         "Backed up to {}\n{space}\nWritten: {}, {} unit(s), {entries} entries, each unit checked \
          by SHA-256.\n\nIncluded: every box directory (checkouts, git history, stashes, worktrees, \
          uncommitted and ignored files, homes), conversations, repository stores and mirrors, \
-         skein's settings and queues, each box's last words, journal and token counts, the owner's \
+         skein's settings and queues, each box's last words and journal, the owner's \
          rules, and the history of every repo's memory.\n\nNOT included:\n  {}\n{}\nThis file is NOT encrypted. \
          Conversations and files such as .env can hold secrets, so keep it somewhere private.\n\
          {}Restore with: skein migrate receive {} --into <empty-dir>",

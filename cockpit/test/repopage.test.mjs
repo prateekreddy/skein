@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoArchiveAsk, repoWorking, repoBoxLoss, repoCi, repoCiBuilds, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
+  REPO_SETTING_WHEN, repoArchive, repoArchiveAsk, repoWorking, repoBoxLoss, repoCi, repoCiBuilds, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMoveRestarted, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
   repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
 import { fmtGB, fmtGb } from "../src/sizes.mjs";
@@ -225,6 +225,19 @@ test("a repo in a move reads as waiting here, moving, or moved, each with what i
 
   const byFile = repoMove({ id: "acme", moving: { to: { file: "/tmp/acme.skein" }, at: "", arrived: true }, moved_to: "the file /tmp/acme.skein" });
   assert.match(byFile.back.says, /^skein cannot see the machine the file went to\./);
+});
+
+// Broken by: a restart during a move left unsaid; what is said of one called off lost with the move;
+// a move no restart touched saying anything new.
+test("a repo whose move a restart touched says how it goes or how it ended", () => {
+  const moving = { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z", stage: "send" };
+  assert.equal(repoMoveRestarted({ id: "acme", moving: { ...moving, said: "x" } }), null);
+  assert.equal(repoMoveRestarted({ id: "acme", move_ended: { said: "x" } }), null);
+  assert.deepEqual(repoMoveRestarted({ id: "acme", moving: { ...moving, restarted: true, said: "it waits" } }), { says: "it waits", open: true });
+  assert.match(repoMoveRestarted({ id: "acme", moving: { ...moving, restarted: true } }).says, /it goes on/);
+  assert.deepEqual(repoMoveRestarted({ id: "acme", move_ended: { said: "called off", restarted: true } }), { says: "called off", open: false });
+  const start = { ...moving, arrived: true, restarted: true, stage: "start" };
+  assert.match(repoMove({ id: "acme", moving: start, moved_to: "mac-studio" }).says, /not known to run there yet/);
 });
 
 // Broken by: a move not arrived reading as a plain archive, which hides that Unarchive calls it off.

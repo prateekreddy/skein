@@ -150,14 +150,6 @@ async function cockpit(w, h) {
   page.setDefaultTimeout(8000);
   page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
   await page.addInitScript(IN_PAGE);
-  await page.route("**/api/boxes/*/settings", route => {
-    const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
-    route.fulfill(json({
-      name, repo: "alpha", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "",
-      privileged: false, exposure: "covered", own_disk: "", effective_connection: "", effective_git_name: "A Dev",
-      effective_git_email: "dev@example.com", effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "",
-    }));
-  });
   const part = (bytes, size) => ({ bytes, size });
   await page.route("**/api/repos/alpha/move-plan", route => route.fulfill(json({
     id: "alpha", boxes: BOXES.map(key => ({ key, bytes: 1288490188, size: "1.2 GB" })), boxes_total: part(2576980376, "2.4 GB"),

@@ -13,7 +13,7 @@ use super::*;
 /// — is off, because the two failure directions are nothing like each other: guessing "privileged"
 /// hands one box every other box's credentials, and guessing "ordinary" costs a restart.
 pub fn box_is_privileged(name: &Name) -> bool {
-    declared_read(name, "privileged").unwrap_or_default().trim() == "1"
+    crate::state::declared::is_on(&skein_home(), name.as_str(), "privileged")
 }
 
 /// Make `name` the workshop box, or return it to being ordinary. Takes effect at its **next start**:
@@ -23,10 +23,7 @@ pub fn box_is_privileged(name: &Name) -> bool {
 /// privileged boxes is a thing someone may want and the cockpit shows plainly; silently un-privileging
 /// a box someone is working in, because they ticked a box elsewhere, is not.
 pub fn set_box_privileged(name: &Name, on: bool) -> Result<(), String> {
-    match on {
-        false => declared_clear(name, "privileged"),
-        true => declared_write(name, "privileged", b"1"),
-    }
+    crate::state::declared::turn(&skein_home(), name.as_str(), "privileged", on)
 }
 
 /// Has somebody deliberately allowed this box to start with no mount cover?
@@ -45,21 +42,21 @@ pub fn set_box_privileged(name: &Name, on: bool) -> Result<(), String> {
 /// Harmless once stale. It is only ever read for a box that is *already* uncovered, so a box that
 /// later matches a repository is covered whatever this says, and nothing has to clear it.
 pub fn uncovered_is_allowed(name: &Name) -> bool {
-    declared_read(name, "uncovered").unwrap_or_default().trim() == "1"
+    crate::state::declared::is_on(&skein_home(), name.as_str(), "uncovered")
 }
+
+/// The switch for [`allow_uncovered`] in the box's settings, as the refusal and the settings name it.
+pub const START_UNCOVERED: &str = "Start uncovered";
 
 /// Let `name` start with no mount cover, or take that permission away.
 ///
-/// Written by `skein start <box> --uncovered`, or by the "Start uncovered" switch on the box's
-/// settings in the cockpit (`POST /api/boxes/<name>/uncovered`, SKEIN-863) — the two deliberate
+/// Written by `skein start <box> --uncovered`, or by the [`START_UNCOVERED`] switch on the box's
+/// settings in the cockpit (`POST /api/boxes/<name>/settings`, SKEIN-863) — the two deliberate
 /// acts [`refuse_if_uncovered`] names. It persists on purpose: the refusal is met once, and every later restart, attach and
 /// heal of that box would otherwise meet it again with no way to answer from where the person is
 /// standing — `ensure_box_session` runs inside the server, where nobody is typing flags.
 pub fn allow_uncovered(name: &Name, on: bool) -> Result<(), String> {
-    match on {
-        false => declared_clear(name, "uncovered"),
-        true => declared_write(name, "uncovered", b"1"),
-    }
+    crate::state::declared::turn(&skein_home(), name.as_str(), "uncovered", on)
 }
 
 /// Where skein keeps what it has **decided** about a box, as opposed to what the box reports.
@@ -350,41 +347,21 @@ mod tests {
         }
     }
 
-    /// **The refusal names the cockpit's switch, by the label the cockpit draws** (SKEIN-863).
-    ///
-    /// A refusal that names a control the page does not have strands the person reading it, so the
-    /// two strings are checked against each other rather than each against itself. The command
-    /// stays in the refusal beside it, and the repository stays first: the switch is the escape.
-    ///
-    /// What makes this fail: the sentence naming "Start uncovered" dropped from
-    /// `refuse_if_uncovered`, or the row in `boxSettingRows` renamed without it.
+    /// **The refusal names the box settings' switch, after the repository** (SKEIN-863): the
+    /// repository is the fix and the switch the escape. What makes this fail: the sentence naming
+    /// either dropped from `refuse_if_uncovered`, or the two put the other way round.
     #[test]
-    fn the_refusal_names_the_switch_the_settings_pane_draws() {
+    fn the_refusal_names_the_repository_and_then_the_settings_switch() {
         let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
-        let Some(label) = crate::cockpit::bundle_says(
-            r#"boxSettingRows({ exposure: "uncovered" }).find(r => r.key === "uncovered").label"#,
-        ) else {
-            crate::testutil::skip("no node on this machine to run the cockpit bundle");
-            return;
-        };
-        assert_eq!(
-            label, "Start uncovered",
-            "the box settings pane draws the switch under another label"
-        );
-
         let refusal = refuse_if_uncovered(&crate::util::Name::new("adrift-main").unwrap())
             .expect_err("a box that matches no repository was not refused");
-        assert!(
-            refusal.contains(&format!("\"{label}\"")),
-            "the refusal does not name the cockpit's switch: {refusal}"
-        );
         let (repo, flag, switch) = (
             refusal.find("Add a repo").unwrap(),
             refusal.find("--uncovered").unwrap(),
-            refusal.find("Start uncovered").unwrap(),
+            refusal.find("\"Start uncovered\"").unwrap(),
         );
         assert!(
             repo < flag && repo < switch,

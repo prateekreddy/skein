@@ -5,8 +5,7 @@
 # <store>/settings.json. Modes (the hook event that drives each, in parens):
 #   stop  (Stop)          the turn ended → record the last assistant message. Preferred source is
 #                         the payload's last_assistant_message; fallback is the tail of the
-#                         transcript JSONL the payload points at (same file box-token-usage.sh
-#                         already parses — a proven read path).
+#                         transcript JSONL the payload points at.
 #   ask   (Notification, matcher permission_prompt|elicitation_dialog|agent_needs_input)
 #                         the agent is blocked on you → record the prompt it's blocked on
 #                         (the payload's `message` text).

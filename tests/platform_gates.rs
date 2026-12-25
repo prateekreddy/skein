@@ -83,10 +83,6 @@ const GATED: &[(&str, &str)] = &[
         "re-runs three of the mailbox tests, from a worktree whose clone points at a stand-in store",
     ),
     (
-        "box_token_usage_sums_new_assistant_entries_and_is_idempotent",
-        "drives box-token-usage.sh in the userland it is installed into",
-    ),
-    (
         "a_box_diff_is_measured_against_the_base_it_was_cloned_from",
         "drives box-diff.sh, and the clone script, in the userland they are installed into",
     ),

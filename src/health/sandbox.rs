@@ -78,11 +78,7 @@ pub(super) fn not_a_warden(said: String, asked: &str) -> HealthCheck {
     )
 }
 
-/// The warden line on its own, for `skein doctor`.
-///
-/// Public for the same reason [`health_report_gitgate`] is: the CLI builds its own list rather than
-/// rendering the whole report, so a check that is only reachable through `health_report` is one the
-/// terminal never shows.
+/// The warden line, from what answers now: the `warden` check, and what the server says at boot.
 pub fn warden_report() -> HealthCheck {
     warden_health(crate::warden_client::sighting())
 }
@@ -415,19 +411,11 @@ pub fn starts_health(unfinished: &[(String, String)]) -> HealthCheck {
     )
 }
 
-/// The boxes [`cover_health`] is about.
-///
-/// A separate entry point because `skein doctor` prints its lines one at a time rather than from a
-/// report, and the CLI is where somebody looks when the cockpit is the thing that is not running.
-pub fn uncovered_boxes() -> Vec<RestartToApply> {
-    RestartToApply::of(&crate::board::load_views())
-}
-
 /// The GitHub scope line, unless a repository's identity has more to say: one recorded and gone is a
 /// fault, and one not chosen yet a warning (SKEIN-2031). The question itself is a row of the Inbox
 /// of its own ([`crate::queue::identity_rows`]). A repository the owner set to no identity is
 /// neither.
-pub(super) fn git_scope_health() -> HealthCheck {
+pub(crate) fn git_scope_health() -> HealthCheck {
     let line = scope_line();
     if line.is_fault() {
         return line;
@@ -597,12 +585,6 @@ fn scope_line() -> HealthCheck {
             }
         )),
     }
-}
-
-/// The git-scope check alone, so `skein doctor` can print the one line without building the whole
-/// report — which probes the sandbox and takes seconds.
-pub fn health_report_gitgate() -> HealthCheck {
-    git_scope_health()
 }
 
 /// Whether something at `addr` accepts a connection within `within`. Only an accepted connection
@@ -1291,7 +1273,7 @@ mod tests {
         .unwrap();
         let file = crate::state::home::identities(&home);
         std::fs::write(&file, b"{\"identities\": [").unwrap();
-        let row = health_report_gitgate();
+        let row = git_scope_health();
         assert_eq!(row.level, Level::Unsatisfied, "{row:?}");
         assert!(row.detail.contains(&file.display().to_string()), "{row:?}");
         assert!(

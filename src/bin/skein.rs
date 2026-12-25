@@ -1013,7 +1013,11 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
 
 /// `skein send-repo <repo> <file>`: archive the repo with its move recorded, stop its boxes, then
 /// pack it (`docs/designs/move-a-repo.md` §2 and §3). Asked again after a failed pack, it goes on.
+///
+/// Each stage is written to the move's record as it begins, and how it ended: the server that ran
+/// this, or one started since, goes on from there.
 fn cmd_send_repo(args: &[String]) -> Result<(), String> {
+    use skein::repos::Stage;
     const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
                          [--leave-out-build-output] [--skip-unreadable] [--now] [--seal \
                          [--passphrase-fd <n>] | --for-machine <name>]";
@@ -1065,23 +1069,38 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     for warning in &archived.warnings {
         eprintln!("{DIM}skein:{RESET} {warning}");
     }
-    if !archived.warnings.is_empty() && archived.stopped.len() < running.len() {
-        return Err(format!(
-            "{id} is archived for the move, but not every box of it stopped, so it was not \
-             packed. Stop them, then run this again; `skein unarchive {id}` calls the move off."
-        ));
-    }
-    let sent = if seal {
+    let on = archived.repo.moving.unwrap_or_default();
+    let at = |stage| skein::repos::update_move(id, &on.at, |on| on.stage = Some(stage));
+    let sent = if !archived.warnings.is_empty() && archived.stopped.len() < running.len() {
+        Err(format!(
+            "{}\nNot every box of {id} stopped, so it was not packed.",
+            archived.warnings.join("\n")
+        ))
+    } else if seal {
         skein::volume::send_repo_sealed(id, std::path::Path::new(file), &options, &from, |stage| {
-            eprintln!("{DIM}skein:{RESET} {stage}…")
+            match stage {
+                Stage::Pack => eprintln!("{DIM}skein:{RESET} packing {id}…"),
+                _ => eprintln!("{DIM}skein:{RESET} sealing it with the passphrase…"),
+            }
+            at(stage)
         })
     } else {
-        skein::volume::send_repo(id, file, &options)
+        at(Stage::Pack).and_then(|()| skein::volume::send_repo(id, file, &options))
     };
-    sent.map(|report| println!("{report}"))
-        .map_err(|why| {
-            format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off.")
-        })
+    let next = match on.to {
+        skein::repos::MoveTo::Machine(_) => Stage::Send,
+        skein::repos::MoveTo::File(_) => Stage::Done,
+    };
+    match sent.and_then(|report| at(next).map(|()| report)) {
+        Ok(report) => {
+            println!("{report}");
+            Ok(())
+        }
+        Err(why) => {
+            let _ = skein::repos::update_move(id, &on.at, |on| on.not_packed(id, &why));
+            Err(format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off."))
+        }
+    }
 }
 
 /// The passphrase's descriptor, from the word after `--passphrase-fd`.
@@ -1415,40 +1434,12 @@ fn cmd_doctor() -> Result<(), String> {
         );
     }
 
-    // **No host tools on this list** (SKEIN-576). `sbx`, say, is host-only and absent in the fleet
-    // by design, and a doctor that reported it
-    // missing would be handing somebody a fault they cannot clear — which is worse than silence,
-    // because the next real fault on the list gets read the same way.
-    for (prog, why) in [
-        ("git", "mirroring repos"),
-        // curl, not gh: skein asks GitHub's API itself, with a token it already holds. The `gh` CLI
-        // is never needed; a host `gh` login is only the last credential tried
-        // (`gitgate::credential_for_repo`), read with `gh auth token`.
-        ("curl", "asking GitHub (CI results, tokens, updates)"),
-    ] {
-        if have(prog) {
-            println!("{OK} {prog:<13} on PATH  {DIM}{why}{RESET}");
-        } else {
-            println!("{BAD} {prog:<13} {}", not_on_path(prog, why));
-        }
-    }
-    // The warden, which is not a tool on PATH and is checked here beside the ones that are — because
-    // to somebody reading this list the question is the same: is the thing skein needs present.
-    //
-    // Information, not a verdict (SKEIN-1184): without a warden skein shows the command instead.
-    {
-        let w = skein::health::warden_report();
-        let mark = match w.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!(
-            "{mark} {:<13} {DIM}{}{RESET}",
-            skein::health::label("warden"),
-            w.detail
-        );
-        check_way_out(&w);
+    // The health checks, as the cockpit has them. **No host tools among them** (SKEIN-576). `sbx`,
+    // say, is host-only and absent in the fleet by design, and a doctor that reported it missing
+    // would be handing somebody a fault they cannot clear, which is worse than silence, because the
+    // next real fault on the list gets read the same way.
+    for (label, check) in skein::health::doctors_checks() {
+        println!("{}", check.printed(&label));
     }
 
     {
@@ -1496,58 +1487,7 @@ fn cmd_doctor() -> Result<(), String> {
             &skein::fleet::runtime_logins(),
             chrono::Utc::now().timestamp_millis(),
         );
-        match check.level {
-            skein::health::Level::Satisfied => {
-                println!("{OK} logins        {DIM}{}{RESET}", check.detail)
-            }
-            skein::health::Level::Unsatisfied => println!("{BAD} logins        {}", check.detail),
-            skein::health::Level::Unknown => println!("{WARN} logins        {}", check.detail),
-        }
-        check_way_out(&check);
-    }
-
-    // Which GitHub credential a box actually gets. Worth a line of its own because when this is
-    // wrong there is no symptom until a push comes back 403 inside a box, minutes later — and the
-    // reason it is wrong (an App ID GitHub rejects, a key for a different App, an App installed on
-    // none of these repos) is known here, and otherwise reaches only a detached server's stderr.
-    {
-        let g = skein::health::health_report_gitgate();
-        let mark = match g.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!(
-            "{mark} {:<13} {}",
-            skein::health::label("gitgate"),
-            g.detail
-        );
-        // The way out, on its own line and indented under the fault it clears. A diagnostic that
-        // names a problem and not its remedy has handed over the half nobody can act on.
-        check_way_out(&g);
-    }
-
-    // How long that credential has left (SKEIN-928). Directly under the scope line, because the two
-    // are the same credential asked two questions — what it can reach, and whether it will still
-    // reach it next month — and because this is the one a person runs `skein doctor` to find out
-    // when a push has just started failing for no reason they can see.
-    //
-    // A command rather than the report, for the reason every line in this function is: it costs a
-    // request to GitHub per credential, and a person typing `doctor` is asking for it. The cockpit
-    // gets the same check through `health_report`, where a gate stops the poll paying for it.
-    {
-        let t = skein::health::token_expiry_health();
-        let mark = match t.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!(
-            "{mark} {:<13} {}",
-            skein::health::label("token_expiry"),
-            t.detail
-        );
-        check_way_out(&t);
+        println!("{}", check.printed("logins"));
     }
 
     // Which boxes nothing bounds. Beside the fleet cgroups above and not folded into them, because
@@ -1559,24 +1499,23 @@ fn cmd_doctor() -> Result<(), String> {
     // there by the start from the `limits.state` the launcher leaves in the box's host state
     // directory (`fleet::ceiling_said`).
     {
+        use skein::health::HealthCheck;
         let uncapped = skein::health::uncapped_boxes();
-        if uncapped.is_empty() {
-            println!("{OK} box ceilings  {DIM}every running box is inside the fleet's{RESET}");
-        } else {
-            println!(
-                "{BAD} box ceilings  {} running outside the fleet's ceiling: {}",
-                match uncapped.len() {
-                    1 => "one box is".to_string(),
-                    n => format!("{n} boxes are"),
-                },
-                uncapped.join(", ")
-            );
-            way_out(
+        let outside = |boxes: &str| {
+            let names = uncapped.join(", ");
+            HealthCheck::unsatisfied(
+                format!("{boxes} running outside the fleet's ceiling: {names}"),
                 "`skein restart <box>` puts it under the current plan",
                 "a runaway build in any of these can use all the memory the boxes share and get \
                  processes in every other box killed, until each is restarted",
-            );
-        }
+            )
+        };
+        let check = match uncapped.len() {
+            0 => HealthCheck::satisfied("every running box is inside the fleet's"),
+            1 => outside("one box is"),
+            n => outside(&format!("{n} boxes are")),
+        };
+        println!("{}", check.printed("box ceilings"));
     }
 
     // Which boxes can signal skein and every other box (SKEIN-1901). Beside the ceilings because
@@ -1588,13 +1527,7 @@ fn cmd_doctor() -> Result<(), String> {
     // (SKEIN-1915).
     {
         let s = skein::health::signals_health(&skein::health::unscoped_boxes());
-        let mark = match s.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!("{mark} {:<13} {}", "signals", s.detail);
-        check_way_out(&s);
+        println!("{}", s.printed("signals"));
     }
 
     // Which running boxes' last start stopped part-way, at provisioning or after (SKEIN-1923): up,
@@ -1602,32 +1535,11 @@ fn cmd_doctor() -> Result<(), String> {
     // condition, from its rows, so the two cannot disagree about which boxes these are.
     {
         let s = skein::health::starts_health(&skein::health::unfinished_starts());
-        let mark = match s.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!("{mark} {:<13} {}", "starts", s.detail);
-        check_way_out(&s);
-    }
-
-    // How full the fleet's filesystems are. Beside the ceilings above because it is the same
-    // question about the other resource — except that nothing enforces this one: one filesystem
-    // serves every box, so this is the only warning before a build dies half way through it.
-    {
-        let d = skein::health::disk_health();
-        let mark = match d.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!("{mark} {:<13} {}", skein::health::label("disk"), d.detail);
-        check_way_out(&d);
+        println!("{}", s.printed("starts"));
     }
 
     // Space boxes that are gone left behind (SKEIN-1242): their records, a resize's copies, and
-    // Docker's volumes nothing uses. Beside the disk line because it is the same question asked of
-    // what no box owns any more. Here and not in the health report, because the walk is of whole
+    // Docker's volumes nothing uses. Here and not in the health report, because the walk is of whole
     // records and the Docker question spawns a process — a person typing `doctor` is asking for
     // both, a polled report is not. Every offer is a command for the reader; nothing is removed.
     {
@@ -1646,23 +1558,6 @@ fn cmd_doctor() -> Result<(), String> {
                 println!("{DIM}              {said}{RESET}");
             }
         }
-    }
-
-    // Which boxes are running under an older isolation. Its own line because there is no other way
-    // to learn it: `box-session.sh` in the sandbox is refreshed at every start, so the copy on disk
-    // describes the NEXT box and says nothing about the ones already up — and a box keeps the mount
-    // namespace it was born with for as long as it lives. Found by looking at a box that reported
-    // itself ordinary while listing every other box in the fleet.
-    {
-        let uncovered = skein::health::uncovered_boxes();
-        let c = skein::health::cover_health(&uncovered);
-        let mark = match c.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!("{mark} {:<13} {}", skein::health::label("cover"), c.detail);
-        check_way_out(&c);
     }
 
     // skein-managed repos. No kit line: the fleet kit is the one kit now (SKEIN-1513), and
@@ -1878,13 +1773,7 @@ fn cmd_doctor() -> Result<(), String> {
                 );
             }
             let a = skein::health::box_agent(&placed.boxes);
-            let mark = match a.level {
-                skein::health::Level::Satisfied => OK,
-                skein::health::Level::Unsatisfied => BAD,
-                skein::health::Level::Unknown => WARN,
-            };
-            println!("{mark} box agent     {}", a.detail);
-            check_way_out(&a);
+            println!("{}", a.printed("box agent"));
         }
         // The ceiling is the whole reason one runaway box does not take the others down.
         // The cgroup root through its guard, which a test must pin (SKEIN-1840): this probe makes
@@ -1988,32 +1877,6 @@ fn cmd_doctor() -> Result<(), String> {
     Ok(())
 }
 
-/// The way out under a doctor line, and what leaving it costs (SKEIN-452, SKEIN-1839): every
-/// command skein proposes says what happens if the person does not run it. Both are arguments, so
-/// a line cannot offer the first without saying the second.
-fn way_out(fix: &str, if_declined: &str) {
-    println!("{DIM}              → {fix}{RESET}");
-    println!("{DIM}                if you don't: {if_declined}{RESET}");
-}
-
-/// [`way_out`] for a check from the health report, which carries both, and only when it is a
-/// fault: a satisfied or unknown check proposes nothing.
-fn check_way_out(check: &skein::health::HealthCheck) {
-    if !check.fix.is_empty() {
-        way_out(&check.fix, &check.if_declined);
-    }
-}
-
-/// Is `prog` runnable on PATH? (NotFound = absent; any other outcome means it exists.)
-/// `skein doctor`'s line for `git` or `curl` missing, with the step the health report's own `git`
-/// line gives (SKEIN-752). The doctor is the poll: it asks again each time it runs.
-fn not_on_path(prog: &str, why: &str) -> String {
-    format!(
-        "not on PATH — {why} unavailable. Install {prog}, or run skein from a shell whose PATH has \
-         it"
-    )
-}
-
 /// The informational mark: a fact `skein doctor` states that asks nothing of anybody.
 const INFO: &str = "\x1b[2m·\x1b[0m";
 
@@ -2115,13 +1978,6 @@ const NO_DELEGATION: &str = "no cgroup delegation — boxes run UNCAPPED, so one
      kill every other box. No setting in skein changes this: it is the sandbox's answer, and \
      ceilings come back only in a sandbox where `sudo -n mkdir -p /sys/fs/cgroup/skein` succeeds, \
      which `skein doctor` tries each time it runs";
-
-fn have(prog: &str) -> bool {
-    !matches!(
-        Command::new(prog).arg("--version").output(),
-        Err(e) if e.kind() == ErrorKind::NotFound
-    )
-}
 
 /// `skein announce` — one tick of [`skein::announce`], and say what it did.
 ///
@@ -2266,8 +2122,8 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
             if uncovered {
                 server.call::<serde_json::Value>(
                     "POST",
-                    &format!("{at}/uncovered"),
-                    serde_json::json!({ "on": true }),
+                    &format!("{at}/settings"),
+                    serde_json::json!({ "setting": "uncovered", "value": true }),
                 )?;
             }
             eprintln!(
@@ -3011,17 +2867,6 @@ mod tests {
     /// What would make each fail: its step dropped or reworded; `missing_in_the_sandbox` naming
     /// `bwrap` as the package, which apt does not have; `cpus_changed` putting the stated count
     /// where the one the sandbox has belongs, which would state the old size back.
-    #[test]
-    fn the_doctors_own_lines_each_say_what_to_do_next() {
-        assert_eq!(
-            super::not_on_path("curl", "asking GitHub (CI results, tokens, updates)"),
-            "not on PATH — asking GitHub (CI results, tokens, updates) unavailable. Install curl, or run \
-             skein from a shell whose PATH has it"
-        );
-    }
-
-    /// Continues `the_doctors_own_lines_each_say_what_to_do_next` (SKEIN-752), split so each test
-    /// holds at most two assertions and every one can be watched failing on its own.
     #[test]
     fn the_doctor_says_to_ask_again_or_to_state_the_size() {
         assert_eq!(

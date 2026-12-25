@@ -251,9 +251,9 @@ fn producer() -> &'static Producer {
 /// [`TICK`].
 ///
 /// The board changing, an answer recorded ([`crate::queue::forget_decisions`]), or a box's ask
-/// copied ([`crate::outbox::copies`]), is what usually says so. A health check that starts failing, or a CI alert the GitHub tick kept, reaches the
-/// Inbox without either; this bounds how late that can be, at one health report a minute while a
-/// page is watching and none while nobody is.
+/// copied ([`crate::outbox::copies`]), or a health check finding something else
+/// ([`crate::health::moves`]), is what usually says so. A CI alert the GitHub tick kept reaches the
+/// Inbox without any; this bounds how late that can be.
 pub const QUEUE_EVERY: u64 = 30;
 
 /// Whether the Inbox may have moved since it was last asked for: the board did, the request lists
@@ -311,9 +311,8 @@ fn queue_differs(held: Option<&[Row]>, rows: &[Row]) -> bool {
     held.is_none_or(|was| queue_substance(was) != queue_substance(rows))
 }
 
-/// **The Inbox, built off the producer's turn** (SKEIN-2070). It holds a health report, which asks
-/// github.com and forks, and may take many seconds; built inside the turn, before the board was
-/// published, it held back a moved row exactly when a row moved, and every turn after it.
+/// **The Inbox, built off the producer's turn** (SKEIN-2070): built inside it, a slow Inbox held
+/// back a moved row exactly when a row moved, and every turn after it.
 ///
 /// One is built at a time. A turn that finds one still out owes another, built from the board of
 /// the turn that finds it done, so the Inbox always ends at a board no older than what made it due.
@@ -857,9 +856,9 @@ mod tests {
     }
 
     /// **A row that moved is heard while the Inbox is still being built, and so is the next turn's**
-    /// (SKEIN-2070). The Inbox holds a health report, which waits on github.com: here its building
-    /// is held, two turns are published, and a page hears both rows and no Inbox. Then the Inbox
-    /// comes, and the turn that came due meanwhile gets its own, from a board as new as its own.
+    /// (SKEIN-2070). Here its building is held, two turns are published, and a page hears both rows
+    /// and no Inbox. Then the Inbox comes, and the turn that came due meanwhile gets its own, from a
+    /// board as new as its own.
     ///
     /// What would make it fail: the Inbox built or waited for before [`publish`] (the first
     /// assertion hears nothing in five seconds), waited for at a turn's end (the second), or a turn

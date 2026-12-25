@@ -76,7 +76,7 @@ arrival, the copy there is checked, and the file would only be a second copy of 
 a move that did not happen, and it is removed. Nothing is removed by age: a file not yet imported is
 the only way the repo reaches the other machine. A file written anywhere else, by `skein send-repo`
 on the command line, is never touched. As built: `volume::sweep_moves`, run when an arrival is
-recorded, when a repo is unarchived, and on the server's five-minute tick, which also catches a
+recorded, when a repo is unarchived or its move called off, and every thirty seconds, which also catches a
 move recorded by a command run beside the server.
 
 ## Mechanism
@@ -114,15 +114,9 @@ send takes:
   which is its only upstream (`src/repos/local.rs`);
 - each box of the repo, the box's repo read as every start reads it (`src/repos/boxes.rs`),
   with its checkout and home, and download caches out unless ticked;
-- of each box's reports, its history: its last words, its journal, the token counts not yet filed
-  and how far into each transcript they go (`crate::reports::travels`, SKEIN-2047). What says how
-  the box is now stays, and its first start there writes it. How far the filed counts go is in
-  the repo's directory beside them, and every start of a box goes on from there, so a box that has
-  run on another fleet, by a move, a rollback or a claim, does not count its turns there again
-  (`crate::reports::take_counts`, SKEIN-2060). One case is accepted as it is: a box that ended with
-  its machine, whose volume another fleet then claimed and ran it on. If the first fleet takes the
-  volume back, it files the turns it never filed, and the other fleet has counted them too. Telling
-  the two apart would take a record of which transcript lines each filed line is of;
+- of each box's reports, its history: its last words and its journal
+  (`crate::reports::travels`, SKEIN-2047). What says how
+  the box is now stays, and its first start there writes it;
 - each box's branch and agent, its first task when its agent has not begun it, and its tracker, in
   the manifest: the tracker as the gateway it is at, since a connection's id is each machine's own,
   so the box is set there to the connection for that gateway, or to none, which the import says
@@ -210,6 +204,34 @@ codes itself (SKEIN-1805): the target's import answers its code over the stream
 (`src/bin/skein-server/repomove.rs`), and carries the answer back to the target, which starts
 the repo (`src/bin/skein-server/repomove.rs`). Before the import, it rewrites the remotes that name the old home's mirror or master
 copy, in each box's checkout and in the mirror, as text (SKEIN-1755).
+
+### The record of a move, and a restart during one
+
+As built (SKEIN-2115): all that is known of a move is on the repo's `moving` record
+(`src/state/repos.rs`): the stage, the machine or the file, the bundle and so both codes, whether the
+last of the bundle may have gone, whether it was cancelled, and what to say. `skein send-repo` writes
+its own stages there, and which process it is. One function takes a move one step further from that
+record, `advance` in `src/bin/skein-server/repomove.rs`. A press begins a move and drives it, and the
+`moves` reconciler, every thirty seconds, drives each that nothing drives. So a skein that restarts
+during a move takes it on:
+
+| The restart came while | what happens |
+|---|---|
+| packing, for a machine | followed to its end if the command still runs, packed again if not |
+| packing or sealing, by file | followed to its end if the command still runs; if not, called off, since the passphrase is kept nowhere |
+| sending, or waiting for the import | the other machine is asked what it has: a checked copy is recorded and started, an import still running is asked after again, and with nothing there it is sent whole |
+| recorded here, not started there | the other machine is asked, and told to start it if it has not |
+| the file is written | nothing: it waits to be carried |
+
+While the other machine cannot be asked, neither copy starts. The repo's page says so and what to do,
+and it is asked again every thirty seconds. Cancel works until the arrival is recorded, and a copy
+there then stays switched off: Cancel and the arrival are writes to one record under one lock, so
+one of them is refused, a restart between them included. A repo list that cannot be read is not one
+without moves: nothing is driven, called off or removed from the moves folder until it reads.
+
+A move an earlier skein recorded has no stage. One never packed is called off; a file is left to be
+carried; a bundle packed for a machine may be there, so that machine is asked; and one that had
+arrived has its machine told to start it if it still waits.
 
 ### Never running on both
 
@@ -320,8 +342,8 @@ files every current repo already has.
    records the arrival with it and carries the answer back (`/machine/repos/start`), which starts
    the repo there. The bundle is removed however the stream ends. Its progress ticks step 2 while it
    packs and sends (bytes sent of the bundle's size), 3 while the target checks, 4 while it starts.
-   **Cancel** works until the target has answered that the copy is checked (one atomic decides
-   between the two). Before the last chunk has gone the stream is cut short, which the target
+   **Cancel** works until the target's answer that the copy is checked is recorded (one record
+   decides between the two). Before the last chunk has gone the stream is cut short, which the target
    discards; after, the wait ends, and a copy the target imports all the same stays archived there,
    since only the source's answer starts it. Either way the repo runs here again. While it waits the
    source asks the target every 30 seconds whether it is still importing

@@ -94,10 +94,10 @@ HOME_USERS = {
                                         "the move of stray credential files under `private/` and "
                                         "the removal of old pairing secrets, which `secret` and "
                                         "`machine::pair` are given it for"),
-    "src/bin/skein-server/ghbroker.rs": (2, "a box's egress log and its switch are the GitHub "
-                                            "broker's, which is given the home"),
-    "src/bin/skein-server/settings.rs": (1, "a box's GitHub broker switch, read by the broker, "
-                                            "which is given the home"),
+    "src/bin/skein-server/ghbroker.rs": (1, "a box's egress log is the GitHub broker's, which is "
+                                            "given the home"),
+    "src/bin/skein-server/boxsettings.rs": (3, "a box's GitHub broker switch, the broker's to read "
+                                               "and write, which is given the home"),
     "src/gitgate/mint.rs": (2, "the GitHub broker's half of a box's tokens reads the box's token "
                                "directory and the broker's own `private/ghbroker/`, so it is given "
                                "the home"),
@@ -123,7 +123,7 @@ HOME_USERS = {
                               "box to have been walled off from it (SKEIN-2012)"),
     "src/fleet/server.rs": (3, "the server is started with `SKEIN_HOME` set to the home"),
     "src/fleet/start.rs": (1, "the fence's may-start check, given the home, before a terminal ends or starts anything"),
-    "src/fleet/start/steps.rs": (4, "the fence's may-start check and the box's counts, given the home; and the GitHub route a start expects and settles (`ghbroker::expect_route`)"),
+    "src/fleet/start/steps.rs": (3, "the fence's may-start check, given the home; and the GitHub route a start expects and settles (`ghbroker::expect_route`)"),
     "src/fleet/login.rs": (1, "the visiting list is given the home"),
     "src/fleet/stop.rs": (1, "a stopped box's run is filed in its repo's directory by `reports`, which is "
                              "given the home; its paths are `state::runs`"),

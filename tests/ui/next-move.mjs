@@ -23,6 +23,7 @@
 // - `moveSteps` reading `check` as not begun: "… and its steps tick as the move to it goes".
 // - repo-move.js's wait starting the move whatever the box list says (`repoMoveWaitTick` without
 //   its `moveInFlight` test): "with an agent mid-turn, Wait for the agents is first …".
+// - repo.js without its two `repoMoveRestartedRow` calls: "after a restart during a move, …".
 // - `api_move_file` serving any file: not broken here; the download check reads the sealed header.
 // - `api_move_cancel` not unarchiving (the `set_archived` call removed): "Cancel before the file is
 //   whole …".
@@ -281,6 +282,28 @@ await check("closed, the repo's page and the rail say it is moving by file, with
   if (!(await visible("#rpmovefile"))) throw new Error("no download on the page");
   if (!(await page.locator('#railbody [data-arepo="web"]').count())) await page.locator("#railbody [data-archived]").click();
   if (!(await until(async () => (await text('#railbody [data-arepo="web"] .bnote').catch(() => "")) === "moving by file"))) throw new Error(`the rail says ${JSON.stringify(await text("#railbody"))}`);
+});
+await check("after a restart during a move, the repo's page says what it waits for and opens its steps, and once it is called off says that", async () => {
+  const waits = "mac-studio did not answer. Until then web runs on neither machine. Start mac-studio.";
+  let more = { moving: { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z", stage: "send", restarted: true, said: waits }, moved_to: "mac-studio" };
+  await page.route("**/api/repos", async route => {
+    const real = await (await route.fetch()).json();
+    route.fulfill(json(real.map(r => r.id === "web" ? { ...r, moving: undefined, moved_to: undefined, ...more } : r)));
+  });
+  await page.route("**/api/repos/web/move-progress", route => route.fulfill(json({ stage: "check", to: "mac-studio", file: "", said: waits, bytes: 4000, bytes_size: "4 KB", written: 0, written_size: "0 bytes" })));
+  await page.evaluate(() => loadRepoPage("web"));
+  if (!(await until(async () => (await text("#rpmvrestarted").catch(() => "")) === waits))) throw new Error(`the page reads ${JSON.stringify(await text("#repopage"))}`);
+  await page.locator("#rpmoveshow").click();
+  if (!(await until(async () => (await text("#mvrunning").catch(() => "")).includes(waits)))) throw new Error(`its steps read ${JSON.stringify(await text("#rpmovebox"))}`);
+  if (!(await visible("#mvcancel"))) throw new Error("no Cancel while it waits");
+  await page.locator('#rpmovebox [data-mvd="close"]').first().click();
+  more = { archived: false, move_ended: { to: { machine: "mac-studio" }, said: "web runs here again.", restarted: true } };
+  await page.evaluate(() => loadRepoPage("web"));
+  if (!(await until(async () => (await text("#rpmvrestarted").catch(() => "")) === "web runs here again."))) throw new Error(`called off, the page reads ${JSON.stringify(await text("#repopage"))}`);
+  if (await page.locator("#rpmoveshow").count()) throw new Error("the steps of a move called off are offered");
+  await page.unroute("**/api/repos");
+  await page.unroute("**/api/repos/web/move-progress");
+  await page.evaluate(() => loadRepoPage("web"));
 });
 await check("Cancel before the file is whole stops the move, keeps no file and brings the repo back", async () => {
   // Cancelled once it is packing, which is after the command archived the repo for the move, so

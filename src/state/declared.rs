@@ -63,3 +63,17 @@ pub fn clear(home: &Path, key: &str, flag: &str) -> Result<(), String> {
         Err(e) => Err(e.to_string()),
     }
 }
+
+/// Whether switch `flag` of box `key` is on. **Off unless its file says exactly `1`**: absent, empty,
+/// half-written or unreadable is off, since on is what somebody chose.
+pub fn is_on(home: &Path, key: &str, flag: &str) -> bool {
+    read(home, key, flag).is_some_and(|v| v.trim() == "1")
+}
+
+/// Turn switch `flag` of box `key` on or off.
+pub fn turn(home: &Path, key: &str, flag: &str, on: bool) -> Result<(), String> {
+    match on {
+        true => write(home, key, flag, b"1"),
+        false => clear(home, key, flag),
+    }
+}

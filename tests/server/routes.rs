@@ -597,24 +597,15 @@ fn a_boxs_settings_say_whether_it_is_covered() {
     );
     let _kid = Kid(child);
 
-    let exposure = |name: &str| -> String {
-        let (_, body) = http_get(&addr, &format!("/api/boxes/{name}/settings"));
-        let v: serde_json::Value =
-            serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null"))
-                .unwrap_or_default();
-        v["exposure"]
-            .as_str()
-            .unwrap_or("(no exposure field)")
-            .to_string()
-    };
+    let exposure = |name: &str| setting(&addr, name, "exposure")["hint"].clone();
     assert_eq!(
         exposure("alpha-main"),
-        "covered",
+        "This box sees only its own repo's folders.",
         "a box whose name matches a repository is covered"
     );
     assert_eq!(
         exposure("adrift-main"),
-        "uncovered",
+        "This box matches no repo, so it sees every repo.",
         "a box whose name matches no repository is uncovered"
     );
 }
@@ -658,17 +649,21 @@ fn a_test_server_does_not_serve_the_identity_of_whoever_runs_it() {
     );
     let _kid = Kid(child);
 
-    let (_, body) = http_get(&addr, "/api/boxes/alpha-main/settings");
-    let v: serde_json::Value =
-        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null")).unwrap_or_default();
     assert_eq!(
-        (
-            v["effective_git_name"].as_str(),
-            v["effective_git_email"].as_str()
-        ),
-        (Some(""), Some("")),
-        "a test's server served the committer of the machine running it: {body}"
+        setting(&addr, "alpha-main", "identity")["placeholder"],
+        serde_json::json!(["name", "email"]),
+        "a test's server served the committer of the machine running it"
     );
+}
+
+/// Box `name`'s row for setting `key`, as the server at `addr` answers it.
+fn setting(addr: &str, name: &str, key: &str) -> serde_json::Value {
+    let (_, raw) = http_get(addr, &format!("/api/boxes/{name}/settings"));
+    let body = raw.split("\r\n\r\n").nth(1).unwrap_or_default();
+    let said: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let mut rows = said["settings"].as_array().into_iter().flatten();
+    let row = rows.find(|row| row["key"] == key);
+    row.unwrap_or_else(|| panic!("no {key} in {raw}")).clone()
 }
 
 /// **The Start uncovered switch grants and revokes through its route, and a box cannot reach it**
@@ -676,14 +671,12 @@ fn a_test_server_does_not_serve_the_identity_of_whoever_runs_it() {
 ///
 /// Granted and revoked against a real server, read back two ways: the file the refusal reads
 /// (`declared/<box>/uncovered`) and the settings field the pane draws the switch from. Then the
-/// same request with no token, which is what a box can send: the fleet's token is out of its
-/// reach. It must be refused exactly as the privileged route refuses it, the same status and the
-/// same words, with nothing written.
+/// same request with no token, which is what a box can send, for each setting that is a wall: the
+/// fleet's token is out of its reach. Each is refused, with nothing written.
 ///
-/// What makes this fail: the route missing from the router (404 rather than 204), the handler
-/// writing `on: true` whatever it is sent (the revoke leaves the file), `uncovered_allowed` left
-/// out of `api_box_settings`, or the route moved somewhere the `gate` layer does not cover (the
-/// bare request then writes the flag).
+/// What makes this fail: the route missing from the router (404 rather than 204), the writer
+/// turning it on whatever it is sent (the revoke leaves the file), or the route moved somewhere the
+/// `gate` layer does not cover (the bare request then writes the flag).
 #[test]
 fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
     let dir = token_home("uncovered-863");
@@ -698,13 +691,7 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
     let _kid = Kid(child);
     let flag = dir.join("declared/adrift-main/uncovered");
     let json = "Content-Type: application/json\r\n";
-    let allowed = || -> serde_json::Value {
-        let (_, body) = http_get(&addr, "/api/boxes/adrift-main/settings");
-        let v: serde_json::Value =
-            serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null"))
-                .unwrap_or_default();
-        v["uncovered_allowed"].clone()
-    };
+    let allowed = || setting(&addr, "adrift-main", "uncovered")["value"].clone();
     assert_eq!(
         allowed(),
         serde_json::json!(false),
@@ -713,9 +700,9 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
 
     let (st, body) = http_post(
         &addr,
-        "/api/boxes/adrift-main/uncovered",
+        "/api/boxes/adrift-main/settings",
         json,
-        br#"{"on":true}"#,
+        br#"{"setting":"uncovered","value":true}"#,
     );
     assert_eq!(st, 204, "the grant was not accepted: {body}");
     assert_eq!(
@@ -731,9 +718,9 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
 
     let (st, body) = http_post(
         &addr,
-        "/api/boxes/adrift-main/uncovered",
+        "/api/boxes/adrift-main/settings",
         json,
-        br#"{"on":false}"#,
+        br#"{"setting":"uncovered","value":false}"#,
     );
     assert_eq!(st, 204, "the revoke was not accepted: {body}");
     assert!(!flag.exists(), "the revoke left the flag on disk");
@@ -743,26 +730,23 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
         "the settings still say it is allowed"
     );
 
-    // From a box: no token. The privileged route's answer is the yardstick.
-    let bare = |route: &str| {
+    // From a box: no token.
+    for wall in ["privileged", "uncovered", "gh_broker"] {
+        let route = "/api/boxes/adrift-main/settings";
+        let body = format!(r#"{{"setting":"{wall}","value":true}}"#);
         let raw = format!(
             "POST {route} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{json}\
-             Content-Length: 11\r\n\r\n{{\"on\":true}}"
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
         );
-        let (st, full) = send(&addr, &format!("POST {route} (no token)"), raw.as_bytes());
-        (st, full.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
-    };
-    let privileged = bare("/api/boxes/adrift-main/privileged");
-    let uncovered = bare("/api/boxes/adrift-main/uncovered");
-    assert_eq!(
-        privileged.0, 401,
-        "the yardstick is not a refusal: {privileged:?}"
-    );
-    assert_eq!(
-        uncovered, privileged,
-        "a box is not refused the uncovered switch as it is the privileged one"
-    );
-    assert!(!flag.exists(), "a request without the token wrote the flag");
+        let (st, said) = send(&addr, &format!("POST {route} (no token)"), raw.as_bytes());
+        assert_eq!(st, 401, "{wall} was not refused without the token: {said}");
+        let left: Vec<_> = std::fs::read_dir(dir.join("declared/adrift-main"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(left.is_empty(), "without the token, {wall} left {left:?}");
+    }
 }
 
 /// **Forgetting a write token answers once the boxes' copies are taken back, and says what could
@@ -1713,6 +1697,15 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
     assert_eq!(
         names,
         [
+            "git-check",
+            "github-check",
+            "boxes-check",
+            "disk-check",
+            "scope-check",
+            "tokens-check",
+            "proxy-check",
+            "warden-check",
+            "repairs-check",
             "logins",
             "browsers",
             "pairs",

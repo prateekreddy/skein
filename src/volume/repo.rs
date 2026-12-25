@@ -480,16 +480,8 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     // The bundle's id beside the move, so only this bundle's arrival is recorded here
     // (`crate::repos::confirm_arrival`).
     let bundle = bundle_id_of(&target)?;
-    update_repos(|repos| {
-        if let Some(moving) = repos
-            .iter_mut()
-            .find(|r| r.id == id)
-            .and_then(|r| r.moving.as_mut())
-        {
-            moving.bundle = bundle.clone();
-        }
-        Ok(())
-    })?;
+    let at = repo.moving.map(|m| m.at).unwrap_or_default();
+    crate::repos::update_move(id, &at, |on| on.bundle = bundle)?;
     let boxes_said = match boxes.len() {
         0 => "no boxes".to_string(),
         n => format!("{n} box(es): {}", boxes.join(", ")),
@@ -497,7 +489,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     Ok(format!(
         "Packed {id} into {}\n{space}\nWritten: {}, {} unit(s), each checked by SHA-256.\n\n\
          Included: {boxes_said}, with their checkouts, branches, uncommitted files, homes, \
-         conversations, permission answers, journals and token counts; the repo's mirror, store and shared folder; its rules and memory history; \
+         conversations, permission answers and journals; the repo's mirror, store and shared folder; its rules and memory history; \
          its settings.\n\nNOT included:\n  Tokens and logins, which never travel. Docker \
          containers and volumes of its boxes.\n{}\nThis file is NOT encrypted: seal it with \
          `skein migrate seal` before carrying it. Import it on the other machine with: skein \
@@ -931,7 +923,9 @@ pub fn take_back_import(file: &Path) -> Option<String> {
     let note = manifest.repo.as_ref()?;
     let id = &note.row.id;
     let named = std::iter::once(id).chain(&note.boxes);
-    if !named.into_iter().all(|name| valid_name(name)) || load_repos().iter().any(|r| r.id == *id) {
+    // A list that cannot be read may hold the repo.
+    let registered = crate::repos::read_repos_or_why().map(|all| all.iter().any(|r| r.id == *id));
+    if !named.into_iter().all(|name| valid_name(name)) || registered != Ok(false) {
         return None;
     }
     let import = Import::here(id, &note.boxes);
@@ -1606,8 +1600,7 @@ mod tests {
                 to: crate::repos::MoveTo::File("/x".into()),
                 at: String::new(),
                 running: vec!["web-one".into(), "web-gone".into()],
-                bundle: String::new(),
-                arrived: false,
+                ..Default::default()
             }),
             ..Default::default()
         };

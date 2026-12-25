@@ -9,15 +9,8 @@ use super::*;
 use skein::fence::{self, Standing, TakeOverError, Took};
 
 pub(super) fn router() -> Router {
-    Router::new()
+    vendored()
         .route("/", get(index))
-        .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
-        .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
-        .route("/vendor/addon-fit.js", get(|| asset("addon-fit.min.js")))
-        .route("/vendor/marked.js", get(|| asset("marked.min.js")))
-        .route("/vendor/cockpit.js", get(|| asset("cockpit.js")))
-        .route("/vendor/fence.js", get(|| asset("fence.js")))
-        .route("/assets/*path", get(any_asset))
         // `build` because the install waits for this build to answer.
         .route(
             "/api/health",

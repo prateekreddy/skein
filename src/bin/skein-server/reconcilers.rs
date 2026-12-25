@@ -44,6 +44,9 @@ impl Reconciler for Logins {
         // A line only when a credential actually moved, which is a thing somebody may want to know
         // happened without having asked for it.
         let healed = skein::fleet::heal_logins()?;
+        if !healed.is_empty() {
+            skein::reconcile::happened(skein::reconcile::Happened::Logins);
+        }
         Ok(match healed.len() {
             0 => Vec::new(),
             n => vec![format!(
@@ -133,8 +136,9 @@ impl Reconciler for Revocations {
     }
 }
 
-/// A sealed file of a move that arrived, or was called off, from a command run beside this server
-/// or a repo removed since (SKEIN-1806).
+/// Each move of a repo taken on by whichever skein runs ([`drive_moves`], SKEIN-2115), and a sealed
+/// file of a move that is over, from a command run beside this server or a repo removed since
+/// (SKEIN-1806).
 struct Moves;
 
 impl Reconciler for Moves {
@@ -142,15 +146,16 @@ impl Reconciler for Moves {
         "moves"
     }
     fn keeps(&self) -> &'static str {
-        "no sealed file of a move that is over"
+        "every move of a repo going on or called off, and no file of one that is over"
     }
     fn every(&self) -> Duration {
-        Duration::from_secs(300)
+        Duration::from_secs(30)
     }
     fn first(&self) -> Duration {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
+        drive_moves()?;
         Ok(skein::volume::sweep_moves()
             .into_iter()
             .map(|name| format!("removed {name} from the moves folder: its move is over"))
@@ -388,6 +393,11 @@ pub(super) fn start_reconcilers() {
     // row is there from the start, whether or not its loop has run.
     for o in OUTSIDE {
         outside(o.name);
+    }
+    for watch in skein::health::watches() {
+        if let Err(why) = skein::reconcile::start(registry, watch) {
+            eprintln!("skein: {why}");
+        }
     }
     for started in [
         skein::reconcile::start(registry, Logins),

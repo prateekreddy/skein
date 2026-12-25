@@ -99,7 +99,8 @@ where
 /// the owner's: a box reaching this port has no token. Answers once the queue has stopped it, or
 /// with `stopped: false` when the queue has not looked within a few ticks.
 pub(super) async fn api_fleet_job_stop(
-    Path((name, id)): Path<(String, String)>,
+    BoxName(name): BoxName,
+    Path((_, id)): Path<(String, String)>,
 ) -> Answer<serde_json::Value> {
     answered(missing, move || {
         skein::jobs::stop_from_cockpit(&name, &id)
@@ -112,7 +113,8 @@ pub(super) async fn api_fleet_job_stop(
 /// gated as the stop is. Answers once the queue has moved it, or with `moved: false` when the
 /// queue has not looked within a few ticks.
 pub(super) async fn api_fleet_job_front(
-    Path((name, id)): Path<(String, String)>,
+    BoxName(name): BoxName,
+    Path((_, id)): Path<(String, String)>,
 ) -> Answer<serde_json::Value> {
     answered(missing, move || {
         skein::jobs::front_from_cockpit(&name, &id)

@@ -579,6 +579,7 @@ pub fn after_login(runtime: &str) -> Vec<String> {
     };
     let mut said = vec![share_outcome(runtime, shared)];
     said.extend(left);
+    crate::reconcile::happened(crate::reconcile::Happened::Logins);
     said
 }
 

@@ -206,7 +206,7 @@ fn fixture(tag: &str) -> Option<Fixture> {
         "{\"branch\":\"main\",\"agent\":\"claude\"}",
     );
     let reports = fleet.join(".skein/reports/web-one");
-    write(&reports.join("telemetry.counted.2718"), "41");
+    write(&reports.join("journal.md"), "did the parser\n");
     write(&reports.join("session.json"), "{\"kind\":\"stop\"}\n");
     write(&reports.join("turn.json"), "{\"status\":\"working\"}\n");
 
@@ -348,7 +348,7 @@ fn a_repo_moves_with_its_boxes_rules_and_memories_and_arrives_archived() {
     }
     let reports = fx.fleet.join(".skein/reports/web-one");
     for (file, was) in [
-        ("telemetry.counted.2718", "41"),
+        ("journal.md", "did the parser\n"),
         ("session.json", "{\"kind\":\"stop\"}\n"),
     ] {
         assert_eq!(

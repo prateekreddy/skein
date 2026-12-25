@@ -337,6 +337,13 @@ async function pressCancelUpdate() {
 // Ask for the reload, then watch `/api/health`'s `build` until it is the installed one. A poll that
 // fails is the swap itself, so it is asked again rather than reported.
 const UPD_RESTART_WAIT_MS = 30000;
+// A server that answers and is still starting: its step is said in `UPD[box]`, and the wait begins
+// again, since it is the doorway that gives such a build up. Any other failure is the swap.
+function updStarting(box, e) {
+  const text = startingLine(e.answer, false);
+  if (text) { UPD[box] = { tone: "", text, busy: true }; drawUpdate(); }
+  return !!text;
+}
 async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
@@ -345,11 +352,11 @@ async function pressRestartBuild() {
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
-  const began = Date.now();
+  let began = Date.now();
   while (Date.now() - began < UPD_RESTART_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch (e) { if (updStarting("restart", e)) began = Date.now(); }
     if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
@@ -370,11 +377,11 @@ async function pressRoll() {
   const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
-  const began = Date.now();
+  let began = Date.now();
   while (Date.now() - began < UPD_ROLL_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch (e) { if (updStarting("roll", e)) began = Date.now(); }
     if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;

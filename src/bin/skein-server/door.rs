@@ -171,6 +171,22 @@ pub(super) async fn index(
     page(&q, &headers, "/", NEXT)
 }
 
+/// The page and nothing else: no token is looked for, and `?t=` stays in the address for when it is
+/// loaded again.
+pub(super) fn plain_page() -> Response {
+    page_answer(NEXT)
+}
+
+fn page_answer(body: &'static str) -> Response {
+    let headers = [
+        (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        // The UI is embedded in and version-coupled to this binary. Reusing an older document after
+        // a server restart mixes stale JS/CSS with new API behaviour, so the browser must revalidate.
+        (axum::http::header::CACHE_CONTROL, "no-store"),
+    ];
+    (headers, body).into_response()
+}
+
 /// One page, one session exchange.
 ///
 /// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was
@@ -182,12 +198,6 @@ fn page(
     self_path: &str,
     body: &'static str,
 ) -> Response {
-    let headers = [
-        (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        // The UI is embedded in and version-coupled to this binary. Reusing an older document after
-        // a server restart mixes stale JS/CSS with new API behaviour, so the browser must revalidate.
-        (axum::http::header::CACHE_CONTROL, "no-store"),
-    ];
     let offered = q.get("t").map(String::as_str).unwrap_or_default();
     if let Some((cookie, key)) = skein::apiauth::exchange(offered, sent) {
         // `SameSite=Strict` is what closes cross-site POSTs to this API. `Path=/` covers the
@@ -215,7 +225,7 @@ fn page(
             .into_response();
     }
     // A wrong token gets the page and no cookie, rather than a hint that it was wrong.
-    (headers, body).into_response()
+    page_answer(body)
 }
 
 /// One asset by name, or a 404 that says nothing about why.
@@ -235,6 +245,21 @@ pub(super) async fn asset(name: &str) -> Response {
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// The files the page loads, all in this binary.
+pub(super) fn vendored() -> Router {
+    Router::new()
+        .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
+        .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
+        .route("/vendor/addon-fit.js", get(|| asset("addon-fit.min.js")))
+        .route("/vendor/marked.js", get(|| asset("marked.min.js")))
+        // The cockpit's own pure functions, built from `cockpit/src`. Served the same way as the
+        // vendored ones because it is the same kind of thing: bytes the page needs, in the binary.
+        .route("/vendor/cockpit.js", get(|| asset("cockpit.js")))
+        .route("/vendor/fence.js", get(|| asset("fence.js")))
+        // One route, no code per file. This is what a built bundle is served by.
+        .route("/assets/*path", get(any_asset))
 }
 
 /// The route a built bundle is served by. The path is a name relative to the asset root and never a

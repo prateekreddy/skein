@@ -367,9 +367,9 @@ await check("and so is an unauthenticated write", async () => {
   if (r.status !== 401) throw new Error(`expected 401, got ${r.status}`);
 });
 await check("making a box skein's developer box needs the token too", async () => {
-  const r = await fetch(`http://127.0.0.1:${port}/api/boxes/${BOX}/privileged`, {
+  const r = await fetch(`http://127.0.0.1:${port}/api/boxes/${BOX}/settings`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ on: true }),
+    body: JSON.stringify({ setting: "privileged", value: true }),
   });
   if (r.status !== 401) throw new Error(`expected 401, got ${r.status}`);
 });

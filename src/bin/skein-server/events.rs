@@ -128,7 +128,11 @@ fn start_producing() {
             };
             // What is due this turn, decided before the board is published, which moves the count
             // each of these reads, and the board the Inbox is due on having moved from.
-            let inbox_due = skein::stream::queue_due(skein::stream::board_moved(&views));
+            let moved = skein::stream::board_moved(&views);
+            if moved {
+                skein::reconcile::happened(skein::reconcile::Happened::Board);
+            }
+            let inbox_due = skein::stream::queue_due(moved);
             let gauges = skein::stream::gauges_due();
             // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
             // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
@@ -137,8 +141,8 @@ fn start_producing() {
             let reconcilers =
                 skein::stream::reconcilers_due().then_some(|| skein::reconcile::registry().view());
             // The board, then the Inbox from the same read (`who_needs_you_from`), which is not
-            // waited for since it holds a health report, then the mailbox look and the
-            // reconcilers: nothing slow goes ahead of the picture a page is waiting for.
+            // waited for, then the mailbox look and the reconcilers: nothing slow goes ahead of the
+            // picture a page is waiting for.
             let build = skein::queue::who_needs_you_from;
             skein::stream::finish_turn(views, &mut inbox, inbox_due, build, mailbox, reconcilers)
                 .await;

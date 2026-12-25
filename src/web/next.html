@@ -4459,7 +4459,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${nxLostAt ? "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
+      + `<span class="bstate">${nxLostAt ? nxStarting ? "skein is starting" : "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
   }
@@ -4775,11 +4775,12 @@ function termText(s) {
   } catch { return ""; }
 }
 // The fleet said what a refused terminal waits for: a slot came free (`pty-freed` on the events
-// stream), or the box list was read again (`wait-box`, tried only for a box now on it).
+// stream), or the box list was read again (`wait-box`, tried only for a box now on it). Or skein
+// answers again (`skein`): a terminal with a timed try to come goes now.
 function termsWaiting(what) {
   const now = Date.now();
   for (const s of [...terms.values(), ...shells.values()]) {
-    if (!s.dead || s.next?.waitFor !== what) continue;
+    if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) continue;
     if (what === "wait-box") {
       // Not while the box is still starting, and once for each failure, to say its reason.
       const row = boxNamed(s.name);
@@ -5512,13 +5513,11 @@ if (rulesPane) {
 }
 // ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
 //
-// The existing routes: `GET /api/boxes/<name>/settings` for what is set and what is in force, and
-// one POST per setting (`tracking`, `identity`, `disk`, `privileged`, `uncovered`, the Start
-// uncovered switch drawn under Mount cover only for a box that matches no repo, SKEIN-863, and
-// `gh-broker`, GitHub through the broker, SKEIN-2002). Each change is
-// saved as it is made, alone, and its row says whether it saved or the server's reason it did not.
-// Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
-// `BOX_SETTING_WHEN`, from the code that reads each one.
+// `GET /api/boxes/<name>/settings` answers every setting as a row, with its words, when a change takes
+// effect and what its control holds, and a POST there changes one: src/bin/skein-server/boxsettings.rs
+// has a record for each. This draws the rows it is given, and knows only work tracking by name, for
+// Wire up under it. Each change is saved as it is made, alone, and its row says whether it saved or
+// the server's reason it did not.
 //
 // Below them, Stop and Delete (plan 1.10, SKEIN-1596). Delete first says what goes with the box,
 // from `GET /api/boxes/<name>/unpushed` (asked of a running box, read from a stopped one's
@@ -5580,12 +5579,9 @@ async function loadBoxSettings(name, again = false) {
   if (!again) boxSetSaid = {};
   boxSetFor = name;
   if (boxEnd.name !== name) boxEnd = boxEnding.get(name) || boxEndFresh(name);
-  let cur, sync;
+  let cur;
   try {
-    [cur, sync] = await Promise.all([
-      boxAsk(`/api/boxes/${encodeURIComponent(name)}/settings`),
-      boxAsk("/api/sync").catch(() => ({ connections: [] })),
-    ]);
+    cur = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/settings`);
   } catch (e) {
     if (again) return e.message;
     if (ticket === boxSetTicket) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note" id="bsnote">could not read ${esc(name)}'s settings: ${esc(e.message)}</div>`;
@@ -5594,7 +5590,7 @@ async function loadBoxSettings(name, again = false) {
   if (ticket !== boxSetTicket) return;
   boxSetCur = cur;
   if (boxWiring.name !== name) boxWiring = { name, busy: "", said: "", tone: "", restart: false };
-  renderBoxSettings(name, boxSettingRows(cur, (sync && sync.connections) || []));
+  renderBoxSettings(name, cur.settings);
 }
 function settingControl(r) {
   const dis = r.disabled ? " disabled" : "";
@@ -5885,23 +5881,21 @@ async function saveFromDelete(name) {
 let boxSetSaving = Promise.resolve();
 const boxSetLast = new Map();       // box and setting -> its latest save, the one the row speaks of
 function saveBoxSetting(name, key, value, fields = []) {
-  const w = boxSettingWrite(key, value);
-  if (!w) return;
   const settle = rdSent(fields), row = `${name} ${key}`;
   boxSetLast.set(row, settle);
   boxSetSays(key, "saving…");
   boxSetSaving = boxSetSaving.then(async () => {
-    const said = await sendBoxSetting(name, key, w, settle);
+    const said = await sendBoxSetting(name, key, value, settle);
     if (boxSetLast.get(row) !== settle) return;
     boxSetLast.delete(row);
     if (boxSetFor === name) boxSetSays(key, said.text, said.tone);
     else if (said.tone === "bad") notice(`In ${name}'s settings: ${said.text}`, "warn");
   });
 }
-async function sendBoxSetting(name, key, w, settle) {
+async function sendBoxSetting(name, key, value, settle) {
   let warning = "";
   try {
-    warning = (await ask(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, { method: "POST", json: w.body, line: true }) || {}).warning || "";
+    warning = (await ask(`/api/boxes/${encodeURIComponent(name)}/settings`, { method: "POST", json: { setting: key, value }, line: true }) || {}).warning || "";
   } catch (e) {
     settle(false);
     // The choice refused is drawn as the server has it.
@@ -5951,8 +5945,8 @@ boxSetEl.addEventListener("change", e => {
   const el = e.target.closest("[data-set]");
   if (!el) return;
   const key = el.dataset.set;
-  if (key === "identity") {
-    const [n, m] = boxSetEl.querySelectorAll('[data-set="identity"]');
+  if (el.dataset.i) {
+    const [n, m] = boxSetEl.querySelectorAll(`[data-set="${key}"]`);
     saveBoxSetting(boxSetFor, key, [n.value, m.value], [n, m]);
   } else saveBoxSetting(boxSetFor, key, el.value, [el]);
 });
@@ -6496,7 +6490,7 @@ function renderRepo() {
     const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
     if (mv) html += repoMoveRows(mv);
     // A repo that runs here can be moved (SKEIN-1750, repo-move.js).
-    else html += (rec.archived ? "" : repoMoveOffer()) + moveSaid;
+    else html += (rec.archived ? "" : repoMoveOffer()) + repoMoveRestartedRow(rec) + moveSaid;
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
@@ -6686,7 +6680,7 @@ function repoMoveRows(mv) {
   const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
     + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
   let html = `<div class="rpshead rpsub">Move</div><div class="rpset" data-row="move"><div class="rpsk"><span class="rpsl" id="rpmvtitle">${esc(mv.title)}</span></div>`
-    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
+    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>` + repoMoveRestartedRow(RP.rec);
   if (mv.kind === "arrival") {
     html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
       + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
@@ -7183,6 +7177,15 @@ function repoMoveFileRow(rec) {
     + `<span class="rpwhen">It is at <span class="mono">${esc(to.file)}</span> on this machine.</span>`;
 }
 
+// What a restart of skein during its move left, on the repo's page: nothing else says it, since the
+// dialog that followed the move is gone.
+function repoMoveRestartedRow(rec) {
+  const r = repoMoveRestarted(rec);
+  if (!r) return "";
+  return `<div class="rpsaid" id="rpmvrestarted" aria-live="polite">${esc(r.says)}</div>`
+    + (r.open && !rec.moving.to.file ? `<div class="rpmvbtns"><button type="button" class="btn" id="rpmoveshow">How the move goes</button></div>` : "");
+}
+
 async function openRepoMove(id, showProgress) {
   // A move that has ended is not what Move to another machine opens on again: it starts afresh.
   const ended = MV.progress && ["done", "failed", "cancelled"].includes(MV.progress.stage);
@@ -7305,7 +7308,7 @@ function renderRepoMove() {
     if (machine && pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>`;
     } else if (there) {
-      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || pr.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
         + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
@@ -7322,7 +7325,7 @@ function renderRepoMove() {
     foot = cancellable
       ? (waits ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
         + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
-      : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
+      : `<button type="button" class="btn" data-mvd="close"${there && !pr.said ? " disabled" : ""}>Close</button>`;
   }
   redraw(el, `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
@@ -9131,6 +9134,13 @@ async function pressCancelUpdate() {
 // Ask for the reload, then watch `/api/health`'s `build` until it is the installed one. A poll that
 // fails is the swap itself, so it is asked again rather than reported.
 const UPD_RESTART_WAIT_MS = 30000;
+// A server that answers and is still starting: its step is said in `UPD[box]`, and the wait begins
+// again, since it is the doorway that gives such a build up. Any other failure is the swap.
+function updStarting(box, e) {
+  const text = startingLine(e.answer, false);
+  if (text) { UPD[box] = { tone: "", text, busy: true }; drawUpdate(); }
+  return !!text;
+}
 async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
@@ -9139,11 +9149,11 @@ async function pressRestartBuild() {
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
-  const began = Date.now();
+  let began = Date.now();
   while (Date.now() - began < UPD_RESTART_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch (e) { if (updStarting("restart", e)) began = Date.now(); }
     if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
@@ -9164,11 +9174,11 @@ async function pressRoll() {
   const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
-  const began = Date.now();
+  let began = Date.now();
   while (Date.now() - began < UPD_ROLL_WAIT_MS) {
     await new Promise(res => setTimeout(res, 1000));
     let build = "";
-    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch { /* the swap */ }
+    try { build = (await ask("/api/health", { signal: AbortSignal.timeout(5000) })).build || ""; } catch (e) { if (updStarting("roll", e)) began = Date.now(); }
     if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); updReload(UPD_WORDS.nowRunning(build)); return; }
   }
   let holder = null;
@@ -10939,13 +10949,25 @@ let nxStreamLost = false;
 // Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
 // say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
 let nxLostAt = 0;
+// What the server last said while it is still starting, or null: then the line says that, and at once.
+let nxStarting = null;
 function sayLost() {
   const el = document.getElementById("lost");
   const now = Date.now();
-  const say = !!nxLostAt && now - nxLostAt >= LOST_SAY_MS;
+  const starting = startingLine(nxStarting, !!NX.boxesAt);
+  const say = !!nxLostAt && (!!starting || now - nxLostAt >= LOST_SAY_MS);
   el.hidden = !say;
   document.body.classList.toggle("lost", say);
-  if (say) el.textContent = lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+  if (say) el.textContent = starting || lostLine(nxLostAt, !!NX.boxesAt, now, localStamp);
+}
+// Why the stream is down: a stream that was refused does not say, so a cheap route is asked. A server
+// that is starting is asked again every second, so its step stays true and the page is back as soon
+// as it is ready.
+async function whyLost() {
+  try { await ask("/api/fleet/owner", { signal: AbortSignal.timeout(5000) }); nxStarting = null; } catch (e) { nxStarting = e.answer?.starting ? e.answer : null; }
+  sayLost();
+  if (nxStarting) nxFollowTries = 0;
+  setTimeout(follow, nxStarting ? 1000 : streamRetryIn(nxFollowTries++));
 }
 function follow() {
   const live = document.getElementById("live");
@@ -10985,7 +11007,9 @@ function follow() {
     if (nxStreamLost) {
       nxStreamLost = false;
       nxLostAt = 0;
+      nxStarting = null;
       sayLost();
+      termsWaiting("skein");
       for (const ask of Object.values(NX_STALE)) ask();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
@@ -11009,7 +11033,7 @@ function follow() {
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();
-    setTimeout(follow, streamRetryIn(nxFollowTries++));
+    whyLost();
   };
 }
 

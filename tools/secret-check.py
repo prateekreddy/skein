@@ -165,7 +165,7 @@ EXPOSED = {
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
     "src/apiauth.rs::stored": "handed to `skein doctor` as a String to print the cockpit URL. The "
     "?t= URL is Rule 4's open question (SKEIN-516), and this door closes when that is decided",
-    "src/bin/skein-server/main.rs::listen": "the cockpit URL, `?t=`, printed at start — the delivery "
+    "src/bin/skein-server/main.rs::announced": "the cockpit URL, `?t=`, printed at start — the delivery "
     "channel Rule 4 says becomes a one-time exchange. That changes what a person opens, so it "
     "waits for the owner (SKEIN-516)",
     "src/gitgate/credentials.rs::gh_login": "the remembered `gh` login copied into a fresh Secret "
@@ -250,7 +250,7 @@ ARGV_RUST = re.compile(r"\"-t\"\s*,\s*&?[A-Za-z_.()]*(?:token|secret|pat|key|cre
 
 # A path component that names a credential file or directory.
 CRED_COMPONENT = re.compile(r"(?i)^[\w.{}\\\"$-]*(?:token|secret)[\w.{}\\\"$-]*$|\.pem$|^github-pats$")
-# …unless it is code: `box-token-usage.sh` is a probe that counts model tokens.
+# …unless it is code or a page: `docs/tokens.md` holds none.
 NOT_A_FILE_OF_SECRETS = re.compile(r"\.(?:sh|py|rs|mjs|js|md)$")
 # A literal is a filesystem path when it is handed to one of these…
 PATH_CALLS = {"join", "new", "from"}

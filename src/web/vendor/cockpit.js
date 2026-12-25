@@ -431,10 +431,9 @@ function attachHandover(paths) {
 }
 
 // ── boxview.mjs ──
-// A box's view (SKEIN-1593): its header line, its tabs, the paths its Files tab walks, and
-// its settings with when each one takes effect.
+// A box's view (SKEIN-1593): its header line, its tabs and the paths its Files tab walks.
 //
-// Plan 1.7 and the agreed screens 2 (a box) and 12 (a box's settings). Leaf functions only, like
+// Plan 1.7 and the agreed screen 2 (a box). Leaf functions only, like
 // every module here: `groupOf`, `labelOf` and `railDot` are the caller's to pass, so the header and
 // the rail read a state with one definition of it.
 
@@ -672,146 +671,6 @@ function filesResolve(base, href) {
     if (s === "..") out.pop(); else out.push(s);
   }
   return out.join("/");
-}
-
-// ---------- Settings, each saying when it takes effect (screen 12) ----------
-
-// When each setting is read, which is the whole of what "applies now" or "at the next start"
-// means. From the code that reads each one:
-//   * disk: measured against at every check (`fleet::box_disk_limit`), so at once;
-//   * commit as: written into the box's HOME at every start (`fleet::start`'s `identity_script`);
-//   * workshop box: a namespace is built when a box comes up (`fleet::set_box_privileged`);
-//   * work tracking: read when the box's token is minted (`tracking::sync_provision_box`), and a
-//     change away from the connection that minted it revokes that token at once.
-const BOX_SETTING_WHEN = {
-  tracking: "When its token is next minted. Changing it revokes the old token at once.",
-  identity: "From this box's next start.",
-  disk: "Applies at once.",
-  privileged: "From this box's next start.",
-  // `fleet::box_exposure` is derived for the box's NEXT start: a namespace is built as a box comes
-  // up, so a running box keeps the cover it was born with until it restarts (the board's `stale`
-  // key "exposure" says when those differ).
-  exposure: "From this box's next start.",
-  // `fleet::refuse_if_uncovered` reads it as a box is started, so it is a start that it changes.
-  uncovered: "From this box's next start.",
-  // The launcher reads it as the box comes up (`fleet::BoxSpec::for_box`), and its token files are
-  // placed by the same switch at the refresh that start runs (`gitgate::refresh_tokens`).
-  gh_broker: "From this box's next start.",
-  agent: "From the agent's next start.",
-};
-
-// What the panel says of each `exposure` the settings route serves (`Exposure::spelled`,
-// src/fleet/start.rs): read as "<label>: <value>. <hint>".
-const BOX_COVER_SAYS = {
-  covered: { value: "on", hint: "This box sees only its own repo's folders." },
-  workshop: { value: "off", hint: "This is the skein developer box, and it sees every repo." },
-  uncovered: { value: "off", hint: "This box matches no repo, so it sees every repo." },
-};
-
-const boxGb = mb => (mb >= 1024 ? `${Math.round((mb / 1024) * 10) / 10} GB` : `${mb} MB`);
-
-// The settings panel as rows, from `/api/boxes/<name>/settings` (`cur`) and the work-tracking
-// connections of `/api/sync` (`connections`). Each row: `key` (the route it saves through),
-// `label`, `when`, `kind` ("select" | "text" | "pair" | "switch" | "fact"), the current `value`,
-// and for a select its `options`. Empty is inheritance throughout, and each inherited choice
-// names what inheriting means today, because "default" alone does not say which way the box goes.
-function boxSettingRows(cur, connections = []) {
-  const c = cur || {};
-  const rows = [];
-  rows.push({
-    key: "identity", label: "Commit as", when: BOX_SETTING_WHEN.identity, kind: "pair",
-    value: [c.own_git_name || "", c.own_git_email || ""],
-    placeholder: [c.effective_git_name || "name", c.effective_git_email || "email"],
-    hint: "Blank uses the fleet's committer.",
-  });
-  rows.push({
-    key: "disk", label: "Disk share", when: BOX_SETTING_WHEN.disk, kind: "text",
-    value: c.own_disk || "",
-    placeholder: c.effective_disk_mb ? boxGb(c.effective_disk_mb) : "unlimited",
-    hint: "A size such as 10g or 512m; none for unlimited; blank for the fleet default. Measured, not enforced.",
-  });
-  const repoDefault = c.repo_connection ? `Repo default: ${c.repo_connection}` : "Repo default: not tracked";
-  rows.push({
-    key: "tracking", label: "Work tracking", when: BOX_SETTING_WHEN.tracking, kind: "select",
-    // "" stored means "claims nowhere"; absent means it inherits. The route can only send a
-    // string, so the panel reads `has_tracking_override` to tell them apart.
-    value: c.connection ? c.connection : c.has_tracking_override ? "none" : "",
-    options: [
-      { value: "", label: repoDefault },
-      { value: "none", label: "Not tracked" },
-      ...connections.map(x => ({ value: x.id, label: `${x.label}${x.ready ? "" : " (not ready)"}` })),
-    ],
-  });
-  rows.push({
-    key: "privileged", label: "skein developer box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
-    value: !!c.privileged,
-    hint: c.privileged
-      // Every grant, named where the switch is (SKEIN-1763).
-      // The mount cover is the one a person cannot discover by using the box: it is what keeps
-      // other boxes' folders and the fleet agent's token out of an ordinary box.
-      ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
-        + "acts at fleet scope, and the mount cover is off for it, so nothing hides the other boxes' files "
-        + "from it. Keep it to the one box you develop skein in."
-      // What the switch itself controls, and no more: whether the box gets the mount cover is the
-      // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
-      : "Off: this box is not the skein developer box.",
-  });
-  // The mount cover, read-only: it follows from the switch above and from whether the box's name
-  // matches a repository, so there is nothing here to set (SKEIN-846 served it, SKEIN-864 draws it).
-  // A server that does not send `exposure` gets no row rather than a guess.
-  const cover = Object.hasOwn(BOX_COVER_SAYS, c.exposure || "") ? BOX_COVER_SAYS[c.exposure] : null;
-  if (cover) rows.push({ key: "exposure", label: "Mount cover", when: BOX_SETTING_WHEN.exposure, kind: "fact", ...cover });
-  // Under it, the one thing about the cover a person can set (SKEIN-863): whether skein may start
-  // this box with none, which it otherwise refuses (`fleet::refuse_if_uncovered`, whose refusal
-  // names this row by its label). Only where it means something: a box that matches no repo, or
-  // one already allowed, so the permission can be taken back. The repository is the fix and is
-  // named first; this is the way round it.
-  if (c.exposure === "uncovered" || c.uncovered_allowed) {
-    rows.push({
-      key: "uncovered", label: "Start uncovered", when: BOX_SETTING_WHEN.uncovered, kind: "switch",
-      value: !!c.uncovered_allowed,
-      hint: c.exposure !== "uncovered"
-        ? "On, but it no longer matters: this box matches a repo now, so it starts with its cover."
-        : c.uncovered_allowed
-          ? "On: skein starts this box with no mount cover, so it reads and writes every repo's files. "
-            + "Adding the repo it is for gives it its cover, and then this no longer matters."
-          : "Off: skein will not start this box. The fix is its repo: add the repo it is for, or name "
-            + "the box after one. On starts it anyway, reading and writing every repo's files.",
-    });
-  }
-  // SKEIN-2002: the box's GitHub tokens stay with skein, and the box holds placeholders.
-  rows.push({
-    key: "gh_broker", label: "GitHub through the broker", when: BOX_SETTING_WHEN.gh_broker, kind: "switch",
-    value: !!c.gh_broker,
-    hint: c.gh_broker
-      ? "On: this box holds placeholders, not its GitHub tokens. Its git and gh go through skein, which puts "
-        + "the token in on the way to GitHub. If that stops, its GitHub requests fail; the tokens do not come back."
-      : "Off: this box holds its GitHub tokens itself.",
-  });
-  rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
-  return rows;
-}
-
-// What saving one setting sends: the route under `/api/boxes/<name>/` and its body. One setting,
-// one write, so a change to one field never sends another's value (CONTRIBUTING rule 4).
-// Absent and empty are the grammar: a cleared field inherits again rather than being "set to
-// nothing", and work tracking's "none" is the empty string the route stores as "claims nowhere".
-function boxSettingWrite(key, value) {
-  if (key === "tracking") {
-    return { path: "tracking", body: { connection: value === "" ? null : value === "none" ? "" : value } };
-  }
-  if (key === "identity") {
-    const [name, email] = (value || []).map(v => String(v || "").trim());
-    return { path: "identity", body: name || email ? { name, email } : {} };
-  }
-  if (key === "disk") {
-    const v = String(value || "").trim();
-    return { path: "disk", body: { limit: v || null } };
-  }
-  if (key === "privileged") return { path: "privileged", body: { on: !!value } };
-  if (key === "uncovered") return { path: "uncovered", body: { on: !!value } };
-  if (key === "gh_broker") return { path: "gh-broker", body: { on: !!value } };
-  return null;
 }
 
 // The Rules tab's count: the number of rules once they have been read, nothing before.
@@ -6046,7 +5905,9 @@ function repoMove(rec) {
     kind: "moved",
     title: `Moved to ${to}${day}`,
     to,
-    says: `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
+    says: m.restarted && m.stage === "start"
+      ? `${id} is on ${to}, and is not known to run there yet. The copy here is switched off, and nothing of it starts.`
+      : `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
     again: `Lost the code that starts it on ${to}? Type the import's code again and the same answer is shown.`,
     back: {
       button: "Bring it back here",
@@ -6061,6 +5922,17 @@ function repoMove(rec) {
       go: `Delete the copy of ${id}`,
     },
   };
+}
+
+// What a restart of skein during a repo's move left (SKEIN-2115), from its record: `{ says, open }`,
+// `open` when its steps are still to be seen; `null` when no restart touched it.
+function repoMoveRestarted(rec) {
+  const m = rec && rec.moving;
+  if (m && m.restarted) {
+    return { says: m.said || "skein restarted during this move, and it goes on.", open: m.stage !== "done" };
+  }
+  const ended = !m && rec && rec.move_ended;
+  return ended && ended.restarted ? { says: ended.said, open: false } : null;
 }
 
 // What the rail's line of archived repos says after a repo's name (SKEIN-1778): where a moved repo
@@ -6484,6 +6356,15 @@ function lostLine(since, held, now, localStamp) {
   return `Not connected to skein since ${stamp}. ${held ? "What is shown is from before that. " : ""}It is trying again by itself.`;
 }
 
+// The same across the top when the server answers that it is still starting: `said` is that refusal's
+// answer (`starting`, src/bin/skein-server/starting.rs), whose words say which step it is on, and
+// what to run when that step has taken too long. Null when it is no such answer.
+function startingLine(said, held) {
+  if (!said || said.starting !== true) return null;
+  return `${said.error} ${held ? "What is shown is from before that. " : ""}`
+    + (said.slow && said.command ? `To start skein again, run this on your host: ${said.command}` : "This page goes on by itself when it is ready.");
+}
+
 // What a `stale` event naming `route` asks again: the page's own ask for it from `table` (route →
 // ask, the routes every page shows) and every wait on it from `waits` (a Map, route → a set of
 // asks, the routes an open dialog is waiting on, such as one act's). Nothing for a route neither
@@ -6618,7 +6499,7 @@ function trkSaveBody(id, { label, gateway_url, token }) {
 // `GET /api/boxes/<name>/settings` (`effective_connection`, the connection's label, and `wired`,
 // whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
 // mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
-// inside it. Choosing a connection (`POST …/tracking`) mints nothing. `state` is the box's, for the
+// inside it. Choosing a connection (`POST …/settings`) mints nothing. `state` is the box's, for the
 // one skein cannot tell about.
 function trkBoxWire(cur, running, state = "") {
   const conn = (cur && cur.effective_connection) || "";

@@ -35,14 +35,14 @@ pub use crate::state::home::START_RECORD;
 /// Write [`START_RECORD`] for this start, from the fleet repair [`record_fleet_heal`] recorded.
 ///
 /// **A server that answers is not a server whose repair worked** (SKEIN-795). `heal_fleet` runs
-/// before the port is served and a failure does not stop the start — rightly: the `repairs` check
+/// before a request is let in and a failure does not stop the start — rightly: the `repairs` check
 /// below is how the person hears of it, and that needs a cockpit; the doorway's release fallback
 /// would read a server that never answered as a broken build and roll a good upgrade back over an
 /// `sbx` hiccup; and the doorway restarts an exited server every two seconds, for ever. So the
 /// failure was said on stderr and in the health report, and anything that only waited for an
 /// answer — every test that spawns a server — could not tell a repaired start from one that was
-/// not. This is the one place both are said together, written before the first connection is
-/// accepted, so whoever saw an answer can read it.
+/// not. This is the one place both are said together, written before the first request is
+/// let in, so whoever saw an answer other than "skein is starting" can read it.
 ///
 /// Nothing is written by a start that ran no repair, which is the fenced cockpit: it writes
 /// nothing to a volume another fleet owns.

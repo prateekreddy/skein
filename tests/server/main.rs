@@ -34,6 +34,7 @@ mod fixture;
 mod fleet;
 mod floors;
 mod ghbroker;
+mod health;
 mod idle;
 mod letin;
 mod limits;

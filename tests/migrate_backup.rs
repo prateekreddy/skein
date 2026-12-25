@@ -469,7 +469,7 @@ fn the_owners_choices_and_waiting_requests_travel() {
 }
 
 /// **What a box reports about itself goes with it, as history and never as how it is now**
-/// (SKEIN-2047): how far its tokens were counted, a run not yet filed and its last words arrive;
+/// (SKEIN-2047): a journal not yet filed and its last words arrive;
 /// what would say it is running does not, nor anything the box put there that is not a plain file
 /// of a sane size, nor the reports of a box that is not here. All of that is named.
 ///
@@ -485,8 +485,6 @@ fn a_boxs_reports_travel_as_its_history_and_not_as_its_state() {
     let reports = fx.root.join(".skein/reports");
     let own = reports.join("box-one");
     let travels = [
-        ("telemetry.counted.2718", "41"),
-        ("telemetry.jsonl", "{\"total\":7}\n"),
         ("journal.whole.md", "did the parser\n"),
         ("session.json", "{\"kind\":\"stop\"}\n"),
     ];
@@ -497,7 +495,7 @@ fn a_boxs_reports_travel_as_its_history_and_not_as_its_state() {
         "agent.json",
         "mod.json",
         "registry.json",
-        "telemetry.counted.x",
+        "telemetry.jsonl",
         "turn.json",
     ];
     for file in stays {
