@@ -929,6 +929,51 @@ fn the_copy_left_behind_comes_back_or_goes_only_by_its_name() {
     );
 }
 
+/// **A repo goes to a machine, back, and to it again** (SKEIN-2075), each move recorded on both
+/// sides and the copy left behind deleted.
+///
+/// What fails it: the receipt of the first import answering for the third, which is of another
+/// file (`receive` keeping a complete receipt of a repo that is no longer here); or the deletion
+/// leaving the reports of a box that never ran there (`copy_left_behind`), which the second move
+/// refuses to land over.
+#[test]
+fn a_repo_moves_there_and_back_and_there_again() {
+    let Some(fx) = fixture("again") else { return };
+    // The fleet of whichever machine does not have the fleet path now.
+    let other = fx.base.join("fleet-left-behind");
+    fs::create_dir_all(&other).unwrap();
+    let carry = |n: u32, src: &Path, dst: &Path| {
+        let must = |home: &Path, fleet: &Path, args: &[&str]| {
+            let out = fx.skein_at(home, fleet, args);
+            assert!(out.status.success(), "move {n}: {args:?}: {}", said(&out));
+            said(&out)
+        };
+        let file = fx.base.join(format!("out/web-{n}.bundle"));
+        let file = file.to_str().unwrap();
+        must(src, &fx.fleet, &["send-repo", "web", file]);
+        let aside = fx.base.join("fleet-swapping");
+        fs::rename(&fx.fleet, &aside).unwrap();
+        fs::rename(&other, &fx.fleet).unwrap();
+        fs::rename(&aside, &other).unwrap();
+        let report = must(dst, &fx.fleet, &["receive-repo", file]);
+        let code = code_under(&report, "into Record the arrival, on web's page:");
+        let recorded = must(src, &other, &["repo-arrived", "web", &code]);
+        let answer = code_after(&recorded, "skein unarchive web --arrived ");
+        must(dst, &fx.fleet, &["unarchive", "web", "--arrived", &answer]);
+        must(src, &other, &["delete-copy", "web", "--confirm", "web"]);
+        assert_eq!(
+            fs::read_to_string(fx.fleet.join("web-one/tree/src.txt")).unwrap(),
+            "uncommitted\n",
+            "move {n}: the box's work did not arrive"
+        );
+    };
+    carry(1, &fx.from, &fx.to);
+    carry(2, &fx.to, &fx.from);
+    carry(3, &fx.from, &fx.to);
+    let row = &fx.rows(&fx.to)[0];
+    assert!(row["id"] == "web" && row.get("archived").is_none(), "{row}");
+}
+
 /// **A machine-only repo moved to a machine whose skein home is at another path pushes from its
 /// boxes to the master copy there** (SKEIN-1755): the import rewrites each box's `origin` (the
 /// master copy) and `local` (the mirror), and the mirror's own `origin`, for this home.

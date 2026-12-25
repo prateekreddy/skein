@@ -388,6 +388,16 @@ impl Import {
     fn receipt(&self) -> PathBuf {
         self.work_home().join("receipt.json")
     }
+    /// Whether an earlier import here stopped part-way. A receipt that cannot be read counts: it
+    /// does not say the import finished.
+    fn unfinished(&self) -> bool {
+        match fs::read(self.receipt()) {
+            Ok(text) => {
+                !serde_json::from_slice::<Receipt>(&text).is_ok_and(|receipt| receipt.complete)
+            }
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
 
     /// The paths unit `name` places when it lands: what [`already_here`] finds before an import
     /// begins, and what [`discard`] takes back when one fails. None for a name not of this repo.
@@ -531,9 +541,9 @@ pub fn import_refusal(
         id: id.to_string(),
         boxes: boxes.to_vec(),
     };
-    // Only an import kept for a rerun of the same file leaves its receipt: every other failure
-    // takes back what it placed ([`discard`]).
-    if fs::symlink_metadata(import.receipt()).is_ok() {
+    // Only an import kept for a rerun of the same file leaves an unfinished receipt: every other
+    // failure takes back what it placed ([`discard`]). A finished one says nothing of the next.
+    if import.unfinished() {
         return Some(format!(
             "{machine} holds part of an earlier import of {id}, kept so that importing the \
              same file there again finishes it, so it was not moved. Finish \
@@ -821,15 +831,22 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
     let bundle_id = hex(&digest);
     let registered = load_repos().iter().any(|r| r.id == id);
 
-    let (mut receipt, fresh) = match fs::read(import.receipt()) {
-        Ok(text) => {
-            let receipt: Receipt = serde_json::from_slice(&text).map_err(|_| {
-                format!(
-                    "{} cannot be read, so nothing was imported. Move it aside to start the \
-                     import again.",
-                    import.receipt().display()
-                )
-            })?;
+    let held: Option<Receipt> = match fs::read(import.receipt()) {
+        Ok(text) => Some(serde_json::from_slice(&text).map_err(|_| {
+            format!(
+                "{} cannot be read, so nothing was imported. Move it aside to start the \
+                 import again.",
+                import.receipt().display()
+            )
+        })?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", import.receipt().display())),
+    };
+    // A finished import's receipt answers only for its own file, while the repo it brought is
+    // still here. The repo may have moved on since and be coming back (SKEIN-2075).
+    let held = held.filter(|r| !r.complete || (registered && r.bundle == bundle_id));
+    let (mut receipt, fresh) = match held {
+        Some(receipt) => {
             if receipt.bundle != bundle_id {
                 return Err(format!(
                     "{} holds part of an import of {id} from another file, so nothing was \
@@ -846,7 +863,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             }
             (receipt, false)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        None => {
             if registered {
                 return Err(format!(
                     "{id} is already a repo on this machine, so nothing was imported: importing it \
@@ -898,7 +915,6 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             };
             (receipt, true)
         }
-        Err(e) => return Err(format!("reading {}: {e}", import.receipt().display())),
     };
 
     // From here the import has begun, and a failure takes back what it placed unless it is kept
@@ -1310,6 +1326,38 @@ mod tests {
             "refused with the switch on"
         );
         assert_eq!(load_repos().len(), 1);
+    }
+
+    /// **A machine that once took a repo, and no longer has it, is asked to take it again and
+    /// does; one that holds part of an import does not** (SKEIN-2075).
+    ///
+    /// What fails it: [`import_refusal`] taking any receipt for an import that stopped part-way.
+    #[test]
+    fn a_finished_import_does_not_refuse_the_next_move_of_the_repo() {
+        let _g = crate::testutil::env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let import = Import {
+            home: PathBuf::from(resolved(&home.to_string_lossy())),
+            fleet: PathBuf::from(fleet_root()),
+            id: "web".into(),
+            boxes: vec!["web-one".into()],
+        };
+        let mut receipt = Receipt {
+            bundle: "the first move's".into(),
+            complete: true,
+            ..Receipt::default()
+        };
+        import.save(&receipt).unwrap();
+        assert_eq!(import_refusal("web", &import.boxes, 0, 0), None);
+
+        receipt.complete = false;
+        import.save(&receipt).unwrap();
+        let why = import_refusal("web", &import.boxes, 0, 0).expect("part of an import is here");
+        assert!(why.contains("holds part of an earlier import"), "{why}");
     }
 
     /// **The row lands archived, with no move of its own, its store under this home, and no
