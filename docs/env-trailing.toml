@@ -34,9 +34,6 @@ vars = ["SKEIN_FLEET_ROOT"]
 [leaks."src/fleet/checkout::the_base_branch_is_whatever_the_remote_actually_has"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/fleet/create::a_fleet_is_proposed_from_what_the_machine_actually_has"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/fleet/create::a_fleet_skein_cannot_see_is_not_a_fleet_it_creates"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 

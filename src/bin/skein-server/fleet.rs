@@ -268,17 +268,14 @@ pub(super) async fn api_claude_limits() -> Response {
 ///
 /// The fleet sandbox is the largest thing skein builds on someone's machine, it is sized by
 /// `fleet_memory` and its neighbours, and it cannot be changed afterwards without a rebuild: sbx
-/// fixes memory, CPUs and disk at creation. So the numbers are worth showing beside what the machine
-/// has, even where nothing on this page can set them.
-///
-/// So this is what the fleet pane has to say about the sandbox in one call: what the host has, what
-/// skein would take of it, why sbx could not be asked, and the lines to run on the host in place of
-/// a rebuild.
+/// fixes memory, CPUs and disk at creation. So this is what the fleet pane has to say about the
+/// sandbox in one call: its name, the page's words about its size, and the lines to run on the host
+/// in place of a rebuild.
 ///
 /// **It does not say whether the sandbox is there** (SKEIN-627): this process is standing in it,
 /// so the answer is always yes and nothing would branch on it.
 pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
-    let (host, sandbox, refusal) = tokio::task::spawn_blocking(|| {
+    let (sandbox, refusal) = tokio::task::spawn_blocking(|| {
         let sandbox = skein::place::fleet_sandbox();
         // What the rebuild route would refuse with, verbatim — null only if this blocking task
         // itself failed. It is here because the page HIDES that button in-fleet, and a hidden control
@@ -286,18 +283,15 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
         // Rendering the refusal itself rather than the page composing its own means what somebody
         // is told here and what pressing would have said cannot drift.
         let refusal = Some(skein::fleet::fleet_lifecycle_refusal("rebuild", true));
-        (skein::fleet::host_capacity(), sandbox, refusal)
+        (sandbox, refusal)
     })
     .await
-    .unwrap_or_else(|_| (skein::fleet::host_capacity(), String::new(), None));
-    let proposed = skein::fleet::proposed_fleet_size(&host);
+    .unwrap_or_default();
     Json(serde_json::json!({
         "sandbox": sandbox,
         "lifecycle_refusal": refusal,
         // The page's words about the size, which differ by what the host line does.
         "size": skein::place::Way::here().size_page,
-        "host": host,
-        "proposed": proposed,
     }))
 }
 
