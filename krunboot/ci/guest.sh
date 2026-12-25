@@ -119,7 +119,8 @@ touch "$C/flags/letin-shut"
 wait_flag letin-shut-checked 60
 agent ": > $M/open-port"
 check net.txt "the launcher opens the machine port when asked" says true
-agent "cat $M/host.json" >"$C/out/host.json"
+# Through a pipe: a copy from file to file on the share is a call the jail ends the VMM for.
+agent "cat $M/host.json" | cat >"$C/out/host.json"
 touch "$C/flags/letin-open"
 wait_flag letin-open-checked 60
 agent "rm $M/open-port"
