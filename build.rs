@@ -14,7 +14,7 @@
 //! question that cost real time twice while every surface could only say `0.1.0`.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The abbreviated commit id, with `-dirty` when the tree has edits, or `None` when git (or the
@@ -26,16 +26,35 @@ use std::process::Command;
 ///
 /// The `-dirty` marker matters as much as the sha: a binary built from an edited tree is the other
 /// thing that looks like a clean deploy and is not.
+///
+/// Asked of `status` and not of `describe --dirty`, which writes the index as it reads it:
+/// [`stamp_revision`] watches the index, so the build after it would build everything again.
 fn git_revision() -> Option<String> {
-    let out = Command::new("git")
-        .args(["describe", "--always", "--dirty", "--exclude=*"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let rev = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!rev.is_empty()).then_some(rev)
+    let rev = git(&["describe", "--always", "--exclude=*"]).filter(|rev| !rev.is_empty())?;
+    let edits = git(&[
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+    ])?;
+    Some(match edits.is_empty() {
+        true => rev,
+        false => format!("{rev}-dirty"),
+    })
+}
+
+/// What git printed for `args`, or `None` when it could not answer.
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).output().ok()?;
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    out.status.success().then_some(said)
+}
+
+/// Where git keeps `name` for this checkout. Asked of git rather than joined onto its directory,
+/// because a linked worktree has a HEAD and an index of its own and shares its branches with the
+/// repository it came from (SKEIN-2080).
+fn git_path(name: &str) -> Option<PathBuf> {
+    git(&["rev-parse", "--git-path", name]).map(PathBuf::from)
 }
 
 /// Stamp `SKEIN_BUILD_REVISION`, and watch the things that change its answer.
@@ -45,31 +64,31 @@ fn git_revision() -> Option<String> {
 /// switch, or an edit that makes the tree dirty would all ship under the old revision — which is
 /// the exact lie this stamp exists to end.
 fn stamp_revision() {
-    let git_dir = Command::new("git")
-        .args(["rev-parse", "--git-dir"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    if let Some(dir) = git_dir {
-        let head = Path::new(&dir).join("HEAD");
-        println!("cargo:rerun-if-changed={}", head.display());
-        // HEAD is usually one indirection away from the commit: follow it to the current ref, so a
-        // commit on the same branch (which rewrites the ref, not HEAD) restamps too.
-        if let Ok(head_body) = std::fs::read_to_string(&head) {
-            if let Some(reference) = head_body.strip_prefix("ref: ") {
-                println!(
-                    "cargo:rerun-if-changed={}",
-                    Path::new(&dir).join(reference.trim()).display()
-                );
-            }
+    // HEAD is usually one indirection away from the commit: follow it to the current ref, so a
+    // commit on the same branch (which rewrites the ref, not HEAD) restamps too. HEAD's log is
+    // written by every commit and switch, and `packed-refs` holds a ref that has no file. `index`
+    // is one of the two inputs of `-dirty`; the tree it is compared against is `src`, a directory
+    // watch, which cargo walks: cheap next to the compile this rerun sits beside.
+    let head = git_path("HEAD");
+    let on = head
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    let reference = on.as_deref().and_then(|body| body.strip_prefix("ref: "));
+    let watched = [
+        head.clone(),
+        git_path("logs/HEAD"),
+        git_path("index"),
+        git_path("packed-refs"),
+        reference.and_then(|name| git_path(name.trim())),
+    ];
+    for path in watched.into_iter().flatten() {
+        // Only one that is there: cargo reads a watched file it cannot find as changed, and builds
+        // the crate again every time.
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
-        // The two inputs of `-dirty`: the index, and the tree it is compared against. `src` is a
-        // directory watch, which cargo walks — cheap next to the compile this rerun sits beside.
-        println!(
-            "cargo:rerun-if-changed={}",
-            Path::new(&dir).join("index").display()
-        );
+    }
+    if head.is_some() {
         println!("cargo:rerun-if-changed=src");
     }
     // "unknown" and never the package version: 0.1.0 masquerading as a revision is the state this
