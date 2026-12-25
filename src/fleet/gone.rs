@@ -248,3 +248,27 @@ fn nothing_of_a_held_box_is_removed_and_none_is_made_in_its_place() {
     assert!(!given.exists(), "nobody holds it, and what it left stayed");
     super::admit_new_box(BOX, "web").expect("the name is free");
 }
+
+/// **The server's start finds a gone box by any one thing it left**, whichever row of the table that
+/// is: a delete that failed may leave only one.
+///
+/// What would make it fail: a row whose directory is not looked in for names.
+#[test]
+fn at_start_a_gone_box_is_found_by_any_one_thing_it_left() {
+    let _lock = env_lock();
+    let rows = || belongs::of(Whose::Box).filter(|row| row.on_delete == Deleted::Goes);
+    assert!(rows().any(|row| row.path == "home/made-up/{}"));
+    for row in rows() {
+        let dir = tempdir();
+        let (home, fleet) = (dir.join("home"), dir.join("fleet"));
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
+        repos(&home, serde_json::json!({}));
+        put(&fleet.join("web-other/tree/f"), "");
+        let [left, others] = [BOX, "web-other"].map(|name| belongs::at(&home, &fleet, row, name));
+        put(&left, "{}");
+        put(&others, "{}");
+        let said = super::sweep_departed_boxes().unwrap();
+        assert!(!left.exists() && others.exists(), "{}: {said:?}", row.path);
+    }
+}

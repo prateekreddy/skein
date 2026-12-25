@@ -673,7 +673,8 @@ fn destroy_box_inner(
         }
         return Ok((token, None));
     }
-    // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
+    // **A create that failed is removed by forgetting its start record** (SKEIN-1627), and what skein
+    // was told of the box, unless its checkout may be left for the next start to carry on from.
     // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
     // until this a destroy refused the name and the row stayed until a later start of it worked.
     // Nothing in the fleet is touched: with no placement there is no checkout skein can address as
@@ -683,9 +684,10 @@ fn destroy_box_inner(
         crate::fleet::last_failed_step(name).is_some_and(crate::fleet::StartStep::checkout_is_left);
     if crate::fleet::forget_failed_start(name)? {
         let token = crate::tracking::destroyed_token(name);
-        // Unless a checkout is left, which the next start of it carries on from.
-        if let Err(why) = crate::fleet::forget_departed_box(name) {
-            eprintln!("skein: {why}");
+        if !left {
+            if let Err(why) = crate::fleet::forget_departed_box(name) {
+                eprintln!("skein: {why}");
+            }
         }
         let kept = left.then(|| {
             format!(
@@ -2332,6 +2334,40 @@ mod tests {
         let why = destroy_box(&crate::util::Name::new("thing-x").unwrap())
             .expect_err("a name with no record was destroyed");
         assert!(why.contains("box thing-x does not exist"), "{why}");
+    }
+
+    /// **Deleting a create that failed before its clone takes what was chosen for it**, so a later box
+    /// of the name is not `privileged` by it; one that may have left its checkout keeps them, since
+    /// its next start carries on from there.
+    ///
+    /// What would make this fail: the failed create's delete not forgetting the box, or doing it
+    /// whatever step the start got to.
+    #[test]
+    fn deleting_a_create_that_failed_takes_what_was_chosen_for_it_unless_a_checkout_is_left() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        for (step, kept) in [("fleet", false), ("clone", true)] {
+            let (dir, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &dir)
+                .set("SKEIN_FLEET_ROOT", &fleet)
+                .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+            let chosen = crate::state::declared::of_box(&dir, "thing-x").join("privileged");
+            fs::create_dir_all(chosen.parent().unwrap()).unwrap();
+            fs::write(&chosen, "1").unwrap();
+            fs::create_dir_all(crate::state::starts::dir(&dir)).unwrap();
+            fs::write(crate::state::starts::failure(&dir, "thing-x"), "no").unwrap();
+            fs::write(crate::state::starts::step(&dir, "thing-x"), step).unwrap();
+            let left = crate::fleet::last_failed_step("thing-x").unwrap();
+            assert_eq!(
+                left.checkout_is_left(),
+                kept,
+                "{step}: not the step this needs"
+            );
+            destroy_box(&crate::util::Name::new("thing-x").unwrap())
+                .expect("the failed create is removed");
+            assert_eq!(chosen.exists(), kept, "failed at {step}");
+        }
     }
 
     /// **A restart whose start failed says the box was stopped** (SKEIN-1326), because that is
