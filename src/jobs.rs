@@ -2137,7 +2137,7 @@ pub fn tick(
             continue;
         }
         let mut view = view_for(&queue, &name, pool, now);
-        if let Some(mine) = requests.get(&name) {
+        if let Some(mine) = requests.boxes.get(&name) {
             view.jobs
                 .extend(past_the_limit(&queue, &name, mine, &alive));
         }
