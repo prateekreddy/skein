@@ -33,6 +33,7 @@ fn write(path: &Path, text: &str) {
 }
 
 struct Fixture {
+    _docker: common::DockerStandIn,
     _scratch: Scratch,
     base: PathBuf,
     home: PathBuf,
@@ -103,13 +104,12 @@ fn fixture(tag: &str) -> Fixture {
     for dir in [&home, &root, &bin, &base.join("out")] {
         fs::create_dir_all(dir).unwrap();
     }
-    let docker = bin.join("docker");
-    crate::common::write_executable(
-        &docker,
-        format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n\"volume ls\") printf 'pgdata\\n{ANON}\\n' ;;\n\
+    let docker = common::docker_stand_in(
+        bin.join("docker"),
+        &format!(
+            "case \"$1 $2\" in\n\"volume ls\") printf 'pgdata\\n{ANON}\\n' ;;\n\
              \"image ls\") printf '<none>\\tlocal-app:dev\\t2.0GB\\n' ;;\n\
-             \"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n*) exit 1 ;;\nesac\n"
+             \"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n*) not_told ;;\nesac"
         ),
     );
 
@@ -166,6 +166,7 @@ fn fixture(tag: &str) -> Fixture {
     write(&home.join("repos/proj/store/data/notes.md"), "store\n");
     write(&home.join("brand-new-secret-file"), SENTINEL);
     Fixture {
+        _docker: docker,
         _scratch: scratch,
         base,
         home,
