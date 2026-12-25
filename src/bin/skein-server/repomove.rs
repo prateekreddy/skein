@@ -26,6 +26,7 @@ use std::collections::HashMap as Map;
 use std::io::BufRead;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// How long Cancel lets the command end by itself before it is killed.
@@ -376,9 +377,7 @@ pub(super) async fn api_move_progress(Path(id): Path<String>) -> Json<serde_json
         return Json(serde_json::Value::Null);
     };
     let written = match &on.sending {
-        Some(sending) if on.stage == "send" => {
-            sending.sent.load(std::sync::atomic::Ordering::Relaxed)
-        }
+        Some(sending) if on.stage == "send" => sending.sent.load(Ordering::Relaxed),
         _ if !on.to.is_empty() => std::fs::metadata(&on.outgoing)
             .map(|m| m.len())
             .unwrap_or(0),
@@ -392,10 +391,10 @@ pub(super) async fn api_move_progress(Path(id): Path<String>) -> Json<serde_json
                 .unwrap_or(0)
         }
     };
-    let whole = on
-        .sending
-        .as_ref()
-        .is_some_and(|s| s.state() == skein::machine::repo::WHOLE);
+    let whole = on.sending.as_ref().is_some_and(|s| {
+        use skein::machine::repo::{CANCELLED, SENDING};
+        !matches!(s.state(), SENDING | CANCELLED)
+    });
     let mut body = serde_json::to_value(&on).unwrap_or_default();
     if on.stage == "send" && whole {
         body["stage"] = serde_json::json!("check");
@@ -425,12 +424,13 @@ fn stop_command(id: String, pid: u32) {
     });
 }
 
-/// **Cancel a move before the other side has it whole**: by file, until the file is written; to a
-/// machine, until the last of its stream has gone. The command is stopped or the stream cut short,
-/// what was written is removed and the repo unarchived (`follow_move`, `follow_machine_move`), and
-/// the machine discards what it had. Refused after that: from then on the repo's page offers
-/// Unarchive, which says what calling a move off means. A move to a machine that failed before the
-/// machine had it whole is called off here and now.
+/// **Cancel a move before the other side has answered**: by file, until the file is written; to a
+/// machine, until it says the copy is there and checked. The command is stopped, the stream cut
+/// short or the wait ended, what was written is removed and the repo unarchived (`follow_move`,
+/// `follow_machine_move`). The machine discards what it had of a stream cut short; a whole copy it
+/// may import, and that one never starts, since only the answer from here starts it. Refused after
+/// that: from then on the repo's page offers Unarchive, which says what calling a move off means. A
+/// move to a machine that failed before the machine had it whole is called off here and now.
 pub(super) async fn api_move_cancel(Path(id): Path<String>) -> Response {
     enum Then {
         Stop(u32),
@@ -472,8 +472,8 @@ pub(super) async fn api_move_cancel(Path(id): Path<String>) -> Response {
                 return (
                     StatusCode::CONFLICT,
                     format!(
-                        "The whole copy of {id} is on {to} now, so the move goes on: it is no \
-                         longer called off from here."
+                        "{to} has checked its copy of {id} and starts it, so the move goes on: it is \
+                         no longer called off from here."
                     ),
                 )
                     .into_response();
@@ -499,6 +499,15 @@ pub(super) async fn api_move_cancel(Path(id): Path<String>) -> Response {
 /// What a move to a machine called off says, in the design's words.
 fn runs_here_again(id: &str, to: &str) -> String {
     format!("{id} runs here again. Nothing was started on {to}. Its boxes are stopped: start each from its page.")
+}
+
+/// What a move called off while the machine had the whole copy says: that copy may land there yet.
+fn runs_here_and_a_copy_may_land(id: &str, to: &str) -> String {
+    format!(
+        "{id} runs here again. {to} had the whole copy: if it keeps one, it stays switched off \
+         there. Remove it there before you move {id} to it again. Its boxes here are stopped: start \
+         each from its page."
+    )
 }
 
 /// **The sealed file of repo `id`'s move by file**, to download: only the file its move records,
@@ -1010,8 +1019,12 @@ fn follow_machine_move(
     remove();
     let landed = match landed {
         Ok(landed) => landed,
-        Err(_) if sending.state() == skein::machine::repo::CANCELLED => {
-            let (stage, said) = called_off(&id, || {}, runs_here_again(&id, &to));
+        Err(_) if sending.cancelled() => {
+            let said = match sending.state() {
+                skein::machine::repo::CALLED_OFF => runs_here_and_a_copy_may_land(&id, &to),
+                _ => runs_here_again(&id, &to),
+            };
+            let (stage, said) = called_off(&id, || {}, said);
             return set_stage(&id, stage, said, false);
         }
         Err(why) if sending.state() == skein::machine::repo::WHOLE => {
@@ -1111,6 +1124,32 @@ pub(super) async fn machine_repo_room(Json(ask): Json<skein::machine::repo::Room
     }
 }
 
+/// How many repos are being taken in from a paired machine by this server now.
+static IMPORTING: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts in [`IMPORTING`] for as long as it is held.
+struct Importing;
+
+impl Importing {
+    fn begin() -> Importing {
+        IMPORTING.fetch_add(1, Ordering::SeqCst);
+        Importing
+    }
+}
+
+impl Drop for Importing {
+    fn drop(&mut self) {
+        IMPORTING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// **Whether a repo is being taken in here now**, which the machine that sent one asks while it
+/// waits: `{"importing"}`. A server started again is taking in none.
+pub(super) async fn machine_repo_importing() -> Response {
+    let importing = IMPORTING.load(Ordering::SeqCst) > 0;
+    Json(serde_json::json!({ "importing": importing })).into_response()
+}
+
 /// **A repo's bundle, streamed from the machine it leaves**: written under skein's home as it
 /// arrives, and imported once it is whole, as `skein receive-repo` does. A stream cut short, which
 /// is what Cancel there makes, is discarded with nothing imported. The bundle is removed however
@@ -1145,6 +1184,8 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
             skein::fence::machine_name()
         )
     };
+    // Goes on with the import when the request is dropped, as the import does.
+    let importing = Importing::begin();
     let to = path.clone();
     let kept = keep_body(body, partial, to, "the repo stopped arriving", unwritten).await;
     let held = match kept {
@@ -1152,7 +1193,7 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
         Err(why) => return machine_refused(StatusCode::BAD_REQUEST, why),
     };
     let imported = tokio::task::spawn_blocking(move || {
-        let _held = held;
+        let (_held, _importing) = (held, importing);
         let before: Vec<String> = skein::repos::reread_repos()
             .into_iter()
             .map(|r| r.id)
@@ -1208,6 +1249,28 @@ pub(super) async fn machine_repo_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **This machine says it is importing for as long as an import runs here**, and no longer
+    /// (SKEIN-2104), which is what ends the wait of the machine that sent it.
+    ///
+    /// What would make it fail: the count not read by the route, or not given back.
+    #[test]
+    fn the_machine_says_whether_it_is_importing() {
+        let _env = super::super::env_lock();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let says = || -> serde_json::Value {
+            rt.block_on(async {
+                let body = machine_repo_importing().await.into_body();
+                let body = axum::body::to_bytes(body, 1 << 10).await.unwrap();
+                serde_json::from_slice(&body).unwrap()
+            })
+        };
+        assert_eq!(says()["importing"], false);
+        let one = Importing::begin();
+        assert_eq!(says()["importing"], true);
+        drop(one);
+        assert_eq!(says()["importing"], false);
+    }
 
     /// **A file sent to be imported is refused when the disk has no room for it, and one that does
     /// not arrive whole leaves nothing**, whether its bytes stopped or its request went (SKEIN-2080).

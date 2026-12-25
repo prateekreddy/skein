@@ -131,7 +131,8 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
 * **`at`**: the box's own clock, shown to people and trusted for nothing.
 * **`session`**: optional, the agent session that filed it (SKEIN-1566). The box's word, and only
   that box's own answer turns on it: an answer that comes once another session is running in the
-  box, or the box has started another turn since `at`, is marked `late` (`transcript::answered_late`).
+  box, or the box has started another turn since `at` that the harness did not begin, is marked
+  `late` (`transcript::answered_late`).
   A value that is not a session id is refused. It is stamped from the session the box's engine
   signal names, `mod.json` in the box's own reports (SKEIN-1896; `live_session` in
   `src/fleet/boxrequest.rs`, which stamps the package and write requests and which skein-mcp asks

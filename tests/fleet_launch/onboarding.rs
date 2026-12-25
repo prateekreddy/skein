@@ -416,7 +416,7 @@ pub(super) fn onboarding_flag(home: &Path) -> Option<serde_json::Value> {
 ///     `a box with no login must still be asked` fails.
 #[test]
 fn a_box_that_has_a_login_is_never_asked_to_onboard() {
-    // A live login, a husk a logout leaves behind, and a credential whose refresh token died in
+    // A live login, a husk with its tokens blanked, and a credential whose refresh token died in
     // 2001 — the last two are files, and neither is a login.
     const LOGIN: &str = r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}"#;
     const HUSK: &str = r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""}}"#;

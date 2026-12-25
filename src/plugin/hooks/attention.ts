@@ -222,13 +222,21 @@ async function keep($: EngineInterface, by: string): Promise<void> {
 /**
  * A turn of the main loop began, and with what: the first line of its prompt is what the cockpit
  * says the box is working on, rather than a terminal title read off the screen (SKEIN-1583). A subagent's turn is not the box's, and neither is its prompt.
+ *
+ * A turn begun by the notice that something in the background finished is still about what the
+ * person asked last, so their words stay (SKEIN-2104). The engine gives such a turn no other mark
+ * than its text, which is the notice and nothing else.
  */
 export async function onTurnStart($: EngineInterface, e: TurnStartInput): Promise<void> {
   if (e.agentId === undefined) {
-    await change($, was => moved(was, 'working', { detail: '', stop: '', prompt: firstLine(e.text) }))
+    const said = NOTICE.test(e.text) ? {} : { prompt: firstLine(e.text) }
+    await change($, was => moved(was, 'working', { detail: '', stop: '', ...said }))
   }
   await keep($, 'turn.start')
 }
+
+/** A turn's text when Claude Code began it to say that a background task or a subagent finished. */
+const NOTICE = /^\s*<task-notification>[\s\S]*<\/task-notification>\s*$/
 
 /** The longest first line written, in characters: one line of a board's row, and the file is
  * rewritten on every heartbeat. */

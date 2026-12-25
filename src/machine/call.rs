@@ -9,9 +9,9 @@
 use super::pair::{
     only_loopback_in_a_test, open, other_protocol, peers, reach_of, Peer, PROTOCOL, PROTOCOL_HEADER,
 };
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the far machine answered.
 #[derive(Debug)]
@@ -66,6 +66,24 @@ pub fn call(
     body: Body,
     wait: Wait,
 ) -> Result<Reply, String> {
+    call_while(home, peer, method, path, body, wait, &mut || Ok(()))
+}
+
+/// How often [`call_while`] asks whether to go on waiting.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// [`call`], waiting for the answer only while `go_on` says so: it is asked every [`LOOK`], and its
+/// `Err` ends the wait and is what is answered. A connection that died without a word reads as one
+/// that has not answered yet, so a long wait needs something else to say that it is over.
+pub fn call_while(
+    home: &Path,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    body: Body,
+    wait: Wait,
+    go_on: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Reply, String> {
     let pin = peer.fingerprint.clone();
     let at = reach_of(peer)?;
     only_loopback_in_a_test(&at)?;
@@ -81,12 +99,28 @@ pub fn call(
     open.tls.write_all(head.as_bytes()).map_err(lost)?;
     (body.write)(&mut open.tls).map_err(lost)?;
     open.tls.flush().map_err(lost)?;
-    open.tls.sock.set_read_timeout(Some(wait.for_answer)).ok();
+    let look = LOOK.min(wait.for_answer);
+    open.tls.sock.set_read_timeout(Some(look)).ok();
     let mut raw = Vec::new();
-    match (&mut open.tls).take(wait.max_reply).read_to_end(&mut raw) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-        Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
+    let mut heard = Instant::now();
+    loop {
+        // What was read before a timeout is kept, in `raw` and in the TLS session.
+        let had = raw.len();
+        let left = wait.max_reply - had as u64;
+        match (&mut open.tls).take(left).read_to_end(&mut raw) {
+            Ok(_) => break,
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof && !raw.is_empty() => break,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if raw.len() > had {
+                    heard = Instant::now();
+                }
+                if heard.elapsed() >= wait.for_answer {
+                    return Err(format!("{at}'s answer could not be read: {e}"));
+                }
+                go_on()?;
+            }
+            Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
+        }
     }
     let reply = parse_reply(&raw)
         .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;

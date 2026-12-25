@@ -12,6 +12,7 @@ pub(super) struct Link {
     up: Arc<AtomicBool>,
     to: Arc<Mutex<String>>,
     open: Arc<Mutex<Vec<TcpStream>>>,
+    quiet: Arc<AtomicBool>,
 }
 
 impl Link {
@@ -22,8 +23,10 @@ impl Link {
             up: Arc::new(AtomicBool::new(true)),
             to: Arc::new(Mutex::new(far.to_string())),
             open: Arc::default(),
+            quiet: Arc::default(),
         };
         let (up, to, open) = (link.up.clone(), link.to.clone(), link.open.clone());
+        let quiet = link.quiet.clone();
         std::thread::spawn(move || {
             for near in listener.incoming().flatten() {
                 let Ok(far) = TcpStream::connect(to.lock().unwrap().as_str()) else {
@@ -34,12 +37,21 @@ impl Link {
                 if !up.load(Ordering::SeqCst) {
                     continue;
                 }
-                for (from, into) in [(&near, &far), (&far, &near)] {
+                for (from, into, back) in [(&near, &far, false), (&far, &near, true)] {
+                    let quiet = quiet.clone();
                     let (mut from, mut into) =
                         (from.try_clone().unwrap(), into.try_clone().unwrap());
                     std::thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut into);
-                        let _ = into.shutdown(Shutdown::Write);
+                        let mut buf = vec![0u8; 1 << 16];
+                        while let Some(n) = from.read(&mut buf).ok().filter(|n| *n > 0) {
+                            let lost = back && quiet.load(Ordering::SeqCst);
+                            if !lost && into.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        if !(back && quiet.load(Ordering::SeqCst)) {
+                            let _ = into.shutdown(Shutdown::Write);
+                        }
                     });
                 }
                 open.push(near);
@@ -56,6 +68,12 @@ impl Link {
         for end in open.drain(..) {
             let _ = end.shutdown(Shutdown::Both);
         }
+    }
+
+    /// Nothing the far machine says arrives from now on, its hanging up included, and no
+    /// connection ends: what the near one sees of a link that dies without a word.
+    pub(super) fn go_quiet(&self) {
+        self.quiet.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn mend(&self) {

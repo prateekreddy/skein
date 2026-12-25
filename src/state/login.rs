@@ -17,7 +17,8 @@
 /// last successful refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Credential {
-    /// No file, an empty one, or a logout's husk with its tokens blanked.
+    /// No file, which is what signing out in Claude Code leaves, an empty one, or one with no
+    /// tokens Claude Code takes for a login.
     Absent,
     Live,
     /// Tokens whose refresh token has not died, last refreshed `hours_ago` hours ago: long enough

@@ -221,7 +221,12 @@ await check("a paired machine is moved to with Move, its refusal said with nothi
   if (await steps() !== "x>---") throw new Error(`sending, the steps read ${await steps()}`);
   stage = "check";
   if (!(await until(async () => await steps() === "xx>--"))) throw new Error(`checking, the steps read ${await steps()}`);
-  if (await page.locator("#mvcancel").count()) throw new Error("Cancel is offered once the whole copy is there");
+  // Until mac-studio has answered, the move can be called off (SKEIN-2104).
+  if (!(await visible("#mvcancel"))) throw new Error("no Cancel while mac-studio checks the copy");
+  if (!(await text("#mvrunning")).includes("Cancel brings web back here")) throw new Error(`checking, it reads ${JSON.stringify(await text("#mvrunning"))}`);
+  stage = "start";
+  if (!(await until(async () => await steps() === "xxx>-"))) throw new Error(`starting, the steps read ${await steps()}`);
+  if (await page.locator("#mvcancel").count()) throw new Error("Cancel is offered once mac-studio has answered");
   stage = "done";
   if (!(await until(() => visible("#mvdone")))) throw new Error("the move did not end");
   if (await steps() !== "xxxxx") throw new Error(`done, the steps read ${await steps()}`);
