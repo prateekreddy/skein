@@ -4,13 +4,13 @@
 //! holds. The receipt records finished units, each once it is on the disk, so a rerun steps over
 //! them without reading them.
 
-use super::available_kb;
 use super::bundle::{
     extract, hex, set_mtime, BundleReader, Closing, DirMeta, Manifest, Stop, Trailer, UnitHead,
     FORMAT, KIND_END, KIND_MANIFEST, KIND_UNIT,
 };
 use super::plan::plain;
 use super::send::{docker_text, left_out_text};
+use super::{available_kb, SCHEMA};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufReader, Read, Seek, Write};
@@ -451,6 +451,14 @@ fn open_bundle(file: &str) -> Result<Opened, String> {
             manifest.format
         ));
     }
+    // Before a byte is placed: a volume this skein does not open would be no use once restored.
+    if !super::reads_schema(manifest.volume_schema) {
+        return Err(format!(
+            "{file} holds volume schema {}, and this skein opens {SCHEMA}. Nothing was restored. \
+             Restore it with the skein that wrote it, or one that opens that schema.",
+            manifest.volume_schema
+        ));
+    }
     Ok(Opened {
         reader,
         manifest,
@@ -508,14 +516,17 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
         &mut finished,
     ) {
         Ok(outcome) => {
-            record_written_at(&into.join("home"), &manifest.source_home, false)?;
-            // What arrived, for a rollback to tell the work done after it from the work that came.
-            super::rollback::record_arrival(
-                &into.join("fleet"),
-                &into.join("home"),
-                &manifest.created,
-                manifest.source_sandbox.as_deref(),
-            )?;
+            // Once: a finished restore run again finds what was done since, which did not arrive.
+            if !receipt.complete {
+                record_written_at(&into.join("home"), &manifest.source_home, false)?;
+                // What arrived, for a rollback to tell the work done after it from what came.
+                super::rollback::record_arrival(
+                    &into.join("fleet"),
+                    &into.join("home"),
+                    &manifest.created,
+                    manifest.source_sandbox.as_deref(),
+                )?;
+            }
             receipt.complete = true;
             save_receipt(into, &receipt)?;
             Ok(format!(
@@ -677,7 +688,7 @@ fn set_aside_before(fleet: &Path, aside: &Path) -> Result<(), String> {
             moving.push((fleet.join(&name), aside.join(&name)));
         }
     }
-    for name in super::send::FLEET_STATE {
+    for name in super::send::fleet_state() {
         if fs::symlink_metadata(dot.join(name)).is_ok() {
             moving.push((dot.join(name), aside.join(".skein").join(name)));
         }
@@ -843,13 +854,16 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
         Ok(outcome) => {
             let quotas = adopt_boxes(&fleet)?;
             let before = set_aside_text(&aside)?;
-            record_written_at(&home, &manifest.source_home, shared)?;
-            super::rollback::record_arrival(
-                &fleet,
-                &home,
-                &manifest.created,
-                manifest.source_sandbox.as_deref(),
-            )?;
+            // Once, as for a restore into a directory.
+            if !receipt.complete {
+                record_written_at(&home, &manifest.source_home, shared)?;
+                super::rollback::record_arrival(
+                    &fleet,
+                    &home,
+                    &manifest.created,
+                    manifest.source_sandbox.as_deref(),
+                )?;
+            }
             clear_stage(&home.join(WORK_DIR))?;
             receipt.complete = true;
             landing.save(&receipt)?;

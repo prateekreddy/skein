@@ -2,6 +2,7 @@
 //! boxes, orphaned and stale build output. Reported and offered, never deleted here.
 
 use super::*;
+use crate::state::belongs::{self, Deleted};
 
 /// How much disk each box is charged for, in MiB — every box at once, in one round trip: what is
 /// under its directory, less the CI build output its repo's cap covers (`cibuild.rs`).
@@ -585,7 +586,8 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///
 /// `sandbox::destroy_script` runs `rm -rf <fleet root>/<box>` and `sandbox::forget_box_files` drops
 /// the box's live files in the store. Neither reaches any of these, because none of them is
-/// under either path:
+/// under either path. They are the box's rows of [`crate::state::belongs`] that a delete takes, and
+/// what each is:
 ///
 /// * [`box_declared`] — `privileged`, `disk`, `identity`. **First on the list, and the
 ///   reason this function exists.** These are not bytes on a disk, they are skein's *decisions*
@@ -593,45 +595,27 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped
 ///   and the fleet agent's token readable — because a file four directories away still said `1`.
 ///   It goes first so a drop-box that will not delete cannot leave it behind.
+/// * the box's **`git-tokens/`** (SKEIN-1242): the credentials the host minted for it, one per
+///   repository. Nothing reads them once the box is gone, and on the owner's fleet seven departed
+///   boxes still held theirs — live tokens for repositories no box served.
+/// * what the box was **told and given as its own** ([`answers_to_box`]).
+/// * the box's **outbox** ([`crate::outbox::box_outbox_dir`]) and skein's copies of what it filed
+///   there ([`crate::outbox::copies_dir`], SKEIN-1517): a box re-created under the name would
+///   otherwise find the old box's waiting questions in front of the owner as its own.
 /// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by `skein box-start` outside
 ///   the box's mount namespace at every start (`fleet::binds::make_drop_boxes`) and bound
 ///   read-write into that box alone, and the substrate and gitgate drop-boxes a box started before
 ///   its outbox was given. The asks drop-box is not here: skein reads none, and the server's start
-///   removes every departed box's ([`sweep_departed_ask_drop_boxes`]). Addressed through
-///   [`crate::substrate::box_requests_dir`], [`crate::gitgate::box_requests_dir`],
-///   [`crate::jobs::box_requests_dir`], [`crate::ports::box_requests_dir`] and
-///   [`crate::claims::box_requests_dir`] rather than spelled again here, so there is one path per
-///   queue and not two.
-/// * the box's **outbox** ([`crate::outbox::box_outbox_dir`]) and skein's copies of what it filed
-///   there ([`crate::outbox::copies_dir`], SKEIN-1517): a box re-created under the name would
-///   otherwise find the old box's waiting questions in front of the owner as its own.
+///   removes every departed box's ([`sweep_departed_ask_drop_boxes`]).
 /// * the box's **reports** ([`crate::reports::box_reports_dir`], SKEIN-1896), the one other
 ///   directory the launcher binds writable into it alone.
-/// * what the box was **told and given as its own** ([`answers_to_box`]): skein's answers to its
-///   requests, the inbox they were handed over in, its standing rules and its tracking choice.
 ///
-/// * the box's **`git-tokens/`** inside [`crate::state::boxes::of_box`] (SKEIN-1242): the credentials the host
-///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
-///   fleet seven departed boxes still held theirs — live tokens for repositories no box served.
-///
-/// **The rest of [`crate::state::boxes::of_box`] is deliberately absent**, and that is a decision rather than an
-/// omission: it holds the box's conversation, and `sandbox::forget_box_files`' own doc says that
-/// must outlive the box. Only `git-tokens/` and what [`answers_to_box`] names are taken from it.
+/// **The rest of [`crate::state::boxes::of_box`] is deliberately kept**: it holds the box's
+/// conversation, and `sandbox::forget_box_files`' own doc says that must outlive the box.
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
-    let mut all = vec![
-        box_declared(name),
-        crate::state::boxes::git_tokens(&skein_home(), name.as_str()),
-        std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
-        std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
-        std::path::PathBuf::from(crate::jobs::box_requests_dir(name)),
-        std::path::PathBuf::from(crate::ports::box_requests_dir(name)),
-        std::path::PathBuf::from(crate::claims::box_requests_dir(name)),
-        std::path::PathBuf::from(crate::outbox::box_outbox_dir(name)),
-        crate::outbox::copies_dir(name),
-        crate::reports::box_reports_dir(name),
-    ];
-    all.extend(answers_to_box(name));
-    all
+    kept_of(name, |on_delete| {
+        matches!(on_delete, Deleted::Goes | Deleted::Cleared)
+    })
 }
 
 /// Where skein keeps what a box was told and given, which a later box of the name would take as its
@@ -642,16 +626,17 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
 /// A new box has a new home, so it has marked nothing in the inbox as read and would be handed all of
 /// it. The rules for every box of its repo, and for every box, are copied in again as it starts
 /// ([`crate::box_rules::catch_up`]).
-fn answers_to_box(name: &Name) -> [std::path::PathBuf; 7] {
-    [
-        crate::state::home::gitgate_box(&skein_home(), name),
-        crate::state::home::substrate_box(&skein_home(), name),
-        crate::state::home::asks_box(&skein_home(), name),
-        crate::state::boxes::inbox(&skein_home(), name),
-        crate::state::boxes::permission(&skein_home(), name),
-        crate::state::boxes::rules(&skein_home(), name),
-        crate::state::boxes::tracking(&skein_home(), name),
-    ]
+fn answers_to_box(name: &Name) -> Vec<std::path::PathBuf> {
+    kept_of(name, |on_delete| on_delete == Deleted::Cleared)
+}
+
+/// The paths of box `name` whose [`Deleted`] is one `which` takes, in the table's order.
+fn kept_of(name: &Name, which: impl Fn(Deleted) -> bool) -> Vec<std::path::PathBuf> {
+    let root = std::path::PathBuf::from(fleet_root());
+    belongs::of(belongs::Whose::Box)
+        .filter(|part| which(part.on_delete))
+        .map(|part| crate::state::belongs::at(&skein_home(), &root, part, name))
+        .collect()
 }
 
 /// Remove a file, or a directory and all in it; a link is removed and not followed.
@@ -2016,6 +2001,12 @@ mod tests {
         }
     }
 
+    /// Box `name`'s drop-box in queue `queue`, spelled here as the launcher spells it
+    /// (`fleet::binds`), so a wrong row in `state::belongs` does not match.
+    fn drop_box(queue: &str, name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!("{}/.skein/{queue}/requests/{name}", fleet_root()))
+    }
+
     /// Pin both variables at one fixture, and hand back the root.
     ///
     /// `$SKEIN_FLEET_ROOT` because `fleet_root()` refuses an unpinned test rather than answering
@@ -2254,7 +2245,7 @@ mod tests {
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
         set_box_privileged(&crate::util::Name::new("web-main").unwrap(), true).unwrap();
-        std::fs::create_dir_all(crate::substrate::box_requests_dir("web-main")).unwrap();
+        std::fs::create_dir_all(drop_box("substrate", "web-main")).unwrap();
 
         let why = forget_departed_box("web-main")
             .expect_err("a box with a tree in the fleet root was swept as departed");
@@ -2284,7 +2275,7 @@ mod tests {
              {gone:?}"
         );
         assert!(
-            !std::path::Path::new(&crate::substrate::box_requests_dir("web-main")).exists(),
+            !drop_box("substrate", "web-main").exists(),
             "the destroyed box's substrate drop-box outlived it"
         );
     }
@@ -2713,16 +2704,16 @@ mod tests {
     /// A claim outliving its box costs another box the next port up for an hour, and a box
     /// re-created under the name would read the old claims as its own.
     ///
-    /// **What would make this fail**: [`crate::ports::box_requests_dir`] missing from
-    /// [`box_side_state`] — *"a destroyed box's port claims outlived it"*.
+    /// **What would make this fail**: the row of `.skein/ports/requests/` missing from
+    /// `state::belongs` — *"a destroyed box's port claims outlived it"*.
     #[test]
     fn a_destroyed_boxs_port_claims_go_with_it_and_a_live_boxs_stay() {
         let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
-        let gone_claims = std::path::PathBuf::from(crate::ports::box_requests_dir("web-main"));
-        let live_claims = std::path::PathBuf::from(crate::ports::box_requests_dir("web-other"));
+        let gone_claims = drop_box("ports", "web-main");
+        let live_claims = drop_box("ports", "web-other");
         for claims in [&gone_claims, &live_claims] {
             std::fs::create_dir_all(claims).unwrap();
             std::fs::write(claims.join("4173"), "{}").unwrap();
@@ -2754,7 +2745,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
-        let claims = std::path::PathBuf::from(crate::ports::box_requests_dir("web-main"));
+        let claims = drop_box("ports", "web-main");
         std::fs::create_dir_all(&claims).unwrap();
         std::fs::write(claims.join("4173"), "{}").unwrap();
 
@@ -2775,16 +2766,16 @@ mod tests {
     /// being edited by nobody, and a box re-created under the name would read the old claims as its
     /// own.
     ///
-    /// **What would make this fail**: [`crate::claims::box_requests_dir`] missing from
-    /// [`box_side_state`] — *"a destroyed box's file claims outlived it"*.
+    /// **What would make this fail**: the row of `.skein/claims/requests/` missing from
+    /// `state::belongs` — *"a destroyed box's file claims outlived it"*.
     #[test]
     fn a_destroyed_boxs_file_claims_go_with_it_and_a_live_boxs_stay() {
         let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
-        let gone_claims = std::path::PathBuf::from(crate::claims::box_requests_dir("web-main"));
-        let live_claims = std::path::PathBuf::from(crate::claims::box_requests_dir("web-other"));
+        let gone_claims = drop_box("claims", "web-main");
+        let live_claims = drop_box("claims", "web-other");
         for claims in [&gone_claims, &live_claims] {
             std::fs::create_dir_all(claims).unwrap();
             std::fs::write(claims.join("0123abcd"), "{}").unwrap();
@@ -2817,7 +2808,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
-        let claims = std::path::PathBuf::from(crate::claims::box_requests_dir("web-main"));
+        let claims = drop_box("claims", "web-main");
         std::fs::create_dir_all(&claims).unwrap();
         std::fs::write(claims.join("0123abcd"), "{}").unwrap();
 

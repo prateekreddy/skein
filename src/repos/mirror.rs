@@ -29,7 +29,7 @@ pub fn mirror_path(id: &str) -> PathBuf {
 /// `HEAD` and `objects/` say it is a repository, not that its clone finished: git makes both before
 /// it fetches anything. What says that is the name: a mirror is cloned beside its path and renamed
 /// to it once it is whole ([`clone_mirror`]). One a clone cut off before SKEIN-2075 left at the path
-/// itself is still taken for made; the next fetch brings its branches.
+/// itself is still taken for made; the next fetch brings its branches and [`settle_head`] its HEAD.
 pub(super) fn mirror_is_made(path: &Path) -> bool {
     path.join("HEAD").is_file() && path.join("objects").is_dir()
 }
@@ -280,6 +280,7 @@ pub(super) fn fetch_mirror_with(repo: &Repo, git_env: &[(&str, &Path)]) -> Resul
     // (SKEIN-1695, `backwards.rs`).
     if repo.machine_only {
         fetch_machine_only(repo, &mirror)?;
+        settle_head(repo, &mirror);
         pack_after_fetch(&mirror);
         return Ok(());
     }
@@ -303,8 +304,33 @@ pub(super) fn fetch_mirror_with(repo: &Repo, git_env: &[(&str, &Path)]) -> Resul
             &auth,
         ));
     }
+    settle_head(repo, &mirror);
     pack_after_fetch(&mirror);
     Ok(())
+}
+
+/// **Point a mirror's HEAD at the remote's default branch when it names no branch here**
+/// (SKEIN-2094). git writes HEAD last, so a clone that was cut off left one that names nothing, and
+/// a fetch brings branches and never HEAD: the mirror had every branch and still could not be read
+/// ([`Tree::open_telling`]). Best-effort, since the branches are here either way.
+fn settle_head(repo: &Repo, mirror: &Path) {
+    let git = |args: &[&str]| super::backwards::in_mirror(mirror, repo, args);
+    if git(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+        return;
+    }
+    let settled = git(&["ls-remote", "--symref", "origin", "HEAD"]).and_then(|said| {
+        // `ref: refs/heads/main<TAB>HEAD`; nothing for an empty repository.
+        let head = said
+            .lines()
+            .find_map(|l| l.strip_prefix("ref: ")?.split_once('\t'))
+            .map(|(head, _)| head.to_string());
+        head.map_or(Ok(String::new()), |head| {
+            git(&["symbolic-ref", "HEAD", &head])
+        })
+    });
+    if let Err(why) = settled {
+        eprintln!("skein: {}'s mirror names no default branch: {why}", repo.id);
+    }
 }
 
 /// After a fetch, whichever kind.
@@ -372,9 +398,9 @@ impl Tree {
         let tree = Tree { mirror };
         //
         // Each has its own step (SKEIN-752). An empty one is fetched at every box start, so a first
-        // push is all it needs. A clone killed after `HEAD` and `objects` were written passes
-        // `mirror_is_made` for ever, so only removing it gets a new clone; nothing in a mirror is
-        // anybody's only copy (`clone_mirror` says why).
+        // push is all it needs. One a cut-off clone
+        // left is whole after a fetch too ([`settle_head`]), and removing it is there for one no
+        // fetch mends; nothing in a mirror is anybody's only copy (`clone_mirror` says why).
         if tree.git(&["rev-parse", "--verify", "HEAD"]).is_none() {
             return Err(format!(
                 "the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \
@@ -496,6 +522,49 @@ mod tests {
     use super::*;
     use crate::repos::testkit::*;
     use crate::testutil::{env_lock, env_pins, tempdir};
+
+    /// **A mirror a cut-off clone left is whole after the next fetch** (SKEIN-2094). The fixture is
+    /// what a clone killed while it fetched leaves, as git 2.53 leaves it: the remote in the config,
+    /// no ref, and a HEAD that names no branch.
+    ///
+    /// What would make it fail: the fetch leaving HEAD as it was. The branches are there and the
+    /// repo still cannot be read: "has no readable HEAD".
+    #[test]
+    fn a_mirror_a_cut_off_clone_left_is_whole_after_a_fetch() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        no_host_credential(&home, &mut env);
+        let upstream = home.join("upstream");
+        origin_repo(&upstream);
+        git(&upstream, &["branch", "-m", "trunk"]);
+        let mirror = mirror_path("web");
+        fs::create_dir_all(&mirror).unwrap();
+        git(&mirror, &["init", "-q", "--bare"]);
+        git(
+            &mirror,
+            &[
+                "remote",
+                "add",
+                "--mirror=fetch",
+                "origin",
+                upstream.to_str().unwrap(),
+            ],
+        );
+        fs::write(mirror.join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        assert!(mirror_is_made(&mirror), "the fixture is not taken for made");
+        let repo = registered("web", &upstream);
+        assert!(
+            Tree::open_telling(&repo).is_err(),
+            "the fixture reads before any fetch, so it proves nothing"
+        );
+
+        fetch_mirror(&repo).unwrap();
+        let tree = Tree::open_telling(&repo).expect("the fetched mirror cannot be read");
+        assert_eq!(tree.read("tracked.txt").as_deref(), Some("in git\n"));
+        assert_eq!(git(&mirror, &["symbolic-ref", "HEAD"]), "refs/heads/trunk");
+    }
 
     /// **The mirror a box clones from is PACKED** (SKEIN-406), and that is the whole of why a box
     /// creation stopped copying a repository's history byte by byte.

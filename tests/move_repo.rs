@@ -201,6 +201,10 @@ fn fixture(tag: &str) -> Option<Fixture> {
     write(&from.join("boxes/web-one/repo-id"), "web");
     write(&from.join("boxes/web-one/git-tokens/acct"), SECRET);
     write(&from.join("places/web-one.json"), "{}\n");
+    write(
+        &from.join("launch/web-one.json"),
+        "{\"branch\":\"main\",\"agent\":\"claude\"}",
+    );
     let reports = fleet.join(".skein/reports/web-one");
     write(&reports.join("telemetry.counted.2718"), "41");
     write(&reports.join("session.json"), "{\"kind\":\"stop\"}\n");
@@ -886,6 +890,8 @@ fn the_copy_left_behind_comes_back_or_goes_only_by_its_name() {
     let Some(fx) = fixture("delete") else { return };
     moved_and_recorded(&fx);
     let left = fx.base.join("fleet-left-behind");
+    write(&fx.from.join("gitgate/web-one/r-1.json"), "{}\n");
+    write(&left.join(".skein/outbox/web-one/q-1.json"), "{}\n");
     let listed = fx.at_source(&["delete-copy", "web"]);
     assert!(!listed.status.success());
     let text = said(&listed);
@@ -905,7 +911,10 @@ fn the_copy_left_behind_comes_back_or_goes_only_by_its_name() {
         fx.from.join("memory-history/web"),
         fx.from.join("boxes/web-one"),
         fx.from.join("declared/web-one"),
+        fx.from.join("launch/web-one.json"),
+        fx.from.join("gitgate/web-one"),
         left.join("web-one"),
+        left.join(".skein/outbox/web-one"),
     ] {
         assert!(!path.exists(), "{} stayed", path.display());
     }
@@ -929,49 +938,156 @@ fn the_copy_left_behind_comes_back_or_goes_only_by_its_name() {
     );
 }
 
+/// Move `web` from `src` to `dst`, recorded on both sides, and delete the copy left behind. The
+/// machine that does not have the fleet path has its fleet in `fleet-left-behind`.
+fn carry(fx: &Fixture, n: u32, src: &Path, dst: &Path) {
+    let other = fx.base.join("fleet-left-behind");
+    fs::create_dir_all(&other).unwrap();
+    let must = |home: &Path, fleet: &Path, args: &[&str]| {
+        let out = fx.skein_at(home, fleet, args);
+        assert!(out.status.success(), "move {n}: {args:?}: {}", said(&out));
+        said(&out)
+    };
+    let file = fx.base.join(format!("out/web-{n}.bundle"));
+    let file = file.to_str().unwrap();
+    must(src, &fx.fleet, &["send-repo", "web", file]);
+    let aside = fx.base.join("fleet-swapping");
+    fs::rename(&fx.fleet, &aside).unwrap();
+    fs::rename(&other, &fx.fleet).unwrap();
+    fs::rename(&aside, &other).unwrap();
+    let report = must(dst, &fx.fleet, &["receive-repo", file]);
+    let code = code_under(&report, "into Record the arrival, on web's page:");
+    let recorded = must(src, &other, &["repo-arrived", "web", &code]);
+    let answer = code_after(&recorded, "skein unarchive web --arrived ");
+    must(dst, &fx.fleet, &["unarchive", "web", "--arrived", &answer]);
+    must(src, &other, &["delete-copy", "web", "--confirm", "web"]);
+    assert_eq!(
+        fs::read_to_string(fx.fleet.join("web-one/tree/src.txt")).unwrap(),
+        "uncommitted\n",
+        "move {n}: the box's work did not arrive"
+    );
+}
+
 /// **A repo goes to a machine, back, and to it again** (SKEIN-2075), each move recorded on both
 /// sides and the copy left behind deleted.
 ///
 /// What fails it: the receipt of the first import answering for the third, which is of another
 /// file (`receive` keeping a complete receipt of a repo that is no longer here); or the deletion
-/// leaving the reports of a box that never ran there (`copy_left_behind`), which the second move
-/// refuses to land over.
+/// leaving the reports or the launch record of a box that never ran there (`copy_left_behind`),
+/// which the second move refuses to land over.
 #[test]
 fn a_repo_moves_there_and_back_and_there_again() {
     let Some(fx) = fixture("again") else { return };
-    // The fleet of whichever machine does not have the fleet path now.
-    let other = fx.base.join("fleet-left-behind");
-    fs::create_dir_all(&other).unwrap();
-    let carry = |n: u32, src: &Path, dst: &Path| {
-        let must = |home: &Path, fleet: &Path, args: &[&str]| {
-            let out = fx.skein_at(home, fleet, args);
-            assert!(out.status.success(), "move {n}: {args:?}: {}", said(&out));
-            said(&out)
-        };
-        let file = fx.base.join(format!("out/web-{n}.bundle"));
-        let file = file.to_str().unwrap();
-        must(src, &fx.fleet, &["send-repo", "web", file]);
-        let aside = fx.base.join("fleet-swapping");
-        fs::rename(&fx.fleet, &aside).unwrap();
-        fs::rename(&other, &fx.fleet).unwrap();
-        fs::rename(&aside, &other).unwrap();
-        let report = must(dst, &fx.fleet, &["receive-repo", file]);
-        let code = code_under(&report, "into Record the arrival, on web's page:");
-        let recorded = must(src, &other, &["repo-arrived", "web", &code]);
-        let answer = code_after(&recorded, "skein unarchive web --arrived ");
-        must(dst, &fx.fleet, &["unarchive", "web", "--arrived", &answer]);
-        must(src, &other, &["delete-copy", "web", "--confirm", "web"]);
-        assert_eq!(
-            fs::read_to_string(fx.fleet.join("web-one/tree/src.txt")).unwrap(),
-            "uncommitted\n",
-            "move {n}: the box's work did not arrive"
-        );
-    };
-    carry(1, &fx.from, &fx.to);
-    carry(2, &fx.to, &fx.from);
-    carry(3, &fx.from, &fx.to);
+    carry(&fx, 1, &fx.from, &fx.to);
+    carry(&fx, 2, &fx.to, &fx.from);
+    carry(&fx, 3, &fx.from, &fx.to);
     let row = &fx.rows(&fx.to)[0];
     assert!(row["id"] == "web" && row.get("archived").is_none(), "{row}");
+}
+
+/// **An import that ended after it wrote the repo's row and before it marked its receipt does not
+/// refuse the repo's later moves** (SKEIN-2094): the repo works there, leaves, and comes again.
+///
+/// What fails it: `Import::stands` answering for a receipt whose files are all gone. The third move
+/// is then refused with "holds part of an import of web from another file".
+#[test]
+fn an_import_cut_off_after_the_repos_row_does_not_refuse_its_next_move() {
+    let Some(fx) = fixture("cut-receipt") else {
+        return;
+    };
+    carry(&fx, 1, &fx.from, &fx.to);
+    let receipt = fx.to.join(".skein-import/web/receipt.json");
+    let text = fs::read_to_string(&receipt).unwrap();
+    let cut = text.replace("\"complete\":true", "\"complete\":false");
+    assert_ne!(text, cut, "the receipt does not say it is complete: {text}");
+    fs::write(&receipt, cut).unwrap();
+    carry(&fx, 2, &fx.to, &fx.from);
+    carry(&fx, 3, &fx.from, &fx.to);
+}
+
+/// **What was decided about a box goes with its repo's move, and what stays is named with why**
+/// (SKEIN-2094): the answers to its permission prompts, its branch and agent, a first task its agent
+/// has not begun, and its tracker, as the connection the other machine has for the same gateway. No
+/// token does, nor where one was minted.
+///
+/// What fails it: `permission` out of the bundle; the manifest not telling the rest, or the import
+/// not writing it; the connection's id carried as it was, which names nothing there or another
+/// tracker; a box whose tracker has no connection there left to claim its repo's work instead; or a
+/// row of `state::belongs` that stays and is not said.
+#[test]
+fn what_was_decided_about_a_box_goes_with_its_repo() {
+    let Some(fx) = fixture("decided") else { return };
+    let connection =
+        |id: &str, url: &str| serde_json::json!({ "id": id, "label": id, "gateway_url": url });
+    let there = serde_json::json!([
+        connection("theirs", "https://plane.example"),
+        connection("only-there", "https://elsewhere.example"),
+    ]);
+    write(&fx.from.join("connections.json"), &there.to_string());
+    let here = serde_json::json!([connection("ours", "https://plane.example/")]);
+    write(&fx.to.join("connections.json"), &here.to_string());
+    for (name, chose) in [
+        ("web-one", "theirs"),
+        ("web-two", "only-there"),
+        ("web-three", ""),
+        ("web-four", "-"),
+    ] {
+        write(&fx.fleet.join(name).join("home/note"), "x\n");
+        write(&fx.from.join("declared").join(name).join("repo"), "web");
+        if chose != "-" {
+            write(&fx.from.join("boxes").join(name).join("tracking"), chose);
+        }
+    }
+    let state = fx.from.join("boxes/web-one");
+    write(&state.join("permission/t-1.json"), "{\"allow\":true}\n");
+    write(&state.join("tracking-minted"), "theirs");
+    write(&fx.from.join("first-tasks/web-two"), "read the notes");
+    write(&fx.from.join("gitgate/web-one/r-1.json"), "{}\n");
+
+    let sent = fx.send();
+    for (path, why) in [
+        ("home/boxes/web-one/git-tokens", "they never travel"),
+        ("home/gitgate/web-one", "it can ask again there"),
+        ("home/places/web-one.json", "its next start writes it"),
+    ] {
+        assert!(sent.contains(path) && sent.contains(why), "{path}: {sent}");
+    }
+    fx.become_the_other_machine();
+    let arrived = fx.receive();
+    let has = |rel: &str| fs::read_to_string(fx.to.join(rel)).ok();
+    assert_eq!(
+        has("boxes/web-one/permission/t-1.json").as_deref(),
+        Some("{\"allow\":true}\n"),
+        "the box's permission answers did not arrive"
+    );
+    for (name, tracker) in [
+        ("web-one", Some("ours")),
+        ("web-two", Some("")),
+        ("web-three", Some("")),
+        ("web-four", None),
+    ] {
+        assert_eq!(
+            has(&format!("boxes/{name}/tracking")).as_deref(),
+            tracker,
+            "{name}'s tracker"
+        );
+    }
+    assert!(
+        arrived.contains("web-two claimed its work at https://elsewhere.example there"),
+        "{arrived}"
+    );
+    let launch = has("launch/web-one.json").expect("the box's branch and agent did not arrive");
+    assert!(
+        launch.contains("main") && launch.contains("claude"),
+        "{launch}"
+    );
+    assert_eq!(
+        has("first-tasks/web-two").as_deref(),
+        Some("read the notes")
+    );
+    for stays in ["boxes/web-one/tracking-minted", "gitgate/web-one"] {
+        assert!(!fx.to.join(stays).exists(), "{stays} travelled");
+    }
 }
 
 /// **A machine-only repo moved to a machine whose skein home is at another path pushes from its

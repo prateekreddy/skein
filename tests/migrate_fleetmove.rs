@@ -475,7 +475,7 @@ impl Move {
 /// Fails if the volume's path does not travel (drop `written-at` from send's `SETTINGS` and the
 /// store and remote stay on the old path), if a box's remote is not pointed at the new volume, if
 /// a token or login travels, if any byte of the box, its conversation, its rules, what it reports
-/// about itself (drop `reports` from send's `FLEET_STATE`) or the repo's memory differs, if what
+/// about itself (have `reports` stay in `state::belongs`) or the repo's memory differs, if what
 /// stays of its reports is not said (list it with the rest of the allow-list's, which cuts it off
 /// after five names), or if anything of the old fleet changes.
 #[test]

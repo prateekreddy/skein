@@ -411,7 +411,7 @@ fn the_owners_rules_and_the_memory_history_travel() {
 /// **What the owner chose and what the boxes still wait on go with a whole-fleet move, and what
 /// stays on purpose is named with why** (SKEIN-2075).
 ///
-/// What fails it: any of these out of send's `SETTINGS`, `BOX_CHOICES` or `FLEET_STATE` (the new
+/// What fails it: any of these out of send's `SETTINGS` or not `Goes` with the fleet in `state::belongs` (the new
 /// fleet starts boxes on another version or agent, or a waiting question is gone), or `restarts.json`
 /// dropped from `STAYS` (it is one of the five names the general list shows, or behind "more").
 #[test]
@@ -472,7 +472,7 @@ fn the_owners_choices_and_waiting_requests_travel() {
 /// what would say it is running does not, nor anything the box put there that is not a plain file
 /// of a sane size, nor the reports of a box that is not here. All of that is named.
 ///
-/// **What would make it fail**: `reports` out of send's `FLEET_STATE` (nothing arrives); `travels`
+/// **What would make it fail**: `reports` not `Goes` with the fleet in `state::belongs` (nothing arrives); `travels`
 /// answering for every name (the turn arrives); `box_reports` not filling `Unit::plain` (the link
 /// and the oversized file arrive); or taking every directory of `reports` (the gone box's arrive).
 #[test]
@@ -1229,6 +1229,63 @@ fn a_newer_format_is_refused() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("format 2"), "{said}");
     assert!(!fx.target().exists(), "a refused bundle touched the target");
+}
+
+/// **A backup of a volume schema this skein does not open is refused before anything is restored**
+/// (SKEIN-2094), rather than restored into a volume no start will use.
+///
+/// Fails if `open_bundle` does not read `volume_schema`.
+#[test]
+fn a_backup_of_a_newer_volume_schema_is_refused() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("newer-schema");
+    fx.send();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let length = u64::from_be_bytes(raw[13..21].try_into().unwrap()) as usize;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&raw[21..21 + length]).unwrap();
+    manifest["volume_schema"] = 99.into();
+    let text = serde_json::to_vec(&manifest).unwrap();
+    let file = fx.base.join("out/newer-schema.bundle");
+    let whole = [
+        &raw[..12],
+        &hostile_frame(raw[12], &text)[..],
+        &raw[21 + length + 32..],
+    ];
+    fs::write(&file, whole.concat()).unwrap();
+    let out = fx.receive_from(&file);
+    assert!(
+        !out.status.success(),
+        "a volume of schema 99 was restored: {out:?}"
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("volume schema 99"), "{said}");
+    assert!(!fx.target().exists(), "a refused bundle touched the target");
+}
+
+/// **A finished restore run again leaves the record of what arrived as it was** (SKEIN-2094), so
+/// what was done since is still counted by a rollback as done since.
+///
+/// Fails if `migrate_receive` records the arrival whenever it finishes, not once.
+#[test]
+fn a_finished_restore_run_again_does_not_count_later_work_as_arrived() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("rerun-record");
+    fx.send();
+    fx.receive();
+    let record = fx.target().join("fleet/.skein/arrived.json");
+    let arrived = fs::read_to_string(&record).unwrap();
+    let tree = fx.target().join("fleet/box-one/tree");
+    git_in(&tree, &["commit", "-q", "--allow-empty", "-m", "since"]);
+    fx.receive();
+    assert_eq!(
+        fs::read_to_string(&record).unwrap(),
+        arrived,
+        "the commit made since the restore is recorded as having come with it"
+    );
 }
 
 /// Fails if `send` opens its file without `create_new`, or `receive` accepts a target with files.

@@ -93,7 +93,7 @@ pub fn moved_back_view(id: &str) -> serde_json::Value {
 }
 
 /// Git in the mirror, bounded, its stdout on success.
-fn in_mirror(mirror: &Path, repo: &Repo, args: &[&str]) -> Result<String, String> {
+pub(super) fn in_mirror(mirror: &Path, repo: &Repo, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     let auth = fleet_git(&mut command, repo);
     command.arg("-C").arg(mirror).args(args);

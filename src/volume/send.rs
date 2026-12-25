@@ -17,6 +17,7 @@ use super::rollback::{differences, quiesce, take_stock, what_of, Boxes, Stopping
 use super::{available_kb, human, moved_to, schema_of, SCHEMA};
 use crate::config::skein_home;
 use crate::fence;
+use crate::state::belongs::{self, Moves};
 use crate::util::{fleet_root, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -26,7 +27,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// Skein's own files that travel. Anything else in the volume stays, and is named in the report.
+/// Skein's own files that travel, beside what is one box's or one repo's (`state::belongs`).
+/// Anything else in the volume stays, and is named in the report.
 const SETTINGS: &[&str] = &[
     "VERSION",
     "config.json",
@@ -42,17 +44,9 @@ const SETTINGS: &[&str] = &[
     "usage-digests.json",
     // The version each new box starts on, which the owner chose.
     "versions.json",
-    "places",
-    "declared",
-    // Each box's branch and agent, and the first task of one that has not begun it.
-    "launch",
-    "first-tasks",
-    // What each box asked, and what the owner answered.
-    "outbox",
-    "gitgate",
-    "substrate",
-    "asks",
 ];
+/// Directories of skein's home that are units of their own.
+const OWN_UNITS: &[&str] = &["repos", "boxes", "rules", "memory-history"];
 /// What stays behind on purpose, and why, which the report says in full. Anything else that stays
 /// is one skein makes again, or one this list does not know.
 const STAYS: &[(&str, &str)] = &[
@@ -70,11 +64,10 @@ const STAYS: &[(&str, &str)] = &[
         "restarts under way: every box starts afresh on the new fleet",
     ),
 ];
-/// Of `boxes/<box>/`, what the owner decided for that box, beside its rules: the answers to its
-/// permission prompts and its work-tracking connection.
-const BOX_CHOICES: &[&str] = &["rules.jsonl", "permission", "tracking"];
 /// The parts of `<fleet root>/.skein` that travel. Of `reports`, only what [`box_reports`] takes.
-pub(super) const FLEET_STATE: &[&str] = &["outbox", "substrate", "gitgate", "asks", REPORTS];
+pub(super) fn fleet_state() -> std::collections::BTreeSet<&'static str> {
+    belongs::fleet_takes("fleet/.skein/").collect()
+}
 /// What each box reports about itself (`crate::reports`), a directory per box.
 const REPORTS: &str = "reports";
 /// Git-ignored directories `--leave-out-build-output` may drop.
@@ -220,7 +213,10 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     let mut settings = Unit::new("settings".to_string());
     for name in sorted_names(&home)? {
         let text = name.to_string_lossy();
-        if SETTINGS.contains(&text.as_ref()) {
+        if SETTINGS.contains(&text.as_ref())
+            || (!OWN_UNITS.contains(&text.as_ref())
+                && belongs::fleet_takes("home/").any(|dir| dir == text))
+        {
             settings.roots.push(Root {
                 source: home.join(&name),
                 tar: tar_path("home", &name),
@@ -253,7 +249,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                     )),
                 }
             }
-        } else if text != REPORTS && FLEET_STATE.contains(&text.as_ref()) {
+        } else if text != REPORTS && self::fleet_state().contains(text.as_ref()) {
             fleet_state.roots.push(Root {
                 source: dot_skein.join(&name),
                 tar: tar_path("fleet/.skein", &name),
@@ -266,7 +262,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     units.push(fleet_state);
 
     // The owner's rules: repo-wide ones under `rules/` and each box's own record beside its
-    // transcripts (`box_rules`), with what else the owner chose for the box. They hold no secret, and a restored skein without them comes up
+    // transcripts (`box_rules`), with what else of the box's own directory goes. They hold no secret, and a restored skein without them comes up
     // with every rule the owner set gone (SKEIN-1716).
     let mut rules = Unit::new("rules".to_string());
     if real_dir(&crate::state::home::rules(&home)) {
@@ -301,7 +297,9 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                     source: held.join(&part),
                     tar,
                 });
-            } else if BOX_CHOICES.iter().any(|choice| part == *choice) {
+            } else if belongs::of(belongs::Whose::Box).any(|row| {
+                row.with_fleet == Moves::Goes && row.in_box_dir().is_some_and(|own| part == own)
+            }) {
                 let mut tar = tar_path("home/boxes", &name);
                 tar.push(b'/');
                 tar.extend_from_slice(part.as_bytes());

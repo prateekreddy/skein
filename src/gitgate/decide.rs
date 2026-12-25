@@ -11,18 +11,6 @@ pub fn gitgate_dir() -> String {
     format!("{}/.skein/gitgate", crate::fleet::fleet_root())
 }
 
-/// The root of the write drop-boxes boxes filed in before the outbox. skein reads none of them, and
-/// no box started now is given one.
-fn requests_dir() -> String {
-    format!("{}/requests", gitgate_dir())
-}
-
-/// One box's old write drop-box, for the same reason as [`crate::substrate::box_requests_dir`]:
-/// what one left behind is swept when its box departs, by the spelling that names it (SKEIN-736).
-pub(crate) fn box_requests_dir(box_name: &str) -> String {
-    format!("{}/{box_name}", requests_dir())
-}
-
 /// The grant record, on the **host**, beside `repos.json`.
 ///
 /// Not in the fleet root with the queue: the fleet root dies with the sandbox, and a grant that

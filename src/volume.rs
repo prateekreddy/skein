@@ -80,6 +80,11 @@ fn newest(pending: &[Migration]) -> u32 {
     pending.last().map_or(SCHEMA, |m| m.to)
 }
 
+/// Whether this build opens a volume at `schema`, as [`refuse_schema`] decides it.
+fn reads_schema(schema: u32) -> bool {
+    (SCHEMA..=newest(PENDING)).contains(&schema)
+}
+
 /// The migrations this volume has not had yet: what sealing would run. Empty once sealed, and on a
 /// build with nothing pending.
 pub fn unsealed(home: &Path) -> Vec<&'static Migration> {

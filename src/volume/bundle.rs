@@ -128,6 +128,22 @@ pub(super) struct RepoNote {
     /// registers the repo (`docs/designs/move-a-repo.md` §6).
     #[serde(default)]
     pub heads: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// Of each box, what is told rather than packed (`state::belongs`, `Moves::Told`). A machine
+    /// whose skein does not know this leaves it out.
+    #[serde(default)]
+    pub told: std::collections::BTreeMap<String, BoxNote>,
+}
+
+/// What a bundle's manifest says of one box, which the import writes again.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub(super) struct BoxNote {
+    /// The gateway of the tracker connection the box was set to, empty when it was set to none.
+    /// Absent when it follows its repo.
+    pub tracker: Option<String>,
+    /// Its branch and its agent.
+    pub launch: Option<crate::state::launch::LaunchSpec>,
+    /// The first task its agent has not begun.
+    pub first_task: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

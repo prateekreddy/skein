@@ -13,6 +13,7 @@
 //! keeps of its boxes' runs.
 
 pub mod access;
+pub mod belongs;
 pub mod box_status;
 pub mod boxes;
 pub mod connections;

@@ -18,6 +18,7 @@
 //! link between paired machines carries the same two codes itself when it is built.
 
 use super::*;
+use crate::state::belongs;
 use crate::util::Sha256;
 
 /// How many hex characters of a code the person types: 64 bits, which no guess reaches.
@@ -258,23 +259,23 @@ fn size_of(path: &Path) -> u64 {
 
 /// **What deleting the copy of repo `id` left here removes, with the size of each** (design, "On
 /// the source, afterwards"): the repo's directory (mirror, store, shared folder, a master copy), its
-/// rules and memory history, and each of `boxes` with its checkout, home, state and reports. Only
+/// rules and memory history, and each of `boxes` with all that is its own ([`belongs`]). Only
 /// for a move that has arrived.
 pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)>, String> {
     arrived_move(id)?;
     let fleet = PathBuf::from(fleet_root());
-    let mut paths = vec![
-        crate::state::home::repo(&skein_home(), id),
-        crate::state::home::repo_rules(&skein_home(), id),
-        crate::state::home::repo_memory_history(&skein_home(), id),
-    ];
+    let mut paths: Vec<PathBuf> = belongs::of(belongs::Whose::Repo)
+        .map(|part| crate::state::belongs::at(&skein_home(), &fleet, part, id))
+        .collect();
     for key in boxes {
-        paths.push(fleet.join(key));
+        // Everything of the box, what its own delete takes too: a box that never ran here has none,
+        // and an import refuses to land over what is left of one.
         paths.push(crate::state::boxes::of_box(&skein_home(), key));
-        paths.push(crate::state::declared::of_box(&skein_home(), key));
-        paths.push(crate::state::places::record(&skein_home(), key));
-        // What a delete of a box that never ran here leaves, and an import refuses to land over.
-        paths.push(fleet.join(".skein/reports").join(key));
+        paths.extend(
+            belongs::of(belongs::Whose::Box)
+                .filter(|part| part.in_box_dir().is_none())
+                .map(|part| crate::state::belongs::at(&skein_home(), &fleet, part, key)),
+        );
     }
     Ok(paths
         .into_iter()
