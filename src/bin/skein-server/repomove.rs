@@ -38,6 +38,9 @@ use skein::util::still_runs;
 /// How long Cancel lets the command end by itself before it is killed.
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 
+/// How long until a machine that said it is still starting is asked again.
+const STARTING_AGAIN: Duration = Duration::from_secs(1);
+
 /// The `skein` beside this server, the build that matches it, or the one on `$PATH`.
 fn skein_program() -> std::path::PathBuf {
     std::env::current_exe()
@@ -404,7 +407,18 @@ fn advance(driver: &Driver, pass: &mut Option<String>, found: bool) -> Result<bo
             };
             let answer = skein::repos::arrived_code(&on.bundle);
             match started {
-                Ok(started) => set(Stage::Done, started_there(id, to, &started)),
+                Ok(Some(started)) => set(Stage::Done, started_there(id, to, &started)),
+                Ok(None) => {
+                    let said = format!(
+                        "{id} is on {to} and checked, and recorded here as moved. skein is still \
+                         starting on {to}, and is asked to start {id} until it does."
+                    );
+                    if on.said != said {
+                        set(Stage::Start, said)?;
+                    }
+                    std::thread::sleep(STARTING_AGAIN);
+                    Ok(true)
+                }
                 Err(why) if on.restarted => set(
                     Stage::Start,
                     format!(
@@ -1494,6 +1508,79 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// **A machine that is itself still starting is asked again until it starts the repo**
+    /// (SKEIN-2123), and the move says that it waits for it.
+    ///
+    /// What would make it fail: its 503 taken for its answer, so that the move ends with a code to
+    /// type there; the wait said as nothing.
+    #[test]
+    fn a_move_waits_for_a_machine_that_is_still_starting() {
+        use skein::machine::{pair, tls};
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2123-starting");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let own = skein::state::home::machine(&home);
+        std::fs::create_dir_all(&own).unwrap();
+        let id = pair::identity(&home).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        // Its own peer: the one home has the record of both ends.
+        let peer = serde_json::json!([{ "fleet_id": "mini", "name": "mini-01",
+            "address": listener.local_addr().unwrap().to_string(), "paired_at": 0,
+            "fingerprint": id.fingerprint }]);
+        std::fs::write(own.join("peers.json"), peer.to_string()).unwrap();
+        async fn starts() -> Response {
+            Json(link::Started {
+                started: vec!["web-one".into()],
+                warnings: Vec::new(),
+            })
+            .into_response()
+        }
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        rt.spawn(super::super::pairing::serve_machine_port(
+            listener,
+            tls::server_config(&id).unwrap(),
+            id.fingerprint.clone(),
+            stopped,
+            vec![(&link::START, post(starts))],
+            Duration::from_secs(30),
+        ));
+        let row = serde_json::json!([{ "id": "web", "source": "https://example.com/web.git",
+            "store": "/s", "archived": true, "moving": { "to": { "machine": "mini-01" },
+            "at": "2026-12-11T10:00:00Z", "bundle": "abcdef", "whole": true, "arrived": true,
+            "stage": "start" } }]);
+        std::fs::write(skein::state::home::repos(&home), row.to_string()).unwrap();
+        let now = || {
+            let web = skein::repos::read_repos_or_why().unwrap().remove(0);
+            web.moving.expect("the move is not on its record")
+        };
+
+        super::super::starting::step("mending the fleet");
+        let driver = Driver::of("web").unwrap();
+        let driving = std::thread::spawn(move || drive(&driver, None, false));
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while now().said.is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(STARTING_AGAIN * 2);
+        let waits = now();
+        super::super::starting::Front::default().ready(Router::new());
+        driving.join().unwrap();
+        assert_eq!(waits.stage, Some(Stage::Start), "{waits:?}");
+        assert!(
+            waits.said.contains("still starting on mini-01"),
+            "{waits:?}"
+        );
+        let on = now();
+        assert_eq!(on.stage, Some(Stage::Done), "{on:?}");
+        assert!(on.said.contains("Started there: web-one."), "{on:?}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// **A move an earlier skein recorded is carried over or called off at the first start of this

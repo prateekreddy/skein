@@ -20,7 +20,7 @@
 //!    ([`crate::sandbox::start_arrived_repo`]). The same two codes a move by file has the person
 //!    carry, carried by the link.
 
-use crate::machine::call::{Link, Route, Who};
+use crate::machine::call::{Link, Reply, Route, Who};
 use crate::machine::pair::Peer;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -134,11 +134,22 @@ fn ask<T: serde::de::DeserializeOwned>(
     route: &Route,
     body: &impl Serialize,
 ) -> Result<T, String> {
-    let reply = Link::to(home, peer)
+    read(peer, reply_of(home, peer, route, body)?)
+}
+
+fn reply_of(
+    home: &Path,
+    peer: &Peer,
+    route: &Route,
+    body: &impl Serialize,
+) -> Result<Reply, String> {
+    Link::to(home, peer)
         .ask(route, body)
-        .map_err(|why| format!("{} did not answer: {why}", peer.name))?
-        .done()?;
-    reply.read().ok_or_else(|| {
+        .map_err(|why| format!("{} did not answer: {why}", peer.name))
+}
+
+fn read<T: serde::de::DeserializeOwned>(peer: &Peer, reply: Reply) -> Result<T, String> {
+    reply.done()?.read().ok_or_else(|| {
         format!(
             "{} answered, but not as this skein does: it runs a different skein. Update both \
              machines, then move it again.",
@@ -308,9 +319,14 @@ pub fn ask_became(home: &Path, peer: &Peer, copy: &BecameAsk) -> Result<Became, 
     ask(home, peer, &IMPORTING, copy)
 }
 
-/// **Carry the source's answer back to `peer`**, which starts the repo there.
-pub fn ask_start(home: &Path, peer: &Peer, start: &StartAsk) -> Result<Started, String> {
-    ask(home, peer, &START, start)
+/// **Carry the source's answer back to `peer`**, which starts the repo there. `None` when that
+/// machine is itself still starting: it did nothing with the answer, and is to be asked again.
+pub fn ask_start(home: &Path, peer: &Peer, start: &StartAsk) -> Result<Option<Started>, String> {
+    let reply = reply_of(home, peer, &START, start)?;
+    match reply.starting() {
+        true => Ok(None),
+        false => read(peer, reply).map(Some),
+    }
 }
 
 #[cfg(test)]
