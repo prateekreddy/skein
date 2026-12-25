@@ -174,7 +174,7 @@ pub fn load_views() -> Vec<BoxView> {
                     crate::fleet::start_failure_now(&name)
                 },
                 failed_after_up: crate::fleet::last_failed_step(&name)
-                    .is_some_and(|step| step >= crate::fleet::StartStep::Provision),
+                    .is_some_and(crate::fleet::StartStep::box_is_up),
             });
             let (state, tier) = (shown.state, shown.tier);
             // Only of a row that waits on its person: a working box's edge is written again at every
@@ -1696,8 +1696,8 @@ mod tests {
              failure: {err}"
         );
         assert_eq!(
-            crate::fleet::last_failed_step("demo-task"),
-            Some(crate::fleet::StartStep::Provision),
+            crate::fleet::last_failed_step("demo-task").map(|s| s.key),
+            Some("provision"),
             "the relaunch's provisioning failure was not kept where the board reads it: {err}"
         );
 
@@ -1763,8 +1763,8 @@ mod tests {
             "a relaunch whose provisioning failed claims a kit it did not get"
         );
         assert_eq!(
-            crate::fleet::last_failed_step("demo-task"),
-            Some(crate::fleet::StartStep::Provision),
+            crate::fleet::last_failed_step("demo-task").map(|s| s.key),
+            Some("provision"),
             "the failed provisioning reads as answered"
         );
         assert!(

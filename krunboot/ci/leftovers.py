@@ -97,6 +97,10 @@ def compare(before, after):
                 print(f"left behind ({key}): {x}")
                 bad += 1
             for x in sorted(set(b) - set(a)):
+                # A transient unit is a running program's, and goes when it ends: the runner's own
+                # (`collect-logs.scope`) may end while the job runs. One left behind still counts.
+                if key == "unit-files" and x.split()[1:2] == ["transient"]:
+                    continue
                 print(f"taken away ({key}): {x}")
                 bad += 1
     counts = ", ".join(f"{len(v)} {k}" for k, v in after.items())

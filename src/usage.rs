@@ -1815,6 +1815,22 @@ mod tests {
         assert_eq!(notes.duplicates_collapsed, 2);
     }
 
+    /// **An answer a compaction wrote again costs what it cost once**: the copy keeps the ids and
+    /// has its tokens zeroed, and one that did not would still be the same request. Fails if the
+    /// copy is counted, or takes the place of what was spent.
+    #[test]
+    fn an_answer_a_compaction_wrote_again_is_spent_once() {
+        let at = "2026-08-09T12:00:00.000Z";
+        let one = |used| line("msg_a", "req_a", "claude-opus-5", at, used);
+        let spent = (2, 321, 400, 100, 0);
+        for copy in [(0, 0, 0, 0, 0), spent] {
+            let (turns, _) = turns(&[one(spent), one(copy)].join("\n"));
+            assert_eq!(turns.len(), 1);
+            let t = &turns[0].tokens;
+            assert_eq!((t.input, t.output, t.cache_read), (2, 321, 400), "{copy:?}");
+        }
+    }
+
     /// Fails if the rule became "last read wins", which depends on directory order.
     #[test]
     fn the_duplicate_rule_does_not_depend_on_read_order() {

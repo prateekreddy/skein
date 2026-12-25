@@ -280,11 +280,11 @@ test("a box's row says when the heavy-job queue could not be read, rather than n
 test("a running box whose last start did not finish says so on its hint line", () => {
   const rowOf = b => fleetRows([b], [], res, { groupOf, labelOf, engineState: boxEngineState, now: 0 })[0];
   const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
-  const start = { step: "provision", doing: "Installing the kit, the hooks and approved packages", number: 6, of: 7 };
+  const start = { step: "provision", doing: "Installing the kit and hooks", number: 6, of: 7 };
   const failure = "the kit could not be installed\n       plain IS running — its session and namespace came up";
   const unfinished = rowOf({ ...bare, failure, start });
-  assert.equal(unfinished.hint, "Unfinished start: its last start stopped at step 6 of 7 (Installing the kit, "
-    + "the hooks and approved packages), so its hooks may not report what it is doing. Restart the whole box "
+  assert.equal(unfinished.hint, "Unfinished start: its last start stopped at step 6 of 7 (Installing the kit "
+    + "and hooks), so its hooks may not report what it is doing. Restart the whole box "
     + "to run that step again.");
   assert.equal(unfinished.label, rowOf(bare).label, "the state's word is the box's own");
   assert.equal(unfinished.group, rowOf(bare).group);

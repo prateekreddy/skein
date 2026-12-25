@@ -720,8 +720,7 @@ fn older_box_answer(name: &skein::util::Name) -> Option<serde_json::Value> {
     }
     // As the board reads it for a box that is up (`state::box_status`), and first, as in the page's
     // plan: the whole box's start is what finishes it.
-    if skein::fleet::last_failed_step(name).is_some_and(|s| s >= skein::fleet::StartStep::Provision)
-    {
+    if skein::fleet::last_failed_step(name).is_some_and(skein::fleet::StartStep::box_is_up) {
         if let Some(why) = skein::fleet::start_failure_now(name) {
             return Some(serde_json::json!({
                 "ok": false,

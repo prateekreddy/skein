@@ -473,6 +473,7 @@ fn replay_one<R: std::io::BufRead>(
     notes: &mut Notes,
 ) -> std::io::Result<Replayed> {
     let mut r = Replayed::default();
+    let mut seen = crate::readagain::ReadAgain::default();
     let mut seq: u64 = 0;
     let mut epoch: u32 = 0;
     let mut last_change: [Option<u64>; 4] = [None; 4];
@@ -495,6 +496,10 @@ fn replay_one<R: std::io::BufRead>(
                 continue;
             }
         };
+        // A call and its result that a compaction wrote again were made once.
+        if seen.is_copy(&v) {
+            continue;
+        }
         let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let content = v.get("message").and_then(|m| m.get("content"));
         match kind {
@@ -1351,6 +1356,35 @@ mod tests {
         assert_eq!(t.unsafe_cases.results, 2);
         assert_eq!(t.unsafe_by["file unchanged since"], 2);
         assert_eq!(t.saving.results, 2, "both could have been carried forward");
+    }
+
+    /// **A read that a compaction wrote again was made once** (SKEIN-2113). Fails if the copies are
+    /// replayed: each would be a read made after the compaction, of a file read before it.
+    #[test]
+    fn a_read_a_compaction_wrote_again_is_not_another() {
+        let timed = |line: &str, s: usize| {
+            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v["timestamp"] = format!("2026-12-01T12:00:{s:02}.000Z").into();
+            v.to_string()
+        };
+        let lines: Vec<String> = compaction_then_reread()
+            .lines()
+            .enumerate()
+            .map(|(s, l)| timed(l, s))
+            .collect();
+        let (before, after) = lines.split_at(6);
+        let boundary = serde_json::json!({"type": "system", "subtype": "compact_boundary",
+            "timestamp": "2026-12-01T12:00:05.500Z"});
+        let cut = [before.join("\n"), boundary.to_string()].join("\n");
+        let (summary, rest) = after.split_first().unwrap();
+        let once = [cut.as_str(), summary, &rest.join("\n")].join("\n");
+        let again = [cut.as_str(), summary, &before.join("\n"), &rest.join("\n")].join("\n");
+        let (once, again) = (replay_one_body(&once), replay_one_body(&again));
+        for id in ["T5", "T8"] {
+            let (once, again) = (technique(&once, id), technique(&again, id));
+            assert!(once.baseline.results > 0, "{once:?}");
+            assert_eq!(format!("{again:?}"), format!("{once:?}"));
+        }
     }
 
     /// Fails if any field of the report carries text from the transcript: the file path, the
