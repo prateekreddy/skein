@@ -11,8 +11,9 @@
 //! **What is asked at the start is what only the sandbox can answer.** skein builds the spec where
 //! it runs and execs the start into the sandbox, so whether a source is there, is a directory and
 //! is not a link is asked by `skein box-start --bwrap`, just before bwrap, as each wall's
-//! [`Check`]s ([`apply`]). A wall whose checks fail is left out, as the shell's `[ -d ] &&` left it
-//! out. The one act in the list is [`Check::Made`], the `private/` directory made before it is
+//! [`Check`]s ([`apply`]). A wall that gives the box something is left out when its checks fail, as
+//! the shell's `[ -d ] &&` left it out. One that hides something is left out only when nothing is
+//! there to hide; when it cannot be told, or it cannot be mounted there, the box does not start. The one act in the list is [`Check::Made`], the `private/` directory made before it is
 //! covered, because bwrap needs a source that exists.
 //!
 //! **Rendered as lines, not as bwrap's words**, because of the checks: an argument list would bind
@@ -968,48 +969,109 @@ pub fn read_walls(box_name: &str, text: &str) -> Result<Vec<Wall>, String> {
     Ok(walls)
 }
 
+/// What is at `path`, links followed, or `None` when nothing is: looked for again once before that
+/// is believed, as [`crate::util::read_settled`] does and for its reason.
+fn there(path: &str) -> Result<Option<std::fs::Metadata>, String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let mut seen = std::fs::metadata(path);
+    if matches!(&seen, Err(e) if e.kind() == NotFound) {
+        std::thread::sleep(crate::util::SETTLE);
+        seen = std::fs::metadata(path);
+    }
+    match seen {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(format!("{path} could not be looked at: {e}")),
+    }
+}
+
 /// What holds in this sandbox for one check, asked as the launcher's walls block asked it, with the
 /// two that make a directory making it first (SKEIN-1518, slice 9 step 3).
-fn holds(check: &Check) -> bool {
+///
+/// `Ok(false)` is that nothing is there, which is an ordinary answer: a sandbox with no rootless
+/// Docker has no `/run/user/<uid>`, one with no secrets no `/run/secrets`, the fleet image no
+/// `/etc/sandbox-persistent.sh`, and a store can be gone from under its mount. So is something that
+/// is not a socket where a socket is asked for. `Err` says why it cannot be told, why a directory to
+/// be made was not, or that what is there is not what the wall can be mounted on.
+fn holds(check: &Check) -> Result<bool, String> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    let followed = |p: &str| std::fs::metadata(p).ok();
-    let not_link = |p: &str| {
-        std::fs::symlink_metadata(p)
-            .map(|m| !m.file_type().is_symlink())
-            .unwrap_or(false)
+    let is = |p: &str, right: fn(&std::fs::Metadata) -> bool, kind: &str| match there(p)? {
+        None => Ok(false),
+        Some(m) if right(&m) => Ok(true),
+        Some(_) => Err(format!("{p} is not {kind}")),
+    };
+    let not_link = |p: &str| match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!("{p} is a link")),
+        Ok(_) => Ok(true),
+        Err(e) => Err(format!("{p} could not be looked at: {e}")),
+    };
+    let dir = |p: &str| is(p, |m| m.is_dir(), "a directory");
+    let made = |p: &str| {
+        let made = std::fs::create_dir_all(p);
+        match (dir(p)?, made) {
+            (true, _) => Ok(true),
+            (false, Err(e)) => Err(format!("{p} could not be made: {e}")),
+            (false, Ok(())) => Err(format!("{p} was made and is not there")),
+        }
     };
     match check {
-        Check::Dir(p) => followed(p).is_some_and(|m| m.is_dir()),
-        Check::RealDir(p) => followed(p).is_some_and(|m| m.is_dir()) && not_link(p),
-        Check::RealFile(p) => followed(p).is_some_and(|m| m.is_file()) && not_link(p),
-        Check::Socket(p) => followed(p).is_some_and(|m| m.file_type().is_socket()),
-        Check::Ensured(p) => {
-            std::fs::create_dir_all(p).is_ok() && followed(p).is_some_and(|m| m.is_dir())
-        }
+        Check::Dir(p) => dir(p),
+        Check::RealDir(p) => Ok(dir(p)? && not_link(p)?),
+        Check::RealFile(p) => Ok(is(p, |m| m.is_file(), "a regular file")? && not_link(p)?),
+        Check::Socket(p) => Ok(there(p)?.is_some_and(|m| m.file_type().is_socket())),
+        Check::Ensured(p) => made(p),
         Check::Made(p) => {
-            let _ = std::fs::create_dir_all(p);
+            let is_there = made(p);
             let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700));
-            followed(p).is_some_and(|m| m.is_dir())
+            is_there
         }
     }
 }
 
+/// Whether `mount`, coming after `before`, takes something away from the box: a cover
+/// ([`Mount::covers`]), or a read-only bind of a path over itself where the box already has it, as
+/// the cgroup tree and a master copy's `config` are bound. The same bind over a tmpfs gives the box
+/// what the tmpfs hid.
+fn hides(mount: &Mount, before: &[Mount]) -> bool {
+    let already_there = |at: &str| {
+        before
+            .iter()
+            .rev()
+            .find(|m| m.at() == at || inside(at, m.at()))
+            .is_none_or(|m| !matches!(m, Mount::Tmpfs(_)))
+    };
+    mount.covers() || matches!(mount, Mount::RoBind { from, to } if from == to && already_there(to))
+}
+
 /// **The walls applied: the mounts bwrap is given, in the order it must apply them** (SKEIN-1518,
 /// slice 9 step 3). Each wall whose checks all hold in this sandbox, in the order [`cover`] decided
-/// them; a wall whose checks fail is left out, exactly as the launcher's walls block left it out.
-/// Made from the typed walls, so there is no line to fail to render and nothing to `refuse`.
+/// them. A wall that gives the box something and whose checks fail is left out, which narrows the
+/// box. **One that hides something ([`hides`]) is left out only when nothing is there to hide**: when
+/// a check cannot be answered, or what is there cannot be covered, the box does not start, in a
+/// sentence naming the wall and why.
 ///
 /// Every check of a wall is asked, even after one has failed, as the launcher's loop asked them:
 /// a check can make a directory, and that is made whether or not the wall is applied.
 ///
 /// What a start runs (step 4): `skein box-start --bwrap` reads the walls skein handed over
 /// ([`read_walls`]) and applies them here (`fleet::binds::wall_binds`).
-pub fn apply(walls: &[Wall]) -> Vec<Mount> {
-    walls
-        .iter()
-        .filter(|w| w.when.iter().map(holds).filter(|held| !held).count() == 0)
-        .map(|w| w.mount.clone())
-        .collect()
+pub fn apply(box_name: &str, walls: &[Wall]) -> Result<Vec<Mount>, String> {
+    let mut mounts = Vec::new();
+    for w in walls {
+        let held: Vec<Result<bool, String>> = w.when.iter().map(holds).collect();
+        if held.iter().all(|h| *h == Ok(true)) {
+            mounts.push(w.mount.clone());
+        } else if let Some(why) = held.iter().find_map(|h| h.as_ref().err()) {
+            if hides(&w.mount, &mounts) {
+                return Err(format!(
+                    "skein: {box_name}'s wall over {} could not be applied ({why}), so it does not \
+                     start",
+                    w.mount.at()
+                ));
+            }
+        }
+    }
+    Ok(mounts)
 }
 
 #[cfg(test)]
@@ -1106,7 +1168,98 @@ mod tests {
             ),
             wall(Mount::Tmpfs(at("made")), vec![Check::Dir(at("made"))]),
         ];
-        assert_eq!(apply(&walls), vec![Mount::Tmpfs(at("made"))]);
+        assert_eq!(
+            apply("web-main", &walls),
+            Ok(vec![Mount::Tmpfs(at("made"))])
+        );
+    }
+
+    /// **A wall that hides something is applied, or the box does not start and says which wall and
+    /// why; one with nothing to hide, and one that gives the box something, is left out.**
+    ///
+    /// The path that cannot be looked at is a link to itself, which the kernel refuses to follow for
+    /// any uid; the directory that cannot be made is under a file.
+    ///
+    /// What would make it fail: [`apply`] leaving out a cover whose check it could not ask, or that
+    /// is over something of another kind; a read-only bind over what the box already has taken for a
+    /// gift; or a start refused for a path that is not there or for a bind that gives something.
+    #[test]
+    fn a_wall_that_hides_is_applied_or_the_box_does_not_start() {
+        let dir = crate::testutil::tempdir();
+        let base: &std::path::Path = dir.as_ref();
+        let at = |rel: &str| base.join(rel).to_string_lossy().into_owned();
+        std::fs::write(at("file"), "").unwrap();
+        std::fs::create_dir(at("dir")).unwrap();
+        std::os::unix::fs::symlink(at("loop"), at("loop")).unwrap();
+        std::os::unix::fs::symlink(at("file"), at("link")).unwrap();
+        let ro = |p: &str| Mount::RoBind {
+            from: at(p),
+            to: at(p),
+        };
+        let refused = |walls: &[Wall], over: &str, why: &str| {
+            let said = apply("web-main", walls).expect_err(over);
+            let start = format!(
+                "skein: web-main's wall over {} could not be applied ({}",
+                at(over),
+                at(why)
+            );
+            assert!(
+                said.starts_with(&start) && said.ends_with("), so it does not start"),
+                "{said}"
+            );
+        };
+        for (mount, check, why) in [
+            (Mount::Tmpfs(at("loop")), Check::Dir(at("loop")), "loop"),
+            (Mount::RemountRo(at("loop")), Check::Dir(at("loop")), "loop"),
+            (
+                Mount::EmptyFile(at("loop")),
+                Check::Socket(at("loop")),
+                "loop",
+            ),
+            (ro("loop"), Check::Dir(at("loop")), "loop"),
+            (Mount::Tmpfs(at("file")), Check::Dir(at("file")), "file"),
+            (
+                Mount::EmptyFile(at("link")),
+                Check::RealFile(at("link")),
+                "link",
+            ),
+            (
+                Mount::Tmpfs(at("file/x")),
+                Check::Made(at("file/x")),
+                "file/x",
+            ),
+        ] {
+            let over = mount.at()[at("").len()..].to_string();
+            refused(&[wall(mount, vec![check])], &over, why);
+        }
+
+        // Nothing there to hide, and nothing given.
+        let none = |walls: &[Wall]| assert_eq!(apply("web-main", walls), Ok(vec![]), "{walls:?}");
+        none(&[wall(Mount::Tmpfs(at("gone")), vec![Check::Dir(at("gone"))])]);
+        none(&[wall(
+            Mount::Tmpfs(at("file/x")),
+            vec![Check::Dir(at("file/x"))],
+        )]);
+        none(&[wall(
+            Mount::EmptyFile(at("file")),
+            vec![Check::Socket(at("file"))],
+        )]);
+        none(&[wall(
+            Mount::Bind {
+                from: at("loop"),
+                to: at("loop"),
+            },
+            vec![Check::RealDir(at("loop"))],
+        )]);
+        // A read-only bind back over a cover gives the box what the cover hid.
+        let covered = [
+            wall(Mount::Tmpfs(at("dir")), vec![Check::Dir(at("dir"))]),
+            wall(ro("dir/x"), vec![Check::Dir(at("loop"))]),
+        ];
+        assert_eq!(
+            apply("web-main", &covered),
+            Ok(vec![Mount::Tmpfs(at("dir"))])
+        );
     }
 
     /// **The walls' two test seams default to the paths production has** (SKEIN-572,

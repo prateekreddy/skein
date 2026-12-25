@@ -603,7 +603,8 @@ pub fn make_drop_boxes(fleet_root: &str, box_name: &str) {
 // `SKEIN_BOX_WALLS`: one bwrap mount per line, in the order bwrap must apply them, with what must
 // hold in this sandbox for each. The reasons for every wall are beside it there. What is left for
 // the start is what only the sandbox can answer: whether each source is there, a directory, and
-// not a link, or a socket (`fleet::walls::apply`). A wall whose checks fail is left out; `made:`
+// not a link, or a socket (`fleet::walls::apply`). A wall whose checks fail is left out, but for one
+// that hides something which is there or cannot be told not to be: that stops the start. `made:`
 // makes the directory it names first, readable by this uid alone, and `mkdir:` makes one as it is
 // (the peer network's two halves). `empty` is an empty read-only file, bound from a descriptor of
 // /dev/null so bwrap keeps it and no box can reach a source for it.
@@ -640,7 +641,7 @@ pub fn wall_binds(
     }
     let walls = super::walls::read_walls(b, of.walls)?;
     let mut words = Vec::new();
-    for mount in super::walls::apply(&walls) {
+    for mount in super::walls::apply(b, &walls)? {
         match mount {
             super::walls::Mount::EmptyFile(at) => {
                 words.extend(["--ro-bind-data".to_string(), empty_fd()?.to_string(), at]);
