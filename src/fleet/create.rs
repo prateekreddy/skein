@@ -13,8 +13,9 @@ use super::*;
 /// mount, which matters for a build).
 ///
 /// Memory and CPUs come from [`Config`], and both are ceilings the boxes share rather than one
-/// reservation each — which is what makes them safe to set generously. CPUs default to every host
-/// core but one, so the machine keeps answering while the fleet compiles.
+/// reservation each — which is what makes them safe to set generously. With no CPUs set the line
+/// names none, and sbx's own default decides: the count skein can take is the sandbox's, not the
+/// host's, and a line sized from it would make each remade sandbox a core smaller (SKEIN-2084).
 ///
 /// **The cockpit's port is published here**, which is the whole of what used to be a fourth line
 /// somebody ran by hand. `sbx create` takes `-p/--publish` — read off `sbx create --help`, not
@@ -33,15 +34,10 @@ pub fn create_argv(sandbox: &str, mounts: &[String]) -> Vec<String> {
         argv.push("-m".into());
         argv.push(memory.to_string());
     }
-    let cpus = config.fleet_cpus.trim().to_string();
-    let cpus = if cpus.is_empty() {
-        host_cpus_less_one()
-    } else {
-        cpus
-    };
+    let cpus = config.fleet_cpus.trim();
     if !cpus.is_empty() {
         argv.push("--cpus".into());
-        argv.push(cpus);
+        argv.push(cpus.to_string());
     }
     // Before the agent, because sbx's own usage is `sbx create [flags] AGENT PATH [PATH...]` and a
     // flag after `shell` is an argument to the `shell` subcommand instead.
@@ -183,16 +179,13 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
 /// than retyped; what the destroy costs is [`destroy_costs`]'s, as for sbx.
 fn incus_lifecycle_refusal(what: &str, replacing: bool, container: &str) -> String {
     let config = load_config();
-    let cpus = match config.fleet_cpus.trim() {
-        "" => host_cpus_less_one(),
-        cpus => cpus.to_string(),
-    };
-    let mut why = format!(
+    let mut why =
+        format!(
         "skein is running inside the fleet's Incus container, so it cannot {what} it from here: \
          the container is the machine this process is on. Fleet lifecycle lives on the host \
          (docs/architecture.md \u{a7}7.5).\n\nTo change its size, nothing has to be destroyed: \
          Incus resizes a running container. On the host: `{}`.",
-        incus_resize_line(container, config.fleet_memory.trim(), &cpus)
+        incus_resize_line(container, config.fleet_memory.trim(), config.fleet_cpus.trim())
     );
     if replacing {
         let destroy = format!("incus delete --force {container}");
@@ -666,7 +659,8 @@ pub struct FleetSize {
 /// different machine. On a 16 GB laptop that is most of the RAM, decided by nobody.
 ///
 /// The shares: memory is 70% of the host, which leaves the host itself working while the fleet is
-/// busy; CPUs are all but one, so a saturated fleet still leaves a core to type in; disk is half the
+/// busy; CPUs are all but one, so a saturated fleet still leaves a core to type in, and none are
+/// proposed for a host whose count skein was not told; disk is half the
 /// free space capped at 60 GB, because the image is sparse and grows into what it is given.
 pub fn proposed_fleet_size(host: &HostCapacity) -> FleetSize {
     let gb = |mb: u64| format!("{}g", (mb / 1024).max(1));
@@ -680,8 +674,10 @@ pub fn proposed_fleet_size(host: &HostCapacity) -> FleetSize {
     // From the capacity passed in, not a fresh probe: this function's whole contract is "given this
     // machine", and a proposal that measured a different one would be untestable and, on a host
     // whose CPU count skein was told rather than read, wrong.
-    let cpus = crate::config::configured_field("fleet_cpus")
-        .unwrap_or_else(|| host.cpus.saturating_sub(1).max(1).to_string());
+    let cpus = crate::config::configured_field("fleet_cpus").unwrap_or_else(|| match host.cpus {
+        0 => String::new(),
+        cpus => cpus.saturating_sub(1).max(1).to_string(),
+    });
     let disk =
         crate::config::configured_field("fleet_disk").unwrap_or_else(|| match host.disk_free_mb {
             0 => "20g".to_string(),
@@ -699,14 +695,6 @@ pub fn proposed_fleet_size(host: &HostCapacity) -> FleetSize {
 /// the one place a guess survives is obvious.
 fn default_fleet_memory_hint() -> String {
     "8g".to_string()
-}
-
-/// Every host CPU but one, so the host stays responsive while the fleet is busy. Empty when the
-/// count cannot be read, which leaves the flag off and sbx's own default in charge.
-fn host_cpus_less_one() -> String {
-    std::thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).max(1).to_string())
-        .unwrap_or_default()
 }
 
 /// The host directory the fleet sandbox mounts: the parent of every repo's store.
@@ -1013,12 +1001,14 @@ mod tests {
         // A machine that will not say how much memory it has gets a modest number rather than a
         // number derived from zero — which is what "70% of unknown" would be.
         let blind = HostCapacity {
+            cpus: 0,
             memory_mb: 0,
             disk_free_mb: 0,
             ..host.clone()
         };
         let want = proposed_fleet_size(&blind);
         assert_eq!(want.memory, default_fleet_memory_hint());
+        assert_eq!(want.cpus, "", "a count nobody gave: {want:?}");
         assert_eq!(want.disk, "20g", "sbx's own default, not a guess: {want:?}");
 
         // What is already configured wins over any proposal: this dialog also opens on a fleet that
@@ -1062,19 +1052,44 @@ mod tests {
             ["shell", "/h/.skein/repos"],
             "agentless, and the workspace is the store parent"
         );
-        // Both are ceilings the boxes SHARE rather than one reservation each, which is what makes
-        // them safe to set generously — and why a default is better here than deferring to sbx's.
+        // A ceiling the boxes SHARE rather than one reservation each, which is what makes it safe
+        // to set generously.
         let flags = argv.join(" ");
         assert!(flags.contains("-m 26g"), "{flags}");
-        assert!(
-            flags.contains("--cpus "),
-            "CPUs default to every host core but one, so the host keeps answering: {flags}"
-        );
         assert!(
             !argv.contains(&"--clone".to_string()),
             "the sandbox is not a checkout; boxes clone from the remote onto VM-local disk"
         );
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **The printed line names the CPUs a person set, and none that skein counted** (SKEIN-2084).
+    ///
+    /// skein counts them inside the sandbox, so "all but one" of them made each remade sandbox a
+    /// core smaller than the last. The Incus line, which resizes a container in place, is the same.
+    ///
+    /// What would make it fail: either line falling back to this process's own count.
+    #[test]
+    fn a_printed_line_names_no_cpus_unless_a_person_set_them() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let lines = || {
+            (
+                create_argv("skein-fleet", &[]).join(" "),
+                incus_lifecycle_refusal("resize", false, "skein"),
+            )
+        };
+        let (sbx, incus) = lines();
+        assert!(!sbx.contains("--cpus"), "{sbx}");
+        assert!(!incus.contains("limits.cpu"), "{incus}");
+        let mut config = load_config();
+        config.fleet_cpus = "7".into();
+        save_config(&config).unwrap();
+        let (sbx, incus) = lines();
+        assert!(sbx.contains("--cpus 7"), "{sbx}");
+        assert!(incus.contains("limits.cpu=7"), "{incus}");
     }
 
     // A repo skein manages keeps its mirror and its store under the one mounted workspace, and that

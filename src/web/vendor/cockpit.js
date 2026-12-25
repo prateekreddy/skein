@@ -1950,9 +1950,9 @@ const FLEETSET_ROWS = [
   },
   {
     key: "fleet_cpus", group: "next", kind: "text", label: "CPUs",
-    placeholder: "all but one",
+    placeholder: "every core",
     when: "When the sandbox is next made.",
-    hint: "Blank leaves the host one core, so the machine keeps answering while the fleet compiles.",
+    hint: "Blank, the sandbox takes every core of the host, which then answers slowly while the fleet compiles. One fewer than the host has leaves it one.",
   },
   {
     key: "fleet_disk", group: "next", kind: "text", label: "Disk",
