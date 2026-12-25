@@ -482,18 +482,19 @@ enum Answer {
 
 /// Ask GitHub whether `token` can push to `slug`, telling "no" apart from "could not ask".
 ///
-/// Not [`check_token`], whose caller is the refresh: there a 403 must never read as a dead token,
-/// because what follows is a credential taken out of a box. Here what follows is only a refusal to
-/// save, and the owner's rule (2026-10-15, SKEIN-1239) is that GitHub rejecting the token — 401,
-/// 403 or 404 — or saying it cannot push refuses the save, while a GitHub out of reach saves it
-/// marked unchecked. A rate limit is GitHub declining to answer rather than an answer, and
+/// The owner's rule (2026-10-15, SKEIN-1239) is that GitHub rejecting the token — 401, 403 or 404 —
+/// or saying it cannot push refuses the save, while a GitHub out of reach saves it marked
+/// unchecked. A rate limit is GitHub declining to answer rather than an answer, and
 /// [`crate::github`] says it in its own sentence, so it lands with the network.
 ///
-/// Beside the answer, what GitHub put in the headers of the same reply and nowhere else
-/// ([`Heard`]): no request is made for either.
+/// **Two requests.** `GET /repos/{slug}` says whether the token is good and reaches the repository,
+/// in GitHub's words when it does not, and its headers carry what is said nowhere else ([`Heard`]).
+/// Whether it can push is then git's own question ([`crate::github::can_push_by_git`]) and never
+/// that reply's `permissions.push`, which on a public repository is the account's role, whatever
+/// the token was granted (SKEIN-2069). A token refused at the first is not asked the second.
 ///
 /// `reads` asks the two read permissions too ([`missing_reads`]) when the token pushes; without
-/// it, this is one request and no more, and a token that pushes is answered as one that reads.
+/// it, a token that pushes is answered as one that reads.
 fn ask_before_saving(token: &Secret, slug: &str, reads: bool) -> (Answer, Heard) {
     let path = crate::github::repo_path(slug);
     let within = std::time::Duration::from_secs(15);
@@ -503,14 +504,15 @@ fn ask_before_saving(token: &Secret, slug: &str, reads: bool) -> (Answer, Heard)
                 expires: crate::github::expiry_in_headers(&headers).map(str::to_string),
                 sso_url: None,
             };
-            let answer = match v.pointer("/permissions/push").and_then(|p| p.as_bool()) {
-                Some(true) if !reads => Answer::Pushes(Vec::new()),
-                Some(true) => Answer::Pushes(missing_reads(
+            let answer = match crate::github::can_push_by_git(slug, token) {
+                Ok(true) if !reads => Answer::Pushes(Vec::new()),
+                Ok(true) => Answer::Pushes(missing_reads(
                     token,
                     slug,
                     v.get("default_branch").and_then(|b| b.as_str()),
                 )),
-                _ => Answer::TurnedDown(format!("it can read {slug} but not push to it")),
+                Ok(false) => Answer::TurnedDown(format!("it can read {slug} but not push to it")),
+                Err(why) => Answer::NotAsked(why),
             };
             (answer, heard)
         }
@@ -1256,9 +1258,9 @@ fn refused_repo(c: &WriteCredential) -> Option<&str> {
 /// to ask; without this its line went on saying it was refused until the same token was pasted
 /// again.
 ///
-/// **Bounded: one request per refused token per tick, and fewer as GitHub goes on refusing it.**
-/// The one request is the repository its refusal names, asked whether the token can push there
-/// and nothing else. Still refused: counted, and asked again after [`ask_again_after`] — every
+/// **Bounded: one repository per refused token per tick, and fewer as GitHub goes on refusing it.**
+/// It is the repository its refusal names, asked whether the token can push there and nothing else
+/// ([`ask_before_saving`]). Still refused: counted, and asked again after [`ask_again_after`] — every
 /// tick for the first hour, then forty minutes, eighty, and so on to six hours — with a fresh
 /// single sign-on address put in place of the old one, which stops working within the hour.
 /// Accepted: the token is checked whole, as one being saved is, about every repository it is
@@ -1518,7 +1520,7 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
                     Some(why) => format!(" (the GitHub App could not: {why})"),
                     None => String::new(),
                 };
-                match check_token(&token, &slug) {
+                match crate::github::can_push_by_git(&slug, &token) {
                     Ok(true) => ProbeResult {
                         repo: slug,
                         ok: true,
@@ -1530,8 +1532,8 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
                         repo: slug.clone(),
                         ok: false,
                         detail: format!(
-                            "{source} cannot write {slug} — expired, revoked, or scoped to another \
-                             repository. Press Replace token on it under Settings → GitHub \
+                            "{source} cannot write {slug} — expired, revoked, scoped to another \
+                             repository, or without Contents read and write. Press Replace token on it under Settings → GitHub \
                              identities{fallback}"
                         ),
                     },
@@ -1550,31 +1552,6 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
         });
     }
     out
-}
-
-/// Does `token` actually carry push rights for `slug` right now?
-///
-/// `GET /repos/{slug}` returns a `permissions` object for an authenticated caller, so one request
-/// answers both halves — the token is still valid, *and* it reaches this repository with write. A
-/// 401/404 is the answer for an expired token and for one scoped somewhere else alike, which is why
-/// the message above names both rather than guessing between them.
-///
-/// The token goes in a `--config` document, never argv: a command line is readable by every process
-/// on the host, and this is a live push credential. That is [`crate::github`]'s doing rather than
-/// this module's — see the note on the module about why there is only one client left.
-fn check_token(token: &Secret, slug: &str) -> Result<bool, String> {
-    match crate::github::get_json(&crate::github::repo_path(slug), token) {
-        Ok(v) => Ok(v
-            .get("permissions")
-            .and_then(|p| p.get("push"))
-            .and_then(|p| p.as_bool())
-            .unwrap_or(false)),
-        // GitHub answering "Bad credentials" is a *successful* check with a negative answer, not a
-        // failure to check. Told apart here so an expired PAT reads as a credential to replace
-        // rather than as a network problem to retry.
-        Err(e) if e.contains("Bad credentials") || e.contains("Not Found") => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 
 /// An optional read-only PAT covering everything its owner chose.
@@ -2410,7 +2387,17 @@ mod tests {
         assert_eq!(ids, vec!["alpha".to_string(), "gamma".to_string()]);
     }
 
-    /// A GitHub that answers every request the same way, for as long as the test wants it.
+    /// What git's push endpoint answers, for a stub whose `GET /repos/{slug}` answers `status` and
+    /// `body`: the same status, or 403 when the body says the token cannot push.
+    fn git_answers(status: u16, body: &str) -> u16 {
+        match body.contains(r#""push":false"#) {
+            true => 403,
+            false => status,
+        }
+    }
+
+    /// A GitHub that answers every request the same way, for as long as the test wants it, but for
+    /// git's push endpoint, which agrees with it ([`git_answers`]).
     ///
     /// Repeated rather than one-shot on purpose: [`crate::github::get_json`] asks a dead connection
     /// again once, and a stub that served a single answer would make a retry look like a hang.
@@ -2421,7 +2408,11 @@ mod tests {
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let status = match String::from_utf8_lossy(&buf[..n]).contains(".git/info/refs?") {
+                    true => git_answers(status, body),
+                    false => status,
+                };
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: \
@@ -2435,71 +2426,82 @@ mod tests {
         format!("http://127.0.0.1:{port}")
     }
 
-    /// **"Your token cannot push here" and "GitHub refused to tell me" are told apart by the HTTP
-    /// status**, never by the body.
+    /// **A token GitHub lets the account push with, and git does not, is neither saved nor passed as
+    /// working** (SKEIN-2069): `a/one` is public, so `GET /repos/a/one` answers `push: true` for a
+    /// token made to read alone. A GitHub whose git half cannot be asked is not a refusal: the token
+    /// is saved unchecked, and the check says it could not ask.
     ///
-    /// A body can lie about which it is: a 403 that carries an `id`, as GitHub's refusals routinely
-    /// do, reads like a success to anything that looks only for a `message`, and [`check_token`]
-    /// would then read a body with no `permissions` in it as a token that has lost its push rights.
-    /// That answer is acted on: `refresh_tokens` drops a credential a box is using, and the health
-    /// report tells its owner their PAT expired, so a refusal must never be read as one.
-    ///
-    /// Both directions are pinned here, because a status that is read but read wrongly is the same
-    /// defect: a 401 saying "Bad credentials" IS a checked answer of no, and must stay `Ok(false)`
-    /// rather than becoming a network complaint nobody can act on.
-    ///
-    /// The concrete change that breaks the first half: dropping `-w "\n%{http_code}"` from
-    /// [`crate::github`]'s curl arguments, or deciding 2xx-ness from the body again.
+    /// What fails it: [`ask_before_saving`] or [`probe_credentials`] reading `permissions.push` (the
+    /// first token is saved, and the check calls it working); a 503 from git read as "cannot push".
     #[test]
-    fn a_refusal_github_puts_a_status_on_is_not_read_as_a_token_without_push() {
-        let _g = crate::testutil::env_lock();
+    fn a_token_only_the_account_can_push_with_is_not_saved_or_called_working() {
+        let (_lock, home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
+        let api = github_for_a("[]", &[("a/one", 403)]);
+        pinned(&mut env, &home, &api.url);
 
-        let refused = stub_github(
-            403,
-            r#"{"message":"Must have admin rights to Repository.","id":9}"#,
-        );
-        std::env::set_var("SKEIN_GITHUB_API", &refused);
-        let answered = check_token(&Secret::new("skein-test-write-token"), "acme/thing");
-        std::env::remove_var("SKEIN_GITHUB_API");
-        let why = answered.expect_err(
-            "a 403 was reported as a live token that cannot push — the answer that discards a \
-             working credential",
-        );
-        if !crate::testutil::pinned_refusal(
-            &why,
-            &["403", "Must have admin rights"],
-            &[crate::testutil::NO_CURL],
-            "a refusal has to arrive as GitHub's own sentence, or nobody can act on it",
-        ) {
-            return;
+        let got = store_repo_token_checked("a/one", "skein-test-reads-only");
+        if let Some(why) = got.as_ref().ok().and_then(|unchecked| {
+            unasked_for_want_of_curl(unchecked, "a token that only reads is not saved")
+        }) {
+            return crate::testutil::skip(&why);
         }
+        let why = got.expect_err("a token git turns away was saved").why;
+        assert!(
+            why.contains("it can read a/one but not push to it"),
+            "{why}"
+        );
+        assert!(credential_for("a/one").is_none());
 
-        let expired = stub_github(401, r#"{"message":"Bad credentials"}"#);
-        std::env::set_var("SKEIN_GITHUB_API", &expired);
-        let answered = check_token(&Secret::new("skein-test-write-token"), "acme/thing");
-        std::env::remove_var("SKEIN_GITHUB_API");
-        assert_eq!(
-            answered,
-            Ok(false),
-            "an expired credential is a checked answer of no, not a failure to check"
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "one".into(),
+            source: "https://github.com/a/one.git".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        store_repo_token("a/one", "skein-test-reads-only").unwrap();
+        let checked = || probe_credentials().remove(0);
+        let said = checked();
+        assert!(!said.ok, "{said:?}");
+        assert!(said.detail.contains("cannot write a/one"), "{said:?}");
+
+        api.answer("/a/one.git/info/refs", 503);
+        let said = checked();
+        assert!(
+            !said.ok
+                && said
+                    .detail
+                    .contains("could not be checked: GitHub answered 503"),
+            "{said:?}"
+        );
+        let unchecked = store_repo_token_checked("a/one", "skein-test-unasked").unwrap();
+        assert!(
+            unchecked.starts_with("a/one: GitHub answered 503"),
+            "{unchecked}"
         );
 
-        let allowed = stub_github(200, r#"{"permissions":{"push":true}}"#);
-        std::env::set_var("SKEIN_GITHUB_API", &allowed);
-        let answered = check_token(&Secret::new("skein-test-write-token"), "acme/thing");
-        std::env::remove_var("SKEIN_GITHUB_API");
-        assert_eq!(answered, Ok(true), "a token that can push must read as one");
+        api.answer("/a/one.git/info/refs", 200);
+        let said = checked();
+        assert!(said.ok, "{said:?}");
+        assert_eq!(
+            store_repo_token_checked("a/one", "skein-test-pushes"),
+            Ok(String::new())
+        );
     }
 
-    /// A GitHub that answers `GET /repos/{slug}` per repository, from `answers`, and 404 for any
-    /// other path — so a check that asks about one repo when it should ask about three is seen.
+    /// A GitHub that answers `GET /repos/{slug}` and git's push endpoint ([`git_answers`]) per
+    /// repository, from `answers`, and 404 for any other path — so a check that asks about one repo when it should ask about three is seen.
     /// The shared [`crate::testutil::FakeGithub`], whose unknown path is the same 404.
     fn stub_github_per_repo(answers: &'static [(&'static str, u16, &'static str)]) -> String {
         crate::testutil::FakeGithub::start(
             answers
                 .iter()
-                .map(|(slug, s, b)| (format!("/repos/{slug}"), *s, b.to_string(), String::new()))
+                .flat_map(|(slug, s, b)| {
+                    [
+                        route(&format!("/repos/{slug}"), *s, b),
+                        route(&format!("/{slug}.git/info/refs"), git_answers(*s, b), ""),
+                    ]
+                })
                 .collect(),
         )
         .url
@@ -2679,6 +2681,7 @@ mod tests {
                 body(checks),
             ),
             ("/repos/a/one/actions/runs".into(), actions, body(actions)),
+            ("/a/one.git/info/refs".into(), 200, ""),
         ])
     }
 
@@ -2803,8 +2806,8 @@ mod tests {
         (path.into(), status, body.into(), String::new())
     }
 
-    /// `a/one` pushes and reads; `a`'s repositories are `listing`; git's push endpoint answers each
-    /// of `pushes` with its status.
+    /// `a/one` reads; `a`'s repositories are `listing`; git's push endpoint answers each of `pushes`
+    /// with its status, and 200 for `a/one` when `pushes` does not name it.
     fn github_for_a(listing: &str, pushes: &[(&str, u16)]) -> Github {
         let mut routes = vec![
             route(
@@ -2819,6 +2822,8 @@ mod tests {
         for (slug, status) in pushes {
             routes.push(route(&format!("/{slug}.git/info/refs"), *status, ""));
         }
+        // Last, so one `pushes` names is found first.
+        routes.push(route("/a/one.git/info/refs", 200, ""));
         Github::start(routes)
     }
 
@@ -2854,10 +2859,11 @@ mod tests {
             credential_for("a/one").expect("the classic token is not handed to a/one's boxes");
         assert_eq!(token.expose(), classic);
         assert_eq!((c.reaches_all, c.reaches_more.clone()), (true, vec![]));
+        let tried = |p: &String| p.contains(".git/info/refs") && !p.starts_with("/a/one.git/");
         assert!(
             !api.asked()
                 .iter()
-                .any(|p| p.contains(".git/info/refs") || p.starts_with("/orgs/")),
+                .any(|p| tried(p) || p.starts_with("/orgs/")),
             "a classic token was tried, when its prefix already says what it reaches: {:?}",
             api.asked()
         );
@@ -2875,7 +2881,7 @@ mod tests {
         store_repo_token_checked("a/one", "skein-test-old-style").unwrap();
         let c = credential_for("a/one").unwrap().0;
         assert_eq!((c.reaches_all, c.reaches_more), (true, vec![]));
-        assert!(!api.asked().iter().any(|p| p.contains(".git/info/refs")));
+        assert!(!api.asked().iter().any(tried));
     }
 
     /// **A token GitHub lets push to a sibling repo is flagged with that sibling, and keeps working;
@@ -2962,7 +2968,7 @@ mod tests {
     /// the account may push to the others**, which on a public repo it does whatever the token was
     /// granted (the oyster-monorepo report).
     ///
-    /// What fails it: probing with `GET /repos/{slug}`'s `permissions.push` (or [`check_token`])
+    /// What fails it: probing with `GET /repos/{slug}`'s `permissions.push`
     /// instead of git's push endpoint — every sibling here answers `push: true` there, so all
     /// three would be listed.
     #[test]
@@ -3226,6 +3232,7 @@ mod tests {
             dated("/repos/a/one", "2027-01-05 09:00:00 UTC"),
             route("/repos/a/one/commits/main/check-runs", 200, "{}"),
             route("/repos/a/one/actions/runs", 200, "{}"),
+            route("/a/one.git/info/refs", 200, ""),
             route("/orgs/a/repos", 200, "[]"),
         ]);
         pinned(&mut env, &home, &github.url);
@@ -3365,6 +3372,7 @@ mod tests {
             200,
             r#"{"permissions":{"push":true}}"#,
         ));
+        set(route("/acme/api.git/info/refs", 200, ""));
         set(route("/orgs/acme/repos", 200, "[]"));
         replace_token_checked(&api, "skein-test-authorised").unwrap();
         let after = stored(&api);
@@ -3413,6 +3421,8 @@ mod tests {
         let pushes = r#"{"permissions":{"push":true},"default_branch":"main"}"#;
         let github = Github::start(vec![
             route("/repos/a/one", 200, pushes),
+            route("/a/one.git/info/refs", 200, ""),
+            route("/acme/api.git/info/refs", 200, ""),
             route("/repos/a/one/commits/main/check-runs", 200, "{}"),
             route("/repos/a/one/actions/runs", 200, "{}"),
             route(

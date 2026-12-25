@@ -354,7 +354,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/gitgate/credentials.rs` | `a_repo_in_no_identity_is_given_the_token_stored_for_it` ×2 | `mint_token` | 7 | none | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_token_is_shared_only_when_github_says_it_can_push_to_the_new_repo` | `shareable_token` | 5 | curl absent github.rs → credentials.rs | **b** |
 | `src/gitgate/credentials.rs` | `a_credential_list_skein_cannot_read_is_never_written_over` | `set_write_credential` | 11 | none | **a-fixed** |
-| `src/gitgate/credentials.rs` | `a_refusal_github_puts_a_status_on_is_not_read_as_a_token_without_push` | `check_token` | 1 passthrough of get_json | curl absent github.rs | **b** |
+| `src/github.rs` | `a_rate_limited_push_question_is_not_a_no` | `can_push_by_git` | 1 | curl absent github.rs | **b** |
 | `src/gitgate/credentials.rs` | `a_token_github_turns_down_is_never_saved_and_the_one_before_keeps_working` | `store_repo_token_checked` | 3 | none (curl absent → Ok, not another refusal; it skips naming that since SKEIN-1903) | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_shared_token_is_replaced_only_by_one_that_pushes_to_every_repo_on_it` | `replace_token_checked` | 5 | none (same, and the same skip) | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_new_token_is_filed_under_the_identity_the_owner_names` ×2 | `set_write_credential_under` | 5+ | none | **a-fixed** |

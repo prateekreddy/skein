@@ -1064,6 +1064,119 @@ fn withdraw_everything(box_name: &str, dir: &std::path::Path) -> Vec<String> {
     }
 }
 
+/// What box `box_name` should hold now, decided by the access noun from what was decided about it
+/// and the tokens in its directory, `placed` ([`crate::state::access::reconcile`]). Reads files
+/// alone, so it is asked again where an answer from before a call to GitHub may be old.
+///
+/// An archived repo's box keeps nothing (SKEIN-1667): its own repository's token, every granted
+/// one, the read tokens and the reasons all go, and nothing is minted for it. Its grants stay on
+/// record and are not served, so they run out on their own dates; unarchiving the repo makes
+/// this false, and the box's next start places its tokens as any start does. Nothing is revoked
+/// at GitHub: a token is shared by every box its identity covers, so a push the box had already
+/// handed its token to finishes, and the next `git` or `gh` in it finds no file.
+///
+/// Nor does a box still running unscoped, as it was started before the fleet-wide scope was
+/// removed (SKEIN-1643): it holds the account-wide credential until it restarts, and a token
+/// left in its state directory would outlive the grant behind it. Nor a box of a repo the owner
+/// said no identity acts for (SKEIN-2031), nor of one that
+/// lives only on this machine and was given no identity (SKEIN-1660, SKEIN-1605): no token for
+/// a repository of its own, since it has none on GitHub, none for a repository it was granted,
+/// and no read token. One given an identity is served below as that identity: never a token of
+/// its own repository (it has no slug), its grants only when the identity is in full, and the
+/// identity's read tokens either way.
+fn plan_now(box_name: &str, placed: &[String]) -> crate::state::access::Plan {
+    let holds_none = box_repo_is_archived(box_name)
+        || !box_takes_tokens(box_name)
+        || box_goes_without_identity(box_name);
+    let wanted = crate::state::access::Wanted {
+        holds_none,
+        own: &box_repo_slug(box_name),
+        // A box given its identity for reading only is given write access to nothing, so a grant
+        // it holds from when that identity was in full is not served, and its token goes.
+        reads_only: !holds_none && box_reads_only(box_name),
+    };
+    // Every grant this box has on record, expired ones too: whether one is served is the noun's
+    // to say, from its expiry.
+    let on_record: Vec<Grant> = grants()
+        .into_iter()
+        .filter(|g| g.box_name == box_name)
+        .collect();
+    crate::state::access::reconcile(&wanted, &on_record, placed, chrono::Utc::now())
+}
+
+/// Take out of box `box_name`'s token directory, `dir`, what [`plan_now`] says it should not hold,
+/// asking GitHub nothing. The repositories it should hold a token for, `None` when it should hold
+/// no token at all, and what could not be done.
+fn withdraw_unheld(box_name: &str, dir: &std::path::Path) -> (Option<Vec<String>>, Vec<String>) {
+    // The write tokens in the directory now, by repository. `read/`, `why/` and `app/` are each
+    // pruned against their own list.
+    let files: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    !["read", "why", "app", "identity"]
+                        .iter()
+                        .any(|d| e.file_name() == *d)
+                })
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().replace("%2F", "/"),
+                        e.path(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let placed: Vec<String> = files.iter().map(|(slug, _)| slug.clone()).collect();
+    match plan_now(box_name, &placed) {
+        // Everything goes, which is the largest withdrawal there is — so it is reported, and
+        // only when there was something to take: such a box is refreshed on every pass and has
+        // no tokens on all but the first.
+        crate::state::access::Plan::WithdrawAll => (None, withdraw_everything(box_name, dir)),
+        crate::state::access::Plan::Hold { hold, remove } => {
+            let mut withdrawn = Vec::new();
+            for (slug, path) in files.iter().filter(|(slug, _)| remove.contains(slug)) {
+                if std::fs::remove_file(path).is_ok() {
+                    withdrawn.push(slug.clone());
+                }
+            }
+            report(box_name, &[], &withdrawn);
+            (Some(hold), Vec::new())
+        }
+    }
+}
+
+/// Why nothing is written or removed at `dir`, box `box_name`'s token directory: it is a link.
+///
+/// **Not through a link** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). `create_dir_all` follows a symlink at this path, and so
+/// does the one inside `crate::secret::write` — so a `git-tokens` that is a link to somewhere
+/// else is a directory the host creates through and places credentials in. The write itself is
+/// already safe: `crate::secret::write` renames into place, and `rename` replaces a link rather
+/// than following it. The directory is the half this check is for.
+///
+/// An ordinary box cannot make one — 4a binds its state read-only in its own namespace — which
+/// is exactly why finding one means something is wrong rather than something is missing, and why
+/// this refuses and names the path instead of repairing it. A privileged box may see every box's
+/// files, deliberately; the resize archive and anything that ever wrote outside the cover are
+/// the other ways.
+///
+/// **Before the unscoped check, not after.** The unscoped path does not write — it DELETES, every
+/// file in the directory — and through a link that is skein emptying a directory somebody else
+/// chose. The dangerous half of this site is the half that looks like cleanup.
+fn linked_away(box_name: &str, dir: &std::path::Path) -> Option<String> {
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|how| how.file_type().is_symlink())
+        .then(|| {
+            format!(
+                "{}: this box's token directory is a symbolic link, so placing a credential in it \
+                 would write somewhere skein did not choose. Nothing was written. Remove the link \
+                 and let {box_name} start again.",
+                dir.display()
+            )
+        })
+}
+
 /// Put the tokens a box may hold into its state directory, and take away the ones it may not.
 ///
 /// Called on the server's tick, well inside the hour an installation token lives. Both halves matter
@@ -1094,55 +1207,34 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     let mut withdrawn: Vec<String> = Vec::new();
     let dir = box_tokens_dir(name);
 
-    // **Not through a link** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). `create_dir_all` follows a symlink at this path, and so
-    // does the one inside `crate::secret::write` — so a `git-tokens` that is a link to somewhere
-    // else is a directory the host creates through and places credentials in. The write itself is
-    // already safe: `crate::secret::write` renames into place, and `rename` replaces a link rather
-    // than following it. The directory is the half this check is for.
-    //
-    // An ordinary box cannot make one — 4a binds its state read-only in its own namespace — which
-    // is exactly why finding one means something is wrong rather than something is missing, and why
-    // this refuses and names the path instead of repairing it. A privileged box may see every box's
-    // files, deliberately; the resize archive and anything that ever wrote outside the cover are
-    // the other ways.
-    //
-    // **Before the unscoped check, not after.** The unscoped path does not write — it DELETES, every
-    // file in the directory — and through a link that is skein emptying a directory somebody else
-    // chose. The dangerous half of this site is the half that looks like cleanup.
-    if let Ok(how) = std::fs::symlink_metadata(&dir) {
-        if how.file_type().is_symlink() {
-            return vec![format!(
-                "{}: this box's token directory is a symbolic link, so placing a credential in it \
-                 would write somewhere skein did not choose. Nothing was written. Remove the link \
-                 and let {box_name} start again.",
-                dir.display()
-            )];
-        }
+    if let Some(why) = linked_away(box_name, &dir) {
+        return vec![why];
     }
 
-    // What this box should hold, decided by the access noun from what was decided about it and
-    // what is in its directory now (`state::access::reconcile`), and carried out here.
+    // **One refresh of a box at a time** (SKEIN-2069). Two at once each read what was decided, ask
+    // GitHub for seconds, then write: one that began before a revoke, or before a stored token was
+    // forgotten, put the token back after the refresh that followed the decision had taken it out.
+    // Each now reads what was decided only once it has the box to itself, and every decision is
+    // followed by one. Across processes, as `skein start` refreshes too.
     //
-    // An archived repo's box keeps nothing (SKEIN-1667): its own repository's token, every granted
-    // one, the read tokens and the reasons all go, and nothing is minted for it. Its grants stay on
-    // record and are not served, so they run out on their own dates; unarchiving the repo makes
-    // this false, and the box's next start places its tokens as any start does. Nothing is revoked
-    // at GitHub: a token is shared by every box its identity covers, so a push the box had already
-    // handed its token to finishes, and the next `git` or `gh` in it finds no file.
-    //
-    // Nor does a box still running unscoped, as it was started before the fleet-wide scope was
-    // removed (SKEIN-1643): it holds the account-wide credential until it restarts, and a token
-    // left in its state directory would outlive the grant behind it. Nor a box of a repo the owner
-    // said no identity acts for (SKEIN-2031), nor of one that
-    // lives only on this machine and was given no identity (SKEIN-1660, SKEIN-1605): no token for
-    // a repository of its own, since it has none on GitHub, none for a repository it was granted,
-    // and no read token. One given an identity is served below as that identity: never a token of
-    // its own repository (it has no slug), its grants only when the identity is in full, and the
-    // identity's read tokens either way.
-    let holds_none = box_repo_is_archived(box_name)
-        || !box_takes_tokens(box_name)
-        || box_goes_without_identity(box_name);
-    let own = box_repo_slug(box_name);
+    // What the box may no longer hold is taken out before the wait, since the refresh ahead may be
+    // waiting on GitHub, and that one looks again before it writes (`write` below). Whatever this
+    // could not take out is met again, and said, once the lock is held.
+    withdraw_unheld(box_name, &dir);
+    let _turn = match crate::state::locks::take(&crate::state::locks::box_tokens(&home, name)) {
+        Ok(held) => Some(held),
+        // Gone on without: a full disk must not be what keeps a token in a box.
+        Err(e) => {
+            problems.push(format!(
+                "could not wait for another refresh of this box: {e}"
+            ));
+            None
+        }
+    };
+    if let Some(why) = linked_away(box_name, &dir) {
+        return vec![why];
+    }
+
     // Whose the box is cannot be read: what it holds stays unless it was taken back by something
     // skein can read ([`still_given`]), and nothing new is placed.
     let unread = box_identity_unread(box_name);
@@ -1153,62 +1245,15 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     if let Err(e) = place_identity_note(&dir, note.as_deref()) {
         problems.push(format!("could not tell the box it has no identity: {e}"));
     }
-    let wanted = crate::state::access::Wanted {
-        holds_none,
-        own: &own,
-        // A box given its identity for reading only is given write access to nothing, so a grant
-        // it holds from when that identity was in full is not served, and its token goes.
-        reads_only: !holds_none && box_reads_only(box_name),
-    };
-    // Every grant this box has on record, expired ones too: whether one is served is the noun's
-    // to say, from its expiry.
-    let on_record: Vec<Grant> = grants()
-        .into_iter()
-        .filter(|g| g.box_name == box_name)
-        .collect();
-    // The write tokens in the directory now, by repository. `read/`, `why/` and `app/` are each
-    // pruned against their own list.
-    let files: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| {
-                    !["read", "why", "app", "identity"]
-                        .iter()
-                        .any(|d| e.file_name() == *d)
-                })
-                .map(|e| {
-                    (
-                        e.file_name().to_string_lossy().replace("%2F", "/"),
-                        e.path(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let placed: Vec<String> = files.iter().map(|(slug, _)| slug.clone()).collect();
-    let now = chrono::Utc::now();
-    let (want, remove) = match crate::state::access::reconcile(&wanted, &on_record, &placed, now) {
-        // Everything goes, which is the largest withdrawal there is — so it is reported, and
-        // only when there was something to take: such a box is refreshed on every pass and has
-        // no tokens on all but the first.
-        crate::state::access::Plan::WithdrawAll => {
-            problems.extend(withdraw_everything(box_name, &dir));
-            problems.extend(crate::ghbroker::book::sweep(&home, name));
-            return problems;
-        }
-        crate::state::access::Plan::Hold { hold, remove } => (hold, remove),
+    // Before minting, so a revoke takes effect even if GitHub is unreachable this tick.
+    let (want, unfinished) = withdraw_unheld(box_name, &dir);
+    problems.extend(unfinished);
+    let Some(want) = want else {
+        problems.extend(crate::ghbroker::book::sweep(&home, name));
+        return problems;
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return vec![format!("{}: {e}", dir.display())];
-    }
-
-    // Anything with a token file that is no longer wanted loses it now. Done before minting so a
-    // revoke takes effect even if GitHub is unreachable this tick.
-    for (slug, path) in files.iter().filter(|(slug, _)| remove.contains(slug)) {
-        if std::fs::remove_file(path).is_ok() {
-            withdrawn.push(slug.clone());
-        }
     }
 
     // A reason left for a repository this box no longer wants goes with it, so a revoked grant does
@@ -1267,14 +1312,28 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // the switch alone, turning it on made every running box's next refresh break its `gh` and its
     // pushes, an agent-only restart did not mend it, and nothing said why.
     let brokered = crate::ghbroker::places_placeholders(&home, name.as_str());
-    let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
-        let parent = path.parent().unwrap_or(&dir).to_path_buf();
-        std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-        match brokered {
-            true => crate::ghbroker::book::place(&home, name, path, token),
-            false => crate::secret::write_for_box(path, token),
-        }
-    };
+    // **Only while the box may still hold it**: `slug`'s write token, or a read token for `None`.
+    // GitHub took seconds to give it, and one withdrawn meanwhile is not put back. The answer is
+    // whether it was written.
+    let write =
+        |slug: Option<&str>, path: &std::path::Path, token: &Secret| -> Result<bool, String> {
+            let held = match plan_now(box_name, &[]) {
+                crate::state::access::Plan::WithdrawAll => false,
+                crate::state::access::Plan::Hold { hold, .. } => {
+                    slug.is_none_or(|slug| hold.iter().any(|h| same_repo(h, slug)))
+                }
+            };
+            if !held {
+                return Ok(false);
+            }
+            let parent = path.parent().unwrap_or(&dir).to_path_buf();
+            std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+            match brokered {
+                true => crate::ghbroker::book::place(&home, name, path, token),
+                false => crate::secret::write_for_box(path, token),
+            }
+            .map(|()| true)
+        };
 
     for slug in &want {
         let path = std::path::PathBuf::from(token_file(name, slug));
@@ -1324,9 +1383,10 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
                     problems.push(e);
                     continue;
                 }
-                match write(&path, &token) {
+                match write(Some(slug), &path, &token) {
                     Err(e) => problems.push(format!("{slug}: {e}")),
-                    Ok(()) => {
+                    Ok(false) => {}
+                    Ok(true) => {
                         if !had {
                             granted.push(slug.clone());
                         }
@@ -1391,6 +1451,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // **Only the read credentials of the box's own identity** (SKEIN-1601): the App's read tokens
     // when its identity holds the App, the read-only token when it holds that. Whatever it does not
     // hold is pruned below like any other read file no longer wanted.
+    //
+    // **An App's read token stays while GitHub cannot be reached**, as its write token does
+    // ([`keeps_through`], SKEIN-2069): the one for an owner whose mint got no answer, and every
+    // owner's when the installations could not be listed. `out_of_reach` is whose, `None` for all.
+    // Only one still inside its hour, and never one GitHub answered about.
+    let mut out_of_reach: Vec<Option<String>> = Vec::new();
+    let keeps = "; a read token the App gave this box stays until GitHub expires it";
     let read_dir = dir.join("read");
     let mut want_read: Vec<String> = Vec::new();
     let reads = box_reads(box_name);
@@ -1404,27 +1471,40 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
                         continue;
                     }
                     match mint_read_token(id) {
-                        Ok(token) => match write(&read_dir.join(&owner), &token) {
-                            Ok(()) => want_read.push(owner),
+                        Ok(token) => match write(None, &read_dir.join(&owner), &token) {
+                            Ok(_) => want_read.push(owner),
                             Err(e) => problems.push(format!("read {owner}: {e}")),
                         },
+                        Err(e) if crate::github::unreachable_for_now(&e) => {
+                            problems.push(format!("read {owner}: {e}{keeps}"));
+                            out_of_reach.push(Some(owner));
+                        }
                         Err(e) => problems.push(format!("read {owner}: {e}")),
                     }
                 }
+            }
+            Err(e) if crate::github::unreachable_for_now(&e) => {
+                problems.push(format!("listing installations: {e}{keeps}"));
+                out_of_reach.push(None);
             }
             Err(e) => problems.push(format!("listing installations: {e}")),
         }
     }
     if let Some(pat) = read_pat().filter(|_| reads.read_token) {
-        match write(&read_dir.join("_any"), &pat) {
-            Ok(()) => want_read.push("_any".into()),
+        match write(None, &read_dir.join("_any"), &pat) {
+            Ok(_) => want_read.push("_any".into()),
             Err(e) => problems.push(format!("read token: {e}")),
         }
     }
     if let Ok(entries) = std::fs::read_dir(&read_dir) {
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
-            let kept = unread && still_given(&home, name, &entry.path(), file != "_any");
+            let from_app = file != "_any";
+            let unasked = from_app
+                && out_of_reach
+                    .iter()
+                    .any(|whose| whose.as_ref().is_none_or(|owner| *owner == file));
+            let kept = (unread || unasked) && still_given(&home, name, &entry.path(), from_app);
             if !want_read.contains(&file) && !kept {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -1453,7 +1533,7 @@ fn keeps_through(why: &str, from_app: &std::path::Path) -> bool {
 }
 
 /// Whether the token at `path` in box `name`'s directory is still one skein gives out, asked while
-/// the identities that chose it cannot be read. One the App minted (`from_app`) is, until GitHub
+/// the identities that chose it cannot be read, or GitHub cannot be reached for an App's read token. One the App minted (`from_app`) is, until GitHub
 /// expires it. A stored one is while its own file is still there, so forgetting a token takes it
 /// from every box in this state too. A stored token that cannot be read either is not one that was
 /// forgotten.
@@ -3020,6 +3100,251 @@ mod tests {
             "a stored token placed where an App token was is kept through an outage after Forget, \
              because the App's record stayed beside it: {problems:?}"
         );
+    }
+
+    /// **GitHub out of reach leaves a box the App's read tokens, and takes nothing's place**
+    /// (SKEIN-2069): whether the installations cannot be listed or one owner's token cannot be
+    /// minted. An owner GitHub says the App is no longer installed on loses its token, and so does
+    /// a box whose identity no longer has the App, or whose token is past its hour, GitHub out of
+    /// reach or not.
+    ///
+    /// What fails it: the prune in [`refresh_tokens`] not asking `out_of_reach` (the first two);
+    /// keeping on any failure (the 403), or without asking who still holds the App or how old the
+    /// token is (the last two).
+    #[test]
+    fn an_unreachable_github_keeps_a_boxs_read_tokens_until_they_are_not_its_own() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        let owned = |app: bool| {
+            identities_and_repos(&[("me", "Personal", &[], app)], &[("a/one", "me")]);
+        };
+        owned(true);
+        let dir = box_tokens_dir(&crate::util::Name::new("a-one-main").unwrap());
+        let read = dir.join("read/a");
+        let route = |path: &str, status: u16, body: &str| {
+            (path.to_string(), status, body.to_string(), String::new())
+        };
+        let github = crate::testutil::FakeGithub::start(vec![
+            route("/repos/a/one/installation", 200, r#"{"id":7}"#),
+            route(
+                "/app/installations",
+                200,
+                r#"[{"id":7,"account":{"login":"a"}}]"#,
+            ),
+        ]);
+        env.set("SKEIN_GITHUB_API", &github.url);
+        let mints = "/app/installations/7/access_tokens";
+        let place = || {
+            github.answer_with(mints, 200, r#"{"token":"skein-test-read"}"#);
+            let said = refresh_tokens("a-one-main");
+            assert!(read.is_file(), "no read token to keep: {said:?}");
+        };
+
+        place();
+        github.answer_with(mints, 503, r#"{"message":"Service Unavailable"}"#);
+        let said = refresh_tokens("a-one-main");
+        assert!(
+            read.is_file(),
+            "a 503 for one owner took its token: {said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|p| p.starts_with("read a: ") && p.contains("stays until GitHub expires it")),
+            "{said:?}"
+        );
+
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let said = refresh_tokens("a-one-main");
+        assert!(read.is_file(), "GitHub out of reach took it: {said:?}");
+        // Past its hour it is of no use, and is not kept.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3700);
+        std::fs::File::options()
+            .write(true)
+            .open(&read)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        refresh_tokens("a-one-main");
+        assert!(!read.exists(), "an expired read token was kept");
+
+        // GitHub answers, and the answer is no.
+        env.set("SKEIN_GITHUB_API", &github.url);
+        place();
+        github.answer_with(
+            mints,
+            403,
+            r#"{"message":"This installation has been suspended"}"#,
+        );
+        refresh_tokens("a-one-main");
+        assert!(!read.exists(), "kept after GitHub refused it");
+        place();
+        github.answer_with("/app/installations", 200, "[]");
+        refresh_tokens("a-one-main");
+        assert!(
+            !read.exists(),
+            "kept for an owner the App is not installed on"
+        );
+
+        // The identity no longer has the App, and GitHub cannot be asked anything.
+        github.answer_with(
+            "/app/installations",
+            200,
+            r#"[{"id":7,"account":{"login":"a"}}]"#,
+        );
+        place();
+        owned(false);
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        refresh_tokens("a-one-main");
+        assert!(!read.exists(), "kept for an identity without the App");
+    }
+
+    /// A GitHub whose App is installed nowhere, so every mint falls back to a stored token, and
+    /// which keeps the first lookup of `b/two`'s installation waiting once told to.
+    struct SlowGithub {
+        url: String,
+        /// Set to keep the next lookup of `b/two` waiting.
+        armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Hears from the lookup once it is waiting.
+        waiting: std::sync::mpsc::Receiver<()>,
+        /// Lets it go on.
+        answer: std::sync::mpsc::Sender<()>,
+    }
+
+    fn slow_github() -> SlowGithub {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let armed = std::sync::Arc::new(AtomicBool::new(false));
+        let (tell, waiting) = std::sync::mpsc::channel();
+        let (answer, told) = std::sync::mpsc::channel::<()>();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(told));
+        let hold = armed.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (hold, tell, told) = (hold.clone(), tell.clone(), told.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if head.starts_with("GET /repos/b/two/installation ")
+                        && hold.swap(false, Ordering::SeqCst)
+                    {
+                        let _ = tell.send(());
+                        let _ = told.lock().unwrap().recv();
+                    }
+                    let (status, body) = match head.starts_with("GET /app/installations ") {
+                        true => (200, "[]"),
+                        false => (404, r#"{"message":"Not Found"}"#),
+                    };
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        SlowGithub {
+            url,
+            armed,
+            waiting,
+            answer,
+        }
+    }
+
+    /// `a-one-main` holds the stored token of `b/two` by a grant. A refresh of it is kept waiting on
+    /// GitHub for that repository, `decided` is called, and the refresh every decision is followed
+    /// by is begun; `taken` says when GitHub may answer the first. Whether the box holds `b/two`'s
+    /// token once both are done.
+    fn held_after_a_decision_during_a_refresh(
+        decided: impl FnOnce(),
+        taken: impl Fn(&std::path::Path, &std::thread::JoinHandle<Vec<String>>) -> bool,
+    ) -> bool {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        let github = slow_github();
+        env.set("SKEIN_GITHUB_API", &github.url);
+        identities_and_repos(
+            &[("me", "Personal", &[("me-tok", &["b/two"])], true)],
+            &[("a/one", "me"), ("b/two", "me")],
+        );
+        let ask = Request {
+            id: "20261220-100505-1".into(),
+            box_name: "a-one-main".into(),
+            repo: "b/two".into(),
+            ..Default::default()
+        };
+        record(&ask, None).unwrap();
+        let name = crate::util::Name::new("a-one-main").unwrap();
+        let file = std::path::PathBuf::from(token_file(&name, "b/two"));
+        let first = refresh_tokens("a-one-main");
+        assert!(file.is_file(), "nothing to take back: {first:?}");
+
+        github
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let earlier = std::thread::spawn(|| refresh_tokens("a-one-main"));
+        let minute = std::time::Duration::from_secs(60);
+        github
+            .waiting
+            .recv_timeout(minute)
+            .expect("the refresh never asked GitHub about b/two");
+        decided();
+        let later = std::thread::spawn(|| refresh_tokens("a-one-main"));
+        let until = std::time::Instant::now() + minute;
+        while !taken(&file, &later) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the refresh after the decision waited on the one before it"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        github.answer.send(()).unwrap();
+        earlier.join().unwrap();
+        later.join().unwrap();
+        file.exists()
+    }
+
+    /// **A revoke is not undone by a refresh that was already asking GitHub** (SKEIN-2069), and the
+    /// token goes at once, not when that refresh is done.
+    ///
+    /// What fails it: [`refresh_tokens`] writing what it was given without asking [`plan_now`]
+    /// again, with no lock (the token is back); waiting for the lock before taking anything out
+    /// (the token is still there a minute later).
+    #[test]
+    fn a_refresh_already_asking_github_does_not_undo_a_revoke() {
+        let held = held_after_a_decision_during_a_refresh(
+            || revoke("a-one-main", "b/two").unwrap(),
+            |file, _| !file.exists(),
+        );
+        assert!(!held, "the revoked token is back in the box");
+    }
+
+    /// **Nor is forgetting a stored token** (SKEIN-2069), which leaves the grant, so only the order
+    /// of the two refreshes takes it out: the later one reads the tokens after the earlier wrote.
+    ///
+    /// What fails it: [`refresh_tokens`] not taking [`crate::state::locks::box_tokens`]. The later
+    /// refresh is then done before GitHub answers the earlier, which puts the token back. With the
+    /// lock it cannot be done, so it is given two seconds to be.
+    #[test]
+    fn a_refresh_already_asking_github_does_not_undo_forgetting_a_token() {
+        let begun = std::cell::OnceCell::new();
+        let held = held_after_a_decision_during_a_refresh(
+            || remove_write_credential("me-tok").unwrap(),
+            |_, later| {
+                let begun = begun.get_or_init(std::time::Instant::now);
+                later.is_finished() || begun.elapsed() > std::time::Duration::from_secs(2)
+            },
+        );
+        assert!(!held, "the forgotten token is back in the box");
     }
 
     /// **An App whose key cannot be used, and a token that cannot be withdrawn, say what to do**

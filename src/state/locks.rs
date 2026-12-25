@@ -89,6 +89,12 @@ pub fn box_start(home: &Path, name: &str) -> Lock {
     Lock(per_box(home).join("start").join(format!("{name}.lock")))
 }
 
+/// The lock one box's GitHub tokens are refreshed under: `locks/refresh/<name>.lock`
+/// (`gitgate::refresh_tokens`).
+pub fn box_tokens(home: &Path, name: &str) -> Lock {
+    Lock(per_box(home).join("refresh").join(format!("{name}.lock")))
+}
+
 /// The lease one install for one box is held under: `locks/install/<name>/<id>.lock`.
 pub fn install_lease(home: &Path, name: &str, id: &str) -> Lock {
     Lock(
@@ -449,6 +455,10 @@ mod tests {
             (at(inbox(home, "web-main")), "locks/inbox/web-main.lock"),
             (at(outbox(home, "web-main")), "locks/outbox/web-main.lock"),
             (at(box_start(home, "web-main")), "locks/start/web-main.lock"),
+            (
+                at(box_tokens(home, "web-main")),
+                "locks/refresh/web-main.lock",
+            ),
             (
                 at(install_lease(home, "web-main", "7")),
                 "locks/install/web-main/7.lock",

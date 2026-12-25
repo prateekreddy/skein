@@ -30,7 +30,7 @@
 //! one that took a minute.
 //!
 //! **What it does refuse: spending calls it knows will fail.** Once GitHub answers a rate limit,
-//! every call short-circuits with the resume time until the quota resets — the reset learned from
+//! every call with the same credential short-circuits with the resume time until the quota resets — the reset learned from
 //! the free `/rate_limit` endpoint, which never counts against any quota and is therefore the one
 //! path a hold lets through. This is not a retry: nothing is ever re-sent. Before the hold, a dead
 //! quota still met ~45 doomed requests per refresh cycle, each one pure cost against the secondary
@@ -43,6 +43,7 @@
 //! what the second one costs, and [`refuse_while_held`] re-asks the free endpoint before refusing,
 //! so a quota that has visibly come back ends the hold instead of running it out.
 
+use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicU64;
@@ -191,36 +192,67 @@ struct Hold {
     checked: u64,
 }
 
-/// The hold, when a rate limit is in force. One value for the whole process, because the limit is
-/// per-token and every caller here shares the token: once the quota is spent, the ~45 requests a
-/// refresh cycle fires would all fail the same way.
-static RATE_HOLD: Mutex<Option<Hold>> = Mutex::new(None);
+/// Whose quota a call spends, as [`spender`] tells it from the credential it is made with.
+type Spender = [u8; 32];
 
-/// The hold, poison-tolerant for the same reason as [`crate::testutil::env_lock`]: the value is a
+/// The holds in force, one for each credential GitHub is limiting: a limit is the credential's own,
+/// and skein calls with several (each identity's tokens, the App), so one that is spent must not
+/// stop the others (SKEIN-2069). One map for the whole process, so everything calling with a spent
+/// one is refused, rather than the ~45 requests a refresh cycle fires each failing the same way.
+static RATE_HOLDS: Mutex<BTreeMap<Spender, Hold>> = Mutex::new(BTreeMap::new());
+
+/// The holds, poison-tolerant for the same reason as [`crate::testutil::env_lock`]: a value is a
 /// timestamp and the reason for it, and there is no invariant a panicking test could have
 /// corrupted.
-fn rate_hold() -> std::sync::MutexGuard<'static, Option<Hold>> {
-    RATE_HOLD.lock().unwrap_or_else(|e| e.into_inner())
+fn rate_holds() -> std::sync::MutexGuard<'static, BTreeMap<Spender, Hold>> {
+    RATE_HOLDS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Test-only: set or clear the hold directly, so a test can expire one without waiting for it.
+/// Which quota `token` spends: its SHA-256, so nothing here keeps a credential. The GitHub App signs
+/// a new JWT for every call and they all spend the App's one quota, so a JWT is known by the App it
+/// names (`iss`, which is no secret).
+fn spender(token: &crate::secret::Secret) -> Spender {
+    use base64::Engine as _;
+    let words = token.expose();
+    let app = match words.split('.').collect::<Vec<_>>()[..] {
+        [_, claim, _] => base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(claim)
+            .ok()
+            .and_then(|claim| serde_json::from_slice::<serde_json::Value>(&claim).ok())
+            .and_then(|claim| claim.get("iss").map(|iss| format!("app {iss}"))),
+        _ => None,
+    };
+    let mut hash = crate::util::Sha256::new();
+    match app {
+        Some(app) => hash.update(app.as_bytes()),
+        None => hash.update(words.as_bytes()),
+    }
+    hash.finish()
+}
+
+/// Test-only: set the hold on [`tests::fixture_token`] directly, or clear every hold, so a test can
+/// expire one without waiting for it.
 /// Just-measured, so it is the hold as [`engage_hold`] leaves one — see [`set_stale_hold`] for the
 /// other kind.
 #[cfg(test)]
 fn set_rate_hold(until: Option<u64>) {
     let now = epoch_now();
-    *rate_hold() = until.map(|until| Hold {
-        until,
-        because: Because::QuotaSpent,
-        checked: now,
-    });
+    rate_holds().clear();
+    rate_holds().extend(until.map(|until| {
+        let hold = Hold {
+            until,
+            because: Because::QuotaSpent,
+            checked: now,
+        };
+        (spender(&tests::fixture_token()), hold)
+    }));
 }
 
-/// Test-only: the hold as it stands, copied out from under the lock so an assertion does not hold
+/// Test-only: the hold on [`tests::fixture_token`] as it stands, copied out from under the lock so an assertion does not hold
 /// it while it formats a failure message.
 #[cfg(test)]
 fn held() -> Option<Hold> {
-    rate_hold().clone()
+    rate_holds().get(&spender(&tests::fixture_token())).cloned()
 }
 
 /// Test-only: a hold whose reason was last measured longer ago than [`RECHECK_EVERY`], so the next
@@ -228,14 +260,15 @@ fn held() -> Option<Hold> {
 #[cfg(test)]
 fn set_stale_hold(until: u64, because: Because) {
     let now = epoch_now();
-    *rate_hold() = Some(Hold {
+    let hold = Hold {
         until,
         because,
         checked: now.saturating_sub(RECHECK_EVERY + 1),
-    });
+    };
+    rate_holds().insert(spender(&tests::fixture_token()), hold);
 }
 
-/// Test-only guard: clears the hold on entry AND on drop. A test that engages the hold and then
+/// Test-only guard: clears every hold on entry AND on drop. A test that engages the hold and then
 /// panics must not leave the rest of the binary refusing to call its fake GitHubs. Every test that
 /// can touch the hold takes one, right after the env lock — `pub(crate)` so a test elsewhere in
 /// the crate that engages the hold can take one too.
@@ -936,7 +969,8 @@ fn git_base() -> String {
 /// fetch half (`git-upload-pack`) answers anyone — measured from a box on 2026-11-13 against
 /// `octocat/Hello-World`: upload-pack 200, receive-pack 401 with no credential and 401 with a
 /// garbage one. A real token without push rights was not measured: no token here may be spent on
-/// it. So 200 is "this token can push here", and 401, 403 or 404 are "it cannot".
+/// it. So 200 is "this token can push here", and 401, 403 or 404 are "it cannot", but for a 403
+/// that is a rate limit: that one answers nothing about the token.
 ///
 /// Not `GET /repos/{slug}`'s `permissions.push`: on a public repository that reports what the
 /// **account** may do there, whatever the token was granted.
@@ -955,7 +989,7 @@ pub(crate) fn can_push_by_git(slug: &str, token: &crate::secret::Secret) -> Resu
     let (status, body, _) = ask_twice(|| call_as("GET", &url, token, None, how()))?;
     match status {
         200..=299 => Ok(true),
-        401 | 403 | 404 => Ok(false),
+        401 | 403 | 404 if rate_limited(status, &body).is_none() => Ok(false),
         _ => Err(complaint(status, &body)),
     }
 }
@@ -1186,11 +1220,16 @@ fn engage_hold(token: &crate::secret::Secret) {
             checked: now,
         },
     };
-    *rate_hold() = Some(hold.clone());
+    {
+        let mut holds = rate_holds();
+        // Those over go here too, so a credential nobody calls with again is not kept for ever.
+        holds.retain(|_, h| h.until > now);
+        holds.insert(spender(token), hold.clone());
+    }
     match &hold.because {
         Because::QuotaSpent => eprintln!(
-            "skein: GitHub rate limit hit — not calling GitHub for about {}m, resuming around \
-             {:02}:{:02} UTC",
+            "skein: GitHub rate limit hit — not calling GitHub with that credential for about {}m, \
+             resuming around {:02}:{:02} UTC",
             hold.until.saturating_sub(now).div_ceil(60).max(1),
             (hold.until / 3600) % 24,
             (hold.until / 60) % 60
@@ -1199,17 +1238,17 @@ fn engage_hold(token: &crate::secret::Secret) {
         // here would be skein's guess wearing GitHub's authority.
         Because::NoQuotaSpent => eprintln!(
             "skein: GitHub asked skein to slow down — no quota is spent, so there is no reset to \
-             wait for; pausing calls for {BLIND_HOLD}s"
+             wait for; pausing calls with that credential for {BLIND_HOLD}s"
         ),
         Because::QuotaUnread(why) => eprintln!(
             "skein: GitHub asked skein to slow down — skein could not read GitHub's /rate_limit to \
              learn whether a quota is spent ({why}), so there is no reset to wait for; pausing \
-             calls for {BLIND_HOLD}s"
+             calls with that credential for {BLIND_HOLD}s"
         ),
     }
 }
 
-/// The hold, consulted before a call spends anything — and re-measured before it refuses.
+/// `token`'s hold, consulted before a call spends anything — and re-measured before it refuses.
 ///
 /// `Some(sentence)` refuses the call with the sentence to show; `None` lets it through.
 ///
@@ -1221,20 +1260,21 @@ fn engage_hold(token: &crate::secret::Secret) {
 /// threads meeting the same stale hold send one probe between them rather than twenty.
 fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
     let now = epoch_now();
+    let whose = spender(token);
     let hold = {
-        let mut guard = rate_hold();
-        let mut hold = guard.clone()?;
+        let mut guard = rate_holds();
+        let mut hold = guard.get(&whose).cloned()?;
         if now >= hold.until {
             // A hold is a timer, not a switch: its moment passing is enough, and the spent hold is
             // cleared on the way through.
-            *guard = None;
+            guard.remove(&whose);
             return None;
         }
         if now.saturating_sub(hold.checked) < RECHECK_EVERY {
             return Some(refusal(&hold, now));
         }
         hold.checked = now;
-        *guard = Some(hold.clone());
+        guard.insert(whose, hold.clone());
         hold
     };
     // The guard is dropped above on purpose. The probe is an HTTP round trip with its own ten
@@ -1245,7 +1285,7 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
         // as far as the primary limits can see. Sitting out the rest of the hold would refuse
         // calls GitHub would now answer — which is the half of the defect no "try again" reached.
         Quota::Free => {
-            *rate_hold() = None;
+            rate_holds().remove(&whose);
             eprintln!(
                 "skein: GitHub reports every quota unspent — the rate-limit hold is lifted early"
             );
@@ -1260,7 +1300,7 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
                 checked: now,
             };
             let refused = refusal(&hold, now);
-            *rate_hold() = Some(hold);
+            rate_holds().insert(whose, hold);
             Some(refused)
         }
         // Nothing was learned, so nothing changes: the hold stands as it was engaged. The refusal
@@ -1293,20 +1333,21 @@ fn refusal(hold: &Hold, now: u64) -> String {
     match &hold.because {
         Because::QuotaSpent => format!(
             "GitHub is rate limiting skein — resuming in about {}m; until then skein is not \
-             calling GitHub at all, and what you see is the last answer it holds.",
+             calling GitHub with the credential it spent, and what you see is the last answer it holds.",
             left.div_ceil(60).max(1)
         ),
         Because::NoQuotaSpent => format!(
             "GitHub asked skein to slow down — no quota is spent, so there is no reset time to \
-             give you; skein is not calling GitHub for another {left}s or so, and what you see is \
-             the last answer it holds."
+             give you; skein is not calling GitHub with that credential for another {left}s or so, \
+             and what you see is the last answer it holds."
         ),
         // The same pause and the same lack of a reset, but not the same claim: skein does not know
         // whether a quota is spent, and says what kept it from finding out (SKEIN-1909).
         Because::QuotaUnread(why) => format!(
             "GitHub asked skein to slow down, and skein could not read GitHub's /rate_limit to learn \
              whether a quota is spent ({why}), so there is no reset time to give you; skein is not \
-             calling GitHub for another {left}s or so, and what you see is the last answer it holds."
+             calling GitHub with that credential for another {left}s or so, and what you see is the \
+             last answer it holds."
         ),
     }
 }
@@ -1385,7 +1426,7 @@ fn rate_limited(status: u16, said: &str) -> Option<String> {
 /// The one sentence for a rate limit, wherever it shows up — a 403/429 body or a GraphQL 200 —
 /// so both doors report the same fact the same way.
 fn rate_limit_sentence(said: &str) -> String {
-    format!("GitHub is rate limiting skein — it said: {said}. Skein stops calling GitHub until the limit resets; nothing here needs fixing.")
+    format!("GitHub is rate limiting skein — it said: {said}. Skein stops calling GitHub with that credential until the limit resets; nothing here needs fixing.")
 }
 
 /// Turn a body into JSON, or into the best sentence available about why not.
@@ -1579,7 +1620,7 @@ mod tests {
     /// Prefixed `skein-test-` deliberately: a fixture that looked like a real token
     /// (`gho_…`, `ghp_…`) is indistinguishable from one in a grep, and this tree has already had
     /// to sweep a client's real strings out of its fixtures once.
-    fn fixture_token() -> crate::secret::Secret {
+    pub(super) fn fixture_token() -> crate::secret::Secret {
         crate::secret::Secret::new("skein-test-github-token")
     }
 
@@ -2017,6 +2058,33 @@ mod tests {
         );
     }
 
+    /// **Git's push endpoint saying 403 for a rate limit is not GitHub saying the token cannot push**
+    /// (SKEIN-2069): the save would be refused, and the token called one that cannot write, over a
+    /// question GitHub declined to answer.
+    ///
+    /// What fails it: [`can_push_by_git`] answering `Ok(false)` for every 403.
+    #[test]
+    fn a_rate_limited_push_question_is_not_a_no() {
+        let _g = crate::testutil::env_lock();
+        let _hold = HoldClear::new();
+        let api = one_shot_github(
+            403,
+            b"You have exceeded a secondary rate limit.".to_vec(),
+            false,
+        );
+        std::env::set_var("SKEIN_GITHUB_API", &api);
+        let got = can_push_by_git("a/one", &fixture_token());
+        std::env::remove_var("SKEIN_GITHUB_API");
+        let why = got.expect_err("a rate limit was read as an answer about the token");
+        // The last check: whether it skipped or held, nothing follows it.
+        let _held = crate::testutil::pinned_refusal(
+            &why,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "a rate limit at git's push endpoint is named as one",
+        );
+    }
+
     /// A GitHub whose quota is spent: everything answers 403 "rate limit", except `/rate_limit`,
     /// which reports core out (resetting at `reset`) and graphql out an hour later. Counts what it
     /// is asked, per path, so a test can prove a call never arrived.
@@ -2105,6 +2173,57 @@ mod tests {
             1,
             "engaging asks /rate_limit exactly once"
         );
+    }
+
+    /// **One credential's spent quota holds that credential and no other** (SKEIN-2069), and each
+    /// JWT the App signs is the same credential.
+    ///
+    /// What fails it: one hold for the process (the other token's call is refused); a hold known by
+    /// the bytes of a JWT (the App's next one goes out, and is refused by GitHub).
+    #[test]
+    fn a_spent_quota_holds_only_the_credential_that_spent_it() {
+        use base64::Engine as _;
+        let _g = crate::testutil::env_lock();
+        let _hold = HoldClear::new();
+        let reset = epoch_now() + 600;
+        let (spent_api, spent, _) = spent_github(reset);
+        std::env::set_var("SKEIN_GITHUB_API", &spent_api);
+        let jwt = |app: u32, at: u32| {
+            let part = |s: String| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+            crate::secret::Secret::new(format!(
+                "{}.{}.{}",
+                part(r#"{"alg":"RS256"}"#.into()),
+                part(format!(r#"{{"iat":{at},"iss":"{app}"}}"#)),
+                part(format!("skein-test-signature-{at}")),
+            ))
+        };
+        let first = get_json("/user", &fixture_token()).expect_err("a spent quota is an error");
+        if !crate::testutil::pinned_refusal(
+            &first,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "a token's own quota is spent",
+        ) {
+            std::env::remove_var("SKEIN_GITHUB_API");
+            return;
+        }
+        let _ = get_json("/app/installations", &jwt(1, 100));
+        assert_eq!(spent.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (free_api, other, _) = unspent_github(false);
+        std::env::set_var("SKEIN_GITHUB_API", &free_api);
+        let same = get_json("/user", &fixture_token());
+        let same_app = get_json("/app/installations", &jwt(1, 200));
+        let another = get_json("/user", &crate::secret::Secret::new("skein-test-another"));
+        let another_app = get_json("/app/installations", &jwt(2, 200));
+        std::env::remove_var("SKEIN_GITHUB_API");
+        for (what, held) in [("the token", same), ("the App", same_app)] {
+            let why = held.expect_err("a spent credential called GitHub again");
+            assert!(why.contains("not calling GitHub"), "{what}: {why}");
+        }
+        another.expect("another token was held for the one that spent its quota");
+        another_app.expect("another App was held for the one that spent its quota");
+        assert_eq!(other.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A hold is a timer, not a switch: once its moment passes, calls flow again without anyone

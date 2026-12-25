@@ -75,7 +75,7 @@ pub struct Identities {
 ///
 /// The ticks are a **claim**, not the enforcement: GitHub enforces what the token can reach. So the
 /// claim is checked against GitHub both ways. A tick added by reusing a stored token is saved only
-/// once GitHub says the token can push to that repository (`gitgate::check_token`). What else it can push
+/// once GitHub says the token can push to that repository (`github::can_push_by_git`). What else it can push
 /// to is asked when it is saved and on the twenty-minute tick (`gitgate::reach_beyond`, `gitgate::recheck_reach`),
 /// kept as [`WriteCredential::reaches_more`] and shown on its cards — warned about, not refused.
 ///

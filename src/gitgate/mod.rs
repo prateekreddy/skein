@@ -84,9 +84,8 @@
 //! client gives it three things a client of its own would have to get right again:
 //!
 //! * **The HTTP status.** "Is this an error" is read from the status, never guessed from the body:
-//!   GitHub's refusals routinely carry an `id`, and a body read as *success* would have
-//!   [`check_token`] call a live token one that has lost its push rights, an answer that discards
-//!   a working credential.
+//!   GitHub's refusals routinely carry an `id`, and one read as *success* would be taken for an
+//!   answer GitHub did not give.
 //! * **The request body off argv.** A body passed as `-d <body>` would be readable by every process
 //!   on the host, in the same call whose credential is kept off it.
 //! * **The rate-limit hold, and a deadline skein can describe.** A bare `--max-time` ends a call

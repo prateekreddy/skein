@@ -119,11 +119,11 @@ function startPrivateHost(fx) {
 }
 
 // GitHub's API: `GET /user/repos`, which lists what the token reaches (with `listPush`), and
-// `GET /repos/{slug}`, for the push check the add and a token's save make. `push` is what the test
-// says it is; a token in `refuse` gets GitHub's 401, and `down` answers every request 503.
+// `GET /repos/{slug}` and git's push endpoint — which `$SKEIN_GITHUB_API` sends here too — for the
+// push check the add and a token's save make. `push` is what the test says it is; a token in `refuse` gets GitHub's 401, and `down` answers every request 503.
 // With `noChecks`, the check-runs and Actions reads a saved token is asked about answer 403. With
-// `siblings`, acme lists another repository, and git's push endpoint — which `$SKEIN_GITHUB_API`
-// sends here too — lets `REACHES` push to it and turns every other credential away.
+// `siblings`, acme lists another repository, and git's push endpoint lets `REACHES` push to it and
+// turns every other credential away.
 function startGitHubApi() {
   const state = { push: false, listPush: true, asked: [], refuse: new Set(), down: false, noChecks: false, siblings: false };
   const reaches = "Basic " + Buffer.from(`x-access-token:${REACHES}`).toString("base64");
@@ -131,7 +131,8 @@ function startGitHubApi() {
     state.asked.push(req.url);
     const auth = req.headers.authorization || "";
     if (req.url.includes(".git/info/refs")) {
-      res.writeHead(state.siblings && auth === reaches && req.url.startsWith("/acme/elsewhere.git/") ? 200 : 403);
+      const elsewhere = req.url.startsWith("/acme/elsewhere.git/");
+      res.writeHead((elsewhere ? state.siblings && auth === reaches : state.push) ? 200 : 403);
       return res.end();
     }
     const [code, answer] = state.down ? [503, { message: "Service Unavailable" }]

@@ -52,18 +52,40 @@ skein_git_run() {
   exit "$rc"
 }
 
-# Find the verb. It is not always $1 — `git -C dir push` and `git -c k=v push` are ordinary, and
-# both of those options take a separate argument that must not be mistaken for the verb.
+# Find the verb, and how many words come before it. It is not always $1 — `git -C dir push` and
+# `git -c k=v push` are ordinary — and an option that takes its value as a separate word must not
+# have that value mistaken for the verb.
 verb=''
+before=0
 skip=0
 for arg in "$@"; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$arg" in
-    -C | -c) skip=1 ;;
-    -*) ;;
-    *) verb="$arg"; break ;;
-  esac
+  if [ "$skip" = 1 ]; then
+    skip=0
+  else
+    case "$arg" in
+      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source) skip=1 ;;
+      -*) ;;
+      *) verb="$arg"; break ;;
+    esac
+  fi
+  before=$((before + 1))
 done
+
+# Ask git three words, as the command would be run: `skein_asked W1 W2 W3 "$@"` gives the real git
+# the options the command has before its verb, so `git -C dir push` is asked about in `dir`.
+skein_asked() {
+  one="$1" two="$2" three="$3"
+  shift 3
+  n=0
+  for arg in "$@"; do
+    [ "$n" = 0 ] && set --
+    [ "$n" -lt "$before" ] || break
+    set -- "$@" "$arg"
+    n=$((n + 1))
+  done
+  "$skein_git" "$@" "$one" "$two" "$three" 2>/dev/null
+}
+
 # Push falls through to the write-request logic below. The other GitHub-reaching verbs run through
 # `skein_git_run`, so a box blocked from GitHub gets the policy hint on a fetch or clone too, not
 # only on a push. Everything else is git, immediately.
@@ -74,24 +96,24 @@ case "$verb" in
 esac
 
 # The remote is the first bare word after the verb; absent, whatever this branch pushes to, and
-# `origin` if even that is unset. Every one of these resolutions runs the REAL git.
+# `origin` if even that is unset. Every one of these resolutions runs the REAL git
+# (`skein_asked`), and an option of `push` that takes a separate value is not the remote.
 remote=''
-seen_verb=0
+n=0
 skip=0
 for arg in "$@"; do
+  n=$((n + 1))
+  [ "$n" -gt "$((before + 1))" ] || continue
   if [ "$skip" = 1 ]; then skip=0; continue; fi
   case "$arg" in
-    -C | -c | --repo) skip=1 ;;
+    --repo | -o | --push-option | --receive-pack | --exec) skip=1 ;;
     -*) ;;
-    *)
-      if [ "$seen_verb" = 1 ]; then remote="$arg"; break; fi
-      seen_verb=1
-      ;;
+    *) remote="$arg"; break ;;
   esac
 done
 if [ -z "$remote" ]; then
-  branch="$("$skein_git" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  remote="$("$skein_git" config --get "branch.$branch.remote" 2>/dev/null || true)"
+  branch="$(skein_asked rev-parse --abbrev-ref HEAD "$@" || true)"
+  remote="$(skein_asked config --get "branch.$branch.remote" "$@" || true)"
   [ -n "$remote" ] || remote=origin
 fi
 
@@ -99,7 +121,7 @@ fi
 # `git@github.com:` remote arrives here in the same shape as an HTTPS one.
 case "$remote" in
   *://* | *@*:* | *:*/*) url="$remote" ;;
-  *) url="$("$skein_git" remote get-url "$remote" 2>/dev/null || true)" ;;
+  *) url="$(skein_asked remote get-url "$remote" "$@" || true)" ;;
 esac
 [ -n "$url" ] || exec "$skein_git" "$@"
 
@@ -140,7 +162,7 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
 # for it exists here.
 filed=1
 if [ -x "$skein_asks" ]; then
-  branch="$("$skein_git" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+  branch="$(skein_asked rev-parse --abbrev-ref HEAD "$@" || echo '?')"
   out=$("$skein_asks" box-request write "$skein_box" "$owner/$name" "pushing $branch" 2>&1)
   filed=$?
   [ -n "$out" ] && printf '%s\n' "$out" >&2
