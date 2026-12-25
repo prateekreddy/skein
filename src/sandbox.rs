@@ -361,9 +361,14 @@ fn stop_box_inner(name: &Name) -> Result<(), String> {
 /// every destroyed box accumulates an empty cgroup, and a box later given the same name inherits the
 /// old one's limits instead of the current settings. Its children go first, the leaf the box's own
 /// processes are in and each job's (`jobs::cgroup`), because a cgroup with a child cannot be removed.
+///
+/// **What could not be removed is said, with [`LEFT`]** ([`all_removed`] reads it). A container that
+/// wrote into the box's checkout leaves files skein's own user cannot delete, so what is left after
+/// `rm` is tried by the two that can: `sudo` where the containers' root is the sandbox's, and a user
+/// namespace of skein's own subordinate uids where Docker is rootless and it is one of those.
 pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
-        "{ending}; {containers}; rm -rf {root}; \
+        "{ending}; {containers}; {remove}; \
          for _ in 1 2 3 4 5; do sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
          rmdir \"$1\"' _ {cgroup} 2>/dev/null && break; \
          sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
@@ -371,10 +376,59 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
          rmdir {containers_cgroup} 2>/dev/null || sudo rmdir {containers_cgroup} 2>/dev/null; exit 0",
         ending = crate::fleet::session_ending(name, rec),
         containers = crate::fleet::box_containers_remove(name),
-        root = sh_quote(&box_root(name)),
+        remove = root_removal(&box_root(name)),
         cgroup = sh_quote(&crate::fleet::box_cgroup(name)),
         containers_cgroup = sh_quote(&crate::fleet::box_container_cgroup(name)),
     )
+}
+
+/// What [`destroy_script`] prints before each line `rm` gave for what it could not remove, and once
+/// alone when it gave none.
+const LEFT: &str = "SKEIN_LEFT";
+
+/// The shell that removes a box's `root`, and says what is left of it: the first lines `rm` gives,
+/// and how many more there are. A line is one path and why, and `rm` writes a newline in a name as
+/// an escape, so a box's file names cannot make a line of their own.
+fn root_removal(root: &str) -> String {
+    format!(
+        "rm -rf {root} 2>/dev/null; \
+         for as in 'sudo -n' 'unshare --user --map-root-user --map-auto'; do \
+           [ -e {root} ] || break; $as rm -rf {root} >/dev/null 2>&1; \
+         done; \
+         if [ -e {root} ]; then \
+           why=\"$(LC_ALL=C rm -rf {root} 2>&1 | awk '/^rm: / {{ if (++n <= 3) print }} \
+             END {{ if (n > 3) print \"and \" n - 3 \" more\" }}')\"; \
+           [ -e {root} ] && printf '%s\\n' \"$why\" | sed 's/^/{LEFT} /'; \
+         fi",
+        root = sh_quote(root),
+    )
+}
+
+/// `Err` with what is left of box `name` and why, when [`destroy_script`]'s output, `said`, has it.
+fn all_removed(name: &Name, said: &str) -> Result<(), String> {
+    let left: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(LEFT))
+        .map(|l| l.trim().trim_start_matches("rm: "))
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let why = left
+        .iter()
+        .filter(|l| !l.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("; ");
+    let why = match why.is_empty() {
+        true => format!("{} is still there", box_root(name)),
+        false => why,
+    };
+    Err(format!(
+        "{name} was stopped and most of it may be gone, but not all of its files could be deleted: \
+         {why}. It stays on the board, with its settings and what it was allowed, until they are. \
+         Remove what is named, or give it to the user skein runs as, and delete {name} again"
+    ))
 }
 
 /// Delist a box from the cockpit: file what outlives it, its journal, its token counts and a line
@@ -693,8 +747,18 @@ fn destroy_box_inner(
         // longer a default that could. End its processes, then the tree: the checkout lives in the
         // box, so this is the destructive step, aimed at the right thing.
         let said = sandbox_itself(&rec.sandbox)
-            .exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
+            .exec(&destroy_script(name, &rec), Duration::from_secs(120))
+            // The removal is in the same time limit as the rest, and a large box can outlast it.
+            .map_err(|why| {
+                format!(
+                    "{}. {name} stays on the board: delete it again to go on from there",
+                    why.trim().trim_end_matches('.')
+                )
+            })?;
         crate::fleet::ended(name, &said)?;
+        // Before anything of it is forgotten: while its files are there its name is taken, and a
+        // box that is off the board cannot be deleted again.
+        all_removed(name, &said)?;
         // A bearer token outlives the filesystem it was written to, so it is revoked too. Read here,
         // while skein still knows the box, and revoked last, because the tracker can take many
         // seconds to answer.
@@ -1866,6 +1930,66 @@ mod tests {
             !tree.exists(),
             "the box's tree survived its own destruction"
         );
+    }
+
+    /// **A delete whose files could not all be removed says which and why, and keeps the box and
+    /// everything skein decided about it; pressed again once they can be, it finishes.** The teardown
+    /// is the real script, over a made-up fleet, with a `sudo` and an `unshare` that refuse. The file
+    /// that cannot go is one in a directory that cannot be written.
+    ///
+    /// What would make it fail: the script not saying what is left, or `destroy_box_inner` not
+    /// reading it: the delete answers that it worked, and the box is off the board with its files
+    /// still in the fleet.
+    #[test]
+    fn a_delete_that_left_files_says_so_and_keeps_the_box_until_it_is_pressed_again() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid cannot fail and touches no memory.
+        assert_ne!(unsafe { libc::geteuid() }, 0, "root can remove anything");
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        register_store(&home, &["thing"]);
+        let name = crate::util::Name::new("thing-x").unwrap();
+        let kept = fleet.join("thing-x/tree/pgdata");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("base"), "").unwrap();
+        placed("thing-x");
+        crate::fleet::set_box_privileged(&name, true).unwrap();
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for refuses in ["sudo", "unshare"] {
+            crate::testutil::write_executable(bin.join(refuses), "#!/bin/sh\nexit 1\n");
+        }
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            let path = format!("PATH={}:$PATH", sh_quote(&bin.to_string_lossy()));
+            Some(vec!["sh".into(), "-c".into(), format!("{path}\n{script}")])
+        }));
+
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = destroy_box(&name);
+        let still = (
+            shared_record("thing-x").is_some(),
+            crate::fleet::box_is_privileged(&name),
+        );
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).unwrap();
+        let why = refused.expect_err("a delete that left files said that it worked");
+        assert!(
+            why.contains("tree/pgdata/base") && why.contains("ermission denied"),
+            "it does not say what is left and why: {why}"
+        );
+        assert_eq!(still, (true, true), "the box was forgotten: {why}");
+
+        assert_eq!(destroy_box(&name), Ok(None));
+        assert!(!fleet.join("thing-x").exists());
+        assert!(shared_record("thing-x").is_none());
+        assert!(!crate::fleet::box_is_privileged(&name));
     }
 
     /// **A destroy removes the box's leaf and its job cgroups**, the children that would otherwise
