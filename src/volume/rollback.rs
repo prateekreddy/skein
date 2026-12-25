@@ -20,9 +20,8 @@
 //! could otherwise write after its work was read and before the volume went back, and that work
 //! would be in neither place.
 //!
-//! **Each token is counted once** (SKEIN-2053): the conversations are on the volume, and filing each
-//! box's run leaves how far its tokens were counted there too ([`file_runs`]), so
-//! the fleet it goes back to goes on from there.
+//! **Each box's journal goes back on the volume** ([`file_runs`]): the one a box wrote here is in
+//! this fleet's reports, which nobody reads once the volume is another fleet's.
 //!
 //! **Safe to kill and run again.** The bundle is written beside its name and renamed into it, so a
 //! kill leaves nothing under the name and the rerun writes it again. Beside it is the reading it
@@ -635,8 +634,8 @@ pub fn migrate_rollback(
 
     for why in file_runs(&home) {
         said.push(format!(
-            "How far a box's tokens were counted could not be handed over, so fleet {back_to} may \
-             count some of its turns twice. {why}"
+            "What a box wrote in its journal here could not be put on the volume, so fleet \
+             {back_to} does not have it. {why}"
         ));
     }
 
@@ -662,7 +661,7 @@ pub fn migrate_rollback(
 /// File the run of every box with reports on this fleet ([`crate::reports::file_run`]), before its
 /// volume goes to another. A box stopped by [`quiesce`] has filed its own; one that ended with its
 /// machine has not. Returns what could not be filed.
-pub(super) fn file_runs(home: &Path) -> Vec<String> {
+fn file_runs(home: &Path) -> Vec<String> {
     let mut failed = Vec::new();
     for name in sorted_names(Path::new(&crate::reports::reports_dir())).unwrap_or_default() {
         let Some(name) = name.to_str().and_then(crate::util::Name::new) else {

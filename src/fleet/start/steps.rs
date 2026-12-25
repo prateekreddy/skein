@@ -346,13 +346,6 @@ impl<'a> Start<'a> {
         if !self.kind.asked() {
             return Ok(());
         }
-        // Before the box runs here, and it may have run on another fleet since it last did.
-        if let Err(why) = crate::reports::take_counts(&skein_home(), &repo.id, self.name) {
-            eprintln!(
-                "skein: some of {}'s turns may be counted twice: {why}",
-                self.name
-            );
-        }
         // The repo this box is started from, frozen the first time it is started (rebuild 0.3). A box
         // the create route admitted already has it; one made with `skein start` alone, or made before
         // the record existed, gets the answer it is starting under — the prefix rule's — so a repo

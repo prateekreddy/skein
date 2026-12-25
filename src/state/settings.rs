@@ -61,9 +61,7 @@ pub struct Config {
     /// `enabledPlugins["telemetry@builtin"] = false` in its user settings, so Claude Code does not
     /// load the plugin that batches other built-in plugins' analytics rows to Anthropic. That is
     /// all it turns off: Claude Code's own usage statistics still go to Anthropic and its feature
-    /// flags still evaluate, which is why this is not `DISABLE_TELEMETRY`. skein's own per-turn
-    /// telemetry is a different thing again: it is written into the repo's store and goes nowhere
-    /// else.
+    /// flags still evaluate, which is why this is not `DISABLE_TELEMETRY`.
     ///
     /// **One setting for the fleet** (the owner's product review, 2026-11-24, A1). It was a switch
     /// per repo in `repos.json`, which nothing but a hand edit could turn on; a `repos.json` that

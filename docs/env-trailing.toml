@@ -211,9 +211,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/probes::a_settings_file_skein_cannot_parse_is_never_written_over"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/probes::box_token_usage_sums_new_assistant_entries_and_is_idempotent"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/probes::boxes_sharing_one_sandbox_each_report_under_their_own_name"]
 vars = ["SKEIN_HOME"]
 

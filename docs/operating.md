@@ -425,8 +425,7 @@ plugins synced from claude.ai behave as they would anyway. To allow the plugin, 
 **Claude Code's telemetry plugin** in Settings → Fleet, which saves `"anthropic_telemetry": true`
 into skein's `config.json`, one setting for the whole fleet; each box
 picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
-is left alone either way. skein's own per-turn telemetry is separate: it is in the box's own
-reports, and in the repo's directory in skein's home once the box stops.
+is left alone either way.
 
 Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
 mounted shared store. `GET /api/health` exposes dependency/hook failures.
@@ -698,10 +697,15 @@ a receipt under `~/.skein/repos/<id>/runs/imports/`.
 ## What a repo keeps of its past boxes
 
 `~/.skein/repos/<id>/runs/`, on the machine skein's home is on, is plain files to open or `jq`: each
-box's journal (`journals/<box>.md`) and token counts (`telemetry/<box>.jsonl`) as of its last stop, one
-line for each box destroyed (`destroyed.jsonl`, which was the store's `history.jsonl`), import
-receipts (`imports/`) and the hand-off briefs an old skein left (`handoffs/`). No box sees the
+box's journal (`journals/<box>.md`) as of its last stop, one line for each box destroyed
+(`destroyed.jsonl`, which was the store's `history.jsonl`), import receipts (`imports/`) and the hand-off briefs an old skein left (`handoffs/`). No box sees the
 directory, so give an agent a file from it by copying it into `~/shared` or the box.
+
+What a box has spent is `skein usage`, which reads its conversations and still counts a box that was
+destroyed. A `telemetry/<box>.jsonl` there is an older skein's own count, which nothing adds to now.
+Do not compare the two: that count took an answer once for each block of it (its text, each
+tool call), so its token totals are too high, nearly twice in the one conversation measured.
+Delete them if you have no use for them (SKEIN-2117).
 
 ## The store is `store/data`, not `store/.claude`
 

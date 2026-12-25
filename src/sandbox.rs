@@ -397,7 +397,7 @@ fn all_removed(name: &Name, said: &str) -> Result<(), String> {
     ))
 }
 
-/// Delist a box from the cockpit: file what outlives it, its journal, its token counts and a line
+/// Delist a box from the cockpit: file what outlives it, its journal and a line
 /// saying it was destroyed, into its repo's directory ([`crate::state::runs`]), and drop the
 /// live per-box files the box will never write again.
 /// Used after `destroy_box` tears the sandbox down, so a removed sandbox doesn't linger as stale.
@@ -462,7 +462,7 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// board shows of this box, its badge, what it says comes next, its branch, and a later box of the
 /// name would show the dead box's.
 ///
-/// Its journal and its token counts go from its reports here too, once `delist_box` has filed them
+/// Its journal goes from its reports here too, once `delist_box` has filed it
 /// in the repo's `state::runs`: a --clone's own working tree (and its .skein/journal.md) dies with
 /// the box, so what is filed is the only durable record of what that box did.
 /// Nor is `skein/handoff-snapshots/<name>/` in the repo's store touched: nothing has written there
@@ -487,8 +487,6 @@ fn forget_box_files(name: &str) {
         DIFF,
         JOURNAL,
         JOURNAL_WHOLE,
-        TELEMETRY,
-        TURN_STARTED,
         REGISTRY,
         REGISTRY_LOCK,
         BOOT,
@@ -2085,8 +2083,6 @@ mod tests {
                 DIFF,
                 JOURNAL,
                 JOURNAL_WHOLE,
-                TELEMETRY,
-                TURN_STARTED,
                 REGISTRY,
                 BOOT,
                 // SKEIN-1856: a later box of the same name reads it as its own last words.
@@ -2113,7 +2109,6 @@ mod tests {
             )
             .unwrap();
             fs::write(report(name, JOURNAL_WHOLE), "did x\n").unwrap();
-            fs::write(report(name, TELEMETRY), "{\"total\":3}\n").unwrap();
             fs::write(report(name, REGISTRY), r#"{"branch":"topic"}"#).unwrap();
         };
         let named = |n: &str| crate::util::Name::new(n).unwrap();
@@ -2135,10 +2130,6 @@ mod tests {
         );
         let kept = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
         assert_eq!(kept(runs::journal(&home, "demo", "demo-task")), "did x\n");
-        assert_eq!(
-            kept(runs::telemetry(&home, "demo", "demo-task")),
-            "{\"total\":3}\n"
-        );
         let line: serde_json::Value =
             serde_json::from_str(kept(runs::destroyed(&home, "demo")).trim()).unwrap();
         assert_eq!(line["name"], "demo-task");
@@ -3410,11 +3401,11 @@ mod tests {
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let marker = dir.join("stopped");
-        use crate::reports::{report, REGISTRY, TELEMETRY};
+        use crate::reports::{report, JOURNAL_WHOLE, REGISTRY};
         fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
         fs::write(report("thing-x", REGISTRY), "{}").unwrap();
-        fs::write(report("thing-x", TELEMETRY), "{\"total\":3}\n").unwrap();
-        let filed = crate::state::runs::telemetry(&dir, "thing", "thing-x");
+        fs::write(report("thing-x", JOURNAL_WHOLE), "did x\n").unwrap();
+        let filed = crate::state::runs::journal(&dir, "thing", "thing-x");
         register_store(&dir, &["thing"]);
         placed("thing-x");
 
@@ -3452,10 +3443,9 @@ mod tests {
             report("thing-x", REGISTRY).exists(),
             "a stop delisted the box"
         );
-        // And its token counts are in its repo's directory, not left to go with the sandbox
+        // And its journal is in its repo's directory, not left to go with the sandbox
         // (SKEIN-1083). What would make this fail: `say_stopped` not filing the run.
-        assert_eq!(fs::read_to_string(&filed).unwrap(), "{\"total\":3}\n");
-        assert!(!report("thing-x", TELEMETRY).exists());
+        assert_eq!(fs::read_to_string(&filed).unwrap(), "did x\n");
     }
 
     /// **A stop says who stopped the box, in the box's launch record, and only once it has run**

@@ -489,7 +489,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     Ok(format!(
         "Packed {id} into {}\n{space}\nWritten: {}, {} unit(s), each checked by SHA-256.\n\n\
          Included: {boxes_said}, with their checkouts, branches, uncommitted files, homes, \
-         conversations, permission answers, journals and token counts; the repo's mirror, store and shared folder; its rules and memory history; \
+         conversations, permission answers and journals; the repo's mirror, store and shared folder; its rules and memory history; \
          its settings.\n\nNOT included:\n  Tokens and logins, which never travel. Docker \
          containers and volumes of its boxes.\n{}\nThis file is NOT encrypted: seal it with \
          `skein migrate seal` before carrying it. Import it on the other machine with: skein \

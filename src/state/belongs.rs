@@ -320,7 +320,7 @@ mod tests {
             runs::journals("n"),
             runs::journal("n", "b"),
             runs::telemetry("n", "b"),
-            runs::counted("n", "b"),
+            runs::counted("n"),
             runs::destroyed("n"),
             runs::handoffs("n"),
             runs::imports("n"),

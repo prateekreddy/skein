@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{box_shell, bwrap_works, env_lock, env_pins, have, roomy_disk, skip, Scratch};
+use common::{bwrap_works, env_lock, have, roomy_disk, skip, Scratch};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -26,10 +26,12 @@ const TOKEN: &str = "skein-test-fleetmove-github-token";
 const LOGIN: &str = "{\"claudeAiOauth\":{\"accessToken\":\"skein-test-fleetmove-claude-login\"}}";
 const SANDBOX: &str = "skein-fleet";
 const ORIGIN: &str = "https://github.example/acme/web.git";
-/// What the box reports about itself, under a fleet root: how far into one transcript its tokens
-/// were counted, and the last thing it said.
+/// What the box reports about itself, under a fleet root: the tail of its journal, and the last thing
+/// it said.
 const REPORTS: &str = ".skein/reports/web-main";
-const COUNTED: &str = "telemetry.counted.2718";
+const JOURNAL: &str = "journal.md";
+const WROTE: &str = "did the parser\n";
+const WROTE_ON_THE_VM: &str = "did the parser, then the tests\n";
 const SESSION: &str = "session.json";
 const LAST_WORDS: &str = "{\"kind\":\"stop\",\"lastMessage\":\"the parser is half done\"}\n";
 
@@ -251,7 +253,7 @@ impl Move {
             "the box's own home\n",
         );
         let turn = "{\"status\":\"working\"}\n";
-        for (file, text) in [(COUNTED, "41"), (SESSION, LAST_WORDS), ("turn.json", turn)] {
+        for (file, text) in [(JOURNAL, WROTE), (SESSION, LAST_WORDS), ("turn.json", turn)] {
             write(&self.old_fleet.join(REPORTS).join(file), text);
         }
     }
@@ -525,7 +527,7 @@ fn an_sbx_fleet_moves_onto_an_empty_volume_with_every_box_repo_and_identity_inta
             "{rel} differs"
         );
     }
-    for (file, was) in [(COUNTED, "41"), (SESSION, LAST_WORDS)] {
+    for (file, was) in [(JOURNAL, WROTE), (SESSION, LAST_WORDS)] {
         assert_eq!(
             fs::read_to_string(mv.new_fleet.join(REPORTS).join(file)).ok(),
             Some(was.to_string()),
@@ -605,7 +607,7 @@ fn an_sbx_fleet_moves_onto_its_own_volume_seen_at_the_vms_path_and_keeps_its_log
 /// web-main), or are deleted rather than set aside, if the old fleet takes the volume before
 /// its claim (drop `mark_receiving` and its `fleet-owner check` passes early), if the VM's send
 /// reads its volume's `lost+found` (drop send's skip of it and the send refuses it as unreadable),
-/// if a file or rule written on the VM does not come back, or if the box's token counts go on from
+/// if a file or rule written on the VM does not come back, or if the box's journal is the one from
 /// before the move away (leave `reports` out of what `set_aside_before` sets aside).
 #[test]
 fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
@@ -638,7 +640,7 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
         &mv.new_home.join("rules/web.jsonl"),
         "{\"rule\":\"run the gates\"}\n{\"rule\":\"set on the VM too\"}\n",
     );
-    write(&mv.new_fleet.join(REPORTS).join(COUNTED), "58");
+    write(&mv.new_fleet.join(REPORTS).join(JOURNAL), WROTE_ON_THE_VM);
     let vm_work = print_of(&vm_box);
 
     // As mkfs leaves it on the VM's skein-boxes volume: root's, and unreadable to skein.
@@ -683,10 +685,10 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
         "untracked\n",
         "the old copy was not set aside whole"
     );
-    for (fleet, count) in [(&mv.old_fleet, "58"), (&asides[0], "41")] {
+    for (fleet, wrote) in [(&mv.old_fleet, WROTE_ON_THE_VM), (&asides[0], WROTE)] {
         assert_eq!(
-            fs::read_to_string(fleet.join(REPORTS).join(COUNTED)).ok(),
-            Some(count.to_string()),
+            fs::read_to_string(fleet.join(REPORTS).join(JOURNAL)).ok(),
+            Some(wrote.to_string()),
             "in {}",
             fleet.display()
         );
@@ -714,95 +716,6 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
     );
 }
 
-/// A box's one conversation, which every fleet knows by one path, and the script that counts its
-/// turns, run as the box's own `Stop` hook runs it.
-struct Talk {
-    name: skein::util::Name,
-    base: PathBuf,
-}
-
-impl Talk {
-    fn new(mv: &Move) -> Talk {
-        let talk = Talk {
-            name: skein::util::Name::new("web-main").unwrap(),
-            base: mv.base.clone(),
-        };
-        let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/probe");
-        for file in ["box-token-usage.sh", "box-self.sh"] {
-            let body = fs::read_to_string(probe.join(file)).unwrap();
-            write(&talk.bin().join(file), &body);
-        }
-        talk
-    }
-
-    fn bin(&self) -> PathBuf {
-        self.base.join("probe-store/skein/bin")
-    }
-
-    /// The box takes a turn of `tokens` on `fleet`.
-    fn turn(&self, fleet: &Path, tokens: u64) {
-        let talk = self.base.join("conversation.jsonl");
-        let line = serde_json::json!({"type": "assistant",
-            "message": {"usage": {"output_tokens": tokens}, "content": []}});
-        let so_far = fs::read_to_string(&talk).unwrap_or_default();
-        write(&talk, &format!("{so_far}{line}\n"));
-        let stopped = self.base.join("stop.json");
-        write(
-            &stopped,
-            &serde_json::json!({"transcript_path": talk}).to_string(),
-        );
-        let out = box_shell(&self.base)
-            .arg(self.bin().join("box-token-usage.sh"))
-            .env("SKEIN_BOX", self.name.as_str())
-            .env("SKEIN_FLEET_ROOT", fleet)
-            // The script reads no home.
-            .env_remove("SKEIN_HOME")
-            .stdin(fs::File::open(&stopped).unwrap())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", said(&out));
-    }
-
-    /// Each turn's tokens: those filed on the volume, then those still in the fleet's own reports.
-    fn counted(&self, home: &Path, fleet: &Path) -> Vec<u64> {
-        [
-            home.join("repos/web/runs/telemetry/web-main.jsonl"),
-            fleet.join(REPORTS).join("telemetry.jsonl"),
-        ]
-        .iter()
-        .flat_map(|at| {
-            let text = fs::read_to_string(at).unwrap_or_default();
-            let of =
-                |l: &str| serde_json::from_str::<serde_json::Value>(l).unwrap()["total"].as_u64();
-            text.lines().map(|l| of(l).unwrap()).collect::<Vec<_>>()
-        })
-        .collect()
-    }
-
-    /// What a stop of the box on the fleet `env` is on does with its counts.
-    fn stops(&self, env: &mut common::EnvPins, home: &Path, fleet: &Path) {
-        env.set("SKEIN_HOME", home);
-        env.set("SKEIN_FLEET_ROOT", fleet);
-        skein::reports::file_run(home, "web", &self.name).unwrap();
-    }
-
-    /// The box's start on that fleet, which goes no further than the stand-in lets it.
-    fn starts(&self, env: &mut common::EnvPins, home: &Path, fleet: &Path) {
-        env.set("SKEIN_HOME", home);
-        env.set("SKEIN_FLEET_ROOT", fleet);
-        let _seam =
-            skein::place::seam::install(Box::new(|_: &[String]| Some(vec!["false".into()])));
-        let repo = skein::repos::repo_for_box(self.name.as_str()).expect("web-main's repo");
-        let manual = skein::place::Purpose::Manual;
-        let why = skein::fleet::start_box(&self.name, &repo, "main", "true", manual)
-            .expect_err("the stand-in fails every command");
-        assert!(
-            !why.contains("does not own") && !why.contains("archived"),
-            "{why}"
-        );
-    }
-}
-
 impl Move {
     /// The whole move, from the old fleet's stop to the new one's claim. Answers the old one's id.
     fn moves(&self) -> String {
@@ -817,170 +730,38 @@ impl Move {
 
     /// `skein migrate rollback` on the new fleet, and the volume back at the old one's path.
     fn rolls_back(&self, old_id: &str) {
-        let rolled = Move::must(
+        Move::must(
             self.new_fleet_runs(&["migrate", "rollback", old_id]),
             "the rollback",
         );
-        assert!(!rolled.contains("twice"), "{rolled}");
         fs::rename(&self.new_home, &self.old_home).unwrap();
     }
 }
 
-fn counts_usable() -> bool {
-    if usable() && !have("jq") {
-        skip("a box's tokens are counted with jq");
-        return false;
-    }
-    usable()
-}
-
-/// **Each token is counted once when a move is rolled back** (SKEIN-2053). A box takes a turn on
-/// the old fleet, one on the new fleet, and, after `skein migrate rollback`, one on the old fleet
-/// again, all in one conversation, which is on the volume both fleets see. The new fleet's turn is
-/// one its box never filed, as when its machine went down.
+/// **What a box wrote in its journal goes back with the volume when a move is rolled back**
+/// (SKEIN-1083): the new fleet's box ended with its machine, so no stop filed it, and once the old
+/// fleet has the volume nobody reads the new one's reports.
 ///
-/// Fails if the old fleet counts the new fleet's turn again (drop the start's `take_counts`, or
-/// `file_run`'s `leave_counts`), if that turn is counted nowhere (drop the rollback's `file_runs`),
-/// or if a fleet with no work to set aside cannot be rolled back (drop the `create_dir_all` before
-/// the rollback records its reading).
+/// Fails if the journal is not filed (drop the rollback's `file_runs`), or if a fleet with no work to
+/// set aside cannot be rolled back (drop the `create_dir_all` before the rollback records its
+/// reading).
 #[test]
-fn a_rollback_counts_each_token_once() {
-    if !counts_usable() {
+fn a_rollback_takes_a_journal_no_stop_filed() {
+    if !usable() {
         return;
     }
     let _guard = env_lock();
     let mv = Move::new("rollback");
-    let talk = Talk::new(&mv);
-    let mut env = env_pins();
-
-    talk.turn(&mv.old_fleet, 10);
-    talk.stops(&mut env, &mv.old_home, &mv.old_fleet);
-    assert_eq!(talk.counted(&mv.old_home, &mv.old_fleet), [10]);
     let old_id = mv.moves();
-    talk.turn(&mv.new_fleet, 200);
-    assert_eq!(talk.counted(&mv.new_home, &mv.new_fleet), [10, 200]);
+    let kept = "repos/web/runs/journals/web-main.md";
+    assert!(!mv.new_home.join(kept).exists());
+    write(
+        &mv.new_fleet.join(REPORTS).join("journal.whole.md"),
+        WROTE_ON_THE_VM,
+    );
     mv.rolls_back(&old_id);
-
-    talk.starts(&mut env, &mv.old_home, &mv.old_fleet);
-    talk.turn(&mv.old_fleet, 3000);
     assert_eq!(
-        talk.counted(&mv.old_home, &mv.old_fleet),
-        [10, 200, 3000],
-        "a turn was counted twice, or not at all"
-    );
-}
-
-/// **And when the old fleet takes the volume back with `skein fleet-owner claim`, with no rollback**
-/// (SKEIN-2060): the new fleet's box stopped, and nothing else ran there.
-///
-/// Fails if the new fleet's turn is counted again: a stop that leaves no count on the volume (drop
-/// `file_run`'s `leave_counts`), or a start that does not read it.
-#[test]
-fn a_claim_back_without_a_rollback_counts_each_token_once() {
-    if !counts_usable() {
-        return;
-    }
-    let _guard = env_lock();
-    let mv = Move::new("claimback");
-    let talk = Talk::new(&mv);
-    let mut env = env_pins();
-
-    talk.turn(&mv.old_fleet, 10);
-    talk.stops(&mut env, &mv.old_home, &mv.old_fleet);
-    mv.moves();
-    talk.turn(&mv.new_fleet, 200);
-    talk.stops(&mut env, &mv.new_home, &mv.new_fleet);
-    let new_id = fs::read_to_string(mv.new_fleet.join(".skein/fleet-id")).unwrap();
-    fs::rename(&mv.new_home, &mv.old_home).unwrap();
-    mv.claim_on_old(new_id.trim());
-
-    talk.starts(&mut env, &mv.old_home, &mv.old_fleet);
-    talk.turn(&mv.old_fleet, 3000);
-    assert_eq!(
-        talk.counted(&mv.old_home, &mv.old_fleet),
-        [10, 200, 3000],
-        "a turn was counted twice, or not at all"
-    );
-}
-
-/// **And when a repo is moved on to another machine after a rollback, before its box has started**
-/// (SKEIN-2060).
-///
-/// Fails if the count the rollback left does not reach the machine the repo goes to.
-#[test]
-fn a_repo_moved_on_after_a_rollback_counts_each_token_once() {
-    if !counts_usable() {
-        return;
-    }
-    let _guard = env_lock();
-    let mv = Move::new("sendrepo");
-    let talk = Talk::new(&mv);
-    let mut env = env_pins();
-
-    talk.turn(&mv.old_fleet, 10);
-    talk.stops(&mut env, &mv.old_home, &mv.old_fleet);
-    let old_id = mv.moves();
-    talk.turn(&mv.new_fleet, 200);
-    mv.rolls_back(&old_id);
-
-    // The volume went back to its first path, as one carried between two machines does.
-    Move::must(mv.old(&["repoint"]), "repoint");
-    let packed = mv.base.join("out/web.bundle");
-    let packed = packed.to_str().unwrap();
-    Move::must(mv.old(&["send-repo", "web", packed, "--now"]), "send-repo");
-    // The other machine: another home, and the same fleet path, empty.
-    fs::rename(&mv.old_fleet, mv.base.join("left-behind")).unwrap();
-    fs::create_dir_all(mv.old_fleet.join(".skein")).unwrap();
-    let third = mv.base.join("third/.skein");
-    write(&third.join("VERSION"), "1\n");
-    Move::must(
-        mv.skein(&third, &mv.old_fleet, None, &["receive-repo", packed]),
-        "receive-repo",
-    );
-    env.set("SKEIN_HOME", &third);
-    env.set("SKEIN_FLEET_ROOT", &mv.old_fleet);
-    // What recording the arrival does to the row.
-    skein::repos::update_repos(|repos| {
-        repos[0].archived = false;
-        repos[0].moving = None;
-        Ok(())
-    })
-    .unwrap();
-
-    talk.starts(&mut env, &third, &mv.old_fleet);
-    talk.turn(&mv.old_fleet, 3000);
-    assert_eq!(
-        talk.counted(&third, &mv.old_fleet),
-        [10, 200, 3000],
-        "a turn was counted twice, or not at all"
-    );
-}
-
-/// **And when the old fleet's box ended with its machine, so its last turn was never filed**
-/// (SKEIN-2060): the move takes that turn with it, and the old fleet, after a rollback, does not
-/// have it as well.
-///
-/// Fails if the turn is filed by both fleets: drop `file_runs` from `send --stop`.
-#[test]
-fn a_turn_not_filed_before_a_move_is_counted_once_after_a_rollback() {
-    if !counts_usable() {
-        return;
-    }
-    let _guard = env_lock();
-    let mv = Move::new("unfiled");
-    let talk = Talk::new(&mv);
-    let mut env = env_pins();
-
-    talk.turn(&mv.old_fleet, 10);
-    let old_id = mv.moves();
-    talk.turn(&mv.new_fleet, 200);
-    mv.rolls_back(&old_id);
-
-    talk.starts(&mut env, &mv.old_home, &mv.old_fleet);
-    talk.turn(&mv.old_fleet, 3000);
-    assert_eq!(
-        talk.counted(&mv.old_home, &mv.old_fleet),
-        [10, 200, 3000],
-        "a turn was counted twice, or not at all"
+        fs::read_to_string(mv.old_home.join(kept)).ok().as_deref(),
+        Some(WROTE_ON_THE_VM)
     );
 }

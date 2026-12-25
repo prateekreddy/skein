@@ -250,7 +250,7 @@ ARGV_RUST = re.compile(r"\"-t\"\s*,\s*&?[A-Za-z_.()]*(?:token|secret|pat|key|cre
 
 # A path component that names a credential file or directory.
 CRED_COMPONENT = re.compile(r"(?i)^[\w.{}\\\"$-]*(?:token|secret)[\w.{}\\\"$-]*$|\.pem$|^github-pats$")
-# …unless it is code: `box-token-usage.sh` is a probe that counts model tokens.
+# …unless it is code or a page: `docs/tokens.md` holds none.
 NOT_A_FILE_OF_SECRETS = re.compile(r"\.(?:sh|py|rs|mjs|js|md)$")
 # A literal is a filesystem path when it is handed to one of these…
 PATH_CALLS = {"join", "new", "from"}

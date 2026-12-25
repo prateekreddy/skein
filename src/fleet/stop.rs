@@ -307,8 +307,8 @@ pub(crate) fn ended(name: &str, said: &str) -> Result<(), String> {
 /// Why its last start failed goes with the session that start brought up: a box somebody stopped is
 /// stopped, not failed.
 ///
-/// The box's journal and token counts are filed here too, for the same callers and the same reason
-/// ([`crate::reports::file_run`]): nothing of the box is left to write them, and what is in its
+/// The box's journal is filed here too, for the same callers and the same reason
+/// ([`crate::reports::file_run`]): nothing of the box is left to write it, and what is in its
 /// reports goes with the sandbox while the repo's directory does not.
 pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
     // Refused while a start of it runs, whose record this is not to take.
