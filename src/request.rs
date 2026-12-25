@@ -1,5 +1,6 @@
 //! **The kinds of request a box makes**, one record each, [`Kind`]: how skein judges an envelope of
-//! it, when it is settled, what the box is answered and in which words, and how the owner is asked.
+//! it, when it is settled, what the box is answered and in which words, how the owner is asked
+//! and what an answer does.
 //!
 //! A new kind is its own module, with its [`Queue`] and the functions its record names, and one
 //! record here. The outbox, the inbox and the Inbox read [`KINDS`] and know no kind by name.
@@ -7,10 +8,13 @@
 //! This is above every kind's module and depends on them all, so no kind depends on another. What a
 //! kind's module needs of the outbox and the mailbox it is given there by its own `KIND` and `QUEUE`.
 
+mod answer;
 pub(crate) mod waiting;
 
+pub use answer::{Answered, Body, Unanswered};
 pub use waiting::{DiskRef, Listed, PermissionRef, RuleRef, Waiting};
 
+use crate::apiauth::Surface;
 use crate::fleet::self_asks;
 use crate::mailbox::{plain_sentence, Answers, Queue};
 use crate::outbox::{Envelope, Refusal, Take};
@@ -47,7 +51,19 @@ pub struct Owner {
     /// Every box's requests of this kind that wait, read from the sandbox `sandbox`: the host's
     /// record over skein's copies, whatever a box's envelope says of itself.
     pub list: fn(sandbox: &str) -> Listed,
+    /// Whether an answer is one a chat may send ([`floor`]): for a kind that is approved, only a
+    /// no, read as its judge reads it.
+    pub from_chat: fn(&Body) -> bool,
+    /// Why approving one needs the cockpit, as a chat that tried is told.
+    pub approving: &'static str,
+    /// Answer request `id` of box `box_name`, both as its ref names them.
+    pub answer: fn(box_name: &str, id: &str, body: Body) -> Result<Answered, Unanswered>,
+    /// What a second answer is told: what the first said, and when. `None` while it has none.
+    pub first_answer: fn(box_name: &str, id: &str) -> Option<String>,
 }
+
+/// Why a decision of a kind that says nothing of its own is the cockpit's.
+const COCKPITS: &str = "this kind of decision is the cockpit's";
 
 /// Every kind there is, in the order the Inbox reads them.
 pub static KINDS: &[&Kind] = &[
@@ -73,6 +89,10 @@ static QUESTION: Kind = Kind {
         source: "question",
         list_name: "questions",
         list: |sandbox| Listed::whole(crate::asks::list(sandbox), waiting::questions),
+        from_chat: |_| true,
+        approving: COCKPITS,
+        answer: answer::question,
+        first_answer: crate::asks::first_answer,
     }),
 };
 
@@ -92,6 +112,10 @@ static PACKAGE: Kind = Kind {
                 waiting::packages,
             )
         },
+        from_chat: denied,
+        approving: "a package installs as root for every box",
+        answer: answer::package,
+        first_answer: crate::substrate::first_answer,
     }),
 };
 
@@ -106,6 +130,10 @@ static WRITE: Kind = Kind {
         source: "git-write",
         list_name: "write-access requests",
         list: |sandbox| Listed::whole(crate::gitgate::list(sandbox), waiting::writes),
+        from_chat: denied,
+        approving: "write access lets a box push to a repository",
+        answer: answer::write,
+        first_answer: crate::gitgate::first_answer,
     }),
 };
 
@@ -125,6 +153,11 @@ static DISK: Kind = Kind {
                 waiting::disks,
             )
         },
+        // It defaults to `false`, so a body that does not say is a no.
+        from_chat: |body| !body.contains_key("approve") || denied(body),
+        approving: "a box's disk allowance comes out of the space every box shares",
+        answer: answer::disk,
+        first_answer: crate::diskask::first_answer,
     }),
 };
 
@@ -139,6 +172,13 @@ static PERMISSION: Kind = Kind {
         source: "permission",
         list_name: "permission prompts",
         list: |_| Listed::by_box(crate::permask::fleet_prompts(), waiting::prompts),
+        // The agent's own question dialog is one of these, and its `answer` is a question's.
+        // `permask::check_answers` refuses one to any other prompt, so this never lets a chat allow a
+        // tool (SKEIN-1369).
+        from_chat: |body| matches!(text(body, "decision"), Some("deny" | "answer")),
+        approving: "allowing a tool lets the box run it with nothing more asked",
+        answer: answer::permission,
+        first_answer: crate::permask::first_answer,
     }),
 };
 
@@ -153,6 +193,10 @@ static RULE: Kind = Kind {
         source: "rule",
         list_name: "requests to change rules",
         list: |_| Listed::by_box(crate::box_rules::fleet_rule_asks(), waiting::rules),
+        from_chat: |body| text(body, "action") == Some("decline"),
+        approving: "a standing rule changes what a box does from now on",
+        answer: answer::rule,
+        first_answer: crate::box_rules::first_answer,
     }),
 };
 
@@ -197,6 +241,14 @@ static WITHDRAW: Queue = Queue {
     sentence: plain_sentence,
 };
 
+fn denied(body: &Body) -> bool {
+    body.get("approve") == Some(&serde_json::Value::Bool(false))
+}
+
+fn text<'a>(body: &'a Body, field: &str) -> Option<&'a str> {
+    body.get(field)?.as_str()
+}
+
 /// The kind an envelope names, when there is one.
 pub fn named(kind: &str) -> Option<&'static Kind> {
     KINDS.iter().copied().find(|k| k.queue.name == kind)
@@ -229,4 +281,88 @@ pub fn queue(name: &str) -> Option<&'static Queue> {
 /// The sentence an answer is shown to a person in ([`Queue::sentence`]).
 pub fn sentence(a: &Answers) -> String {
     queue(&a.queue).map_or_else(|| plain_sentence(a), |q| (q.sentence)(a))
+}
+
+/// The lowest surface allowed to send `body` as an answer to a request of `kind` (SKEIN-1565, TARGET
+/// 2c; the owner's floors, product-review C). Chat may answer a question and deny anything; every
+/// approval is the cockpit's, and so is a kind there is no record of.
+///
+/// What the floor is checked against comes from the credential the call used
+/// (`apiauth::surface`), never from this body.
+pub fn floor(kind: Option<&Owner>, body: &Body) -> Surface {
+    match kind.is_some_and(|k| (k.from_chat)(body)) {
+        true => Surface::Chat,
+        false => Surface::Cockpit,
+    }
+}
+
+/// What chat is told when it approves a request of `kind`, ref `r`: what the approval would do, and
+/// where it can be given instead.
+pub fn above_chat(kind: Option<&Owner>, r: &str) -> String {
+    let what = kind.map_or(COCKPITS, |k| k.approving);
+    format!(
+        "Approving {r} from chat is refused: {what}, so it needs the cockpit. \
+         Approve it in the cockpit's Inbox, or deny it from here."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Chat answers a question and denies anything; every approval is the cockpit's**
+    /// (SKEIN-1565). A body is a deny only as its kind's judge would read it.
+    ///
+    /// What would make it fail: a kind's approval let down to chat; a deny read from a field its
+    /// judge does not read, so `"approve":"false"` or an absent decision passes as one.
+    #[test]
+    fn chat_answers_and_denies_and_the_cockpit_approves() {
+        use crate::apiauth::Surface::{Chat, Cockpit};
+        let body = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        for (kind, b, want) in [
+            ("question", serde_json::json!({"answer": "Staging"}), Chat),
+            ("question", serde_json::json!({"dismiss": true}), Chat),
+            ("package", serde_json::json!({"approve": false}), Chat),
+            ("package", serde_json::json!({"approve": true}), Cockpit),
+            ("package", serde_json::json!({"approve": "false"}), Cockpit),
+            ("package", serde_json::json!({}), Cockpit),
+            (
+                "git-write",
+                serde_json::json!({"approve": false, "hours": 0}),
+                Chat,
+            ),
+            (
+                "git-write",
+                serde_json::json!({"approve": true, "pair": true}),
+                Cockpit,
+            ),
+            ("disk", serde_json::json!({"mb": 20480}), Chat),
+            (
+                "disk",
+                serde_json::json!({"mb": 20480, "approve": true}),
+                Cockpit,
+            ),
+            ("permission", serde_json::json!({"decision": "deny"}), Chat),
+            (
+                "permission",
+                serde_json::json!({"decision": "allow"}),
+                Cockpit,
+            ),
+            (
+                "permission",
+                serde_json::json!({"decision": "always"}),
+                Cockpit,
+            ),
+            ("permission", serde_json::json!({}), Cockpit),
+            ("rule", serde_json::json!({"action": "decline"}), Chat),
+            ("rule", serde_json::json!({"action": "accept"}), Cockpit),
+            (
+                "something-new",
+                serde_json::json!({"approve": false}),
+                Cockpit,
+            ),
+        ] {
+            assert_eq!(floor(owner(kind), &body(b.clone())), want, "{kind} {b}");
+        }
+    }
 }

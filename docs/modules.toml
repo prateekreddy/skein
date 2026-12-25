@@ -194,7 +194,8 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # decision inbox (SKEIN-1425).
 # `fence` because a server that does not own the volume serves only the take-over (`fenced.rs`).
 # `box_rules` for one route: a box's standing rules, read-only, on its Rules tab (SKEIN-1593).
-# `permask` for one route: the owner's answer to a box's permission prompt (SKEIN-1592).
+# `request` for the one reply route: what an answer to each kind of request does, and the lowest
+# surface that may send it (SKEIN-2102).
 # `memories` for the repo page's memory routes: the owner listing, opening, editing and deleting a
 # repo's memory files (SKEIN-1648); and for the clock that takes each repo's memory history every
 # `memories::LOOK_EVERY` with no cockpit open (SKEIN-1672), which is where the repos are named, so
@@ -221,7 +222,7 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # say which they are, for the stopped box's launch record.
 # `secret` for one call at start (SKEIN-2002): the credential files an older skein left at the top
 # of the home are moved under `private/` by the module that is the one writer of credential files.
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "reports", "repos", "resource_signal", "runtime", "sandbox", "sbx", "secret", "seen", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "ghbroker", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "outbox", "place", "probes", "queue", "reconcile", "remotejob", "reply", "reports", "repos", "request", "resource_signal", "runtime", "sandbox", "sbx", "secret", "seen", "signals", "state", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -630,8 +631,10 @@ depends_on = ["asks", "config", "mailbox", "outbox", "request", "state", "unmove
 # knot), and nothing a kind depends on may depend on this: a kind hands `mailbox` its own `QUEUE`
 # and `outbox` its own `KIND`. `mailbox` and `outbox` for the types a record is written in, `state`
 # and `config` for where each kind's records are, and `util` for a box's name. `reply` for the
-# `says_*` sentence each waiting request is read out in.
-depends_on = ["asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "reply", "state", "substrate", "util"]
+# `says_*` sentence each waiting request is read out in. `apiauth` for `Surface`: each kind's floor
+# is the lowest surface allowed to answer it, and the surface is the credential's (SKEIN-1565).
+# `tracking` to post a question's answer on the tracker item it names (SKEIN-1375).
+depends_on = ["apiauth", "asks", "box_rules", "config", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "reply", "state", "substrate", "tracking", "util"]
 
 [current.outbox]
 # Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
@@ -1095,10 +1098,9 @@ depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime
 # that keeps a ref from being given twice. `config` for skein's home, where the refs are kept.
 # `util` for the locked read-change-write of that file. `diskask` for `gb`, so a disk row's
 # sentence says sizes the way its headline does. It knows no row: the queue hands it keys, so the
-# queue depends on it and not the other way round. `apiauth` for `Surface`: each kind's floor is
-# the lowest surface allowed to answer it, and the surface is the credential's (SKEIN-1565).
+# queue depends on it and not the other way round.
 # `state` for `queue-refs.json`'s path, `state::home::queue_refs` (SKEIN-1975).
-depends_on = ["apiauth", "config", "diskask", "state", "util"]
+depends_on = ["config", "diskask", "state", "util"]
 
 [current.seen]
 # What the owner has seen of the Inbox (SKEIN-2085): the last visit's end, and the finished boxes put
