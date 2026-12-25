@@ -466,11 +466,16 @@ fn boxes_of(repo: &str) -> Vec<Name> {
 /// Copy into one box's owner record every record for every box, and every repo-wide record of its
 /// repo, that it does not yet have. Lines are copied whole, so one already there is recognised as
 /// itself.
+///
+/// The repo's records first, as [`read_shared_rules`] folds them: a repo rule widened to every box
+/// is replaced by a record for every box that names it, which [`fold`] applies only to a rule it
+/// has already met.
 pub fn catch_up(name: &Name) -> Result<(), String> {
-    let mut wanted = read_lines(&person_record());
-    if let Some(repo) = repo_of(name) {
-        wanted.extend(read_lines(&repo_record(&repo)));
-    }
+    let mut wanted = match repo_of(name) {
+        Some(repo) => read_lines(&repo_record(&repo)),
+        None => Vec::new(),
+    };
+    wanted.extend(read_lines(&person_record()));
     if wanted.is_empty() {
         return Ok(());
     }
@@ -2066,6 +2071,57 @@ mod tests {
                 "{b} still keeps the retracted rule"
             );
         }
+    }
+
+    /// **A box made after a repo rule was widened to every box keeps what the boxes that were there
+    /// keep**: the wide rule once, and nothing once that is retracted.
+    ///
+    /// What would make it fail: [`catch_up`] copying the records for every box before the repo's.
+    #[test]
+    fn a_box_made_after_a_repo_rule_was_widened_keeps_what_the_others_keep() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let _ = crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: home.join("store").to_string_lossy().into_owned(),
+            ..Default::default()
+        }]);
+        let make = |b: &str| {
+            std::fs::create_dir_all(crate::state::boxes::of_box(&crate::config::skein_home(), b))
+                .unwrap()
+        };
+        let keeps = |b: &str| {
+            read_box_rules(&crate::util::Name::new(b).unwrap())
+                .unwrap()
+                .rules
+        };
+        let change = |action: &str, id: &str, text: &str, scope: &str| {
+            change_shared_rules(
+                "web",
+                &Change {
+                    action: action.into(),
+                    id: id.into(),
+                    text: text.into(),
+                    scope: scope.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        make("web-main");
+        let narrow = change("add", "", "run clippy", "repo").repo_rules[0]
+            .id
+            .clone();
+        let wide = change("widen", &narrow, "", "person").person[0].id.clone();
+        make("web-late");
+        assert_eq!(keeps("web-main"), ["run clippy"]);
+        assert_eq!(keeps("web-late"), ["run clippy"], "the box made later");
+        change("retract", &wide, "", "");
+        assert!(keeps("web-main").is_empty());
+        assert!(keeps("web-late").is_empty(), "the box made later");
     }
 
     /// **A box that finds a rule for every box wrong asks, and the owner's accept corrects it for
