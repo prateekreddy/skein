@@ -16,7 +16,7 @@ A snapshot holds what an install could add and an uninstall could forget:
 - Debian packages installed, with their versions.
 - the people whose user manager runs without them logged in (systemd's lingering).
 
-Run as the person who installs, with sudo available for the profile list.
+Run as the person who installs, with sudo available for the profile list and systemd's reload.
 """
 
 import json
@@ -52,6 +52,9 @@ def files():
 
 
 def snapshot():
+    # systemd makes units from /etc/fstab when it reloads, and a runner may have written its swap file
+    # there since: read before the install's own reload, that unit would count as left behind.
+    subprocess.run(["sudo", "systemctl", "daemon-reload"], check=True)
     units_user = out("systemctl", "--user", "list-units", "--all", "--no-legend", "--plain")
     return {
         "files": files(),
