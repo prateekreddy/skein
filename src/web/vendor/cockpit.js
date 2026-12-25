@@ -1932,7 +1932,7 @@ const FLEETSET_ROWS = [
   {
     key: "takes_jobs", group: "machine", kind: "switch", label: "Takes jobs from other machines",
     when: "Applies at once. Jobs already running finish.",
-    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. Paired machines do not send jobs yet, so nothing runs here from one.",
+    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. A paired machine sends one when an agent there asks for this machine and its repo's page there has \"Heavy jobs may run on other machines\" on.",
   },
   {
     key: "fleet_memory", group: "next", kind: "text", label: "Memory",
