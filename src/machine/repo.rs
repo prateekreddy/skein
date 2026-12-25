@@ -19,7 +19,7 @@
 //!    ([`crate::sandbox::start_arrived_repo`]). The same two codes a move by file has the person
 //!    carry, carried by the link.
 
-use crate::machine::call::{call, call_while, Body, Wait};
+use crate::machine::call::{Link, Route, Who};
 use crate::machine::pair::Peer;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -34,11 +34,33 @@ pub const SEND_PATH: &str = "/machine/repos/send";
 /// The route that carries the source's answer back, which starts the repo there.
 pub const START_PATH: &str = "/machine/repos/start";
 
-/// How long the room may take to be answered: past this the machine is not answering now.
-const ROOM_WAIT: Duration = Duration::from_secs(30);
-/// How long the target may take to import a whole repo once its stream is in: it checks every
-/// unit's hash, runs `git fsck` on the mirror and asks GitHub which identity reaches it.
-const IMPORT_WAIT: Duration = Duration::from_secs(3 * 3600);
+pub static ROOM: Route = Route {
+    path: ROOM_PATH,
+    who: Who::SameSkein,
+    asks: Some(2 << 20),
+    // Past this the machine is not answering now.
+    wait: Duration::from_secs(30),
+    answers: 1 << 20,
+};
+/// The target may take long to import a whole repo once its stream is in: it checks every unit's
+/// hash, runs `git fsck` on the mirror and asks GitHub which identity reaches it.
+pub static SEND: Route = Route {
+    path: SEND_PATH,
+    asks: None,
+    wait: Duration::from_secs(3 * 3600),
+    ..ROOM
+};
+pub static IMPORTING: Route = Route {
+    path: IMPORTING_PATH,
+    ..ROOM
+};
+/// It starts the boxes that were running before it answers.
+pub static START: Route = Route {
+    path: START_PATH,
+    wait: Duration::from_secs(600),
+    ..ROOM
+};
+
 /// The route a source asks whether this machine is taking a repo in now ([`still_importing`]).
 pub const IMPORTING_PATH: &str = "/machine/repos/importing";
 /// How often a source that waits for an import asks whether it still runs there, and for how long
@@ -48,8 +70,6 @@ const PATIENCE: Patience = Patience {
     ask: Duration::from_secs(30),
     without_a_yes: Duration::from_secs(300),
 };
-/// How long starting the boxes that were running may take there.
-const START_WAIT: Duration = Duration::from_secs(600);
 
 /// What the source asks before anything stops: the repo, its boxes, and the bytes that land under
 /// the target's home (the bundle while it is imported, then the repo's directory and its rules)
@@ -89,34 +109,17 @@ pub struct Started {
 
 /// One JSON request to `peer` and its JSON answer, or the sentence to say: the far side's own
 /// when it refused, or that it did not answer.
-fn ask<T: for<'de> Deserialize<'de>>(
+fn ask<T: serde::de::DeserializeOwned>(
     home: &Path,
     peer: &Peer,
-    path: &str,
+    route: &Route,
     body: &impl Serialize,
-    for_answer: Duration,
 ) -> Result<T, String> {
-    let body = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-    let reply = call(
-        home,
-        peer,
-        "POST",
-        path,
-        Body {
-            content_type: "application/json",
-            len: body.len() as u64,
-            write: &mut |w| w.write_all(&body),
-        },
-        Wait {
-            for_answer,
-            max_reply: 1 << 20,
-        },
-    )
-    .map_err(|why| format!("{} did not answer: {why}", peer.name))?;
-    if reply.status != 200 {
-        return Err(reply.said());
-    }
-    serde_json::from_slice(&reply.body).map_err(|_| {
+    let reply = Link::to(home, peer)
+        .ask(route, body)
+        .map_err(|why| format!("{} did not answer: {why}", peer.name))?
+        .done()?;
+    reply.read().ok_or_else(|| {
         format!(
             "{} answered, but not as this skein does: it runs a different skein. Update both \
              machines, then move it again.",
@@ -128,7 +131,7 @@ fn ask<T: for<'de> Deserialize<'de>>(
 /// **Ask `peer` whether it would take the repo**, before anything stops here. `Err` is its reason,
 /// in the dialog's words, or that it did not answer.
 pub fn ask_room(home: &Path, peer: &Peer, room: &RoomAsk) -> Result<(), String> {
-    ask::<serde_json::Value>(home, peer, ROOM_PATH, room, ROOM_WAIT).map(|_| ())
+    ask::<serde_json::Value>(home, peer, &ROOM, room).map(|_| ())
 }
 
 /// Where a stream to another machine stands: [`SENDING`] until its last chunk, which only goes once
@@ -190,24 +193,11 @@ struct Patience {
 /// Whether `peer` is taking a repo in now. A skein that does not know the question is taken to be:
 /// it answered, and cannot say otherwise.
 pub fn still_importing(home: &Path, peer: &Peer) -> Result<bool, String> {
-    let reply = call(
-        home,
-        peer,
-        "POST",
-        IMPORTING_PATH,
-        Body {
-            content_type: "application/json",
-            len: 2,
-            write: &mut |w| w.write_all(b"{}"),
-        },
-        Wait {
-            for_answer: ROOM_WAIT,
-            max_reply: 1 << 10,
-        },
-    )?;
-    let said: Option<serde_json::Value> = (reply.status == 200)
-        .then(|| serde_json::from_slice(&reply.body).ok())
-        .flatten();
+    let reply = Link::to(home, peer).ask(&IMPORTING, &serde_json::json!({}))?;
+    let said = reply
+        .done()
+        .ok()
+        .and_then(|r| r.read::<serde_json::Value>());
     Ok(said.and_then(|v| v["importing"].as_bool()).unwrap_or(true))
 }
 
@@ -283,47 +273,34 @@ fn send_while(
         .map_err(|e| format!("reading {}: {e}", file.display()))?
         .len();
     let stopped = || std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled");
-    let reply = call_while(
-        home,
-        peer,
-        "POST",
-        SEND_PATH,
-        Body {
-            content_type: "application/octet-stream",
-            len,
-            write: &mut |w| {
-                let mut buf = vec![0u8; 1 << 20];
-                let mut left = len;
-                while left > 0 {
-                    let want = buf.len().min(left as usize);
-                    bundle.read_exact(&mut buf[..want])?;
-                    // The last chunk goes only once Cancel has not stopped it: a target that has the
-                    // whole bundle imports it.
-                    let last = want as u64 == left;
-                    if (last && !sending.whole()) || sending.cancelled() {
-                        return Err(stopped());
-                    }
-                    w.write_all(&buf[..want])?;
-                    left -= want as u64;
-                    sending.sent.fetch_add(want as u64, Ordering::Relaxed);
-                }
-                if len == 0 && !sending.whole() {
-                    return Err(stopped());
-                }
-                Ok(())
-            },
-        },
-        Wait {
-            for_answer: IMPORT_WAIT,
-            max_reply: 1 << 20,
-        },
-        &mut || {
-            if sending.cancelled() {
-                return Err("cancelled".into());
+    let mut write = |w: &mut dyn std::io::Write| {
+        let mut buf = vec![0u8; 1 << 20];
+        let mut left = len;
+        while left > 0 {
+            let want = buf.len().min(left as usize);
+            bundle.read_exact(&mut buf[..want])?;
+            // The last chunk goes only once Cancel has not stopped it: a target that has the
+            // whole bundle imports it.
+            let last = want as u64 == left;
+            if (last && !sending.whole()) || sending.cancelled() {
+                return Err(stopped());
             }
-            importing().inspect_err(|why| over = Some(why.clone()))
-        },
-    );
+            w.write_all(&buf[..want])?;
+            left -= want as u64;
+            sending.sent.fetch_add(want as u64, Ordering::Relaxed);
+        }
+        if len == 0 && !sending.whole() {
+            return Err(stopped());
+        }
+        Ok(())
+    };
+    let mut go_on = || {
+        if sending.cancelled() {
+            return Err("cancelled".into());
+        }
+        importing().inspect_err(|why| over = Some(why.clone()))
+    };
+    let reply = Link::to(home, peer).send_while(&SEND, len, &mut write, &mut go_on);
     let reply = match reply {
         _ if sending.cancelled() => return Err("cancelled".into()),
         Ok(r) => r,
@@ -331,11 +308,10 @@ fn send_while(
             return Err(over.unwrap_or_else(|| format!("{} stopped answering: {why}", peer.name)))
         }
     };
-    if reply.status != 200 {
-        return Err(reply.said());
-    }
-    let landed = serde_json::from_slice(&reply.body)
-        .map_err(|_| format!("{} answered the import unreadably", peer.name))?;
+    let landed = reply
+        .done()?
+        .read()
+        .ok_or_else(|| format!("{} answered the import unreadably", peer.name))?;
     match sending.turn(WHOLE, ANSWERED) {
         true => Ok(landed),
         false => Err("cancelled".into()),
@@ -344,7 +320,7 @@ fn send_while(
 
 /// **Carry the source's answer back to `peer`**, which starts the repo there.
 pub fn ask_start(home: &Path, peer: &Peer, start: &StartAsk) -> Result<Started, String> {
-    ask(home, peer, START_PATH, start, START_WAIT)
+    ask(home, peer, &START, start)
 }
 
 #[cfg(test)]
@@ -372,7 +348,7 @@ mod tests {
     /// says no or says nothing, and goes on while it says yes (SKEIN-2104). The connection the
     /// repo went over stays open and silent throughout, as one whose link died does.
     ///
-    /// What would make it fail: the silent connection waited on for [`IMPORT_WAIT`] (the test's own
+    /// What would make it fail: the silent connection waited on for [`SEND`]'s own wait (the test's own
     /// limit ends it); a yes not starting the count again.
     #[test]
     fn a_wait_nobody_answers_for_ends() {

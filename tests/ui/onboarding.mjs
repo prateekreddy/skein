@@ -683,7 +683,7 @@ await check("the box's agent session runs the fixture's stand-in, not whatever a
 // **It waits for the link, and that is not decoration** (SKEIN-657). The check above returns the
 // moment the box is LISTED, which is not the moment it is provisioned: the kit, the hooks and this
 // symlink are written inside the box afterwards, and skein says so on the way past — "provisioning
-// my-project-main (kit, hooks, approved packages) — up to 15 minutes". The two used to look
+// my-project-main (kit and hooks) — up to 15 minutes". The two used to look
 // simultaneous because every box start first copied 466 MB out of the runner's home, which held the
 // listing back long enough for provisioning to finish inside the gap. With that copy gone the box
 // appears in a fraction of the time and the gap is real: this check failed one six-lane run in four

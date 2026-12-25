@@ -84,8 +84,8 @@ pub(super) async fn machine_jobs_send(
     }
 }
 
-/// A job's output past the offset asked, and its status once it has ended (SKEIN-1744): the head's
-/// length, the head, then the bytes (`skein::remotejob::output_reply`).
+/// A job as it is now and its output past the offset asked (SKEIN-1744): the job's length, the
+/// job, then the bytes (`skein::remotejob::output_reply`).
 pub(super) async fn machine_jobs_output(
     axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
     Json(ask): Json<skein::remotejob::Follow>,
@@ -94,9 +94,9 @@ pub(super) async fn machine_jobs_output(
     let read =
         tokio::task::spawn_blocking(move || skein::remotejob::output(&home, &peer, &ask)).await;
     match read {
-        Ok(Ok((head, bytes))) => (
+        Ok(Ok((job, bytes))) => (
             [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
-            skein::remotejob::output_reply(&head, &bytes),
+            skein::remotejob::output_reply(&job, &bytes),
         )
             .into_response(),
         Ok(Err((status, said))) => refused(status, said),

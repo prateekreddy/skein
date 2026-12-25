@@ -37,16 +37,9 @@ async fn queue_body(
 /// closed. That last one is the property a plain POST would lose and the reason
 /// `fleet::remember_start_failure` had to exist.
 pub(super) async fn api_create_box(
-    Path(name): Path<String>,
+    BoxName(name): BoxName,
     Json(body): Json<CreateBox>,
-) -> Response {
-    let Some(name) = skein::util::Name::new(&name) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            skein::util::box_name_refusal(&name),
-        )
-            .into_response();
-    };
+) -> Result<(StatusCode, Json<skein::act::Look>), Refused> {
     // **A box is not a branch** (rebuild 0.3, SKEIN-1584). `name` is the box's key, `<repo>-<short
     // name>`; `repo` says which repo it is made in, so a key the prefix rule would hand to another
     // repo is still made where the person asked; `branch` is optional and empty means the repo's
@@ -60,80 +53,37 @@ pub(super) async fn api_create_box(
         .as_deref()
         .filter(|a| !body.again && !skein::runtime::valid_runtime(a))
     {
-        let why = format!(
-            "{}. No box was made.",
-            skein::runtime::runtime_refusal(unknown)
-        );
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": why })),
-        )
-            .into_response();
+        let why = skein::runtime::runtime_refusal(unknown);
+        return Err(bad(format!("{why}. No box was made.")));
     }
     // Refused before the box is admitted, so a task that cannot be given makes no box.
-    if let Err(why) = skein::sandbox::first_task_fits(&body.task) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": why })),
-        )
-            .into_response();
-    }
+    skein::sandbox::first_task_fits(&body.task).map_err(bad)?;
     let admitted = {
         let (name, repo, again) = (name.clone(), body.repo.clone(), body.again);
-        tokio::task::spawn_blocking(move || match again {
+        blocking(move || match again {
             true => skein::fleet::admit_again(&name).map(Some),
             false => skein::fleet::admit_new_box(&name, &repo).map(|_| None),
         })
-        .await
+        .await?
     };
     match admitted {
-        Ok(Ok(None)) => {}
+        Ok(None) => {}
         // What the box was first asked for, from skein's record of it and not from this request.
-        Ok(Ok(Some(spec))) => {
+        Ok(Some(spec)) => {
             branch = spec.branch;
             agent = Some(spec.agent).filter(|a| skein::runtime::valid_runtime(a));
         }
-        Ok(Err(skein::fleet::Refused::Bad(why))) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": why })),
-            )
-                .into_response()
-        }
-        Ok(Err(skein::fleet::Refused::Taken(why))) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": why })),
-            )
-                .into_response()
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response()
-        }
+        Err(skein::fleet::Refused::Bad(why)) => return Err(bad(why)),
+        Err(skein::fleet::Refused::Taken(why)) => return Err(conflict(why)),
     }
     // Kept for the box's first agent session, which the first attach makes; written for every new
     // box, so an empty task also forgets one left by an earlier box of the same name. A create sent
     // again leaves the kept one, which no session has been given yet.
-    let given = {
-        let (name, task, again) = (name.clone(), body.task.clone(), body.again);
-        tokio::task::spawn_blocking(move || match again {
-            true => Ok(()),
-            false => skein::sandbox::give_first_task(&name, &task),
-        })
-        .await
-    };
-    if let Ok(Err(why)) | Err(why) = given.map_err(|e| e.to_string()) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                serde_json::json!({ "error": format!("the first task could not be kept: {why}") }),
-            ),
-        )
-            .into_response();
+    if !body.again {
+        let named = name.clone();
+        blocking(move || skein::sandbox::give_first_task(&named, &body.task))
+            .await?
+            .map_err(|why| failed(format!("the first task could not be kept: {why}")))?;
     }
     let id = skein::act::creating(&name);
     let boxed = name.clone();
@@ -141,25 +91,13 @@ pub(super) async fn api_create_box(
     // it separately, and an attach with nobody on the other end is a tmux session talking to a
     // closed pipe.
     let command =
-        blocking(move || skein::sandbox::launch_command_as(&name, &branch, agent.as_deref())).await;
-    // An empty command would run, end well, and read as a box that was made.
-    let command = match command {
-        Ok(command) => command,
-        Err(died) => return died.into_response(),
-    };
-    match skein::act::begin(&id, &command) {
-        Ok(look) => {
-            keep_a_launch_that_never_ran(id.clone(), boxed.to_string());
-            (StatusCode::ACCEPTED, Json(look)).into_response()
-        }
-        // 409, because the thing that stops a second create is that one is already running — which
-        // is a conflict rather than a bad request, and the message says which act to watch.
-        Err(why) => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": why })),
-        )
-            .into_response(),
-    }
+        blocking(move || skein::sandbox::launch_command_as(&name, &branch, agent.as_deref()))
+            .await?;
+    // 409, because the thing that stops a second create is that one is already running — which is a
+    // conflict rather than a bad request, and the message says which act to watch.
+    let look = skein::act::begin(&id, &command).map_err(conflict)?;
+    keep_a_launch_that_never_ran(id, boxed.to_string());
+    Ok((StatusCode::ACCEPTED, Json(look)))
 }
 
 /// Follow a create act to its end, settle in this server what it disturbed, and keep the reason
@@ -606,8 +544,7 @@ fn older_box_answer(name: &skein::util::Name) -> Option<Refused> {
     }
     // As the board reads it for a box that is up (`state::box_status`), and first, as in the page's
     // plan: the whole box's start is what finishes it.
-    if skein::fleet::last_failed_step(name).is_some_and(|s| s >= skein::fleet::StartStep::Provision)
-    {
+    if skein::fleet::last_failed_step(name).is_some_and(skein::fleet::StartStep::box_is_up) {
         if let Some(why) = skein::fleet::start_failure_now(name) {
             let said = format!(
                 "{name}'s last start did not finish, and restarting its agent alone won't finish \

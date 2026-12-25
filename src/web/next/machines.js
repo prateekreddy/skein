@@ -3,7 +3,7 @@
 // The switch "Let my other machines reach this skein" (`/api/machine/let-in`), the line another
 // machine pastes while it is on (`POST /api/machine/pair/offer`), and the field for another
 // machine's line (`POST /api/machine/pair/join`). Turning the switch on makes a line at once. The
-// code in a line is shown once, on this page, and the pair secret never reaches the page.
+// code in a line is shown once, on this page.
 //
 // Then the machines this one is paired with. Each line carries its status with its age
 // (SKEIN-1741), asked again when the server names the route, which way jobs can go between the two

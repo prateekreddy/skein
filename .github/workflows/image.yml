@@ -10,7 +10,7 @@ name: image
 # (`tests/disk_quota.rs`); a box's docker shim and where its containers go (`src/docker-shim.sh`,
 # `src/fleet/binds.rs`, `src/fleet/boxstart.rs`, which binds it over `docker`, `src/fleet/kit.rs`,
 # which holds its body, `src/fleet/containers.rs`) and their test (`tests/image_docker.rs`); a box
-# started in the image (`src/box-session.sh`, `src/fleet/start.rs`, and `src/fleet/walls.rs`, which
+# started in the image (`src/box-session.sh`, `src/fleet/start.rs` and its steps, and `src/fleet/walls.rs`, which
 # binds it the rootless Docker) and its test (`tests/fleet_launch/oneceiling.rs`); and skein's
 # package installs (`src/package-install.sh`, `src/npm-install.sh`), which image/npm-check.sh runs.
 #
@@ -20,9 +20,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "src/fleet/start/**", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "src/fleet/start/**", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
   workflow_dispatch:
 
 permissions:

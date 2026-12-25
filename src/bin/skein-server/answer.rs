@@ -229,12 +229,8 @@ mod tests {
                 }
                 taken += 1;
                 assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {said}");
-                // The create still says it in words alone.
-                if !path.ends_with("/create") {
-                    let form = serde_json::json!({ "error": refusal }).to_string();
-                    assert_eq!(said, form, "{method} {path}");
-                }
-                assert!(said.contains("../x"), "{method} {path}: {said}");
+                let form = serde_json::json!({ "error": refusal }).to_string();
+                assert_eq!(said, form, "{method} {path}");
             }
             assert!(taken > 0, "{path} takes no method asked");
         }

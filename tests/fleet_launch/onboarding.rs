@@ -72,7 +72,7 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 /// **What would make each assertion fail — named before it was written, and each one then made to
 /// fail by doing exactly this:**
 ///
-///   * *the refusal* — deleting the `refuse_if_uncovered(name)?` line from `fleet::start_box_inner`.
+///   * *the refusal* — deleting the `refuse_if_uncovered(name)?` line from `fleet::start`'s `admit`.
 ///     The unmatched box then starts, and `.expect_err` finds an `Ok`.
 ///   * *the covered box still starting* — making `box_exposure` return `Uncovered` for everything,
 ///     or dropping the `uncovered_is_allowed` arm so the permission is never read. Either way the

@@ -2125,6 +2125,7 @@ fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_kept_job_whose_wrapper_is_killed_reads_as_lost_and_never_runs_twice() {
+    use skein::remotejob::{read_output, FarJob, State};
     let fleet = Fleet::new(
         "skein-job-lost",
         PathBuf::from("/nonexistent-cgroup-root"),
@@ -2140,30 +2141,37 @@ fn a_kept_job_whose_wrapper_is_killed_reads_as_lost_and_never_runs_twice() {
             .unwrap()
     };
     let drop = fleet.places.requests.join(&fleet.name);
-    let read = || skein::remotejob::read_output(&drop, "j-kept0002", 0).unwrap();
+    let read = || {
+        let mut job = FarJob {
+            id: "j-kept0002".into(),
+            ..FarJob::default()
+        };
+        job.catch_up(&drop, 0).unwrap();
+        (job, read_output(&drop, "j-kept0002", 0).unwrap())
+    };
     let mut first = run("echo begun; exec sleep 60");
     eventually(Duration::from_secs(20), "it did not start", || {
-        let (head, bytes) = read();
-        assert!(!head.lost, "lost while its wrapper runs");
+        let (job, bytes) = read();
+        assert_ne!(job.state, State::Lost, "lost while its wrapper runs");
         String::from_utf8_lossy(&bytes)
             .contains("begun")
             .then_some(())
     });
     first.kill().unwrap();
     first.wait().unwrap();
-    let (head, _) = read();
-    assert!(head.lost && head.ended.is_none(), "{head:?}");
+    let (job, _) = read();
+    assert_eq!(job.state, State::Lost);
     // SAFETY: the group this test made for the wrapper and its command.
     unsafe { libc::kill(-(first.id() as i32), libc::SIGKILL) };
 
     let (_, err) = finish_within(run("echo again"), Duration::from_secs(20)).unwrap();
-    assert!(
-        err.contains("was started here already; not run again"),
-        "{err}"
-    );
-    let (head, bytes) = read();
+    assert!(err.contains("here already; not run again"), "{err}");
+    let (job, bytes) = read();
     let kept = String::from_utf8_lossy(&bytes);
-    assert!(head.lost && !kept.contains("again"), "{head:?}: {kept}");
+    assert!(
+        job.state == State::Lost && !kept.contains("again"),
+        "{job:?}: {kept}"
+    );
 }
 
 /// **The wait line offers the paired machine with the most free cores, when one has the cores the
