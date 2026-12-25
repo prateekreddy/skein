@@ -405,7 +405,7 @@ nothing.
 when it is done and carries on unasked. It either watches for something specific, and says what, or
 offers a control; "try again" is the fallback, not the mechanism.
 
-Why is
+Why:
 [`surfaces-are-designed-from-five-jobs.md`](decisions/surfaces-are-designed-from-five-jobs.md).
 
 ---
