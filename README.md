@@ -47,7 +47,7 @@ nothing to authenticate. `curl` carries those calls and is on every macOS and or
 * Linux on x86-64 or arm64, with KVM and systemd, and an account that can use `sudo`; or a Mac with
   Apple silicon.
 * `curl`, which a Mac and most Linux systems have.
-* 10 GB of free disk to start with. It grows with your boxes.
+* 20 GB of free disk. The install takes about 6 GB, and your boxes need the rest.
 * On Linux other than Ubuntu, the package `passt`, which is the VM's network. On Ubuntu the install
   brings it.
 
@@ -71,8 +71,8 @@ curl -fsSL https://github.com/prateekreddy/skein/releases/latest/download/instal
 
 It prints each command before it runs it, with a `+` in front. On Linux some of them use `sudo`, so
 it may ask for your password. It downloads about 0.8 GB, starts the VM, and the VM builds skein.
-The build took under 4 minutes on a small server; the install says every half minute what the VM is
-doing. You can stop watching with Ctrl-C: the VM goes on, and `skein-fleet wait` watches again.
+The build takes about 5 minutes on a small server, and the install says every half minute what the VM
+is doing. You can stop watching with Ctrl-C: the VM goes on, and `skein-fleet wait` watches again.
 
 It ends with a link that signs your browser in to the cockpit. Open it, keep it to yourself, and go
 on with [your first box](#your-first-box).

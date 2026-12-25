@@ -324,6 +324,8 @@ jobs:
           sha256sum ~/.skein/private/api-token > "$RUNNER_TEMP/token"
           python3 krunboot/ci/docs.py run remove
           test ! -e ~/.local/bin/skein-fleet
+          # The uninstall turned the lingering off, and this job is not logged in as a person is.
+          krunboot/ci/logged-in.sh
           sg kvm -c 'python3 krunboot/ci/docs.py run install'
           sha256sum -c --status "$RUNNER_TEMP/token"
           skein-fleet status
