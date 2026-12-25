@@ -151,8 +151,14 @@ impl Ca {
     }
 
     /// A server configuration presenting a certificate for `host`, signed by this CA: HTTP/1.1
-    /// only, by ALPN, since that is what the broker serves inside the tunnel.
-    pub fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
+    /// only, by ALPN, since that is what the broker serves inside the tunnel. The certificate is good
+    /// from the day before `now` until thirty days after it, so whoever keeps one must ask again
+    /// before then.
+    pub fn server_config(
+        &self,
+        host: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Arc<rustls::ServerConfig>, String> {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let mut params = rcgen::CertificateParams::new(vec![host.to_string()])
             .map_err(|e| format!("a certificate for {host}: {e}"))?;
@@ -162,7 +168,7 @@ impl Ca {
         params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-        let today = chrono::Utc::now().date_naive();
+        let today = now.date_naive();
         let start = today - chrono::Duration::days(1);
         let end = today + chrono::Duration::days(30);
         use chrono::Datelike as _;
@@ -211,7 +217,9 @@ mod tests {
             0,
             "the CA key is readable beyond its owner: {mode:o}"
         );
-        assert!(first.server_config("github.com").is_ok());
+        assert!(first
+            .server_config("github.com", chrono::Utc::now())
+            .is_ok());
     }
 
     /// **A CA key that is there and cannot be read is refused, naming the file, and no new CA is

@@ -89,15 +89,24 @@ pub fn proxy_authority(url: &str) -> Option<String> {
     }
 }
 
+/// A host's certificate as it is served, and when it was made.
+type MadeConfig = (Arc<rustls::ServerConfig>, chrono::DateTime<chrono::Utc>);
+
 /// A running broker's shared state.
 pub struct Broker {
     config: Config,
     ca: super::ca::Ca,
     upstream_tls: Arc<rustls::ClientConfig>,
-    certs: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
+    /// The certificate each host is served with, and when it was made ([`CERT_KEPT`]).
+    certs: Mutex<HashMap<String, MadeConfig>>,
     /// Whether the repository GitHub numbers so is within a scope, as GitHub last said, and when.
     numbered: Mutex<HashMap<(book::Scope, u64), (bool, Instant)>>,
 }
+
+/// How long a host's certificate is served before another is made: well inside the thirty days one
+/// is good for ([`super::ca::Ca::server_config`]). By the wall clock, which is what a client judges
+/// the certificate by.
+const CERT_KEPT: chrono::Duration = chrono::Duration::days(1);
 
 /// How long GitHub's answer about a numbered repository stands: long for one in scope, whose number
 /// never changes; short for one that is not, which a new grant or a rename can change.
@@ -154,14 +163,23 @@ impl Broker {
         self.ca.cert_pem()
     }
 
-    fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
+    /// What `host` is served with at `now`: the certificate made for it within [`CERT_KEPT`], or a
+    /// new one. A connection already open holds the one it was made with, and is not touched.
+    fn server_config(
+        &self,
+        host: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Arc<rustls::ServerConfig>, String> {
         let mut certs = self.certs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = certs.get(host) {
-            return Ok(c.clone());
+        if let Some((config, made)) = certs.get(host) {
+            // One from later than now is from before the clock was put back, and may not be good yet.
+            if *made <= now && now - *made < CERT_KEPT {
+                return Ok(config.clone());
+            }
         }
-        let made = self.ca.server_config(host)?;
-        certs.insert(host.to_string(), made.clone());
-        Ok(made)
+        let config = self.ca.server_config(host, now)?;
+        certs.insert(host.to_string(), (config.clone(), now));
+        Ok(config)
     }
 }
 
@@ -380,7 +398,7 @@ async fn front(req: Request<Incoming>, broker: Arc<Broker>, conn: Arc<Conn>) -> 
     // The upstream first, so a host that cannot be reached is the box's 502 rather than a tunnel
     // that opens and closes at once.
     if brokered {
-        let config = match broker.server_config(&host) {
+        let config = match broker.server_config(&host, chrono::Utc::now()) {
             Ok(c) => c,
             Err(e) => {
                 conn.refuse(e.clone());
@@ -861,6 +879,96 @@ impl Inside {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client's clock, stopped at the time given.
+    #[derive(Debug)]
+    struct At(chrono::DateTime<chrono::Utc>);
+
+    impl rustls::time_provider::TimeProvider for At {
+        fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+            let secs = u64::try_from(self.0.timestamp()).ok()?;
+            Some(rustls::pki_types::UnixTime::since_unix_epoch(
+                Duration::from_secs(secs),
+            ))
+        }
+    }
+
+    /// A box's client, trusting the broker's CA and nothing else, reaching `github.com` at `now`:
+    /// the connection, both ends, once the handshake is done, or why the client refused it.
+    fn reached(
+        broker: &Broker,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(rustls::ClientConnection, rustls::ServerConnection), String> {
+        use rustls::pki_types::pem::PemObject as _;
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(broker.ca_pem().as_bytes()).unwrap())
+            .unwrap();
+        let config =
+            rustls::ClientConfig::builder_with_details(super::super::provider(), Arc::new(At(now)))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        let name = ServerName::try_from("github.com").unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let served = broker.server_config("github.com", now)?;
+        let mut server = rustls::ServerConnection::new(served).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            server.read_tls(&mut wire.as_slice()).unwrap();
+            server.process_new_packets().map_err(|e| e.to_string())?;
+            wire.clear();
+            server.write_tls(&mut wire).unwrap();
+            client.read_tls(&mut wire.as_slice()).unwrap();
+            client.process_new_packets().map_err(|e| e.to_string())?;
+        }
+        Ok((client, server))
+    }
+
+    /// **A broker that has run for longer than a certificate is good for still serves one a box
+    /// accepts, and a connection opened before the renewal goes on working** (SKEIN-2069).
+    ///
+    /// What fails it: [`Broker::server_config`] keeping what it made for as long as it runs (the
+    /// client forty days on refuses the certificate as expired); making one for every connection
+    /// (the second within the hour is not the first's).
+    #[test]
+    fn a_long_running_broker_serves_a_certificate_that_has_not_ended() {
+        use std::io::{Read as _, Write as _};
+        let home = crate::testutil::tempdir();
+        let broker = Broker::new(Config {
+            home: home.to_path_buf(),
+            github_at: None,
+            extra_roots: Vec::new(),
+            upstream_proxy: None,
+        })
+        .unwrap();
+        let start = chrono::Utc::now();
+        let (mut client, mut server) = reached(&broker, start).expect("a new broker is refused");
+
+        let kept = broker.server_config("github.com", start).unwrap();
+        let hour = start + chrono::Duration::hours(1);
+        assert!(Arc::ptr_eq(
+            &kept,
+            &broker.server_config("github.com", hour).unwrap()
+        ));
+
+        for days in [29, 31, 40, 400] {
+            if let Err(why) = reached(&broker, start + chrono::Duration::days(days)) {
+                panic!("a box is refused by a broker up {days} days: {why}");
+            }
+        }
+
+        let mut wire = Vec::new();
+        client.writer().write_all(b"still here").unwrap();
+        client.write_tls(&mut wire).unwrap();
+        server.read_tls(&mut wire.as_slice()).unwrap();
+        server.process_new_packets().unwrap();
+        let mut got = [0u8; 10];
+        server.reader().read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"still here");
+    }
 
     #[test]
     fn a_proxy_url_comes_down_to_where_it_is() {
