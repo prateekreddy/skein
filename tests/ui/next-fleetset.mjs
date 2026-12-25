@@ -41,7 +41,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, hintsCut, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
@@ -254,6 +254,20 @@ await check("with none held Holds turns off, and adding a repo and creating a bo
   const made = await ask("/api/boxes/web-swift-otter/create", { repo: "web", branch: "", task: "" });
   if (made.status !== 400 || !made.text.includes(sentence)) throw new Error(`the create was answered ${made.status}: ${made.text}`);
   if (JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8")).length) throw new Error("a repo was recorded");
+});
+// SKEIN-2127. What would make this fail: a field narrower than its hint, at a desk or on a phone,
+// where a field's text is larger.
+await check("every field on the page is wide enough for its hint", async () => {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  if (!(await until(() => field("box_memory_max").isVisible()))) throw new Error("the page did not come back");
+  await page.evaluate(() => { for (const e of document.querySelectorAll("#fleetset input[placeholder]")) e.value = ""; });
+  try {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const cut = await hintsCut(page);
+      if (cut.length) throw new Error(`at ${width}px: ${JSON.stringify(cut)}`);
+    }
+  } finally { await page.setViewportSize({ width: 1440, height: 1000 }); }
 });
 await check("another Settings page hides Fleet", async () => {
   await page.locator('.setnav [data-setting="cost"]').click();

@@ -116,6 +116,7 @@
   .gauge.hot .gfill { background:var(--waiting); }
   .gauge .gv { flex:0 0 84px; text-align:right; white-space:nowrap; font-family:var(--mono); font-size:11px; color:var(--text-2); }
   .gauge.none .gv { color:var(--dim); font-family:var(--ui); }
+  .gauge .gage { display:block; color:var(--dim); font-family:var(--ui); }
   .gauge[hidden] { display:none; }
   .gmore { align-self:flex-start; padding:0; border:0; background:none; color:var(--dim); font-size:11px; cursor:pointer; }
   .gmore:hover { color:var(--text); }
@@ -508,6 +509,7 @@
   .bsv select, .bsv input { height:28px; max-width:220px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
                             background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
   .bsv input { width:120px; }
+  #fleetset .bsv input { width:200px; }   /* as wide as its longest hint, "70% of the boxes' share" */
   .bspair { display:flex; flex-direction:column; gap:4px; }
   .bspair input { width:200px; }
   .bsv select:focus, .bsv input:focus { outline:none; border-color:var(--accent); }
@@ -1049,6 +1051,13 @@
   .updrevs { border-collapse:collapse; font-size:12px; }
   .updrevs th { text-align:left; font-weight:600; color:var(--text-2); padding:3px 14px 3px 0; white-space:nowrap; }
   .updrevs td { padding:3px 14px 3px 0; overflow-wrap:anywhere; }
+  .updrevs td:nth-child(2) { white-space:nowrap; }
+  /* On a phone what a row says goes under it, so no word or version is cut to fit three columns. */
+  @media (max-width: 720px) {
+    .updrevs, .updrevs tbody { display:block; }
+    .updrevs tr { display:grid; grid-template-columns:76px 1fr; }
+    .updrevs td:last-child { grid-column:1 / -1; padding:0 0 8px; }
+  }
   .updrevs code, .updentry code { font-family:var(--mono); font-size:12px; }
   .updrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; }
   .updlog { margin:0; max-height:320px; overflow:auto; padding:8px 10px; border-radius:6px; background:var(--inset);
@@ -2073,7 +2082,8 @@ function renderRail() {
   // With no repo yet (screen 15) the rail says where repos will be listed, above any archived ones.
   const empty = railEmpty({ filter: NX.filter, boxesRead: !!NX.boxesAt, reposRead: !!NX.reposAt, repos: NX.repos,
     archived: NX.archived, boxes: NX.boxes, listed: !!html });
-  if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
+  if (NX.unread.boxes && !NX.boxesAt) html = unreadNote("the boxes", NX.unread.boxes) + html;
+  else if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
   redraw(railBody, html);
   // The Inbox's first two groups, each counted as it lists them (inbox.js): what needs you, and the
   // boxes finished and waiting for their next word.
@@ -2172,12 +2182,12 @@ for (const el of document.querySelectorAll(".navi[data-place]")) {
 // under them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance. Under,
 // because the rail's foot stays put and a gauge that turns high would push a button over them up.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
-function gaugeLine(key, pct, value, hint, cls = "") {
+function gaugeLine(key, pct, value, hint, cls = "", age = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
   const high = p >= GAUGE_HIGH;
   return `<div class="gauge${high ? " hot" : ""}${cls === "none" ? " none" : ""}" title="${esc(hint)}"${high || NX.gaugesAll ? "" : " hidden"}><span class="gk">${esc(key)}</span>`
     + `<span class="gbar"><span class="gfill${cls === "limit" ? " limit" : ""}" style="display:block;width:${p.toFixed(1)}%"></span></span>`
-    + `<span class="gv">${esc(value)}</span></div>`;
+    + `<span class="gv">${esc(value)}${age ? `<span class="gage">${esc(age)}</span>` : ""}</span></div>`;
 }
 function renderGauges() {
   const r = NX.res;
@@ -2193,7 +2203,7 @@ function renderGauges() {
   const now = Date.now() / 1000;
   for (const which of ["five_hour", "seven_day"]) {
     const g = limGauge(NX.limits, which, now);
-    rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
+    rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit", g.age));
   }
   redraw(document.getElementById("gauges"), rows.join("") + `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
     + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>`);
@@ -2205,6 +2215,8 @@ document.getElementById("gauges").addEventListener("click", e => {
   renderGauges();
   saveView();
 });
+// A limit's age and its reset come with the clock, not with a reading.
+setInterval(renderGauges, 60000);
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
 // has seen them", which is null here; a failed ask keeps the last reading up.
 async function loadLimits() {
@@ -2714,6 +2726,7 @@ function renderInboxDetail(item, groups) {
   const perm = inboxPermission(item);
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
+      + (perm.says ? `<span class="idpsays"><span class="dim">The agent describes it as:</span> ${esc(perm.says)}</span>` : "")
       + (perm.what ? `<pre class="idinput">${esc(perm.what)}</pre>` : "") + `</div>`;
     if (perm.saves.length) {
       body += `<div class="idwhy idsaves"><span class="lab">Always allow would save</span>`
@@ -2957,6 +2970,7 @@ function ibAct(item, what) {
   const c = answers.choices[what];
   if (!c) return;
   if (c.open) openBox(c.open);
+  else if (c.identities) idsOpenAt(c.identities);
   else if (c.login) ibLogin(item, c.login);
   else if (c.restart) ibRestart(item, c.restart);
   else ibSend(item, c.send, c.label);
@@ -5525,7 +5539,7 @@ if (rulesPane) {
 // only once the box's name is typed: `POST /api/boxes/<name>/destroy` with `{"name": <typed>}`,
 // which the server refuses otherwise. The words are cockpit/src/boxview.mjs's `destroyLoss`.
 //
-// Beside the push offer, "Save to this Mac" (SKEIN-1658): `POST /api/boxes/<name>/bundle` answers
+// Beside the push offer, "Download" (SKEIN-1658): `POST /api/boxes/<name>/bundle` answers
 // a git bundle of the branches no remote has and the browser saves it (`saveBoxToMac`, which the
 // repo page's Remove uses too). It is its own press and its own state: Delete neither waits on it
 // nor asks for it.
@@ -5738,7 +5752,7 @@ function boxEndHtml() {
         + `<div class="bsoffer">`
         + (l.push && running ? `<button type="button" class="btn" id="bspush">Ask its agent to push first</button>` : "")
         + (l.push && !running ? `<span class="dim" id="bspushnote">To push it first, start it again and push from inside it.</span>` : "")
-        + (saveOffered(boxEnd.loss) ? `<button type="button" class="btn" id="bssave" title="${esc(SAVE_SAYS)}"${boxSaving === name ? " disabled" : ""}>${boxSaving === name ? "Saving…" : "Save to this Mac"}</button>` : "")
+        + (saveOffered(boxEnd.loss) ? `<button type="button" class="btn" id="bssave" title="${esc(SAVE_SAYS)}"${boxSaving === name ? " disabled" : ""}>${boxSaving === name ? "Saving…" : "Download"}</button>` : "")
         + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div>`
         + (saveOffered(boxEnd.loss) ? `<div class="dim" id="bssavesays">${esc(SAVE_SAYS)}</div>` : "")
         + `</div>`
@@ -5849,7 +5863,7 @@ async function askAgentToPush(name) {
   else endSays(end, "Nothing was typed: its terminal is not connected. Once its Agent tab shows the agent again, press Ask its agent to push first again.", "bad");
   if (boxEnd === end) renderBoxEnd();
 }
-// ---------- Save to this Mac (SKEIN-1658) ----------
+// ---------- Download (SKEIN-1658) ----------
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or
 // throws the server's reason. Shared with the repo page's Remove.
 async function saveBoxToMac(name) {
@@ -6264,7 +6278,7 @@ document.addEventListener("paste", e => {
 // (`POST /api/repos/<id>/accept-history` with `{"branch", "now"}`), which moves the mirror to the
 // new history and clears it.
 //
-// Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
+// Beside each box's Push branch, "Download" (SKEIN-1658): the box's branches no remote
 // has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
 // box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
 // on one nor asks for one.
@@ -6397,7 +6411,7 @@ function repoTrackerRows() {
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
     `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
-      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`,
+      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="its URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`,
       t.projectSays ? `<span class="rphint" id="rpplanesays">${esc(t.projectSays)}</span>` : "");
 }
 // Its CI build folders and their size cap. Both fields are one record at the server, so each is sent
@@ -6586,7 +6600,7 @@ function renderRepoRemove() {
       + (saved.text ? `<span class="rpsaid ${saved.tone || ""}" data-saved="${esc(l.name)}">${esc(saved.text)}</span>` : "")
       + `</span>`
       + (l.push ? `<button type="button" class="btn" data-push="${esc(l.name)}" title="Opens the box and types the request into its agent, not sent">Push branch</button>` : "")
-      + (saveOffered(RP.losses[l.name]) ? `<button type="button" class="btn" data-save="${esc(l.name)}" title="${esc(SAVE_SAYS)}"${saved.busy ? " disabled" : ""}>${saved.busy ? "Saving…" : "Save to this Mac"}</button>` : "")
+      + (saveOffered(RP.losses[l.name]) ? `<button type="button" class="btn" data-save="${esc(l.name)}" title="${esc(SAVE_SAYS)}"${saved.busy ? " disabled" : ""}>${saved.busy ? "Saving…" : "Download"}</button>` : "")
       + `</div>`;
     }).join("")}</div>` : "")
     + (r.lines.some(l => saveOffered(RP.losses[l.name])) ? `<div class="dim" id="rpsavesays">${esc(SAVE_SAYS)}</div>` : "")
@@ -7929,6 +7943,7 @@ const IDS = {
   said: {},         // by credential id, and "top" for the page: { text, tone, link }
   busy: "", probe: null, probing: false,
   offer: null,      // a question asked on a repo's row before anything is sent: { repo, kind: "identity" | "token", ... }
+  into: "",         // what to bring into view once it is drawn (`idsOpenAt`)
   recipe: false,    // whether the Needs attention row for a credential renewed outside skein shows how
 };
 // How long something that went well stays said before it fades away.
@@ -7957,6 +7972,7 @@ async function loadIds() {
   }
   IDS.asked = true;
   drawIds();
+  IDS.into = "";
   if (IDS.open) loadIdsListing(IDS.open);
   readJson("/api/health").then(h => { if (h) { IDS.health = h; drawIds(); } }).catch(() => { /* the line stays empty */ });
 }
@@ -8294,6 +8310,7 @@ function drawIds() {
   const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
   redraw(idsEl, html);
   if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
+  idsBringIntoView();
   idsWatchInstall();
 }
 
@@ -8646,6 +8663,26 @@ async function idsEndGrant(box, repo) {
     IDS.said.top = { text: `${box} still has its access to ${repo}: ${e.message}`, tone: "bad" };
   }
   await loadIds();
+}
+
+// Open this page from another at one of its forms: `form` as in `IDS.form`, or "" for the identity's
+// own lines. What is asked for is brought into view when the identities have been read, since until
+// then there is nothing to open.
+const IDS_FIRST_FIELD = { new: "#idsname", add: "#idslabel", app: "#idsappid" };
+function idsOpenAt(form, identity = "") {
+  if (identity && IDS.open !== identity) { IDS.open = identity; IDS.q = {}; IDS.page = {}; }
+  for (const k of ["add", ":new", ":edit", ":app"]) delete IDS.said[k];
+  IDS.filter = "";
+  IDS.form = form ? { kind: form, cred: "", repos: [] } : null;
+  IDS.into = IDS_FIRST_FIELD[form] || `.idrow[data-identity="${CSS.escape(identity)}"]`;
+  go("settings", "identities");
+}
+function idsBringIntoView() {
+  const el = IDS.into && IDS.grants && idsEl.querySelector(IDS.into);
+  if (!el) return;
+  IDS.into = "";
+  el.scrollIntoView({ block: "center" });
+  el.focus();
 }
 
 // What a fix button does (`idsFixButton`): the form or the menu that fixes it, opened where it is,
@@ -10069,7 +10106,7 @@ function openKeySheet() {
 // first box.
 //
 // Not here: setting up a GitHub App (its id and key) and adding a token, which are both done on
-// Settings → GitHub identities (SKEIN-1683); this step opens it.
+// Settings → GitHub identities (SKEIN-1683); this step opens it at the form (`idsOpenAt`).
 const FR = {
   health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false,
@@ -10293,14 +10330,18 @@ frEl && frEl.addEventListener("click", e => {
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
     frDo("access", async () => { await ask(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", json: {} }); FR.listing = null; });
-  } else if (what === "token" || what === "appsetup") go("settings", "identities");
+  } else if (what === "token" || what === "appsetup") {
+    const id = firstRunIdentity(FR.grants);
+    // The App an identity already holds is on its line, with no form to open.
+    idsOpenAt(what === "token" ? "add" : idnApp(id.id, FR.grants).can ? "app" : "", id.id);
+  }
   else if (what === "skip") {
     FR.skipped = true;
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
     drawFirstRun();
   } else if (what === "repo") openAddRepo();
   else if (what.startsWith("repo-")) openAddRepo(what.slice(5));
-  else if (what === "addidentity") go("settings", "identities");
+  else if (what === "addidentity") idsOpenAt("new");
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
 });

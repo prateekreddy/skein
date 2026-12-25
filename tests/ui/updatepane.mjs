@@ -139,6 +139,22 @@ await page.click('.setnav [data-setting="update"]');
     !!api?.skein?.remote && cell.length === 12 && api.skein.remote.startsWith(cell), true);
 }
 
+// --- on a phone no version or word is cut in two (SKEIN-2127) ---------------------------------------
+//
+// What would make it fail: a row's three cells side by side at 390px, where the table takes the
+// room from inside the version.
+{
+  await page.setViewportSize({ width: 390, height: 844 });
+  const cells = await page.evaluate(() => [...document.querySelectorAll("#update .updrevs :is(th, td:nth-child(2) > *, td:last-child)")].map(e => {
+    const r = document.createRange();
+    r.selectNodeContents(e);
+    return { said: e.textContent, lines: new Set([...r.getClientRects()].map(b => Math.round(b.bottom))).size, words: e.textContent.trim().split(/\s+/).length };
+  }));
+  check("on a phone each row says its version whole", cells.length >= 9, true);
+  check("and no word of a row is broken", cells.filter(c => c.lines > c.words), []);
+  await page.setViewportSize({ width: 1400, height: 900 });
+}
+
 // --- a stored token GitHub refuses: the check asks again without it, and the pane says so -----------
 //
 // (SKEIN-1172, SKEIN-1179.) The sentence names where THIS token is replaced: the fixture's is

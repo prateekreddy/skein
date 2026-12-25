@@ -49,20 +49,25 @@ export function limAgo(secs) {
   return `${Math.round(s / 86400)} days ago`;
 }
 
+// How old a reading may be before its age is said beside the figure. A box's status line redraws
+// while its agent runs, so one older than this is of a time when none ran, not of now.
+const LIM_FRESH_SECS = 15 * 60;
+
 // One gauge: `which` is "five_hour" or "seven_day", `r` the route's answer or null.
+// `age` is how long ago the figure was read, once that is long enough to mislead, else "".
 export function limGauge(r, which, nowSecs) {
   const w = LIM_WINDOWS[which];
   const win = r ? r[which] : null;
   if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
     return {
-      key: w.key, pct: 0, value: "not read", none: true,
+      key: w.key, pct: 0, value: "not read", age: "", none: true,
       hint: `No box has shown Claude's ${w.name} limit for the window now running. It is read from a box's status line while its agent runs.`,
     };
   }
   const from = `read from ${win.from_box}'s status line ${limAgo(nowSecs - win.read_at)}`;
   if (win.resets_at <= nowSecs) {
     return {
-      key: w.key, pct: 0, value: "reset", none: true,
+      key: w.key, pct: 0, value: "reset", age: "", none: true,
       hint: `The ${w.name} limit reset at ${limClock(win.resets_at)}, after the last reading (${from}).`,
     };
   }
@@ -71,6 +76,7 @@ export function limGauge(r, which, nowSecs) {
     key: w.key,
     pct: Math.max(0, Math.min(100, win.used_percentage)),
     value: `${used}% · ${limWhen(win.resets_at, nowSecs)}`,
+    age: nowSecs - win.read_at > LIM_FRESH_SECS ? limAgo(nowSecs - win.read_at) : "",
     hint: `${used}% of the ${w.name} limit used; it resets at ${limClock(win.resets_at)}`
       + `${win.resets_at - nowSecs >= 86400 ? ` on ${limWhen(win.resets_at, nowSecs)}` : ""} (${from}).`,
     none: false,

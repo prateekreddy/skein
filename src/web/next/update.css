@@ -9,6 +9,13 @@
   .updrevs { border-collapse:collapse; font-size:12px; }
   .updrevs th { text-align:left; font-weight:600; color:var(--text-2); padding:3px 14px 3px 0; white-space:nowrap; }
   .updrevs td { padding:3px 14px 3px 0; overflow-wrap:anywhere; }
+  .updrevs td:nth-child(2) { white-space:nowrap; }
+  /* On a phone what a row says goes under it, so no word or version is cut to fit three columns. */
+  @media (max-width: 720px) {
+    .updrevs, .updrevs tbody { display:block; }
+    .updrevs tr { display:grid; grid-template-columns:76px 1fr; }
+    .updrevs td:last-child { grid-column:1 / -1; padding:0 0 8px; }
+  }
   .updrevs code, .updentry code { font-family:var(--mono); font-size:12px; }
   .updrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; }
   .updlog { margin:0; max-height:320px; overflow:auto; padding:8px 10px; border-radius:6px; background:var(--inset);

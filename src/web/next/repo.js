@@ -32,7 +32,7 @@
 // (`POST /api/repos/<id>/accept-history` with `{"branch", "now"}`), which moves the mirror to the
 // new history and clears it.
 //
-// Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
+// Beside each box's Push branch, "Download" (SKEIN-1658): the box's branches no remote
 // has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
 // box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
 // on one nor asks for one.
@@ -165,7 +165,7 @@ function repoTrackerRows() {
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
     `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
-      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`,
+      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="its URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`,
       t.projectSays ? `<span class="rphint" id="rpplanesays">${esc(t.projectSays)}</span>` : "");
 }
 // Its CI build folders and their size cap. Both fields are one record at the server, so each is sent
@@ -354,7 +354,7 @@ function renderRepoRemove() {
       + (saved.text ? `<span class="rpsaid ${saved.tone || ""}" data-saved="${esc(l.name)}">${esc(saved.text)}</span>` : "")
       + `</span>`
       + (l.push ? `<button type="button" class="btn" data-push="${esc(l.name)}" title="Opens the box and types the request into its agent, not sent">Push branch</button>` : "")
-      + (saveOffered(RP.losses[l.name]) ? `<button type="button" class="btn" data-save="${esc(l.name)}" title="${esc(SAVE_SAYS)}"${saved.busy ? " disabled" : ""}>${saved.busy ? "Saving…" : "Save to this Mac"}</button>` : "")
+      + (saveOffered(RP.losses[l.name]) ? `<button type="button" class="btn" data-save="${esc(l.name)}" title="${esc(SAVE_SAYS)}"${saved.busy ? " disabled" : ""}>${saved.busy ? "Saving…" : "Download"}</button>` : "")
       + `</div>`;
     }).join("")}</div>` : "")
     + (r.lines.some(l => saveOffered(RP.losses[l.name])) ? `<div class="dim" id="rpsavesays">${esc(SAVE_SAYS)}</div>` : "")

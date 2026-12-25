@@ -298,7 +298,7 @@ pub(super) async fn api_unpushed(BoxName(name): BoxName) -> Answer<serde_json::V
     }))
 }
 
-/// "Save to this Mac" (SKEIN-1658): the box's branches that no remote has, as a git bundle the
+/// "Download" (SKEIN-1658): the box's branches that no remote has, as a git bundle the
 /// browser saves (`sandbox::bundle_box`). A download rather than a file kept under `~/.skein`: the
 /// cockpit is a page in the owner's browser, so the file lands on the machine they are at, and
 /// skein holds no copy to become a backup nobody asked for. `X-Skein-File` names the file and

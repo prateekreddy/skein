@@ -56,7 +56,7 @@
 //   once"; its call in `closeAddRepo` removed: "… the dialog closed is removed from the server at
 //   once".
 // - box-settings.js's `saveBoxToMac` not handing the browser the file (the `a.click()` removed):
-//   "Save to this Mac is offered beside the box with work, downloads its bundle, …"; `saveOffered`
+//   "Download is offered beside the box with work, downloads its bundle, …"; `saveOffered`
 //   answering true for nothing to lose: the same check, on the box with nothing to save.
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
@@ -100,7 +100,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { closeBrowser, erring, ledger } from "./harness/browser.mjs";
+import { closeBrowser, erring, hintsCut, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { execFileSync } from "node:child_process";
@@ -218,7 +218,7 @@ const UNPUSHED = {
   [BOX]: { known: true, commits: 2, changes: 3, stashes: 0, from: "box" },
   "alpha-old": { known: true, commits: 0, changes: 0, stashes: 0, from: "checkout" },
 };
-// "Save to this Mac" (SKEIN-1658): the bundle a box answers, faked here as its unpushed answer is,
+// "Download" (SKEIN-1658): the bundle a box answers, faked here as its unpushed answer is,
 // with the headers `api_bundle` sends; that the real route's file clones is
 // tests/server/save.rs's. Held until `bundleGo` is set, so the check can see the removal is not
 // waiting on a save in flight.
@@ -508,6 +508,18 @@ const typedHolds = async (sel, want) => {
   const got = await page.evaluate(s => { const e = document.querySelector(s); return [e.value, document.activeElement === e, e.selectionStart]; }, sel);
   if (JSON.stringify(got) !== JSON.stringify([want, true, want.length])) throw new Error(`${sel} is ${JSON.stringify(got)}, not ${JSON.stringify(want)} with the caret after it`);
 };
+// SKEIN-2127. What would make this fail: a hint longer than its field, as "the project's URL or uuid"
+// was, at a desk or on a phone.
+await check("every field on the page is wide enough for its hint", async () => {
+  try {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      if (!(await page.locator("#rpplane").isVisible())) throw new Error("the Plane project's field is not on screen");
+      const cut = await hintsCut(page);
+      if (cut.length) throw new Error(`at ${width}px: ${JSON.stringify(cut)}`);
+    }
+  } finally { await page.setViewportSize({ width: 1440, height: 900 }); }
+});
 for (const [sel, key, first, more] of TYPED) {
   await check(`what is typed in ${sel} while its save is out is kept when the answer lands, and saved when it is left`, async () => {
     for (const how of sel === "#rpcidirs" ? ["leave"] : ["Enter", "leave"]) {
@@ -680,9 +692,10 @@ await check("the name being typed survives the page redrawing under it", async (
   if (await page.locator("#rptyped").inputValue() !== "alpha") throw new Error(`the field reads ${JSON.stringify(await page.locator("#rptyped").inputValue())}`);
   if (await page.locator("#rprmgo").isDisabled()) throw new Error("not armed by the name typed across a redraw");
 });
-await check("Save to this Mac is offered beside the box with work, downloads its bundle, says how to open it, and Remove does not wait on it", async () => {
-  if (!(await visible(`#rprmbox [data-save="${BOX}"]`))) throw new Error("no Save to this Mac for the box with commits no remote has");
-  if (await page.locator('#rprmbox [data-save="alpha-old"]').count()) throw new Error("Save to this Mac offered for a box with nothing to save");
+await check("Download is offered beside the box with work, downloads its bundle, says how to open it, and Remove does not wait on it", async () => {
+  if (!(await visible(`#rprmbox [data-save="${BOX}"]`))) throw new Error("no Download for the box with commits no remote has");
+  if (await text(`#rprmbox [data-save="${BOX}"]`) !== "Download") throw new Error(`it is offered as ${JSON.stringify(await text(`#rprmbox [data-save="${BOX}"]`))}`);
+  if (await page.locator('#rprmbox [data-save="alpha-old"]').count()) throw new Error("Download offered for a box with nothing to save");
   if (!(await text("#rpsavesays")).includes("git clone")) throw new Error(`the offer reads ${JSON.stringify(await text("#rpsavesays"))}`);
   await page.locator(`#rprmbox [data-save="${BOX}"]`).click();
   if (!(await until(() => bundlePosts.length === 1))) throw new Error("nothing was asked of the server");

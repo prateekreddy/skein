@@ -787,7 +787,7 @@ function destroyArmed(name, typed) {
 // step: they read it and press Enter themselves.
 const DESTROY_PUSH_ASK = "Before this box is deleted: commit what is worth keeping, push every branch that has commits no remote has, and tell me what you pushed and what you left.";
 
-// "Save to this Mac" (SKEIN-1658), the safe step offered beside a box's Delete and beside each box
+// "Download" (SKEIN-1658), the safe step offered beside a box's Delete and beside each box
 // in a repo's Remove: `POST /api/boxes/<name>/bundle` answers a git bundle of the branches with
 // commits no remote has, which the browser saves. A one-off file at the moment of removal, not a
 // backup, and removal never waits on it. Offered when the unpushed answer `u` counts a commit no
@@ -797,7 +797,7 @@ function saveOffered(u) {
   if (u === undefined) return false;
   return !u || u.known !== true || u.commits > 0;
 }
-const SAVE_SAYS = "Save to this Mac downloads its branches that have commits no remote has as one file, with their history, to open with git clone <file>. Uncommitted changes and stashes are not in it.";
+const SAVE_SAYS = "Download saves its branches that have commits no remote has as one file, with their history, to open with git clone <file>. Uncommitted changes and stashes are not in it.";
 // The file's name and the branches it holds, from the answer's `X-Skein-File` and
 // `X-Skein-Branches` (percent-encoded, comma-separated), with a name of the page's own when the
 // header is missing.
@@ -3597,6 +3597,8 @@ function inboxPermission(item) {
   return {
     tool: String(p.tool || ""),
     what,
+    // The agent's own words for it, which the engine sends with a command. Input shown whole has them.
+    says: one && typeof input.description === "string" ? input.description.trim() : "",
     agent: String(p.agent || ""),
     saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
   };
@@ -3741,7 +3743,8 @@ function inboxOwnAnswers(item, record) {
   if (Array.isArray(item.restarts) && item.restarts.length) {
     return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
-  // A repo waiting for its identity: each identity there is, then none. Saved as the repo's own
+  // A repo waiting for its identity: each identity there is, a new one, then none. `identities` is
+  // the form the page opens on GitHub identities; the ask stays until one is chosen here. Saved as the repo's own
   // setting, where its page and GitHub identities save it (SKEIN-2031).
   if (item.source === "identity") {
     if (!record) return none;
@@ -3751,6 +3754,7 @@ function inboxOwnAnswers(item, record) {
         const name = (i.name || "").trim() || i.id;
         return { label: name, note: `Its boxes act as ${name}, with the tokens allowed for this repo`, send: choose(i.id) };
       }),
+      { label: "Add an identity", note: "Opens GitHub identities to make one; then come back and choose it here", identities: "new" },
       { label: "No identity", note: "Its boxes get no GitHub token, and you are not asked again", send: choose("") },
     ] };
   }
@@ -4485,20 +4489,25 @@ function limAgo(secs) {
   return `${Math.round(s / 86400)} days ago`;
 }
 
+// How old a reading may be before its age is said beside the figure. A box's status line redraws
+// while its agent runs, so one older than this is of a time when none ran, not of now.
+const LIM_FRESH_SECS = 15 * 60;
+
 // One gauge: `which` is "five_hour" or "seven_day", `r` the route's answer or null.
+// `age` is how long ago the figure was read, once that is long enough to mislead, else "".
 function limGauge(r, which, nowSecs) {
   const w = LIM_WINDOWS[which];
   const win = r ? r[which] : null;
   if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
     return {
-      key: w.key, pct: 0, value: "not read", none: true,
+      key: w.key, pct: 0, value: "not read", age: "", none: true,
       hint: `No box has shown Claude's ${w.name} limit for the window now running. It is read from a box's status line while its agent runs.`,
     };
   }
   const from = `read from ${win.from_box}'s status line ${limAgo(nowSecs - win.read_at)}`;
   if (win.resets_at <= nowSecs) {
     return {
-      key: w.key, pct: 0, value: "reset", none: true,
+      key: w.key, pct: 0, value: "reset", age: "", none: true,
       hint: `The ${w.name} limit reset at ${limClock(win.resets_at)}, after the last reading (${from}).`,
     };
   }
@@ -4507,6 +4516,7 @@ function limGauge(r, which, nowSecs) {
     key: w.key,
     pct: Math.max(0, Math.min(100, win.used_percentage)),
     value: `${used}% · ${limWhen(win.resets_at, nowSecs)}`,
+    age: nowSecs - win.read_at > LIM_FRESH_SECS ? limAgo(nowSecs - win.read_at) : "",
     hint: `${used}% of the ${w.name} limit used; it resets at ${limClock(win.resets_at)}`
       + `${win.resets_at - nowSecs >= 86400 ? ` on ${limWhen(win.resets_at, nowSecs)}` : ""} (${from}).`,
     none: false,

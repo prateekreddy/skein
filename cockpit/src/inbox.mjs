@@ -373,6 +373,8 @@ export function inboxPermission(item) {
   return {
     tool: String(p.tool || ""),
     what,
+    // The agent's own words for it, which the engine sends with a command. Input shown whole has them.
+    says: one && typeof input.description === "string" ? input.description.trim() : "",
     agent: String(p.agent || ""),
     saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
   };
@@ -517,7 +519,8 @@ function inboxOwnAnswers(item, record) {
   if (Array.isArray(item.restarts) && item.restarts.length) {
     return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
-  // A repo waiting for its identity: each identity there is, then none. Saved as the repo's own
+  // A repo waiting for its identity: each identity there is, a new one, then none. `identities` is
+  // the form the page opens on GitHub identities; the ask stays until one is chosen here. Saved as the repo's own
   // setting, where its page and GitHub identities save it (SKEIN-2031).
   if (item.source === "identity") {
     if (!record) return none;
@@ -527,6 +530,7 @@ function inboxOwnAnswers(item, record) {
         const name = (i.name || "").trim() || i.id;
         return { label: name, note: `Its boxes act as ${name}, with the tokens allowed for this repo`, send: choose(i.id) };
       }),
+      { label: "Add an identity", note: "Opens GitHub identities to make one; then come back and choose it here", identities: "new" },
       { label: "No identity", note: "Its boxes get no GitHub token, and you are not asked again", send: choose("") },
     ] };
   }

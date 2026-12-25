@@ -31,6 +31,18 @@ test("each gauge says the share used and when it resets, as the rail sketch draw
     "a bar never runs past its end");
 });
 
+// SKEIN-2127. What would make it fail: a reading of hours ago with nothing beside its figure, the age
+// said of one taken just now, or said of a figure that is not drawn.
+test("a figure read long enough ago to mislead has its age, and a fresh one does not", () => {
+  const at = ago => limGauge({ ...reading, five_hour: { ...reading.five_hour, read_at: NOW - ago } }, "five_hour", NOW);
+  assert.equal(at(3 * 3600).age, "3 h ago");
+  assert.equal(at(3 * 3600).value, "42% · 09:20", "the figure and its reset stay");
+  assert.equal(at(16 * 60).age, "16 min ago");
+  assert.equal(at(14 * 60).age, "");
+  assert.equal(limGauge(null, "five_hour", NOW).age, "");
+  assert.equal(limGauge({ five_hour: { ...reading.five_hour, resets_at: NOW - 60, read_at: NOW - 9000 } }, "five_hour", NOW).age, "");
+});
+
 // What would make it fail: a missing reading or window drawn as 0%, or a window that has reset
 // since the reading still drawn at its old figure.
 test("a figure nobody read says so, and a window that reset since says reset", () => {

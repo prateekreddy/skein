@@ -581,7 +581,7 @@ pub fn destroy_loss(name: &Name) -> Loss {
     }
 }
 
-/// A box's branches that no remote has, as one git bundle: "Save to this Mac", offered beside a
+/// A box's branches that no remote has, as one git bundle: "Download", offered beside a
 /// box's Delete and beside each box in a repo's Remove (SKEIN-1658). A one-off file handed to the
 /// browser at the moment of removal, not a backup: skein keeps no copy, and nothing waits on it.
 #[derive(Debug)]

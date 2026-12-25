@@ -51,6 +51,7 @@ const IDS = {
   said: {},         // by credential id, and "top" for the page: { text, tone, link }
   busy: "", probe: null, probing: false,
   offer: null,      // a question asked on a repo's row before anything is sent: { repo, kind: "identity" | "token", ... }
+  into: "",         // what to bring into view once it is drawn (`idsOpenAt`)
   recipe: false,    // whether the Needs attention row for a credential renewed outside skein shows how
 };
 // How long something that went well stays said before it fades away.
@@ -79,6 +80,7 @@ async function loadIds() {
   }
   IDS.asked = true;
   drawIds();
+  IDS.into = "";
   if (IDS.open) loadIdsListing(IDS.open);
   readJson("/api/health").then(h => { if (h) { IDS.health = h; drawIds(); } }).catch(() => { /* the line stays empty */ });
 }
@@ -416,6 +418,7 @@ function drawIds() {
   const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
   redraw(idsEl, html);
   if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
+  idsBringIntoView();
   idsWatchInstall();
 }
 
@@ -768,6 +771,26 @@ async function idsEndGrant(box, repo) {
     IDS.said.top = { text: `${box} still has its access to ${repo}: ${e.message}`, tone: "bad" };
   }
   await loadIds();
+}
+
+// Open this page from another at one of its forms: `form` as in `IDS.form`, or "" for the identity's
+// own lines. What is asked for is brought into view when the identities have been read, since until
+// then there is nothing to open.
+const IDS_FIRST_FIELD = { new: "#idsname", add: "#idslabel", app: "#idsappid" };
+function idsOpenAt(form, identity = "") {
+  if (identity && IDS.open !== identity) { IDS.open = identity; IDS.q = {}; IDS.page = {}; }
+  for (const k of ["add", ":new", ":edit", ":app"]) delete IDS.said[k];
+  IDS.filter = "";
+  IDS.form = form ? { kind: form, cred: "", repos: [] } : null;
+  IDS.into = IDS_FIRST_FIELD[form] || `.idrow[data-identity="${CSS.escape(identity)}"]`;
+  go("settings", "identities");
+}
+function idsBringIntoView() {
+  const el = IDS.into && IDS.grants && idsEl.querySelector(IDS.into);
+  if (!el) return;
+  IDS.into = "";
+  el.scrollIntoView({ block: "center" });
+  el.focus();
 }
 
 // What a fix button does (`idsFixButton`): the form or the menu that fixes it, opened where it is,

@@ -209,6 +209,28 @@ await check("the identity is made with who it commits as", async () => {
   if (!(await stepIs("access", "now"))) throw new Error(`the GitHub step is ${await stepState("access")}`);
 });
 
+// SKEIN-2127. What would make these fail: the page opened with the identity folded or with no form
+// under it, or the form lost when the page's first read lands.
+const formAt = () => page.evaluate(() => { const e = document.activeElement; return `${NX.place}/${NX.setting} ${e?.closest(".idopen")?.dataset.open || ""} ${e?.id || ""}`; });
+const backToSteps = async () => { await page.locator("#nav-setup").click(); if (!(await until(() => stepIs("access", "now")))) throw new Error("the GitHub step is not open again"); };
+await check("Add a token opens the identity with the token's form", async () => {
+  const id = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities[0].id;
+  await page.locator('#setup [data-fr="token"]').click();
+  if (!(await until(async () => (await formAt()) === `settings/identities ${id} idslabel`))) throw new Error(`it opened ${await formAt()}`);
+  await backToSteps();
+});
+await check("Set up a GitHub App opens the identity with the App's form", async () => {
+  const id = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities[0].id;
+  const none = async route => { const r = await route.fetch(); return route.fulfill({ response: r, json: { ...(await r.json()), app_id: "" } }); };
+  await page.route("**/api/fleet/git-grants", none);
+  try {
+    await page.evaluate(() => loadFirstRun());
+    await page.locator('#setup [data-fr="appsetup"]').click();
+    if (!(await until(async () => (await formAt()) === `settings/identities ${id} idsappid`))) throw new Error(`it opened ${await formAt()}`);
+  } finally { await page.unroute("**/api/fleet/git-grants", none); }
+  await backToSteps();
+});
+
 await check("the App this machine has is offered, and put under the identity", async () => {
   const offer = page.locator('#setup [data-fr="useapp"]');
   if (!(await offer.innerText()).includes("Use it for personal")) throw new Error(`the offer reads ${await offer.innerText()}`);
@@ -306,11 +328,12 @@ await check("each choice opens the add dialog on its own way to add a repo", asy
   }
 });
 
-await check("Add an identity opens the GitHub identities page", async () => {
+await check("Add an identity opens the GitHub identities page with its form", async () => {
   await page.locator('#setup [data-fr="addidentity"]').click();
   if (!(await until(() => page.evaluate(() => NX.place === "settings" && NX.setting === "identities")))) {
     throw new Error(`it went to ${await page.evaluate(() => `${NX.place}/${NX.setting}`)}`);
   }
+  if (!(await until(async () => (await formAt()).endsWith(" idsname")))) throw new Error(`it opened ${await formAt()}`);
   await page.evaluate(() => go("setup"));
   await page.locator('#setup [data-fr="repo-github"]').waitFor();
 });
