@@ -685,12 +685,8 @@ fn a_fenced_fleet_can_still_run_the_repair_commands() {
 /// **`skein doctor` names each health check it prints by the label the cockpit shows for it**, so
 /// the word a person reads in the banner is the word they find in doctor.
 ///
-/// Doctor prints checks one at a time, each asking `health::label` for its name, and `label`
-/// answers an unknown key with nothing: a key misspelt in doctor prints a mark and a blank where
-/// the check's name should be. This runs doctor on a fleet that owns its volume and reads its lines.
-///
-/// Fails if any of doctor's five report checks asks `label` for a key the report does not have, or
-/// prints a name of its own instead of the report's.
+/// This runs doctor on a fleet that owns its volume and reads its lines. Fails if doctor leaves out
+/// a check the report has, or prints a name of its own instead of the report's.
 #[test]
 fn doctor_names_its_health_checks_by_the_reports_labels() {
     let v = volume("doctor-labels");
@@ -728,9 +724,7 @@ fn doctor_names_its_health_checks_by_the_reports_labels() {
             ["✓", "✗", "!"].contains(&mark).then_some(words.next()?)
         })
         .collect();
-    for key in ["warden", "gitgate", "token_expiry", "disk", "cover"] {
-        let label = skein::health::label(key);
-        assert!(!label.is_empty(), "the report has no check called {key}");
+    for skein::health::Answer { key, label, .. } in skein::health::all_checks() {
         assert!(
             names
                 .iter()

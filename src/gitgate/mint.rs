@@ -2396,7 +2396,7 @@ mod tests {
         }])
         .unwrap();
 
-        let line = crate::health::health_report_gitgate();
+        let line = crate::health::git_scope_health();
         assert!(
             !line.is_fault() && line.detail.contains(asked) && line.fix.contains("No identity"),
             "the owner is not asked: {line:?}"
@@ -2411,9 +2411,7 @@ mod tests {
             "the answered question stayed on the repo: {repo:?}"
         );
         assert!(identity_questions().is_empty());
-        assert!(!crate::health::health_report_gitgate()
-            .detail
-            .contains(asked));
+        assert!(!crate::health::git_scope_health().detail.contains(asked));
     }
 
     /// **A GitHub repository with no identity is a question in the Inbox, because its boxes now get
@@ -2453,7 +2451,7 @@ mod tests {
             asked[0].repo == "lone" && asked[0].says == "No GitHub identity is chosen for lone",
             "{asked:?}"
         );
-        let line = crate::health::health_report_gitgate();
+        let line = crate::health::git_scope_health();
         assert!(
             !line.is_fault()
                 && line

@@ -281,7 +281,9 @@ fn config_lock() -> crate::state::locks::Lock {
 
 /// Write the settings with the lock **already held**. Never call this without it.
 fn write_config(c: &Config) -> Result<(), String> {
-    crate::state::settings::write(&skein_home(), c)
+    crate::state::settings::write(&skein_home(), c)?;
+    crate::reconcile::happened(crate::reconcile::Happened::Settings);
+    Ok(())
 }
 
 /// Change the settings: read, apply, write — all under one lock.

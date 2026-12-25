@@ -422,7 +422,9 @@ pub(super) async fn api_git_credential_remove(
 /// Its own route rather than a field on the panel's GET, because it spends real round trips — one
 /// per repo — and the panel is polled. This only ever runs on a click.
 pub(super) async fn api_git_probe() -> Answer<Vec<skein::gitgate::ProbeResult>> {
-    blocking(skein::gitgate::probe_credentials).await.map(Json)
+    let tried = blocking(skein::gitgate::probe_credentials).await.map(Json);
+    skein::reconcile::happened(skein::reconcile::Happened::Credentials);
+    tried
 }
 
 /// Withdraw a grant. Effective immediately for the decision, and within a tick for the token.

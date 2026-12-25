@@ -44,6 +44,9 @@ impl Reconciler for Logins {
         // A line only when a credential actually moved, which is a thing somebody may want to know
         // happened without having asked for it.
         let healed = skein::fleet::heal_logins()?;
+        if !healed.is_empty() {
+            skein::reconcile::happened(skein::reconcile::Happened::Logins);
+        }
         Ok(match healed.len() {
             0 => Vec::new(),
             n => vec![format!(
@@ -390,6 +393,11 @@ pub(super) fn start_reconcilers() {
     // row is there from the start, whether or not its loop has run.
     for o in OUTSIDE {
         outside(o.name);
+    }
+    for watch in skein::health::watches() {
+        if let Err(why) = skein::reconcile::start(registry, watch) {
+            eprintln!("skein: {why}");
+        }
     }
     for started in [
         skein::reconcile::start(registry, Logins),

@@ -134,17 +134,19 @@ fn fleet_disk_health() -> HealthCheck {
 /// ([`crate::util::paced`]).
 ///
 /// Each sweep walks every build folder in the fleet, and between them they list most of its
-/// directories: tens of seconds of a core over two million entries. A health report is asked for
-/// whenever the board moves and by every page that opens the Inbox, so a disk past its line would
-/// otherwise keep the server listing without a pause. Once in thirty minutes a minute's sweep is 3%
-/// of a core. What they find moves in days (`stale_build_days`, a worktree removed), the words say
-/// when it was found, and [`still_true`] drops what a report would now be wrong to offer.
+/// directories: tens of seconds of a core over two million entries. The disk is looked at every
+/// minute, so a disk past its line would otherwise keep the server listing without a pause. Once in
+/// thirty minutes a minute's sweep is 3% of a core. What they find moves in days
+/// (`stale_build_days`, a worktree removed), the words say when it was found, and [`still_true`]
+/// drops what a report would now be wrong to offer.
 const SWEPT_FRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// What the three sweeps found, and when they began.
 #[derive(Clone)]
 struct Swept {
     at: chrono::DateTime<chrono::Utc>,
+    ended: std::time::Instant,
+    took: std::time::Duration,
     /// The threshold `stale` was found with.
     days: u32,
     strays: Result<Vec<crate::fleet::Stray>, String>,
@@ -155,42 +157,33 @@ struct Swept {
 /// The sweeps' findings with the threshold `days`, at most [`SWEPT_FRESH`] old, less anything that
 /// is no longer so.
 fn swept(days: u32) -> Swept {
-    static SWEEPS: crate::util::Gate<Swept> = crate::util::Gate::new();
-    static TOOK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    use std::sync::atomic::Ordering::Relaxed;
-    let fresh = match cfg!(test) {
-        true => std::time::Duration::ZERO,
-        false => crate::util::paced(
-            SWEPT_FRESH,
-            std::time::Duration::from_millis(TOOK_MS.load(Relaxed)),
-        ),
+    static LAST: std::sync::Mutex<Option<Swept>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = |s: &Swept| {
+        !cfg!(test) && s.days == days && s.ended.elapsed() < crate::util::paced(SWEPT_FRESH, s.took)
     };
-    let sweep = move || {
-        let _name = crate::util::thread_named("disk-sweeps");
-        let began = std::time::Instant::now();
-        let found = Swept {
-            at: chrono::Utc::now(),
-            days,
-            strays: crate::fleet::substrate_strays(),
-            orphans: crate::fleet::orphaned_builds(),
-            stale: crate::fleet::stale_builds(days),
-        };
-        TOOK_MS.store(began.elapsed().as_millis() as u64, Relaxed);
-        Some(found)
+    let found = match last.take().filter(fresh) {
+        Some(found) => found,
+        None => sweep(days),
     };
-    let mut found = SWEEPS.get(fresh, sweep);
-    if found.as_ref().is_some_and(|f| f.days != days) {
-        SWEEPS.invalidate();
-        found = SWEEPS.get(fresh, sweep);
-    }
-    let nothing = || "the sweeps found no answer".to_string();
-    still_true(found.unwrap_or_else(|| Swept {
+    still_true(last.insert(found).clone())
+}
+
+/// The three sweeps, now.
+fn sweep(days: u32) -> Swept {
+    let _name = crate::util::thread_named("disk-sweeps");
+    let began = std::time::Instant::now();
+    let mut found = Swept {
         at: chrono::Utc::now(),
+        ended: began,
+        took: std::time::Duration::ZERO,
         days,
-        strays: Err(nothing()),
-        orphans: Err(nothing()),
-        stale: Err(nothing()),
-    }))
+        strays: crate::fleet::substrate_strays(),
+        orphans: crate::fleet::orphaned_builds(),
+        stale: crate::fleet::stale_builds(days),
+    };
+    (found.ended, found.took) = (std::time::Instant::now(), began.elapsed());
+    found
 }
 
 /// `found` less what has changed since, because two of the three are offered with an `rm -rf`: a

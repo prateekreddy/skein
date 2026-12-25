@@ -28,8 +28,36 @@ pub trait Reconciler: Send + Sync + 'static {
     fn first(&self) -> Duration {
         self.every()
     }
+    /// What it does not wait out its period for: any of these having happened has it run at once.
+    fn on(&self) -> &'static [Happened] {
+        &[]
+    }
     /// One pass: a line for each gap it closed, empty when there was none, or why it could not.
     fn pass(&self) -> Result<Vec<String>, String>;
+}
+
+/// Something skein did or saw that a reconciler may be waiting for ([`Reconciler::on`]), said with
+/// [`happened`] by whatever did it, which knows none of them by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Happened {
+    /// A box was started, stopped, restarted or removed here.
+    Boxes,
+    /// A row of the board changed, whoever changed it.
+    Board,
+    /// Something here freed or took disk.
+    Disk,
+    /// A GitHub credential was stored, replaced, forgotten or tried again.
+    Credentials,
+    /// A GitHub identity was added, changed or removed.
+    Identities,
+    /// An agent login was made, or reached a place that had none.
+    Logins,
+    /// The settings were saved.
+    Settings,
+    /// The list of repos was saved.
+    Repos,
+    /// The reconciler of this name ended a pass.
+    Pass(&'static str),
 }
 
 /// The longest list of closed gaps a status keeps from one pass.
@@ -65,9 +93,26 @@ pub struct Status {
 pub struct Entry {
     reconciler: Box<dyn Reconciler>,
     status: Mutex<Status>,
+    /// Ends the wait before the next pass.
+    wake: tokio::sync::Notify,
+    asked: Mutex<Asked>,
+}
+
+/// How far a reconciler is behind what it was asked to look at.
+struct Asked {
+    /// How many times it was asked, its start being the first, and how many of them a pass that
+    /// began afterwards has answered.
+    times: u64,
+    answered: u64,
+    /// When the oldest one not answered came.
+    since: std::time::Instant,
 }
 
 impl Entry {
+    fn asked(&self) -> std::sync::MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn status(&self) -> std::sync::MutexGuard<'_, Status> {
         self.status.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -96,6 +141,12 @@ impl Registry {
                 ..Default::default()
             }),
             reconciler: Box::new(reconciler),
+            wake: tokio::sync::Notify::new(),
+            asked: Mutex::new(Asked {
+                times: 1,
+                answered: 0,
+                since: std::time::Instant::now(),
+            }),
         });
         entries.push(entry.clone());
         Ok(entry)
@@ -117,10 +168,46 @@ impl Registry {
         Ok(entry)
     }
 
+    fn entries(&self) -> Vec<Arc<Entry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Have every reconciler that waits for `what` run at once, and once more when its pass is
+    /// already under way, since that one may have looked too early.
+    pub fn happened(&self, what: Happened) {
+        for entry in self.entries() {
+            if entry.reconciler.on().contains(&what) {
+                let mut asked = entry.asked();
+                if asked.times == asked.answered {
+                    asked.since = std::time::Instant::now();
+                }
+                asked.times += 1;
+                drop(asked);
+                entry.wake.notify_one();
+            }
+        }
+    }
+
+    /// Wait for the reconcilers `which` says to have answered what they were asked, each no longer
+    /// than `within` from when it was asked: one that hangs is waited for that once.
+    pub async fn caught_up(&self, which: impl Fn(&str) -> bool, within: Duration) {
+        let behind = |e: &Arc<Entry>| {
+            let asked = e.asked();
+            which(e.reconciler.name())
+                && asked.times != asked.answered
+                && asked.since.elapsed() < within
+        };
+        while self.entries().iter().any(behind) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Every reconciler's status, in the order they were registered.
     pub fn view(&self) -> Vec<Status> {
-        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.iter().map(|e| e.status().clone()).collect()
+        self.entries().iter().map(|e| e.status().clone()).collect()
     }
 }
 
@@ -128,6 +215,11 @@ impl Registry {
 pub fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(Registry::default)
+}
+
+/// Say on the server's registry that `what` happened. Nothing in a process that runs no loops.
+pub fn happened(what: Happened) {
+    registry().happened(what);
 }
 
 fn now() -> String {
@@ -195,31 +287,42 @@ pub fn tick(entry: &Entry) -> Result<Vec<String>, String> {
     let _name = crate::util::thread_named(entry.reconciler.name());
     let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.reconciler.pass()))
         .unwrap_or_else(|panic| {
-            let why = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "no message".into());
-            Err(format!("the pass panicked: {why}"))
+            Err(format!(
+                "the pass panicked: {}",
+                crate::util::panic_said(&*panic)
+            ))
         });
     end(entry, &got);
     got
 }
 
+/// [`tick`], then what follows it: the reconcilers waiting for this one's pass are asked, and only
+/// then does it count as having answered what it was asked before it began, so that nobody waiting
+/// for both sees a moment with neither behind ([`Registry::caught_up`]).
+fn turn(registry: &Registry, entry: &Entry) -> Result<Vec<String>, String> {
+    let asked = entry.asked().times;
+    let got = tick(entry);
+    registry.happened(Happened::Pass(entry.reconciler.name()));
+    entry.asked().answered = asked;
+    got
+}
+
 /// Register `reconciler` in `registry` and run it on a task of its own for as long as the runtime
 /// runs: [`Reconciler::first`], then a pass, then [`Reconciler::every`] after each pass ends, so a
-/// long pass is never overlapped by the next. Each closed gap is a line in the server's log; a
+/// long pass is never overlapped by the next. Either wait ends early when something it runs on
+/// happens ([`Reconciler::on`]). Each closed gap is a line in the server's log; a
 /// failure is a line when its reason differs from the last one's, so a fleet that is down for an
 /// hour is said once, not sixty times.
 pub fn start(registry: &'static Registry, reconciler: impl Reconciler) -> Result<(), String> {
     let entry = registry.add(reconciler)?;
     tokio::spawn(async move {
         let name = entry.reconciler.name();
-        tokio::time::sleep(entry.reconciler.first()).await;
+        let wait = |time: Duration| tokio::time::timeout(time, entry.wake.notified());
+        let _ = wait(entry.reconciler.first()).await;
         let mut said: Option<String> = None;
         loop {
             let pass = entry.clone();
-            match tokio::task::spawn_blocking(move || tick(&pass)).await {
+            match tokio::task::spawn_blocking(move || turn(registry, &pass)).await {
                 Ok(Ok(closed)) => {
                     said = None;
                     for line in closed {
@@ -235,7 +338,7 @@ pub fn start(registry: &'static Registry, reconciler: impl Reconciler) -> Result
                 // `tick` catches a panic in the pass; this is the blocking pool refusing the task.
                 Err(e) => eprintln!("skein: {name}: the pass did not run: {e}"),
             }
-            tokio::time::sleep(entry.reconciler.every()).await;
+            let _ = wait(entry.reconciler.every()).await;
         }
     });
     Ok(())

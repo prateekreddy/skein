@@ -265,7 +265,7 @@ fn a_full_disk_is_swept_once_for_many_health_reports() {
     skein::fleet::fleet_disk_usage();
     let mut seen = Listings::watch(&[root.clone(), home.join("repos")]);
 
-    let fix = skein::health::health_report().disk.fix;
+    let fix = skein::health::health_report()["disk"].fix.clone();
     let first = seen.take();
     assert_eq!(named(&fix), [true, true], "{fix}");
     assert!(
@@ -280,7 +280,7 @@ fn a_full_disk_is_swept_once_for_many_health_reports() {
 
     let mut later = Vec::new();
     for _ in 0..9 {
-        let fix = skein::health::health_report().disk.fix;
+        let fix = skein::health::health_report()["disk"].fix.clone();
         assert_eq!(named(&fix), [true, true], "{fix}");
         later.extend(seen.take());
     }
@@ -301,7 +301,7 @@ fn a_full_disk_is_swept_once_for_many_health_reports() {
     fs::remove_dir_all(&removed).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     fs::write(reused.join("debug/deps/other.d"), b"other: src\n").unwrap();
-    let fix = skein::health::health_report().disk.fix;
+    let fix = skein::health::health_report()["disk"].fix.clone();
     assert_eq!(named(&fix), [false, false], "{fix}");
 }
 

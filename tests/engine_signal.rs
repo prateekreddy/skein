@@ -1218,8 +1218,8 @@ fn the_trust_and_login_prompts_are_failed_checks() {
 
     let report = skein::health::health_report();
     for (what, check) in [
-        ("folder trust", &report.agent_trust),
-        ("agent login", &report.agent_login),
+        ("folder trust", &report["agent_trust"]),
+        ("agent login", &report["agent_login"]),
     ] {
         assert!(
             check.is_fault() && check.detail.contains(NAME) && check.fix.contains(NAME),
@@ -1229,8 +1229,7 @@ fn the_trust_and_login_prompts_are_failed_checks() {
         assert!(
             report
                 .checks()
-                .iter()
-                .any(|(label, c)| *label == what && c.is_fault()),
+                .any(|(label, c)| label == what && c.is_fault()),
             "`{what}` is not in the list the work queue's setup rows are made from"
         );
     }
@@ -1254,10 +1253,10 @@ fn the_trust_and_login_prompts_are_failed_checks() {
     .unwrap();
     let report = skein::health::health_report();
     assert!(
-        !report.agent_login.is_fault() && report.agent_trust.is_fault(),
+        !report["agent_login"].is_fault() && report["agent_trust"].is_fault(),
         "a box whose home holds a working login is said to be at the sign-in screen, from the \
          word its boot record was written with: {:?}",
-        report.agent_login
+        report["agent_login"]
     );
     fs::remove_file(&credential).unwrap();
 
@@ -1284,22 +1283,21 @@ fn the_trust_and_login_prompts_are_failed_checks() {
     launched(1, 0);
     let report = skein::health::health_report();
     assert!(
-        !report.agent_trust.is_fault() && report.agent_login.is_fault(),
+        !report["agent_trust"].is_fault() && report["agent_login"].is_fault(),
         "a sandboxed agent's box is still said to be at the trust question, or its login was \
          cleared with it: {:?} {:?}",
-        report.agent_trust,
-        report.agent_login
+        report["agent_trust"],
+        report["agent_login"]
     );
     launched(0, 1);
     let report = skein::health::health_report();
     assert!(
-        report.agent_trust.is_fault()
-            && report
-                .agent_trust
+        report["agent_trust"].is_fault()
+            && report["agent_trust"]
                 .detail
                 .contains("CLAUDE_CODE_IGNORE_PERSISTED_TRUST"),
         "an agent that ignores persisted trust is not said to be asked why: {:?}",
-        report.agent_trust
+        report["agent_trust"]
     );
     fs::remove_file(own_report(NAME, skein::reports::LAUNCH)).unwrap();
 
@@ -1307,11 +1305,11 @@ fn the_trust_and_login_prompts_are_failed_checks() {
     write_mod(signal("waiting", 0));
     let report = skein::health::health_report();
     assert!(
-        !report.agent_trust.is_fault() && !report.agent_login.is_fault(),
+        !report["agent_trust"].is_fault() && !report["agent_login"].is_fault(),
         "a box whose mod has reported since its start is still said to be at a setup prompt: \
          {:?} {:?}",
-        report.agent_trust,
-        report.agent_login
+        report["agent_trust"],
+        report["agent_login"]
     );
 }
 
