@@ -100,6 +100,18 @@ fn machine_req(
     path: &str,
     body: &str,
 ) -> (u16, String) {
+    machine_req_saying(port, identity_dir, method, path, "", body)
+}
+
+/// [`machine_req`] with `headers`, each ending in a line break.
+fn machine_req_saying(
+    port: &str,
+    identity_dir: &Path,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> (u16, String) {
     std::fs::create_dir_all(identity_dir).unwrap();
     let id = skein::machine::tls::identity_in(identity_dir).unwrap();
     let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
@@ -110,7 +122,7 @@ fn machine_req(
     write!(
         tls,
         "{method} {path} HTTP/1.1\r\nHost: {port}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         Content-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -1095,6 +1107,50 @@ fn a_job_and_a_repos_first_question_go_through_the_tunnel() {
     assert_eq!(
         said,
         "mini-01 does not take jobs from other machines now; running here"
+    );
+}
+
+/// **Every job and repo route refuses a paired machine that speaks another protocol, or does not
+/// say which it speaks, before the route runs; the status is still answered.**
+///
+/// What would make it fail: a route left out of `same_protocol`'s layer (its own answer to `{}`
+/// comes back), or the hello put under it (a machine could not learn that the other's differs).
+#[test]
+fn a_machine_of_another_protocol_is_refused_on_every_job_and_repo_route() {
+    use skein::machine::pair::{PROTOCOL, PROTOCOL_HEADER};
+    use skein::{machine::repo, remotejob};
+    let (mini_home, max_home) = (token_home("proto-mini"), token_home("proto-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let identity = max_home.join("private/machine");
+    let other = format!("{PROTOCOL_HEADER}: {}\r\n", PROTOCOL + 1);
+    let same = format!("{PROTOCOL_HEADER}: {PROTOCOL}\r\n");
+    for path in [
+        remotejob::OFFER_PATH,
+        remotejob::SEND_PATH,
+        remotejob::OUTPUT_PATH,
+        remotejob::STOP_PATH,
+        repo::ROOM_PATH,
+        repo::SEND_PATH,
+        repo::START_PATH,
+    ] {
+        for says in ["", other.as_str()] {
+            let (status, raw) = machine_req_saying(&port, &identity, "POST", path, says, "{}");
+            assert_eq!(status, 426, "{path} was served to {says:?}: {raw}");
+            assert!(
+                raw.contains("mini-01 runs a different skein from the machine asking it"),
+                "{raw}"
+            );
+        }
+        let (status, raw) = machine_req_saying(&port, &identity, "POST", path, &same, "{}");
+        assert!(status != 426 && status != 0, "{path}: {raw}");
+    }
+    assert_eq!(
+        hello_from(&port, &identity, &fleet_id(&max_home)).0,
+        200,
+        "a status was refused for its protocol"
     );
 }
 

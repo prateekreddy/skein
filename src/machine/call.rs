@@ -6,7 +6,9 @@
 //! same handshake, over both pins, with the body streamed and the wait and the answer's size the
 //! caller's to choose.
 
-use super::pair::{only_loopback_in_a_test, open, peers, reach_of, Peer};
+use super::pair::{
+    only_loopback_in_a_test, open, other_protocol, peers, reach_of, Peer, PROTOCOL, PROTOCOL_HEADER,
+};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +18,8 @@ use std::time::Duration;
 pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The protocol it says it speaks ([`PROTOCOL_HEADER`]).
+    protocol: Option<u32>,
 }
 
 impl Reply {
@@ -50,8 +54,10 @@ pub struct Wait {
     pub max_reply: u64,
 }
 
-/// Send one request to `peer`'s machine port, where [`reach_of`] says it is, over both pins: the body written as it goes, and the
-/// answer read for as long and as far as `wait` says.
+/// Send one request to `peer`'s machine port, where [`reach_of`] says it is, over both pins: the
+/// body written as it goes, and the answer read for as long and as far as `wait` says. A machine
+/// that carried the request out and does not say it speaks [`PROTOCOL`] answers here as one that
+/// refused it.
 pub fn call(
     home: &Path,
     peer: &Peer,
@@ -67,7 +73,7 @@ pub fn call(
     let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {at}\r\nContent-Type: {content_type}\r\n\
-         Content-Length: {len}\r\nConnection: close\r\n\r\n",
+         Content-Length: {len}\r\n{PROTOCOL_HEADER}: {PROTOCOL}\r\nConnection: close\r\n\r\n",
         content_type = body.content_type,
         len = body.len,
     );
@@ -82,7 +88,16 @@ pub fn call(
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
         Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
     }
-    parse_reply(&raw).ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))
+    let reply = parse_reply(&raw)
+        .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;
+    if reply.status == 200 && reply.protocol != Some(PROTOCOL) {
+        return Ok(Reply {
+            status: 426,
+            body: other_protocol(&peer.name).into_bytes(),
+            ..reply
+        });
+    }
+    Ok(reply)
 }
 
 /// An HTTP/1.1 answer read to its end: its status, and its body, unchunked when it was chunked.
@@ -101,12 +116,21 @@ fn parse_reply(raw: &[u8]) -> Option<Reply> {
         let l = l.to_ascii_lowercase();
         l.starts_with("transfer-encoding:") && l.contains("chunked")
     });
+    let protocol = head.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.eq_ignore_ascii_case(PROTOCOL_HEADER)
+            .then(|| value.trim().parse().ok())?
+    });
     let body = if chunked {
         unchunk(rest)?
     } else {
         rest.to_vec()
     };
-    Some(Reply { status, body })
+    Some(Reply {
+        status,
+        body,
+        protocol,
+    })
 }
 
 fn unchunk(mut rest: &[u8]) -> Option<Vec<u8>> {
@@ -125,8 +149,104 @@ fn unchunk(mut rest: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What a stand-in machine port does with one request, given its path and body: a status and
+    /// a body, or nothing, which closes the connection with no answer.
+    pub(crate) type Answers = Box<dyn FnMut(&str, &[u8]) -> Option<(u16, Vec<u8>)> + Send>;
+
+    /// A paired machine called `mini-01` on loopback, recorded in `home`, whose machine port is
+    /// `answers`, saying it speaks `protocol`.
+    pub(crate) fn stand_in(home: &Path, protocol: Option<u32>, mut answers: Answers) -> Peer {
+        let far = crate::testutil::tempdir();
+        let dir = crate::state::home::machine(&far);
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = super::super::tls::identity_in(&dir).unwrap();
+        let config = super::super::tls::server_config(&id).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = Peer {
+            fleet_id: "f1ee7mini".into(),
+            name: "mini-01".into(),
+            address: Some(listener.local_addr().unwrap().to_string()),
+            paired_at: 0,
+            fingerprint: id.fingerprint.clone(),
+            ssh: None,
+        };
+        let record = crate::state::home::machine(home).join("peers.json");
+        crate::jobs::write_json(&record, &[&peer]).unwrap();
+        std::thread::spawn(move || {
+            for sock in listener.incoming().flatten() {
+                let conn = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, sock);
+                let Some((path, body)) = request(&mut tls) else {
+                    continue;
+                };
+                let Some((status, said)) = answers(&path, &body) else {
+                    continue;
+                };
+                let speaks = protocol
+                    .map(|n| format!("{PROTOCOL_HEADER}: {n}\r\n"))
+                    .unwrap_or_default();
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\n{speaks}Content-Length: {}\r\n\r\n",
+                    said.len()
+                );
+                let _ = tls.write_all(&[head.as_bytes(), &said].concat());
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        peer
+    }
+
+    fn request(tls: &mut impl Read) -> Option<(String, Vec<u8>)> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            tls.read_exact(&mut byte).ok()?;
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).ok()?;
+        let path = head.split(' ').nth(1)?.to_string();
+        let len = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Content-Length: "))?;
+        let mut body = vec![0; len.parse().ok()?];
+        tls.read_exact(&mut body).ok()?;
+        Some((path, body))
+    }
+
+    /// **An answer that does not say this protocol reads as a refusal**, whichever route gave it,
+    /// and one that says it is the answer. What would make it fail: the answer's header not read
+    /// (an older skein, which drops a field it does not know, is taken at its word).
+    #[test]
+    fn an_answer_from_another_protocol_is_a_refusal() {
+        let _g = crate::testutil::env_lock();
+        for (protocol, status) in [
+            (None, 426),
+            (Some(PROTOCOL + 1), 426),
+            (Some(PROTOCOL), 200),
+        ] {
+            let home = crate::testutil::tempdir();
+            let peer = stand_in(
+                &home,
+                protocol,
+                Box::new(|_, _| Some((200, b"yes".to_vec()))),
+            );
+            let body = Body {
+                content_type: "application/json",
+                len: 2,
+                write: &mut |w| w.write_all(b"{}"),
+            };
+            let wait = Wait {
+                for_answer: Duration::from_secs(20),
+                max_reply: 1 << 10,
+            };
+            let reply = call(&home, &peer, "POST", "/machine/anything", body, wait).unwrap();
+            assert_eq!(reply.status, status, "{protocol:?}: {}", reply.said());
+        }
+    }
 
     /// An answer is read whether it came with a length or in chunks. What would make it fail:
     /// taking a chunked body as it stands, sizes and all, which no JSON reader parses.

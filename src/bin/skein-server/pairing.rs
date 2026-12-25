@@ -377,6 +377,29 @@ async fn pinned(
     }
 }
 
+/// A route that serves only a machine speaking this one's protocol, as its request says in
+/// `machine::pair::PROTOCOL_HEADER`; any other is refused before the route runs. The answer says
+/// this machine's own.
+async fn same_protocol(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use skein::machine::pair::{other_protocol, PROTOCOL, PROTOCOL_HEADER};
+    let theirs = req
+        .headers()
+        .get(PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let mut answer = match theirs {
+        Some(PROTOCOL) => next.run(req).await,
+        _ => refused(
+            StatusCode::UPGRADE_REQUIRED,
+            other_protocol(&skein::machine::status().machine),
+        ),
+    };
+    answer
+        .headers_mut()
+        .insert(PROTOCOL_HEADER, axum::http::HeaderValue::from(PROTOCOL));
+    answer
+}
+
 /// What this machine says about itself to a paired machine (SKEIN-1741): who it is, the protocol,
 /// its architecture and switches (`machine::status`), its cores (`jobs::limits`) and those free
 /// now, from the heavy-work queue's last tick when that tick is recent.
@@ -483,10 +506,11 @@ impl skein::reconcile::Reconciler for MachineLook {
 /// (`docs/designs/jobs-on-another-machine.md`, "Finding and trusting each other"). Routes above
 /// the `route_layer` are pinned; the pairing, below it, is the one a certificate nobody has pinned
 /// may reach, and it pairs only with the code.
+///
+/// A job's and a repo's routes serve only a machine of this protocol ([`same_protocol`]). The hello
+/// and the forget serve any, since the hello is how the other's protocol is learnt.
 fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
-    Router::new()
-        .route(skein::machine::pair::HELLO_PATH, post(machine_hello))
-        .route(skein::machine::pair::FORGET_PATH, post(machine_forget))
+    let work = Router::new()
         // A job from a paired machine (SKEIN-1743): its list, then the job and its files, which
         // may be any size, unpacked as they arrive.
         .route(
@@ -524,6 +548,11 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
             skein::machine::repo::START_PATH,
             post(super::repomove::machine_repo_start),
         )
+        .route_layer(axum::middleware::from_fn(same_protocol));
+    Router::new()
+        .route(skein::machine::pair::HELLO_PATH, post(machine_hello))
+        .route(skein::machine::pair::FORGET_PATH, post(machine_forget))
+        .merge(work)
         .route_layer(axum::middleware::from_fn(pinned))
         .route(skein::machine::pair::PAIR_PATH, post(machine_pair))
         .layer(axum::Extension(Caller(seen)))
