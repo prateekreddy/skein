@@ -870,6 +870,60 @@ fn a_second_job_in_a_box_is_filed_before_it_waits_for_the_boxs_lock() {
     finish_within(first, Duration::from_secs(10)).unwrap();
 }
 
+/// **A job filed past its box's limit is told that is why it waits, and runs once one of the box's
+/// jobs ends** (SKEIN-2076). The box's other jobs are requests held by this test's own process.
+///
+/// What would make it fail: the job left out of the box's view (its wrapper hears nothing of it,
+/// says after 30 s that the queue is not running, and runs the command outside it).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_past_its_boxs_limit_waits_and_is_told_why() {
+    let most = skein::jobs::PER_BOX;
+    let fleet = Fleet::new(
+        "skein-job-limit",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2 * most as u32,
+    );
+    let file = |n: usize, state: &str| {
+        let id = format!("j-{n:02}");
+        let request = serde_json::json!({
+            "id": id, "argv": ["true"], "cwd": "/", "pid": std::process::id(), "cores": 1,
+            "state": state,
+        });
+        let path = fleet.places.requests.join(&fleet.name);
+        fs::write(path.join(format!("{id}.json")), request.to_string()).unwrap();
+    };
+    (0..most).for_each(|n| file(n, "waiting"));
+    eventually(
+        Duration::from_secs(10),
+        "the box is not at its limit",
+        || (fleet.queue().jobs.len() == most).then_some(()),
+    );
+    let child = fleet
+        .wrapper()
+        .args(["run", "--id", "j-over", "--cores", "1", "--", "echo", "ran"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let state = fleet.places.states.join(&fleet.name);
+    let told = eventually(Duration::from_secs(10), "it is not told", || {
+        let view = skein::jobs::read_view(&state)?;
+        view.jobs.into_iter().find(|j| j.id == "j-over")
+    });
+    assert_eq!(told.state, "waiting");
+    let why = format!("this box already has {most} jobs waiting or running");
+    assert!(told.reason.starts_with(&why), "{}", told.reason);
+    assert_eq!(fleet.queue().jobs.len(), most, "it was queued all the same");
+    // Long enough for the wrapper, which looks once a second, to say it.
+    std::thread::sleep(Duration::from_secs(3));
+    file(0, "done");
+    let (out, err) = finish_within(child, Duration::from_secs(20)).unwrap();
+    assert_eq!(out, "ran\n", "{err}");
+    assert!(err.contains(&why), "{err}");
+    let ran = fleet.queue().jobs.into_iter().find(|j| j.id == "j-over");
+    assert!(ran.is_some_and(|j| j.granted_cores == 1), "{err}");
+}
+
 /// **A job ends with one line saying what it asked for and what it used, as skein measured it
 /// from the job's own cgroup** (SKEIN-1421).
 ///

@@ -138,7 +138,8 @@ pub const VISITING: &str = crate::repos::VISITING_PREFIX;
 pub const BEHIND_LOCAL: &str = "this machine's own jobs go first";
 
 /// How many jobs one box may have waiting or running at once. A box that writes more files than
-/// this has the rest left unread until earlier ones finish: the queue is shared, and one box must
+/// this has the rest left out of the queue until earlier ones finish, and its view says so of each
+/// ([`past_the_limit`]): the queue is shared, and one box must
 /// not be able to fill it (docs/decisions/the-warden-is-a-separate-host-service.md §8.5).
 pub const PER_BOX: usize = 20;
 
@@ -1543,6 +1544,44 @@ fn prune(queue: &mut Queue, now: DateTime<Utc>) {
         .retain(|j| j.is_active() || secs_between(&j.ended, now) < KEEP_FINISHED.as_secs() as i64);
 }
 
+/// The jobs of box `name` that wait outside the queue because it has [`PER_BOX`] in it already, for
+/// its view: without them the wrapper of each would take it that skein is not answering, and run its
+/// command outside the queue. Every other request of a live wrapper is in the queue once [`merge`]
+/// has run.
+fn past_the_limit(
+    queue: &Queue,
+    name: &str,
+    requests: &BTreeMap<String, Request>,
+    alive: &dyn Fn(&str, u32, Option<u64>) -> bool,
+) -> Vec<ViewJob> {
+    let queued: BTreeSet<&str> = queue
+        .jobs
+        .iter()
+        .filter(|j| j.box_name == name)
+        .map(|j| j.id.as_str())
+        .collect();
+    requests
+        .iter()
+        .filter(|(id, r)| {
+            !queued.contains(id.as_str())
+                && !matches!(r.state.as_str(), "cancelled" | "done")
+                && alive(name, r.pid, r.started)
+        })
+        .map(|(id, r)| ViewJob {
+            id: id.clone(),
+            command: short_command(&r.argv),
+            state: "waiting".into(),
+            cores: r.cores.unwrap_or(0),
+            min: r.min.unwrap_or(0),
+            reason: format!(
+                "this box already has {PER_BOX} jobs waiting or running, the most one box may \
+                 have; this one joins the queue when one of them ends"
+            ),
+            ..ViewJob::default()
+        })
+        .collect()
+}
+
 /// Box `name`'s view of the queue.
 ///
 /// Its own jobs, in the order skein saw them, each with its place in the order waiting jobs go
@@ -2036,7 +2075,11 @@ pub fn tick(
         if !state.is_dir() {
             continue;
         }
-        let view = view_for(&queue, &name, pool, now);
+        let mut view = view_for(&queue, &name, pool, now);
+        if let Some(mine) = requests.get(&name) {
+            view.jobs
+                .extend(past_the_limit(&queue, &name, mine, &alive));
+        }
         let prev = read_view(&state);
         // A box with nothing to show and no view yet gets none: most boxes never queue anything.
         if prev.is_none() && view.jobs.is_empty() {
