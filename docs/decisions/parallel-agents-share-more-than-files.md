@@ -27,7 +27,7 @@ worktrees and running processes — and writes the rules for them into every age
   every agent in the tree. Measure and sabotage in a throwaway clone
   (`git clone --no-hardlinks --shared . <scratch>`), never in a tree other agents are using.
 - **What a verification is reading.** A red gate in a tree where agents are live is not evidence:
-  `prose-check` went red and green seconds apart there, its count moving while another agent edited
+  one went red and green seconds apart there, its count moving while another agent edited
   under it, so a push is verified in a clean clone at the exact sha. And a changed md5 proves a
   file changed, not that the named plant applied: a two-part plant whose first half silently
   matched nothing made a colleague's correct work look broken, and a test binary built from

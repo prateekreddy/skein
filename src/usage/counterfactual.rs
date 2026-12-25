@@ -44,9 +44,8 @@
 //!
 //! A `Read`, `Grep`, `Glob` or `LS` whose path has a directory named in `docs/not-ours.txt` —
 //! version control, installed dependencies, build output, the `upstream/` submodule — is what a
-//! `PreToolUse` hook would deny. That list is `tools/prose-check.py`'s `NOT_OURS`, moved into a
-//! data file both read, so there is one list: the script opens it when it runs, and this file
-//! embeds it when skein is built, because `skein usage` runs where the checkout may not be.
+//! `PreToolUse` hook would deny. This file
+//! embeds that list when skein is built, because `skein usage` runs where the checkout may not be.
 //!
 //! The baseline is every such result; it is a **ceiling**, since a denial still costs its own short
 //! refusal. A skip is **unsafe** when a later `Bash` command in the same transcript names the same
@@ -311,8 +310,7 @@ fn is_partial(input: Option<&serde_json::Value>) -> bool {
 
 // ─────────────────────────────── T6's list ───────────────────────────────
 
-/// `docs/not-ours.txt`, the one list of directories that are not a repository's own text, which
-/// `tools/prose-check.py` reads as `NOT_OURS`.
+/// `docs/not-ours.txt`, the one list of directories that are not a repository's own text.
 const NOT_OURS_TXT: &str = include_str!("../../docs/not-ours.txt");
 
 fn not_ours() -> impl Iterator<Item = &'static str> {

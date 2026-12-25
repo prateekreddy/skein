@@ -816,7 +816,7 @@ def _check_cuts():
         "rustcut self-check: line count moved (swallow fixture)"
     )
 
-    # `uncommented` is length-agnostic but NOT line-agnostic: `prose-check` reports `file:line`
+    # `uncommented` is length-agnostic but NOT line-agnostic: the gates report `file:line`
     # against it, so a comment that takes its newlines with it slides every finding below it.
     assert code.count("\n") == shipped.count("\n"), (
         "rustcut self-check: uncommented() dropped the newlines a comment spanned, so every line "

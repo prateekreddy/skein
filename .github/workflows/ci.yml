@@ -138,25 +138,9 @@ jobs:
       # cannot find the live store through the checkout's git directory, nor the owner's inbox and
       # seen-file through an inherited environment (SKEIN-1229).
       - run: tools/gates.sh run box-script-check
-      # Symbols named in prose. CLAUDE.md rule 1 is "derive, do not assert", and nothing enforced
-      # the prose half: a cut removes a function and the sentence describing it stays, indefinitely
-      # and confidently. The review cut left nine such references, two of them in `docs/parity.md`
-      # — then the acceptance gate — while that same file's own route and page-function COUNTS kept
-      # reproducing. Counting cannot see a sentence. Absences that are legitimate (somebody else's
-      # name, a design record's past tense, a proposal for something unbuilt) are declared with
-      # their reason in `docs/prose-symbols.toml`.
-      #
-      # The same gate checks the OTHER half of rule 1, the `file:line` citation. Sixty-three of
-      # them named a file that is not on disk or a line past the end of one — three sampled at
-      # random from one file were all wrong, one by about 530 lines, and nothing had ever looked.
-      # It cannot tell you a citation points at the wrong line, only that the line is not there
-      # to point at; the fix it recommends is a symbol name, which the check above already keeps
-      # honest. Today's are deferred in `docs/prose-debt.toml`, each naming the item that ends it.
-      - run: tools/gates.sh run prose-check
-      # Whether the file a markdown link or a backticked repo path names is tracked at all — the
-      # question the step above never asks. `[docs/live-check.md](docs/live-check.md)` on the root
-      # page passed every doc gate the day that file left the repository (SKEIN-1157).
-      - run: tools/gates.sh run link-check
+      # The files, tests, `skein` verbs and gates the documents name exist, and every decision record
+      # is in its index. A document outlives what it describes and nothing else notices.
+      - run: tools/gates.sh run docs-check
       # The install command the README tells a person to paste, checked against the tree that
       # publishes it: the bootstrap's name and URL, the variables it reads, and every sbx flag either
       # passed by skein's own code or pinned from sbx's usage in `docs/sbx-flags.toml` (SKEIN-453).

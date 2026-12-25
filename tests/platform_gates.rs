@@ -464,7 +464,7 @@ fn the_skip_scanner_reads_every_spelling_that_actually_skips() {
 ///
 /// A LIFETIME is not a token here — `'a` has no closing quote — so the caller steps over that
 /// quote as one ordinary byte rather than hunting for a close that does not exist. Deliberately
-/// the same rule as `tools/rustcut.py::skip_token`, which is what `tools/prose-check.py` reads
+/// the same rule as `tools/rustcut.py::skip_token`, which the gates in `tools/` read
 /// Rust through; the crate boundary is why there are two and not one, the same bargain
 /// `common::bwrap_works` and `testutil::bwrap_works` already make.
 fn token_end(b: &[u8], i: usize) -> Option<(usize, bool)> {
@@ -565,9 +565,7 @@ fn token_end(b: &[u8], i: usize) -> Option<(usize, bool)> {
 /// comment, which is prose bent around a scanner: the sentence then says something slightly other
 /// than what its author meant, and nothing records why.
 ///
-/// `tools/prose-check.py` had already solved this for itself — it cuts comments with
-/// `tools/rustcut.py` before deciding which symbols the tree still has, for exactly this reason.
-/// This is that, in Rust.
+/// So comments are cut first, as `tools/rustcut.py` cuts them for the gates in `tools/`.
 ///
 /// Literals are KEPT, and that is not an oversight: the tool name in `have("jq")` is itself a string
 /// literal, so a cutter that dropped literals would blind the clause it exists to sharpen. The
@@ -896,8 +894,7 @@ fn capability_askers() -> Vec<(String, String)> {
 fn every_binary_that_skips_declares_what_this_machine_needs() {
     // This file is the scanner, and every needle below is a literal in it — so scanning itself
     // reports itself. Excluded, and excluded by asking the compiler which file this is rather than
-    // by writing the name down: the name written down is itself a mention, and `tools/prose-check.py`
-    // reads every non-comment string in `tests/` when it decides which symbols the tree still has.
+    // by writing the name down.
     // (Spelling the needles in halves instead is what the first three runs of this test did, and it
     // made them unreadable.) There are no guards here to miss: a platform gate in this file is a
     // `#[cfg]`, which the test above covers.

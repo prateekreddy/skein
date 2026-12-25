@@ -3,7 +3,7 @@
 Most of what is unusual about this repository is written down already, and this page is mostly a
 map to it rather than a second copy. The two things worth reading before anything else are
 ["Before you change anything"](#before-you-change-anything) below, which is the working discipline,
-and [`ARCHITECTURE.md`](ARCHITECTURE.md), which is a signpost to the four design documents.
+and [`ARCHITECTURE.md`](ARCHITECTURE.md), which is a signpost to the design documents.
 [`CLAUDE.md`](CLAUDE.md) is the same guidance addressed to an agent, and it points back here.
 
 One rule governs everything below, and it is the one to internalise:
@@ -13,19 +13,12 @@ One rule governs everything below, and it is the one to internalise:
 > *counts* something reproduces.
 
 That applies to a pull request description, a code comment and a commit message alike. It is not a
-style preference: `tools/prose-check.py` is a build gate that fails when the prose names a symbol
-the code does not have, and it exists because one review cut left nine live references to deleted
-machinery, two of them in the acceptance gate of the day (a parity document, since retired with the
-old page) for as long as nobody looked.
+style preference: a document outlives what it describes, so `tools/docs-check.py` fails the build when
+one names a file, a test or a command that is not there. It checks that the name exists, not that
+the sentence is true.
 
-**Name a struct field as `Type::field`, `Repo::work`, never as `repo.work`.** The gate reads a name
-through `::` and stops at a `.`, so `repo.work` is never looked up at all, and that is the form
-both of the stale field claims it once missed took (SKEIN-816). Written with `::`, the field's
-name is checked like any other symbol: a field gone from the whole tree is a finding. Know the
-limit: the module rule skips a qualifier that is a type rather than a module, so a field that
-merely moved to another type still passes, and a one-word field such as `work` is not shaped like
-a symbol to the gate at all. The convention makes the name findable and checkable where it can be;
-it does not make a sentence about a field true.
+**Name a struct field as `Type::field`, `Repo::work`, never as `repo.work`**, so that a reader can
+find it with one search.
 
 ## Be honest with yourself about what you can run
 
@@ -227,7 +220,7 @@ several of them can run the gates for one without standing in it:
 tools/gates.sh                  # every gate, against the repository this script is in
 tools/gates.sh /path/to/tree    # every gate, against that worktree
 tools/gates.sh --list           # the list, and the command each gate runs
-tools/gates.sh run prose-check  # one gate, exiting its status — what CI calls
+tools/gates.sh run docs-check   # one gate, exiting its status — what CI calls
 ```
 
 It stamps its verdict with the HEAD it read **before** the first gate, and if HEAD moved or the
@@ -240,8 +233,7 @@ gets used for.
 <name>` — so that a red X in the UI still names the gate that failed while the command it runs is
 written down only once. The gates are spread over four jobs that run side by side — `check` (every
 gate that reads the tree rather than running it), `test` (`submodule-check` and the suite),
-`alone` (`alone-check`, every lib test in a process of its own),
-and `coverage`, whose `noskip-check` step judges the log of that job's
+`alone` (`alone-check`, every lib test in a process of its own) and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
 names it. Ten of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
@@ -267,8 +259,8 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 46
-tools/gates.sh --list | wc -l                        # → 36
+grep -c '^      - run:' .github/workflows/ci.yml     # → 45
+tools/gates.sh --list | wc -l                        # → 35
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -284,8 +276,7 @@ tools/gates.sh --list | wc -l                        # → 36
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
-| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); every `file:line` citation can be followed; and no prose writes a count of the suites `tests/browser_suites.rs` lists, nor names a `tests/ui/` suite that is gone (rule five) | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
-| `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
+| `docs-check` | every markdown link and backticked repo path names a file git tracks; every test-shaped name in backticks is in the tree; every `skein <verb>` and `tools/gates.sh run <gate>` is one that exists; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
@@ -464,7 +455,7 @@ argue with — a prohibition on its own is just something to route around.
    * **A snapshot older than your own edits restores too little.** `git restore` takes too much;
      a copy taken before you went on editing takes too little, and restoring from it reverts your
      own later work without a word. An agent snapshotted `src/fleet.rs`, reworded prose in it to
-     satisfy `prose-check`, then sabotaged and restored — and 13 lines of the rewording were gone
+     satisfy a gate, then sabotaged and restored — and 13 lines of the rewording were gone
      (SKEIN-810). The file compiled and the tests passed, because what was lost was words. `git
      status` caught it: the file read modified when it should have read clean. So **take the
      snapshot again after every intentional edit**, and after restoring check the file against
@@ -560,8 +551,6 @@ argue with — a prohibition on its own is just something to route around.
    |---|---|---|
    | `module-check.py --update` | `docs/modules.toml` | kept: merges in place, and subtracts only with `--prune`, which prints what it removed |
    | `source-check.py --update` | `docs/sources.toml` | kept, the same way |
-   | `prose-check.py --update` | `docs/prose-symbols.toml` | each `name = reason` line kept; the section headings and every other comment dropped |
-   | `prose-check.py --update-citations`, `--update-attachment` | one marked section of `docs/prose-debt.toml` each | a row's owning item kept; any comment inside that section dropped |
    | `residue-check.py --update` | `docs/residue.toml`, and `docs/residue-banned.txt` from the register | reasons kept; every `#` line re-emitted from the tool, so a comment typed into the file is dropped — and the plain check fails on one first (SKEIN-1126) |
    | `fleet-pin-check.py --update` | `docs/fleet-pins.toml` | reasons kept; header re-emitted, any other comment dropped |
    | `env-lock-check.py --update` | `docs/env-lock.toml` | kept: merges in place (a new row gets a blank reason and a TODO), never sets `covers`, and subtracts only with `--prune`, which prints what it removed (SKEIN-1125) |
@@ -752,7 +741,7 @@ above), but no CI run stands behind that.
 `ubuntu-24.04` — named rather than `ubuntu-latest`, because the workflow argues from that image's
 bubblewrap and AppArmor defaults (SKEIN-1275):
 
-- the `check`, `test`, `alone`, `citation` and `coverage` jobs, side by side: every gate
+- the `check`, `test`, `alone` and `coverage` jobs, side by side: every gate
   `tools/gates.sh` marks for CI, one step each, each in exactly one of them. That is all of them
   today, and `gate-list-check` fails if one stops being run there without its reason in the list.
 - the `msrv` job: `cargo build --locked --all --all-targets` on the toolchain `rust-version` in

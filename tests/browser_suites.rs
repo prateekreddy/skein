@@ -613,8 +613,7 @@ fn shared_lanes() -> &'static Lanes {
 /// a suite and the concurrent one is not — which is the argument for the knob, restated by
 /// arithmetic. The enumeration above is what was timed; [`BROWSER_SUITES`] is what runs, and the
 /// two are meant to be compared by eye rather than reconciled into a number here, because a number
-/// here is a fact stated twice and the second copy is the one that rots (`tools/prose-check.py`,
-/// rule five, refuses one).
+/// here is a fact stated twice and the second copy is the one that rots.
 fn run_all(suites: &[&str]) -> Option<Vec<String>> {
     run_all_in(shared_lanes(), lanes(), suites, &run)
 }

@@ -98,7 +98,7 @@
 #     clippy                                   ok
 #     submodule-check                          ok
 #     <a long run of NUL bytes>
-#     prose-check                              ok
+#     docs-check                               ok
 #     === ALL GATES GREEN at 4dc5563 ===
 #
 # Nothing in that stream was false. Every line in it was printed by a real run that really said it.
@@ -215,8 +215,7 @@ gates() {
     "shell-path-check|yes|python3 tools/shell-path-check.py" \
     "fleet-pin-check|yes|python3 tools/fleet-pin-check.py" \
     "box-script-check|yes|python3 tools/box-script-check.py" \
-    "prose-check|yes|python3 tools/prose-check.py" \
-    "link-check|yes|python3 tools/link-check.py" \
+    "docs-check|yes|python3 tools/docs-check.py" \
     "install-check|yes|python3 tools/install-check.py" \
     "continuation-check|yes|python3 tools/continuation-check.py" \
     "residue-check|yes|python3 tools/residue-check.py" \

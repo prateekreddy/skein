@@ -20,8 +20,7 @@
 #     below do it, because a BINARY has no module path to qualify through: `skein-server` is not
 #     a legal Rust identifier, and the last segment of that path is `server` — which IS a module
 #     of this tree, `tests/server/main.rs`, and has never held this test. So the `::` spelling sent a
-#     reader to a file where there was nothing to find, which `prose-check`'s module rule reported
-#     the moment `docs/*.toml` became a prose source.)
+#     reader to a file where there was nothing to find.)
 #   * `src/knock::the_grace_is_overridable_for_tests_and_sane_without_one` — took the lock. Its old
 #     comment argued that being the only reader made it safe; that argument is now the reason
 #     recorded against it, not a licence.

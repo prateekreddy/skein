@@ -6,7 +6,7 @@ shown apart from what the model claims; and a reading that did not see everythin
 it did not see, never a guess. Summaries are not to become chattier or terser.
 
 **Date.** 2026-08-24. The review engine this describes was removed afterwards; see
-[`review-engine-removed.md`](review-engine-removed.md). The citations in this document name lines as they stood at `595d9dfc`.
+[`review-engine-removed.md`](review-engine-removed.md). The files this record names are as they stood at `595d9dfc`.
 
 **Decided by.** The project owner, on reading the summaries in use: they hit exactly the level of
 detail wanted.
