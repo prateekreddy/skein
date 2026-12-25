@@ -10,7 +10,7 @@
 # `every_job_that_runs_the_suite_installs_every_package_the_coverage_job_does` still compares what
 # each job installs.
 name: suite-machine
-description: The pinned bubblewrap, proved; tmux; node; Playwright's chromium. What the suite needs not to skip.
+description: The pinned bubblewrap, proved; tmux; node; the pinned Claude Code; Playwright's chromium. What the suite needs not to skip.
 runs:
   using: composite
   steps:
@@ -145,6 +145,15 @@ runs:
     - uses: actions/setup-node@v7
       with:
         node-version: "22"
+    # The Claude Code that `src/claude-code.version` pins, for `tests/claude_files.rs`, which holds
+    # the files skein reads and writes of its against what it writes and reads. In a prefix of its
+    # own and never on PATH: the suite's other tests plant a `claude` of their own, and one that
+    # forgot to would run this.
+    - run: |
+        sudo install -d -o "$(id -un)" /opt/skein-claude
+        npm install --prefix /opt/skein-claude \
+          "@anthropic-ai/claude-code@$(tr -d '[:space:]' < src/claude-code.version)"
+      shell: bash
     # **The browser tier, which CI has never once run.**
     #
     # `tests/browser_suites.rs` runs the suites that need Playwright's chromium and skips them
