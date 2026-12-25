@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
-  fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
+  fleetMachineSub, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, FLEETSET_TELEMETRY_SAVED,
   fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine,
 } from "../src/fleetset.mjs";
@@ -30,7 +30,7 @@ test("Holds off refused over held repos says the server's sentence and hands bac
   assert.deepEqual(fleetSaveRefused(409, body), { said: "Not saved: mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] });
   assert.deepEqual(fleetSaveRefused(400, "too small"), { said: "Not saved: too small", repos: [] });
   assert.deepEqual(fleetSaveRefused(409, "not json"), { said: "Not saved: not json", repos: [] });
-  assert.equal(fleetMachineSub({ machine: "mini-01" }), "mini-01. Paired machines are listed below.");
+  assert.equal(fleetMachineSub({ machine: "mini-01" }), "mini-01");
   assert.equal(fleetMachineSub(null), "");
 });
 
@@ -156,19 +156,6 @@ test("a paired machine reads as its name, where it is reached, and when it paire
     "m3-max · its address is not known here yet, paired day 5");
 });
 
-test("an offered code says what to type on the other machine, and warns when nothing can reach it", () => {
-  // Fails if the address to type is left out, the expiry is dropped, or a machine that answers no
-  // other machine is shown a code with no warning.
-  const t = s => `t${s}`;
-  const open = fleetPairOffered({ code: "AAAA-BBBB-CCCC-DDDD-EEEE", expires_at: 9, address: "192.168.1.20:7879", answering_at: "0.0.0.0:7879" }, t);
-  assert.equal(open.code, "AAAA-BBBB-CCCC-DDDD-EEEE");
-  assert.match(open.line, /until t9/);
-  assert.match(open.line, /type 192\.168\.1\.20:7879 and this code/);
-  assert.equal(open.warn, "");
-  const shut = fleetPairOffered({ code: "AAAA-BBBB-CCCC-DDDD-EEEE", expires_at: 9, address: "x:1", answering_at: null }, t);
-  assert.match(shut.warn, /not answering other machines/);
-});
-
 test("a refused pairing says the server's sentence, not its JSON", () => {
   // Fails if the `{ error }` body is shown raw.
   assert.equal(fleetPairRefused(502, JSON.stringify({ error: "nothing answered at x:1" })), "Not paired: nothing answered at x:1");
@@ -181,7 +168,7 @@ test("Forget says its cost and the other machine's half before it acts, and a re
   // JSON is shown raw.
   const l = fleetForgetLines({ fleet_id: "f1", name: "m3-max" });
   assert.equal(l.ask, "Forget m3-max?");
-  assert.equal(l.cost, "This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new code, at both machines.");
+  assert.equal(l.cost, "This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new line, at both machines.");
   assert.equal(l.other, "m3-max is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.");
   assert.equal(l.go, "Forget m3-max");
   assert.equal(fleetForgetLines({}).go, "Forget the other machine");
@@ -196,7 +183,7 @@ test("a forget says whether the other machine was told, and what it keeps when i
   assert.equal(fleetForgetDone(p, { told: { told: "yes" } }), "Forgot m3-max, and told it: it no longer lists this machine.");
   assert.equal(fleetForgetDone(p, { told: { told: "already" } }), "Forgot m3-max. It had already forgotten this machine.");
   assert.equal(fleetForgetDone(p, { told: { told: "no_address" } }), "Forgot m3-max. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.");
-  assert.equal(fleetForgetDone(p, { told: { told: "unreachable", why: "nothing answered at 127.0.0.1:1" } }), "Forgot m3-max, but it could not be told (nothing answered at 127.0.0.1:1). It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.");
+  assert.equal(fleetForgetDone(p, { told: { told: "unreachable", why: "nothing answered at 127.0.0.1:1" } }), "Forgot m3-max, but it could not be told (nothing answered at 127.0.0.1:1). It still lists this machine until it next reaches this one, or until you forget this one in its own Settings, Other machines.");
   assert.match(fleetForgetDone(p, {}), /could not be told\. /);
   // And if what it left here is not said after either.
   assert.equal(fleetForgetDone(p, { told: { told: "yes" }, visiting_kept: ["visiting-f1-amber: it would not stop."] }),
@@ -233,5 +220,5 @@ test("the peers answer is read as its four parts, and a machine that forgot this
     { peers: [{ name: "x" }], unread: null, forgottenBy: [{ name: "y" }], freshFor: 30, protocol: 1 });
   assert.deepEqual(fleetPeersOf({ peers: null, peers_unread: { says: "s", fix: "f" } }).unread, { says: "s", fix: "f" });
   assert.equal(fleetForgottenByLine({ name: "mini-01", at: 5 }, s => `D${s}`, s => `T${s}`),
-    "mini-01 forgot this machine on D5 at T5, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.");
+    "mini-01 forgot this machine on D5 at T5, so this machine forgot it too. To work with it again, pair again with a new line, at both machines.");
 });

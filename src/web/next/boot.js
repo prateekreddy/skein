@@ -166,6 +166,7 @@ const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
+  "/api/machine/let-in": () => omLetInAgain(),
   "/api/restarts": () => loadRestarts(),
   // The boxes wrote mail; read again only while the reader is open (mailbox.js).
   "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },
