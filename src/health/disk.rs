@@ -615,8 +615,7 @@ mod tests {
     /// **A disk that could not be measured blames the measurement, never the settings** (SKEIN-770).
     ///
     /// The sentence this replaced said "no fleet sandbox is configured", and it was reachable and
-    /// false about its own cause — the one shape `docs/recovery-survey.md`'s wording columns could
-    /// not express. `load_config` repairs a blank `fleet_sandbox` and
+    /// false about its own cause. `load_config` repairs a blank `fleet_sandbox` and
     /// SKEIN-756 deleted the arm that read one, so a person sent to Settings by this row found a
     /// name sitting in the field.
     ///

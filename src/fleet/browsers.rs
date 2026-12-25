@@ -46,7 +46,7 @@
 //! `--unshare-pid` has taken every process it started.
 //!
 //! **What this does not defend.** Playwright publishes no digest for its browser downloads
-//! (`docs/design/box-environment.md` §6.1 measured its bundle: none), so the store holds what the
+//! (measured on its bundle: none), so the store holds what the
 //! official CDN served, as every box's own download did. And the workshop box, like the sandbox it
 //! stands for, can reach the staging directory during a fill and the store's files through the
 //! Docker socket; the read-only bind is for every box that does not use either.

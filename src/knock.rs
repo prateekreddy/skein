@@ -6,7 +6,7 @@
 //! architecture §7 names what lives there: the cockpit port is reachable from every box —
 //! one network namespace, nothing to be done about it — and a box that opens sockets and never
 //! authenticates costs the control plane, and therefore the approval surface, with no credential at
-//! all. docs/decisions/surfaces-are-designed-from-five-jobs.md §11.5's blocked state cannot render if nothing serves it.
+//! all. docs/decisions/surfaces-are-designed-from-five-jobs.md's blocked state cannot render if nothing serves it.
 //!
 //! ## Why a cap alone would be the wrong answer
 //!

@@ -152,7 +152,7 @@ microVM, and every box is a bwrap namespace inside that container.
 | freeing space through a loop device | possible: the loop driver and overlayfs both have a fallocate function in the kernel, so a discard inside an image can punch a hole in the image file on vdb. vdb itself is mounted with `discard` | `/proc/kallsyms`, `/proc/fs/ext4/vdb/options` |
 | FUSE | built in (`fuse`, `fuseblk`), but `/dev/fuse` does not exist in the container's `/dev` | `/proc/filesystems`, `ls /dev` |
 | tools | `mkfs.ext4`, `mke2fs`, `losetup` and `mount` are installed in the sandbox. `fuse2fs`, the XFS quota tool, `setquota` and `btrfs` are not | `which` |
-| sandbox root | the fleet container runs in the initial user namespace with every capability in its bounding set (`CapBnd 000001ffffffffff`), no seccomp, and `sudo -n` works for the launcher (`box-session.sh` already uses it for cgroups at every box start; `docs/inventory.md` §1.2) | `/proc/1/status`, `/proc/1/uid_map` |
+| sandbox root | the fleet container runs in the initial user namespace with every capability in its bounding set (`CapBnd 000001ffffffffff`), no seccomp, and `sudo -n` works for the launcher (`box-session.sh` already uses it for cgroups at every box start) | `/proc/1/status`, `/proc/1/uid_map` |
 | the container's `/dev` | a minimal 64 MB tmpfs: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`. **No loop nodes, no `loop-control`, no `fuse`** | `ls /dev` |
 | Docker | the fleet's dockerd keeps its data on a separate disk, `/dev/vdd`, 80 GiB, ext4, `noquota` | `findmnt`, `/proc/fs/ext4/vdd/options` |
 

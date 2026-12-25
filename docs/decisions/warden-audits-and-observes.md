@@ -27,22 +27,22 @@ tested less than the line the person runs.
 **Rules out.**
 
 - A warden endpoint that creates, destroys, resizes or publishes. `/v1/create`, `/v1/destroy`,
-  `/v1/publish` and `/v1/unpublish` answer 404 (`warden/src/serve.rs:158`).
+  `/v1/publish` and `/v1/unpublish` answer 404 (`warden/src/serve.rs`).
 - Taking a reply as proof that something happened. An act is done when skein sees it done. A
   tunnel the warden says it ended is ended only when nothing holds its port
-  (`src/machine/tunnel.rs:380`).
+  (`src/machine/tunnel.rs`).
 - A setting or a first-run question that picks the warden or the prompt. Which route a tunnel takes
-  is detected (`src/warden_client.rs:837`).
+  is detected (`src/warden_client.rs`).
 - A prompt that only says what to type. Every prompt carries the command, why skein wants it, and
-  what happens if the person declines (`src/warden_client.rs:807`).
+  what happens if the person declines (`src/warden_client.rs`).
 
 **Enforced at.**
 
-- `src/warden_client.rs:1148`: the fleet's create and destroy are shown to the person, and are never
+- `src/warden_client.rs`: the fleet's create and destroy are shown to the person, and are never
   sent to the warden.
-- `src/warden_client.rs:1337`: every prompt carries all three parts.
-- `src/machine/tunnel.rs:625`: a forgotten machine's tunnel counts as ended only once nothing
+- `src/warden_client.rs`: every prompt carries all three parts.
+- `src/machine/tunnel.rs`: a forgotten machine's tunnel counts as ended only once nothing
   holds its port, and the person's line carries the near end the page watches.
 - `tests/warden_roundtrip.rs`: the real warden binary records, lists, and answers 404 for the
   removed endpoints.
-- `src/fleet/create.rs:123`: `fleet_lifecycle_refusal`, the host lines a resize hands over.
+- `src/fleet/create.rs`: `fleet_lifecycle_refusal`, the host lines a resize hands over.

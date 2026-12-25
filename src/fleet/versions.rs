@@ -26,8 +26,7 @@
 //! rustup already looks. The placement record keeps the spec's map: the launcher used to print what
 //! it bound on a `SKEIN_VERSIONS` line for skein to parse back, an echo of what skein had just
 //! told it, on a stream the box's own profile also writes. "Restart to apply" is then a diff of the
-//! recorded map against the one skein would hand over now, which is the binding table's stale diff
-//! (`docs/design/box-environment.md` §2.1, task A2) for these two rows.
+//! recorded map against the one skein would hand over now, for these two rows (`docs/architecture.md` §4.2).
 //!
 //! **And one kind no box is given**: the TypeScript skein's mod is type-checked with ([`TYPESCRIPT`],
 //! SKEIN-1396), pinned in `src/typescript.version`, fetched by [`watch_pass`] and bound only into the
@@ -728,8 +727,7 @@ pub fn cli_fill(entry: &str) -> Result<depot::Fill, String> {
 }
 
 /// The fill for a TypeScript version: the same, with `--ignore-scripts`. TypeScript has no install
-/// script, so the tarball npm checks against its integrity is all that lands (trust class A,
-/// `docs/design/box-environment.md` §6.3).
+/// script, so the tarball npm checks against its integrity is all that lands.
 pub fn typescript_fill(entry: &str) -> Result<depot::Fill, String> {
     let version = entry
         .strip_prefix("typescript@")
@@ -1516,8 +1514,8 @@ pub fn adopt_default_toolchain(
 }
 
 /// Publish the toolchain `bootstrap.sh` installed as the depot's first Rust entry, named for the
-/// version its `rustc` reports, so it can be rolled out as the fleet's default (`docs/design/box-environment.md`
-/// §9 M3). A copy, made in the depot's namespace from the toolchain bound read-only.
+/// version its `rustc` reports, so it can be rolled out as the fleet's default. A
+/// copy, made in the depot's namespace from the toolchain bound read-only.
 pub fn adopt_bootstrap_toolchain(sandbox: &str) -> Result<String, String> {
     let triple = host_triple();
     let from = format!(

@@ -734,7 +734,7 @@ fn a_machine_only_box_is_told_it_already_pushes_to_its_own_repo_and_asks_for_oth
 /// than attribution.
 ///
 /// `gitgate::decide` builds the grant from the request's box as well as its repo, and the refresher
-/// writes the minted installation token into the box the grant names. docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 orders the
+/// writes the minted installation token into the box the grant names. docs/decisions/the-approving-side-keeps-the-bytes.md orders the
 /// three steps for this — bind the artifact, make the request path per box, *then* unmask the queue
 /// — and the middle one was skipped.
 #[test]

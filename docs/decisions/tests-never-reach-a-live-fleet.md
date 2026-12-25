@@ -61,10 +61,10 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
 
 **Enforced at.**
 
-- `src/util.rs:104-125` — `fleet_root` refuses, in a test, an unset `$SKEIN_FLEET_ROOT` and one
+- `src/util.rs` — `fleet_root` refuses, in a test, an unset `$SKEIN_FLEET_ROOT` and one
   pinned at the default (`names_the_fleet_root`).
-- `src/config.rs:25-30` — `skein_home` refuses an unset `$SKEIN_HOME` in a test.
-- `src/fleet/containers.rs:428-446` — `docker_program` refuses a test that names no docker
+- `src/config.rs` — `skein_home` refuses an unset `$SKEIN_HOME` in a test.
+- `src/fleet/containers.rs` — `docker_program` refuses a test that names no docker
   (`$SKEIN_TEST_DOCKER`). The live daemon is reached through its socket, not under the fleet root
   (SKEIN-1408).
 - `.cargo/config.toml` — `$DOCKER_HOST` and `$SKEIN_BOX_DOCKER`, forced to a place where nothing can
@@ -79,13 +79,13 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
   is moved in or out of the home of the person running the suite.
 - `src/fleet/boxcgroup.rs` — `Kernel::over`: a run over a tree that is not the machine's sets no
   property on the user manager's slices.
-- `src/util.rs:153-176` — `cgroup_root` refuses a test that names no cgroup root
+- `src/util.rs` — `cgroup_root` refuses a test that names no cgroup root
   (`$SKEIN_TEST_CGROUP_ROOT`), or names the machine's. The cgroup tree is the kernel's, not under
   the fleet root, and a test server's unowned pass offered every real box's empty cgroup to `rmdir`
   (SKEIN-1840).
-- `src/util.rs:39` — `in_test`, the predicate the guards read.
-- `src/util.rs:52` — `DEFAULT_FLEET_ROOT`, the literal a test compares against instead.
-- `.cargo/config.toml:13-14` — the marker every `cargo test` carries.
+- `src/util.rs` — `in_test`, the predicate the guards read.
+- `src/util.rs` — `DEFAULT_FLEET_ROOT`, the literal a test compares against instead.
+- `.cargo/config.toml` — the marker every `cargo test` carries.
 - `tools/alone-check.py` — the gate that runs every lib test alone.
 - `tools/fleet-pin-check.py` — its value clause refuses a literal pin of the default, which a
   script child would otherwise take as given.

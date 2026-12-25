@@ -605,3 +605,49 @@ and asserts a concurrent request isn't blocked). It replaces a test that made `l
 through the `$SKEIN_LS_CMD` listing, which went with that listing (SKEIN-1513, SKEIN-1969). Separately, each accepted connection sets `TCP_NODELAY` (our own accept loop, not
 `axum::serve`) so Nagle's algorithm can't coalesce single-keystroke packets. Both matter:
 the socket must be fed promptly *and* flushed promptly.
+
+## What only a live fleet can answer
+
+The tests run against fakes, and against real `bwrap` where the question is a mount. What is left
+needs a real sandbox, so it is written as checks a person runs
+once after a rebuild: the command, what a pass looks like, and **what a failure means**, because
+half of these fail in a way that looks like something else. `skein doctor | head -1` first — every
+check is a claim about some build, and twice they have been pinned on the wrong one.
+
+1. **The cockpit's door is open before any box exists.** Inside the sandbox, `ss -ltnp | grep
+   :7878` names `server-doorway.py` on a fleet that has only been created. *Failure means* the port
+   stood free for an interval after create, and the first box to bind it in that interval becomes
+   the cockpit and is handed the fleet token (architecture §3) — the one failure here that is a
+   security failure rather than an inconvenience. An upgrade must keep the same socket: re-running
+   `bootstrap.sh` (or `-USR1` to the doorway) leaves its pid and its listening descriptor unchanged,
+   and an open tab reconnects on the same URL. And the door comes back by itself: after `kill -9` of
+   the doorway, the published port refuses for well under a second and then answers. A
+   `skein-server` still holding :7878 with no doorway above it means `PR_SET_PDEATHSIG` did not take
+   in that image; nothing on the port for two seconds or more means the supervisor's delay is not
+   conditional in that shell.
+2. **A squatter is not taken for the doorway.** Bind :7878 from inside a box, then restart
+   `skein-server`: `door_holds_port` answers no, because the doorway's stamp is not on the port.
+   *Failure means* the check was a TCP connect, which a squatter accepts exactly as the doorway
+   does. skein publishes nothing itself (SKEIN-576), and since SKEIN-1515 nothing asks the warden
+   to publish either: the create line's `-p 7878:7878` is the only publish.
+3. **The volume a serving fleet mounts is covered.** From inside any ordinary box (the workshop box
+   is exempt by design), `cat "$SKEIN_HOME/private/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
+   "$SKEIN_HOME/private/github-pats"` all fail, while the box's own store, checkout and git token still
+   read — check one in the same breath, so a pass means "covered" rather than "broke everything".
+   *Failure means* the fleet predates the cover or the launcher in the sandbox is stale; a box that
+   can read `credentials/` is the fleet. Recreate the fleet, or at least restart every box.
+4. **The disk figure names the filesystem that is full.** `skein doctor | grep -A1 "fleet disk"`
+   names both filesystems with their percentages, and past 85% names what to clear on each. Compare
+   with `du -sxm` over the boxes and `df -Pm /` in the sandbox: a disagreement larger than a box's
+   churn means the in-fleet walk measures something `du` does not.
+5. **The warden's record is off the volume.** On the host, the audit log and its tunnels' pids are
+   under `~/.skein-warden/` and the warden directory under `$SKEIN_HOME` holds the secret and nothing else.
+   *Failure means* the record sits where the thing being audited can rewrite it. And skein and the
+   warden each read their own environment: point one at a volume with `SKEIN_HOME` and not the
+   other, and every request is refused for a mismatched secret, which reads as a broken warden
+   rather than as a disagreement — skein then shows the tunnel's line instead.
+6. **Turn state is attributed to its box.** It is in the box's own reports, which no other box can
+   write (`<fleet root>/.skein/reports/<box>/`, SKEIN-1896). A running box's `mod.json` there carries
+   `"box":"<that box>"`, and one naming another box or none is read as no signal. Its hook edge,
+   `turn.json`, carries the same; one without it is accepted on purpose, so a box on
+   an older probe does not go dark, but it is not checked either.

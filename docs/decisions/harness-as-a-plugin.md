@@ -20,7 +20,7 @@ plugin claims below are as the documentation stood on the date, not re-verified 
 guidance — guidance as a skill, because a plugin's own `CLAUDE.md` is not loaded as context. Loaded
 with `--plugin-dir` from a path skein controls: no marketplace, no network, versioned with the
 binary. That would also retire the network-dependent plugin install the bootstrap runs in the
-background at every box start (`src/store/sandbox-bootstrap.sh:181-199`).
+background at every box start (`src/store/sandbox-bootstrap.sh`).
 
 **What provably cannot.** `statusLine` (a plugin's settings honour only `agent` and
 `subagentStatusLine`), `tui`, `permissions` and `env`; and the whole provisioning layer, because an
@@ -41,7 +41,7 @@ malformed-settings outage.
    start. A box launched in tmux waiting on a keypress is a regression. Test this first: it alone
    decides whether the channel direction is viable.
 2. Codex gets nothing. Plugins are Claude-only, and the runtime adapter table exists to keep skein's
-   seam provider-neutral (`src/runtime.rs:70`). Moving shared hooks into a plugin un-shares them.
+   seam provider-neutral (`src/runtime.rs`). Moving shared hooks into a plugin un-shares them.
    The portable unit is the skill; hooks are not portable.
 
 **Rules out.** Starting a plugin port before both blockers are tested.

@@ -1562,8 +1562,7 @@ SELF_CHECK_RETIRED_TREE = {
     "src/e.mjs": 'const x = process.env.OLD_ONE;\n',
     "src/f.rs": 'fn f() { let _ = std::env::var("OLD_ONE_STILL_LIVE"); }\n',
 }
-# (file, line) pairs, kept apart rather than spelled `file:line`: a spelled one reads as a citation
-# of this tree to `prose-check.py`, and these files exist only in the self-check's temp directory.
+# (file, line) pairs, for files that exist only in the self-check's temp directory.
 SELF_CHECK_RETIRED_EXPECT = {("src/a.rs", 1), ("src/b.rs", 1), ("src/c.sh", 2), ("src/d.py", 2), ("src/e.mjs", 1)}
 
 

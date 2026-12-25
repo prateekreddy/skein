@@ -2,15 +2,9 @@
 # dependencies, build output and the `upstream/` submodule. One name per line; a line starting
 # with `#` is a comment.
 #
-# The one copy of the list, with two readers:
-#
-# * `tools/prose-check.py` (`NOT_OURS`) keeps a citation from resolving into one of these, and
-#   reads this file when it runs.
-# * `skein usage --rereads` (`src/usage/counterfactual.rs`, technique T6) counts the tool results
-#   an agent took from a path under one of these, and embeds this file when it is built, because
-#   the binary runs where this checkout is not.
-#
-# A data file rather than either reader's own literal, so neither has to parse the other's source.
+# `skein usage --rereads` (`src/usage/counterfactual.rs`, technique T6) counts the tool results an
+# agent took from a path under one of these, and embeds this file when it is built, because the
+# binary runs where this checkout is not.
 .git
 node_modules
 target

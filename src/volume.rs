@@ -384,7 +384,7 @@ pub fn remember_here(home: &Path) -> Result<(), String> {
 ///
 /// `df`/`du` rather than `statvfs`: skein has no libc dependency and this is the whole of what would
 /// be used from one. `None` when the tool cannot answer, which is treated as "cannot check" rather
-/// than as "there is room" — docs/decisions/the-volume-is-the-only-thing-that-persists.md §5 asks for a free-space precondition on every write, and a
+/// than as "there is room" — docs/decisions/the-volume-is-the-only-thing-that-persists.md asks for a free-space precondition on every write, and a
 /// precondition that passes when it could not be evaluated is not one.
 pub fn available_kb(dir: &Path) -> Option<u64> {
     // A test's paths are on the real disk, so its plan and its send's floor read that machine's
@@ -428,12 +428,12 @@ pub(crate) fn nearest_existing(path: &Path) -> PathBuf {
     }
 }
 
-/// Moving the volume, as an Operation (docs/decisions/five-nouns-replace-the-primitives.md §2.4) — because it is not something skein may do for you.
+/// Moving the volume, as an Operation (docs/decisions/five-nouns-replace-the-primitives.md) — because it is not something skein may do for you.
 ///
 /// # Why this is an operation and not a function call
 ///
 /// The volume is bind-mounted into the fleet sandbox at create time, and skein runs **inside** that
-/// sandbox. So moving it is the shape docs/decisions/the-warden-is-a-separate-host-service.md §7.5 names: an act that terminates its own
+/// sandbox. So moving it is the shape docs/decisions/the-warden-is-a-separate-host-service.md names: an act that terminates its own
 /// reconciler. `migrate` refuses whenever a fleet sandbox is named — and one always is
 /// (`config::load_config` gives an empty name the default, SKEIN-484) — so the honest surface is
 /// not a call that returns an error, it is an operation that reports and prints what to run.
@@ -613,7 +613,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
         .to_string();
     if crate::fleet::fleet_exists(&sandbox) {
         // The whole operation, rendered — not a sentence about it. This is the one place a person
-        // meets the refusal, so it is where the recipe belongs (docs/decisions/five-nouns-replace-the-primitives.md §2.4: "always present, always
+        // meets the refusal, so it is where the recipe belongs (docs/decisions/five-nouns-replace-the-primitives.md: "always present, always
         // printable"), and the recipe's `sbx` lines come from the warden's own renderer so what
         // they are told to type cannot drift from what the warden would run.
         return Err(format!(
@@ -631,7 +631,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
 ///
 /// Nothing in skein reaches this today, and that is the decision rather than an oversight
 /// (SKEIN-574). [`migrate`]'s guard above always fires — skein runs inside the sandbox whose
-/// boxes are reading this volume, so the fleet is always up — and a move is docs/decisions/the-warden-is-a-separate-host-service.md §7.5's
+/// boxes are reading this volume, so the fleet is always up — and a move is docs/decisions/the-warden-is-a-separate-host-service.md's
 /// shape one level down, an act that ends the process performing it.
 ///
 /// It is kept, and kept exercised, for two reasons: it is what a person's `mv` is checked
@@ -1219,7 +1219,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"instance-scoped").unwrap();
         }
-        // Not instance-scoped, and the distinction is the whole of `docs/delivery.md` §4.1a. The
+        // Not instance-scoped, and the distinction is the whole of [`INSTANCE_SCOPED`]. The
         // fleet-agent token and port are re-minted because two volumes holding the same one make
         // "skein has no machine-global secret" untrue. `gh-secret-seeded` is the opposite case: the
         // secret it records lives in **sbx's store**, which outlives the volume — so losing only the
@@ -1274,7 +1274,7 @@ mod tests {
         // And the marker that is NOT instance-scoped travels, because what it records does. The
         // secret is in sbx's store, which the volume's move does not touch — so a target without
         // the marker sends the next server start to `gh auth token` and a keyring prompt, for a
-        // credential that was already seeded. `docs/delivery.md` §4.1a names this one by hand.
+        // credential that was already seeded.
         assert_eq!(
             fs::read_to_string(target.join("gh-secret-seeded")).ok(),
             fs::read_to_string(home.join("gh-secret-seeded")).ok(),
@@ -1434,7 +1434,7 @@ mod tests {
     /// **Moving the volume is an operation skein reports and never performs** (SKEIN-574).
     ///
     /// The volume is bind-mounted at sandbox create and skein runs inside that sandbox, so a move
-    /// is docs/decisions/the-warden-is-a-separate-host-service.md §7.5's shape one level down: the act ends the process performing it. What is
+    /// is docs/decisions/the-warden-is-a-separate-host-service.md's shape one level down: the act ends the process performing it. What is
     /// asserted here is that the refusal is not a dead end — it carries the recipe, the recipe's
     /// `sbx` lines are the warden's own rendering, and the operation says out loud that skein will
     /// not run it.

@@ -1613,7 +1613,7 @@ fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
 }
 
 /// **A running box whose agent started and has said nothing since says it is starting, and then
-/// what it waits on** (SKEIN-2005). The trust and sign-in screens come before any hook (docs/inventory.md §9.1), so
+/// what it waits on** (SKEIN-2005). The trust and sign-in screens come before any hook (docs/architecture.md §11.1), so
 /// such a row used to read `live`, which the cockpit draws as a box at work with nothing to say.
 ///
 /// The fixture is a box placed at this process, so running, whose launch record says its agent

@@ -24,7 +24,7 @@
 agent = { name = "shell", source = "src/fleet/create.rs::create_argv" }
 
 [exec]
-"-i" = { value = false, help = "sbx exec --help on sbx v0.55.1 (2026-12-09): keep stdin open, which is how the bootstrap is fed; the install was run this way that day (docs/delivery.md, Landmines)" }
+"-i" = { value = false, help = "sbx exec --help on sbx v0.55.1 (2026-12-09): keep stdin open, which is how the bootstrap is fed; the install was run this way that day (README.md)" }
 
 [stop]
 

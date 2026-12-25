@@ -15,8 +15,8 @@
 // record. The one thing faked is `/api/fleet/resources`, for the reason given at the gauges below.
 //
 // Moved from the current cockpit by SKEIN-1732. Left with it, for the swap's step 4: the Diff and
-// Session tabs, voice, and the AI enrichment switch, which the owner dropped (docs/designs/
-// cockpit-swap.md); the host-clone fallback and its "nothing but .git" note, which /next never
+// Session tabs, voice, and the AI enrichment switch, which the owner dropped
+// (SKEIN-1732); the host-clone fallback and its "nothing but .git" note, which /next never
 // asks for, since its Files reads the whole box or says why it cannot; and the workspace-escape
 // refusal, which a whole-box listing has no workspace to escape. Carried elsewhere, and not
 // repeated here: the base branch (`next-repo.mjs`), the plugin switch and the sandbox's measured

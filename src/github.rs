@@ -1953,7 +1953,7 @@ mod tests {
     /// readable by every process on the host — the same hazard the `--config -` document beside it
     /// existed to close for the credential, left open for everything else. The other member of that
     /// class was the fleet-wide seeding, which handed `sbx secret set -g` a token on argv; it is
-    /// deleted (docs/decisions/five-nouns-replace-the-primitives.md §13a), so this is the last client that has to keep the property.
+    /// deleted (docs/decisions/five-nouns-replace-the-primitives.md), so this is the last client that has to keep the property.
     ///
     /// **The control is the half that makes the absence mean something.** An assertion that a
     /// string is missing from `ps` passes just as well when `ps` is broken, when the marker never

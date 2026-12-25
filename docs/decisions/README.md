@@ -2,7 +2,7 @@
 
 A record here is a question about this project that has been **settled**, written down where every
 contributor, every reviewer and every agent working in a checkout can read it, and where a test or a
-`file:line` can prove it wrong. Before building something, read the records it touches; before
+file and symbol can prove it wrong. Before building something, read the records it touches; before
 reopening one, read why it was closed.
 
 These used to live in agent memory, which only the boxes of one person could read and no review
@@ -18,13 +18,13 @@ Every record has the same fields, in this order:
 - **Why** — the incident or the argument that settled it. The incident is the part a reader can
   argue with; a rule without one is just something to route around.
 - **Rules out** — what a contributor must not do because of it.
-- **Enforced at** — the `file:line`, test or command where the code holds it. Where nothing
+- **Enforced at** — the file and symbol, test or command where the code holds it. Where nothing
   enforces it yet, the record says so rather than leaving the field out.
 
 A record follows the project's first rule, *derive, do not assert*, which
-[`CONTRIBUTING.md`](../../CONTRIBUTING.md) states: a claim about the code cites the file and line or
-gives the command. The `path:line` citations here are held to what they named when
-they were written by `tools/line-cite-check.py`, which reads every file under `docs/`.
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md) states: a claim about the code names the file and the
+symbol or gives the command. `tools/docs-check.py` holds that the files, tests and commands named
+here exist.
 
 A record is changed when the decision changes, in the same commit as the code that changes it. It is
 not deleted: a reversed decision says what replaced it and why.
@@ -63,7 +63,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [a-box-has-a-disk-of-its-own.md](a-box-has-a-disk-of-its-own.md) | disk limits are soft: a box is told and asked, never held while the fleet has disk; past the fleet's floor its next command is held; each box's use is read from its own project quota where `/boxes` keeps them, walked where it does not |
 | [harness-as-a-plugin.md](harness-as-a-plugin.md) | research, parked and superseded by skein-is-a-mod.md: which part of the box harness could be a Claude Code plugin |
 | [less-structure-around-the-agent.md](less-structure-around-the-agent.md) | structure around the agents is kept for accidents, resources, credentials and the person's attention; otherwise the agent has control |
-| [five-nouns-replace-the-primitives.md](five-nouns-replace-the-primitives.md) | skein is described with state, request, signal, act and reconciler, and `docs/architecture.md` says only what the code does; the old design's primitives, rules and module table |
+| [five-nouns-replace-the-primitives.md](five-nouns-replace-the-primitives.md) | skein is described with state, request, signal, act and reconciler, and `docs/architecture.md` says only what the code does |
 | [a-signal-says-where-it-came-from.md](a-signal-says-where-it-came-from.md) | turn state fuses edges with the screen and says which it rests on; every board signal declares its cost; one event producer |
 | [the-approving-side-keeps-the-bytes.md](the-approving-side-keeps-the-bytes.md) | a box's request is input, never state: skein acts on the copy it showed, and writes the answer where no box can |
 | [the-volume-is-the-only-thing-that-persists.md](the-volume-is-the-only-thing-that-persists.md) | one versioned volume, declared files under a lock, and a repo is a remote |
@@ -79,5 +79,4 @@ Two more pieces of settled knowledge already live in the design documents, and a
 
 - what skein is built from, the five nouns: `docs/architecture.md`, from its opening paragraph
   through §2;
-- how a box's turn state is read from its screen, and what a real box taught it:
-  `docs/inventory.md` §9.1.
+- how a box's turn state is read: `docs/architecture.md` §2.3 and §11.

@@ -31,11 +31,11 @@ everyone will, so both routes to a privileged act are first-class.
 
 **Enforced at.**
 
-- `README.md:116-120` — the install as it is published: one file handed to `sbx`, the sandbox
+- `README.md` — the install as it is published: one file handed to `sbx`, the sandbox
   builds with a toolchain of its own, and `bootstrap.sh` is the whole install.
-- `README.md:149-152` — re-running the same lines is also the repair, because there is no skein on
+- `README.md` — re-running the same lines is also the repair, because there is no skein on
   the host to repair with.
-- `src/warden_client.rs:807` — the three-part prompt.
+- `src/warden_client.rs` — the three-part prompt.
 
 - `tools/install-check.py` — the first command is still written by hand in the README, because
   nothing can prompt for it before skein exists, so the gate holds it to the tree instead: the file

@@ -1,5 +1,5 @@
 //! The fleet depot: one read-only copy of each version of an artifact, for every box, filled by
-//! skein and by no box (SKEIN-1372, `docs/design/box-environment.md` §6).
+//! skein and by no box (SKEIN-1372).
 //!
 //! SKEIN-1341 built this shape once for Playwright browsers (`fleet::browsers`), and this was the
 //! same mechanism with the browser taken out. The browsers are one of its kinds now (SKEIN-1383),

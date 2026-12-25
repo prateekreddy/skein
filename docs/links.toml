@@ -1,7 +1,7 @@
 # Paths the markdown names that this repository does not track, on purpose. Read by
-# `tools/link-check.py`, which fails on any other link or backticked repo path that names nothing.
+# `tools/docs-check.py`, which fails on any other link or backticked repo path that names nothing.
 #
-# Two things belong here and nothing else — the classes `docs/prose-symbols.toml` already uses:
+# Two things belong here and nothing else:
 #
 #   * a path named in the PAST TENSE, deliberately: a file that was deleted or split into a
 #     directory, named by a sentence about what happened to it or about what was measured in it
@@ -14,37 +14,10 @@
 # is the link. Entries are keyed by the file that names the path, so one document's past tense does
 # not excuse the same path in another. An entry that excuses nothing any more fails the gate.
 
-["ARCHITECTURE.md"]
-"docs/TODO.md" = "past tense. The page says the open items USED to live here and that the file is gone from this repository; the sentence's whole content is the absence, and the page's own falsifier paragraph says this path must stay off its `ls` line for the same reason."
-"docs/in-fleet-handoff.md" = "past tense, the same sentence: the handoff document that was folded into the TODO file before both left the repository. The page names it because it was a dead link there for weeks."
-
 ["CONTRIBUTING.md"]
+"submit_review_with_comments" = "past tense: a function rule 2's incident is about, since deleted."
 "tests/server.rs" = "past tense, twice: the SKEIN-685 incident (it spawned a real server that rewrote the live launcher) and the Files-tab defect the browser tier exists for. SKEIN-1118 split the file into `tests/server/`; the incidents happened to the single file."
 "src/fleet.rs" = "past tense, twice: the third comment cutter that reported nothing for this file, and the SKEIN-810 snapshot incident. Both happened to the single file SKEIN-934 later split into `src/fleet/`."
-
-["docs/delivery.md"]
-"docs/parity.md" = "past tense: §7 of `docs/parity.md`, the old cockpit page's capability inventory, which recorded what a person stops being told; retired with that page at the swap (SKEIN-1734) and read at `53e4d198`."
-".claude/hooks/slice-gate.sh" = "somebody else's: the paragraph says in as many words that this hook is in another repository's store, not in this one. It only looks like one of this tree's paths since this repository started tracking `.claude/` (SKEIN-1053)."
-".claude/hooks/wf-journal.sh" = "somebody else's: the same sentence, the other of that repository's two hooks."
-"src/deployment.rs" = "past tense: the module that carried `SKEIN_IN_FLEET` and its enumerated list, deleted by SKEIN-521 and SKEIN-576. The paragraph is the record of how the migration arrived."
-
-["docs/decisions/a-credential-never-wins-on-its-own-word.md"]
-"docs/parity.md" = "past tense: the audited capability inventory of the old cockpit page, retired with that page at the swap (SKEIN-1734, the owner's answer 8 in docs/designs/cockpit-swap.md). This record's history was moved from docs/architecture.md, whose companion-documents line said every mention reads it at `53e4d198`, where its reproductions still are."
-
-["docs/decisions/a-signal-says-where-it-came-from.md"]
-"docs/parity.md" = "past tense: the audited capability inventory of the old cockpit page, retired with that page at the swap (SKEIN-1734, the owner's answer 8 in docs/designs/cockpit-swap.md). This record's history was moved from docs/architecture.md, whose companion-documents line said every mention reads it at `53e4d198`, where its reproductions still are."
-
-["docs/decisions/five-nouns-replace-the-primitives.md"]
-"docs/parity.md" = "past tense: the audited capability inventory of the old cockpit page, retired with that page at the swap (SKEIN-1734, the owner's answer 8 in docs/designs/cockpit-swap.md). This record's history was moved from docs/architecture.md, whose companion-documents line said every mention reads it at `53e4d198`, where its reproductions still are."
-
-["docs/decisions/skein-and-its-boxes-share-one-uid.md"]
-"docs/parity.md" = "past tense: the audited capability inventory of the old cockpit page, retired with that page at the swap (SKEIN-1734, the owner's answer 8 in docs/designs/cockpit-swap.md). This record's history was moved from docs/architecture.md, whose companion-documents line said every mention reads it at `53e4d198`, where its reproductions still are."
-
-["docs/decisions/surfaces-are-designed-from-five-jobs.md"]
-"docs/parity.md" = "past tense: the audited capability inventory of the old cockpit page, retired with that page at the swap (SKEIN-1734, the owner's answer 8 in docs/designs/cockpit-swap.md). This record's history was moved from docs/architecture.md, whose companion-documents line said every mention reads it at `53e4d198`, where its reproductions still are."
-
-["docs/decisions/the-warden-is-a-separate-host-service.md"]
-"src/health.rs" = "past tense: the barrier that was never there had been copied into this file before anybody checked. SKEIN-1099 made it `src/health/`; the copy was made into the file. Moved here with the old architecture.md §8.6."
 
 ["docs/decisions/store-is-not-dot-claude.md"]
 ".claude/settings.local.json" = "somebody else's: a box's own settings file, where the kit writes `autoMemoryDirectory` and the shared home's additional directory; it is written in each box's checkout at runtime and `.gitignore` keeps it out of this tree (SKEIN-1330)."
@@ -52,20 +25,6 @@
 
 ["docs/operating.md"]
 ".claude/settings.local.json" = "somebody else's: a box's own settings file, named as where the kit puts skein's subagent cache default; the kit writes it in each box's checkout at runtime and `.gitignore` keeps it out of this tree (SKEIN-1048, SKEIN-1218)."
-
-["docs/designs/cockpit-swap.md"]
-"docs/parity.md" = "past tense: the design's owner's answer 8 is the decision to delete it, and step 4 did (SKEIN-1734). The document's citations name lines at `53e4d198`."
-"tests/parity_numbers.rs" = "past tense: deleted with docs/parity.md at the swap (SKEIN-1734), as the design's answer 8 says."
-"tests/queue_field_readers.rs" = "past tense: deleted with the review queue's server half (SKEIN-1735), which the sentence records."
-"tests/away_digest.rs" = "past tense: deleted with the away digest's server half (SKEIN-1735), which step 5 item 17 lists as the thing to cut."
-"tests/review_queue.rs" = "past tense: step 18's file list, deleted by SKEIN-1735."
-["docs/recovery-survey.md"]
-"src/web/index.html" = "past tense: the old cockpit page `docs/recovery-survey.md` §0's two counts and `docs/recovery-survey.md` §7's rows were measured in; deleted at the swap (SKEIN-1734), and both places say to read it at `53e4d198`."
-"src/web/v2.html" = "past tense: the `/v2` board `docs/recovery-survey.md` §7 surveyed two rows of, deleted at the swap (SKEIN-1734)."
-"src/reviewbox.rs" = "past tense: one of the files a guard was removed from, before the review box itself was deleted."
-"src/bin/skein-server.rs" = "past tense: the survey (2026-09-09) names the six refusal paths it found in this file as Offender 1, before SKEIN-1103 split it into `src/bin/skein-server/`. Its `path:line` citations of the same file are declared historical in `docs/line-cites.toml`; this is the plain mention beside them."
-"src/fleet.rs" = "past tense: rows and notes the survey measured in this file before SKEIN-934 split it, one sentence saying so in as many words, and the SKEIN-756 guards that were gone before the pass. Its line citations are historical in `docs/line-cites.toml`."
-"src/health.rs" = "past tense: a cell recording where the survey looked for a panic site on the day it was measured, before SKEIN-1099 made it `src/health/`. Restating it against the directory would claim a search nobody ran."
 
 ["docs/threat-model.md"]
 ".claude/settings.local.json" = "somebody else's: a box's own settings file, which the kit writes in each box's checkout at runtime and `.gitignore` keeps out of this tree (SKEIN-1048)."
@@ -88,6 +47,11 @@
 
 ["tests/ui/README.md"]
 "tests/server.rs" = "past tense: the Files-tab defect this suite was written for, when `tests/server.rs` was one green file that could not see it. SKEIN-1118 split it into `tests/server/`."
+
+["docs/decisions/pr-summary-calibration.md"]
+"src/review/mod.rs" = "past tense: the review engine, removed; the record names the commit its files stood at."
+"src/review/summary.rs" = "past tense: the same."
+"src/review/asking.rs" = "past tense: the same."
 
 ["docs/decisions/review-engine-removed.md"]
 "src/bin/skein-server/workflows.rs" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."

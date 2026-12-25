@@ -18,7 +18,7 @@
 # ## Why the toolchain is not the sandbox's own
 #
 # `box-session.sh` once bound `~/.cargo` and `~/.rustup` read-write into EVERY box (`share_paths`,
-# gone since SKEIN-1350; docs/decisions/a-box-is-covered-not-enumerated.md §9.2: no shared writable path may contain anything another box
+# gone since SKEIN-1350; docs/decisions/a-box-is-covered-not-enumerated.md: no shared writable path may contain anything another box
 # executes). Building the server with those put the process that holds the fleet's credentials
 # downstream of a compiler any box could overwrite — worse than the host build this replaces, where the sandbox's most privileged
 # process was the one thing the sandbox did not build. So CARGO_HOME and RUSTUP_HOME are pointed at
@@ -239,9 +239,8 @@ command -v jq      >/dev/null 2>&1 || need="$need jq"
 #
 # The Rust callers embed this file with include_str! and put their own lines after it. The two
 # shell callers run before any skein binary exists, so they carry it byte for byte between the
-# `>>> package-install.sh` and `<<< package-install.sh` marker lines instead, and
-# `tools/package-install-check.py` fails when either copy differs.
-# Edit this file, then paste it into both.
+# `>>> package-install.sh` and `<<< package-install.sh` marker lines instead.
+# Edit this file, then paste it into both: nothing checks that the copies are the same.
 #
 # They used to be five copies, and they had drifted: two lock waits, three install timeouts,
 # a retry in one, a log kept, deleted or thrown away, and npm run as root in all but one.
@@ -297,8 +296,8 @@ skein_apt_install() {
 # The numbers are set by the tightest deadline around them, not by the slowest mirror: at worst
 # 120 waiting + 120 + 180 + 5 + 180 = 605s of apt, and the fleet's launch runs npm after it inside
 # one 900s `sbx exec`, so npm has 240 of what is left. Longer bounds here are a deadline that fires
-# on the caller's side instead, where it says nothing about apt. `tools/provision-budget-check.py`
-# reads them out of the startup kit's copy.
+# on the caller's side instead, where it says nothing about apt. Add them up
+# against `PROVISION_BUDGET` (src/fleet/start.rs) before changing one.
 
 # `timeout SECS COMMAND...` where the image has `timeout`, and the command unbounded where it does
 # not. coreutils is essential on Debian, so that is rare, but bootstrap.sh runs on whatever image
@@ -1199,9 +1198,8 @@ fi
 # `fleet::reload_server`, `fleet::start_server` and `fleet::stop_server` (src/fleet/server.rs)
 # embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
-# `<<< door.sh` marker lines. `tools/door-check.py` fails when that copy differs, and when the
-# supervisor's loop or the reload's signal is written anywhere but here. Edit this file, then paste
-# it there.
+# `<<< door.sh` marker lines. The supervisor's loop and the reload's signal are written nowhere
+# else. Edit this file, then paste it there: nothing checks that the copy is the same.
 #
 # Nothing here finds a process by its command line, which a box's process that mentions the
 # doorway's or the server's path would match too: the reload signals the pid the stamp names, and

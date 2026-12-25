@@ -38,7 +38,7 @@ const FIRST_BRANCH: &str = "main";
 ///
 /// Beside the repo's mirror and not in place of it. The repo's boxes are bound this directory
 /// read-write, so they can write its `config`, and git run *in* a repository obeys that config
-/// (`docs/decisions/a-box-is-covered-not-enumerated.md` §9.1: "a box that could write that mirror's `config` would still get
+/// (`docs/decisions/a-box-is-covered-not-enumerated.md`: "a box that could write that mirror's `config` would still get
 /// execution as the host user"). So skein never runs git in it once it is made: it is fetched
 /// from, over git's own transport, into the mirror, and the mirror is what skein reads. The half of
 /// that transport which runs in the master copy has nothing else in reach (`boxgit::far_side`), so

@@ -423,7 +423,7 @@ pub fn load_views() -> Vec<BoxView> {
 }
 
 /// What a row in `not-started` says: the box's agent started and nothing has come from it since,
-/// so it is at a screen before its session (docs/inventory.md §9.1). The folder-trust question
+/// so it is at a screen before its session (docs/architecture.md §11.1). The folder-trust question
 /// when the boot record or the agent's environment predicts it (`signals::trust_prompt_of`), then
 /// the sign-in screen when the box's home holds no working login (`fleet::box_login`), the same
 /// two readings the `agent_trust` and `agent_login` health checks make; otherwise that it has not

@@ -30,8 +30,6 @@
 ///   depends on the machine rather than on the test's inputs. The meaning is what the skip says.
 /// * `covering`: what is not being covered when this skips, in the reader's terms.
 ///
-/// Which sites carry this, and why the rest do not, is `docs/refusal-pins.md`.
-///
 /// Returns `true` when the pinned refusal fired, `false` after skipping.
 ///
 /// **An empty `wanted` is a panic rather than a match.** `iter().all()` over nothing is `true`, so

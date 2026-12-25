@@ -279,8 +279,8 @@ pub(crate) fn unguessable() -> u64 {
 /// **Atomic against a crash too**: the bytes reach the disk before the rename. A rename journalled
 /// while the data is still in the page cache can leave the renamed file present and zero-length
 /// after a power loss or a hard kill on ext4, and every caller here parses JSON, so an empty file
-/// reads as unparseable (SKEIN-347). `tools/body-check.py` holds that order, which running the
-/// function cannot show.
+/// reads as unparseable (SKEIN-347). Running the function cannot show that order,
+/// so no test holds it.
 ///
 /// The directory flush after the rename is best-effort. Without it the rename itself can be lost,
 /// and the file that comes back is the whole OLD one — a write that did not happen, never a corrupt
@@ -2024,7 +2024,7 @@ pub fn df_pm(path: &str) -> String {
 /// At file scope rather than inside `mod tests` because `act`'s tests need the same answer about
 /// the same table, and two implementations of "is this pid alive" would disagree on the day one of
 /// them is corrected — which is the day the correction matters. The warden has its own copy, and
-/// that one is not duplication to be removed: docs/decisions/five-nouns-replace-the-primitives.md §14 gives the warden an empty depends-on column on
+/// that one is not duplication to be removed: docs/decisions/five-nouns-replace-the-primitives.md gives the warden an empty depends-on column on
 /// purpose, and a shared test helper is still a shared crate.
 #[cfg(test)]
 pub(crate) mod probe {
@@ -2942,7 +2942,7 @@ mod tests {
 
     /// **A failed atomic write leaves nothing behind.** The flush adds ways to fail after the
     /// temporary exists, and a temporary nothing will ever rename into place is litter nothing
-    /// will ever clean up either. That the flush comes before the rename is `tools/body-check.py`'s.
+    /// will ever clean up either.
     #[test]
     fn a_failed_atomic_write_leaves_no_temp_behind() {
         let dir = tempdir();

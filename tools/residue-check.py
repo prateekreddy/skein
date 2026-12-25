@@ -96,8 +96,7 @@ name in a sentence; a project's internal vocabulary. Those are the half of a scr
 can do — a transcript is redacted by somebody reading it — and pretending otherwise would make the
 gate's silence mean more than it does.
 
-NOTHING IN THIS FILE MAY SPELL WHAT IT LOOKS FOR. `tools/prose-check.py` learned this the hard
-way: a checker whose own source contains the thing under test goes quiet about it, because the
+NOTHING IN THIS FILE MAY SPELL WHAT IT LOOKS FOR. A checker whose own source contains the thing under test goes quiet about it, because the
 checker is a file in the tree. So the allow-lists live in the TOML, the denylist lives outside the
 repository entirely, and the self-check builds its needles out of concatenated fragments at run
 time.
@@ -1342,7 +1341,7 @@ def history(banned, refs):
 #
 # Built by concatenation so that this file never contains a token, an address or a host that its
 # own rules would have to judge. A checker whose source spells what it looks for teaches itself to
-# be quiet (prose-check's WTS-8, from the other direction).
+# be quiet.
 
 def _needles():
     return {

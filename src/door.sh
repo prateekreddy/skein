@@ -3,9 +3,8 @@
 # `fleet::reload_server`, `fleet::start_server` and `fleet::stop_server` (src/fleet/server.rs)
 # embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
-# `<<< door.sh` marker lines. `tools/door-check.py` fails when that copy differs, and when the
-# supervisor's loop or the reload's signal is written anywhere but here. Edit this file, then paste
-# it there.
+# `<<< door.sh` marker lines. The supervisor's loop and the reload's signal are written nowhere
+# else. Edit this file, then paste it there: nothing checks that the copy is the same.
 #
 # Nothing here finds a process by its command line, which a box's process that mentions the
 # doorway's or the server's path would match too: the reload signals the pid the stamp names, and

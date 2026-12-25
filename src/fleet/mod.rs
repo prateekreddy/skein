@@ -20,9 +20,8 @@
 //! [`crate::config::tests`] and [`tests::a_fleet_always_has_a_name_so_this_module_need_not_ask`]
 //! assert it from the two ends.
 //!
-//! Six of those seventeen returned the same four words, *no fleet sandbox configured*, which
-//! `docs/recovery-survey.md` ranked the second-worst message in the tree — a refusal that reads as
-//! something a person can act on and that no person can reach. **One statement of an invariant is a
+//! Six of those seventeen returned the same four words, *no fleet sandbox configured*, a
+//! refusal that reads as something a person can act on and that no person can reach. **One statement of an invariant is a
 //! tripwire; seventeen are a fiction with a maintenance cost.** The one that stays is `skein
 //! doctor`'s (`src/bin/skein.rs`), whose whole job is reporting on invariants and which says so in
 //! those words.
@@ -148,7 +147,7 @@ pub use crate::place::{fleet_sandbox, Ran};
 /// A remembered answer an act can make wrong — the names live in [`crate::signal`], the gates here.
 ///
 /// Split that way because they are two different facts. *Which* remembered answers exist is part of
-/// the signal primitive's declaration (docs/decisions/a-signal-says-where-it-came-from.md §2.2), and an Act declares what it disturbs without having to
+/// the signal primitive's declaration (docs/decisions/a-signal-says-where-it-came-from.md), and an Act declares what it disturbs without having to
 /// know that a gate exists at all; *where* each one is kept is this module's business, and nothing
 /// else's.
 pub use crate::signal::Remembered;

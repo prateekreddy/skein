@@ -6,7 +6,7 @@
 //! to recover one process. Something long-lived inside the sandbox has to watch it.
 //!
 //! **Why in the server.** `skein-server` is the long-lived in-sandbox process, so the watchdog and
-//! [`counters`] live with it (docs/decisions/five-nouns-replace-the-primitives.md §13a,
+//! [`counters`] live with it (docs/decisions/five-nouns-replace-the-primitives.md,
 //! SKEIN-521): no separate agent survives a host-to-guest hop that does not happen.
 //!
 //! ## The decisions, and why each is the way it is

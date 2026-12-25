@@ -1726,7 +1726,7 @@ function wallUnauthorised() {
     + ` whole of the access.</div>`
     + `</div>`;
   document.body.append(el);
-  // poll-check: a page with no token has no event stream to be told on; asking is how it learns
+  // On a clock: a page with no token has no event stream to be told on; asking is how it learns
   // the token arrived.
   NOAUTH.timer = setInterval(askAgain, 2000);
   window.addEventListener("focus", askAgain);
@@ -3090,7 +3090,7 @@ async function loadFleet() {
   renderFleet();
   renderRail();
 }
-// poll-check: each box's load is a half-second sample nothing takes unless asked, and a stalled
+// On a clock: each box's load is a half-second sample nothing takes unless asked, and a stalled
 // queue is its tick not turning, which no event from it can say (loadFleet, above).
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
@@ -3626,7 +3626,7 @@ function fsForgetTunnelHtml() {
 let fsForgetTimer = 0;
 function fsForgetWatch() {
   if (fsForgetTimer || !(FS.forget.tunnel && FS.forget.tunnel.watch)) return;
-  // poll-check: a handshake at the tunnel's near end, answered only when asked, about an ssh the
+  // On a clock: a handshake at the tunnel's near end, answered only when asked, about an ssh the
   // person ends in their own terminal, which nothing of skein's sees.
   fsForgetTimer = setInterval(async () => {
     const T = FS.forget.tunnel;
@@ -3697,7 +3697,7 @@ function fsJoinNeedsTunnel(status, text, body) {
 // stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or Fleet is left.
 function fsTunnelWatch() {
   if (FT.timer) return;
-  // poll-check: a handshake at the tunnel's near end, as the comment above says.
+  // On a clock: a handshake at the tunnel's near end, as the comment above says.
   FT.timer = setInterval(fsTunnelTick, 2000);
 }
 async function fsTunnelTick() {
@@ -6838,7 +6838,7 @@ function repoMovePoll() {
     }
     renderRepoMove();
   };
-  // poll-check: "Written so far" is a size read off the disk when asked, as the comment above says.
+  // On a clock: "Written so far" is a size read off the disk when asked, as the comment above says.
   MV.poll = setInterval(tick, 1000);
   tick();
 }
@@ -9435,8 +9435,7 @@ if (memEl) {
 // into the store themselves, so no write of skein's names it: the stream's producer looks at the
 // mailbox's files every four seconds while a page is open, a `stat` of each and no read
 // (`mailbox::mark`, SKEIN-1523), and this reads them only when that look says something moved.
-// Nothing is sent from here: the page has no send or broadcast (docs/designs/cockpit-swap.md, step 1
-// item 7).
+// Nothing is sent from here: the page has no send or broadcast.
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
 // for what skein delivered, and a box's own claim, said to be unchecked, for the rest.

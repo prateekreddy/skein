@@ -238,7 +238,7 @@ fn a_box_session_inherits_only_its_allow_list() {
 /// Hooks skein did not write, a repo's own in its store, name the box as
 /// `vmid="${SANDBOX_VM_ID:-$(hostname 2>/dev/null || echo unknown)}"` and append to `<vmid>.tsv`
 /// so that boxes sharing a folder each keep a shard. Measured in a real fleet: with the sandbox's
-/// value in every box, one fused file held 157 sessions (docs/delivery.md §4.1b). The launcher now
+/// value in every box, one fused file held 157 sessions. The launcher now
 /// sets `SANDBOX_VM_ID` to the box's name beside `SKEIN_BOX`, and keeps the sandbox's value off its
 /// list.
 ///

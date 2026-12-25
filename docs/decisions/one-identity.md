@@ -227,22 +227,22 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:721` — `mint_token_from`, which chooses a box's write token by the
-  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:142`
+- `src/gitgate/mint.rs` — `mint_token_from`, which chooses a box's write token by the
+  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs`
   — `credential_for`, which answers only with a token of the repository's own identity;
-  `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
-  serve; and `src/gitgate/mint.rs:257` — `grant_identity`, which keeps a grant, and the token the
+  `src/gitgate/mint.rs` — `token_blocker`, which refuses a grant the same choice could not
+  serve; and `src/gitgate/mint.rs` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:620` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:427` — `box_reads`, which gives a box only the read credentials its
+- `src/gitgate/identities.rs` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
-  prunes by it. `src/gitgate/mint.rs:257` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:787` — `identity_questions`,
+  prunes by it. `src/gitgate/mint.rs` — `grant_identity`, which refuses every token to a box
+  whose own repository has no identity. `src/gitgate/identities.rs` — `identity_questions`,
   which puts every GitHub repository with none chosen to the owner.
 - `src/fleet/boxgithub.rs` — how a box reaches GitHub, set up at every box's start with nothing
   that skips it.
-- `src/gitgate/credentials.rs:1742` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
   names no repository. A GitHub App is not in it, because an installation token is not a person.

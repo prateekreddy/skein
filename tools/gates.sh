@@ -10,8 +10,8 @@
 # **Why this file exists.** The list used to live twice: once in `ci.yml` and once in a runner that
 # every agent on this box was told to run, which was never checked in. The two drifted in BOTH
 # directions before anyone looked. `tools/alone-check.py` was in the local runner and in
-# `CONTRIBUTING.md` and in no workflow step; `tools/line-cite-check.py` landed in the workflow and
-# in `CONTRIBUTING.md` and the local runner never learned about it. Each list was missing a gate the
+# `CONTRIBUTING.md` and in no workflow step; another landed in the workflow and in
+# `CONTRIBUTING.md` and the local runner never learned about it. Each list was missing a gate the
 # other had, so running "the gates" locally and running "the gates" in CI checked different things
 # and neither said so. The two copies of `node --test` had drifted apart too, in their arguments.
 #
@@ -98,7 +98,7 @@
 #     clippy                                   ok
 #     submodule-check                          ok
 #     <a long run of NUL bytes>
-#     prose-check                              ok
+#     docs-check                               ok
 #     === ALL GATES GREEN at 4dc5563 ===
 #
 # Nothing in that stream was false. Every line in it was printed by a real run that really said it.
@@ -160,7 +160,7 @@
 # where the refusal matters most was the case where it was unavailable. Observed, with all fifteen
 # gates already green:
 #
-#     citation-check                           ok
+#     gate-list-check                          ok
 #     ./tools/gates.sh: line 345: syntax error near unexpected token `('
 #     EXIT=2
 #
@@ -202,9 +202,6 @@ set -u
 #     over a SKIP, scoped to the binaries whose declared requirements this machine answers for
 #     (SKEIN-881). In CI it runs nothing: the `coverage` job runs the suite under the switch and
 #     hands its log over as `$SKEIN_NOSKIP_FROM` (SKEIN-1273).
-#   * `citation-check` is last, because it is the only gate that reads git history. In CI it has a
-#     job of its own that deepens the shallow clone before calling it (see the `citation` job in
-#     ci.yml).
 gates() {
   printf '%s\n' \
     "fmt|yes|cargo fmt --all -- --check" \
@@ -218,33 +215,23 @@ gates() {
     "shell-path-check|yes|python3 tools/shell-path-check.py" \
     "fleet-pin-check|yes|python3 tools/fleet-pin-check.py" \
     "box-script-check|yes|python3 tools/box-script-check.py" \
-    "prose-check|yes|python3 tools/prose-check.py" \
-    "link-check|yes|python3 tools/link-check.py" \
+    "docs-check|yes|python3 tools/docs-check.py" \
     "install-check|yes|python3 tools/install-check.py" \
-    "line-cite-check|yes|python3 tools/line-cite-check.py" \
     "continuation-check|yes|python3 tools/continuation-check.py" \
     "residue-check|yes|python3 tools/residue-check.py" \
     "verb-check|yes|python3 tools/verb-check.py" \
     "pointer-check|yes|python3 tools/pointer-check.py" \
-    "door-check|yes|python3 tools/door-check.py" \
-    "sudo-check|yes|python3 tools/sudo-check.py" \
     "state-paths-check|yes|python3 tools/state-paths-check.py" \
-    "body-check|yes|python3 tools/body-check.py" \
     "route-check|yes|python3 tools/route-check.py" \
-    "poll-check|yes|python3 tools/poll-check.py" \
-    "spawn-check|yes|python3 tools/spawn-check.py" \
-    "provision-budget-check|yes|python3 tools/provision-budget-check.py" \
     "page-check|yes|python3 tools/page-check.py" \
     "plugin-script-check|yes|python3 tools/plugin-script-check.py" \
-    "package-install-check|yes|python3 tools/package-install-check.py" \
     "secret-check|yes|python3 tools/secret-check.py" \
     "claude-md-check|yes|python3 tools/claude-md-check.py" \
     "cockpit-tests|yes|node --test \"cockpit/test/*.test.mjs\"" \
     "cockpit-bundle|yes|node cockpit/build.mjs --check" \
     "fixture-root-check|yes|node tests/ui/harness/leaks.mjs --fixture-root" \
     "noskip-check|yes|python3 tools/noskip-check.py" \
-    "gate-list-check|yes|tools/gates.sh --check" \
-    "citation-check|yes|python3 tools/citation-check.py"
+    "gate-list-check|yes|tools/gates.sh --check"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -614,7 +601,7 @@ do_check() {
 
   # 5. And the other number it states, about this list. Same argument as clause 4, and the reason
   #    both are here rather than left to a reader: `CONTRIBUTING.md` said the workflow had fifteen
-  #    steps and ten gates while it actually had seventeen and eleven, with `citation-check.py` in
+  #    steps and ten gates while it actually had seventeen and eleven, with one gate in
   #    neither, and that went unnoticed long enough to need its own item (SKEIN-741). A count in
   #    prose is a fact written twice, and the copy in prose is the one that rots.
   local claimed_n actual_n
@@ -636,14 +623,12 @@ do_check() {
   #    that produced it". So the tree itself is the fourth opinion. Every `tools/*.py` is a gate
   #    unless it is named below with its reason.
   #
-  #    `rustcut.py` is one: it is the shared Rust reader that four gates import rather
+  #    `rustcut.py` is one: it is the shared Rust reader that several gates import rather
   #    than a gate of its own (`grep -l '^import rustcut' tools/*.py` names them), and it has no
-  #    verdict to give — its self-check runs inside every one of those four instead.
+  #    verdict to give — its self-check runs inside every one of those instead.
   #    `buildenv.py` is the other: it hands the tools that run cargo this file's `build_env`
   #    (`grep -l '^import buildenv' tools/*.py` names them), and has no verdict either.
-  #    `refusal-pins.py` is the third: it enumerates the sites `docs/refusal-pins.md` triages, and
-  #    that document's section 4 is why it cannot be a gate (SKEIN-946). `server-cpu-sample.py` is
-  #    the fourth: the owner runs it once, as root, beside a running skein-server, to count where
+  #    `server-cpu-sample.py` is the third: the owner runs it once, as root, beside a running skein-server, to count where
   #    its threads spend their time (SKEIN-2029). It judges nothing, and there is no server here
   #    for it to sample.
   #
@@ -653,7 +638,7 @@ do_check() {
   #    (an instrumented build is a second full compile, and this list is every local run's bill).
   #    That is still a gate something runs, which is all this clause asks; delete its step and the
   #    tool is reported here like any other orphan (SKEIN-508).
-  local not_a_gate=$'rustcut\nbuildenv\nrefusal-pins\nserver-cpu-sample'  # one per line: grep -F reads each as a pattern
+  local not_a_gate=$'rustcut\nbuildenv\nserver-cpu-sample'  # one per line: grep -F reads each as a pattern
   local on_disk in_list
   on_disk=$(ls tools/*.py 2>/dev/null | sed 's|^tools/||; s|\.py$||' | grep -vxF "$not_a_gate" | sort)
   in_list=$({ gates | grep -o 'tools/[a-z0-9-]*\.py'

@@ -22,8 +22,8 @@ starts. Inside the box all of `.skein` is read-only, and each of these six is bo
 read-write for this box alone:
 
 ```
-for asking in substrate gitgate asks jobs ports claims; do        # src/box-session.sh:2347
-  binds+=(--bind "$drop" "$drop")                                 # src/box-session.sh:2516
+for asking in substrate gitgate asks jobs ports claims; do        # src/box-session.sh
+  binds+=(--bind "$drop" "$drop")                                 # src/box-session.sh
 ```
 
 So **the directory is the box's identity**, and every reader overwrites the file's `box` field with
@@ -33,10 +33,10 @@ package shim depends on this to merge the same package asked for by two boxes.
 
 | path | what the box writes | who reads it | how the answer comes back | if the answer is lost |
 |---|---|---|---|---|
-| **package**, `substrate/requests/<box>/<id>.json` | `{id, box, kind: apt\|npm\|playwright, packages, why, asked}`. Written by the sudo shim, or by `skein_request_package`, both through `skein box-request package`. The id is `<utc time>-<pid>` | `substrate::list` (3 production callers: `queue::waits_on_owner` and two in `fleet::browsers`) and `substrate::fleet_requests` (2: the cockpit route and the Inbox) | The decision is kept on the host at `substrate/<box>/<id>.json`. The inbox gets the sentence `package request <id>, granted`, and later `installed` or `not installed: <why>`. skein also writes `state` back into the box's own file "as a courtesy" | The box sees the request as waiting for ever. The shim merges against the courtesy `state` (the launcher's scan, then), so if that write-back also failed, every re-ask prints "already asked … pending" and files nothing. Install runs only right after the press (`src/bin/skein-server/fleet.rs:92`), so a server that stops between the two leaves a granted request that is never installed |
+| **package**, `substrate/requests/<box>/<id>.json` | `{id, box, kind: apt\|npm\|playwright, packages, why, asked}`. Written by the sudo shim, or by `skein_request_package`, both through `skein box-request package`. The id is `<utc time>-<pid>` | `substrate::list` (3 production callers: `queue::waits_on_owner` and two in `fleet::browsers`) and `substrate::fleet_requests` (2: the cockpit route and the Inbox) | The decision is kept on the host at `substrate/<box>/<id>.json`. The inbox gets the sentence `package request <id>, granted`, and later `installed` or `not installed: <why>`. skein also writes `state` back into the box's own file "as a courtesy" | The box sees the request as waiting for ever. The shim merges against the courtesy `state` (the launcher's scan, then), so if that write-back also failed, every re-ask prints "already asked … pending" and files nothing. Install runs only right after the press (`src/bin/skein-server/fleet.rs`), so a server that stops between the two leaves a granted request that is never installed |
 | **write**, `gitgate/requests/<box>/<id>.json` | `{id, box, repo, reason, asked}`. Written by the git shim on a refused push (`src/git-shim.sh`, reason `pushing <branch>`), or by `skein_request_write` | `gitgate::list` (1 production caller) and `gitgate::fleet_requests` (2) | The decision is on the host, the grant is in `git-grants.json`, and the token lands in the box's read-only token directory. The inbox gets `write request <id>, granted\|denied\|revoked`, and the courtesy `state` is written back | The token still arrives, so the push works. The dedupe has the same failure as the package shim |
 | **disk**, `disk-allowance` in the package drop-box | One file with no extension, `{id: d-…, size, why, asked}`, written by `skein_request_disk` | `diskask::fleet_asks` (2) and `diskask::for_box` (1, the signal writer) | The decision is in the box's declared state, one per box. The inbox gets `disk request <id>, approved\|denied`, and the signal file carries the same thing as `disk_ask` | The signal file is rewritten every tick, so the answer survives a lost line, but `skein_requests` reads only the inbox |
-| **question**, `asks/requests/<box>/<id>.json` | `{id: q-…, question, options, recommended, item, asked}`, written by `skein_ask_person` | `asks::fleet_asks` (2) and `asks::list` (1) | The decision is kept on the host at `asks/<box>/<id>.json`, written **before** the inbox line (`src/asks.rs:801`). The inbox gets `question <id> "<question>", answered "<answer>"` or `… was dismissed without an answer` | The box reads the question as waiting for ever, and the question keeps one of its five slots. Five lost lines leave the box unable to ask anything |
+| **question**, `asks/requests/<box>/<id>.json` | `{id: q-…, question, options, recommended, item, asked}`, written by `skein_ask_person` | `asks::fleet_asks` (2) and `asks::list` (1) | The decision is kept on the host at `asks/<box>/<id>.json`, written **before** the inbox line (`src/asks.rs`). The inbox gets `question <id> "<question>", answered "<answer>"` or `… was dismissed without an answer` | The box reads the question as waiting for ever, and the question keeps one of its five slots. Five lost lines leave the box unable to ask anything |
 | **permission**, `asks/requests/<box>/permission/<id>.json` | `{shape: permask-1, id, session, tool, input, rules, …}`, written by the plugin on the engine's own `PermissionRequest` | `permask::fleet_prompts` (3) | `$SKEIN_STATE/permission/<id>.json`, typed, naming the id. The box polls for it | The engine's own dialog is still open, so nothing is stranded. When the call settles, the box deletes its file, which is today's only withdraw. This row is the path before slice 5 (§3), which moved the prompt into the outbox as a `permission` envelope settled by a `withdraw` |
 | **rule**, `asks/requests/<box>/rule/<id>.json` | `rule-ask-1`, the box's proposal to change a rule the owner set | `box_rules::fleet_rule_asks` (1) | The owner's record `$SKEIN_STATE/rules.jsonl`, read-only in the box | The box folds the log again whenever it reads it. This row is the path before slice 5 (§3), which moved the ask into the outbox as a `rule` envelope |
 | **restart**, `restart-when-idle`, and **measure**, `measure-disk`, both in the package drop-box | A file whose presence is the whole request | `fleet::versions::restart_requested` and the resource signal writer | For a restart, skein deletes the file and leaves a `restarted` note. For a measurement, the signal file updates | A request that is only a file's presence cannot be lost. `skein_resources restart: cancel` deletes the file, which is the other withdraw that exists |
@@ -45,14 +45,14 @@ package shim depends on this to merge the same package asked for by two boxes.
 | **claim**, `claims/requests/<box>/<hash>` | The file's presence and mtime, from `skein-claim` | **nothing in skein** (`src/claims.rs`). Other boxes read it | Synchronous, through the exit code | Not applicable, for the same reason |
 
 The owner's Inbox reads six of these lists at once: questions, packages, writes, disk, permission
-prompts and rule asks (`src/queue.rs:380`). Four modules each carry their own copy of one rule,
+prompts and rule asks (`src/queue.rs`). Four modules each carry their own copy of one rule,
 "the host's decision wins over whatever the box's file says": `decided_over` in `asks`, `diskask`,
 `substrate` and `gitgate::decide`.
 
 ### 1.2 The inbox, the mailbox and `signals/`
 
 * **The owner inbox** is `$SKEIN_STATE/inbox/`, which lives in the box's state directory and is
-  bound read-only into the box (`src/fleet/walls.rs:488`). That property is the whole mechanism:
+  bound read-only into the box (`src/fleet/walls.rs`). That property is the whole mechanism:
   nothing in a box can have written what is in it. It is a log of messages, one file per event,
   named by the nanosecond it was sent: `{from: skein, kind, body, ts}`. It has no schema field and
   no typed reference to a request. It has one writer, `mailbox::send_message`. Five production
@@ -81,12 +81,12 @@ Each place below is a contract written as prose and read back with a regex:
    `^<queue> request <id>, (granted|denied|installed|not installed: (?P<why>.+)|revoked|approved)$`
    (`OUTCOMES`, `src/plugin/bin/skein-mcp:1566`). It matches question answers against the quoted
    form and against two older forms.
-2. `src/plugin/hooks/wake.ts:80` matches the same question shapes again, in TypeScript.
+2. `src/plugin/hooks/wake.ts` matches the same question shapes again, in TypeScript.
 3. The request tools learn the id of the request they just filed by reading the launcher's own
    sentence: `re.search(r"[Rr]equest (\S+) is ", done.stdout)` (`src/plugin/bin/skein-mcp:1848`).
    If that sentence is ever reworded, every request reports "not recorded".
 4. Both directions were written as sentences, now `format!("{} request {id}{asked}, {}", a.queue, late(outcome))`
-   (`src/mailbox.rs:818`), so a reword of the owner's wording was a protocol change. Slice 1 made
+   (`src/mailbox.rs`), so a reword of the owner's wording was a protocol change. Slice 1 made
    the fields the protocol and the sentence only what a person reads.
 
 The last-message reading (`signals::classify_message`) also reads text, but it reads the agent's
@@ -228,7 +228,7 @@ else.
   host. There it is one card naming every box that asked, which is what "one decision for the
   whole fleet" meant in the first place.
 * **The workshop box is unchanged.** It sees the fleet root read-write, so it can write any outbox.
-  This is `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2's third path and its one deliberate escape, and nothing here narrows or
+  This is `docs/decisions/a-box-is-covered-not-enumerated.md`'s third path and its one deliberate escape, and nothing here narrows or
   widens it.
 * **A Docker container reaches everything**, as the threat model's table already says. No row of
   it changes.
@@ -283,7 +283,7 @@ the permission answer). This is an Operation in the sense of architecture §2.5:
 * `unknown` drives nothing, as §2.4 requires.
 
 A write that was lost, or a server that stopped between writing the record and writing the inbox
-(`src/asks.rs:801` chose that order so a loss would read as the question still waiting), is
+(`src/asks.rs` chose that order so a loss would read as the question still waiting), is
 mended on the next pass. The four copies of `decided_over` become this one projection, one function per kind.
 
 **The box's rule**, the one the plugin tools and the keeper follow:
@@ -581,8 +581,7 @@ the box's file is refused as a change, since the press still compares the size.
 write `package` envelopes. The courtesy write-back into the box's file goes, and so does the
 shim's merge over other boxes' files. The host merges the same package set into one card naming
 every box that asked, and answers each box. Install becomes the operation of §2.6, so a granted
-request with no install outcome is installed on the next pass. It needs a lease (`docs/decisions/five-nouns-replace-the-primitives.md`
-§2.4), which this slice adds, so that two passes cannot install it at the same time.
+request with no install outcome is installed on the next pass. It needs a lease (`docs/decisions/five-nouns-replace-the-primitives.md`), which this slice adds, so that two passes cannot install it at the same time.
 `restart-when-idle` and `measure-disk` become `restart` and `measure` envelopes, and
 `restart: cancel` becomes a withdraw. `substrate` leaves the loop.
 *Tests*: two boxes asking for one package make one card and two `installed` answers. A server that
@@ -700,7 +699,7 @@ which skein no longer reads.
 * **If the old one was already decided**, the new one is an ordinary new request. Its card says
   *Asks again; the last request was denied at 09:40*, which is how a box re-asks after a lost or
   unwelcome answer without the owner seeing a stranger.
-* **Flooding** (`docs/decisions/the-warden-is-a-separate-host-service.md` §8.5). A supersede holds the old one's slot, so it never adds to the
+* **Flooding** (`docs/decisions/the-warden-is-a-separate-host-service.md`). A supersede holds the old one's slot, so it never adds to the
   limit of five. A card that changed in the last five seconds keeps its buttons disabled until it
   has stood still, so a box rewriting in a loop cannot have its newest version approved
   unseen.

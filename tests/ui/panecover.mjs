@@ -9,7 +9,7 @@
 // 4001, for a command that ran to completion or a refusal; any other code is the connection gone),
 // and the page covers only the second.
 //
-// The second half is SKEIN-1730 (docs/designs/cockpit-swap.md Q2): a dropped terminal is no longer
+// The second half is SKEIN-1730 (the owner's call): a dropped terminal is no longer
 // left waiting for a click. Its card says it is reconnecting and when the next try goes, offers no
 // button while it is trying, and the pane comes back by itself once skein is there again. A command
 // that finished is NOT tried again: there is nothing to reconnect to.

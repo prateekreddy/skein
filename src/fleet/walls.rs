@@ -296,7 +296,7 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // further down: bwrap applies its arguments in order, so a tmpfs over `~/.skein` written after
     // the binds of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at
     // all. That is why the loop skips ancestors — and skipping is not covering. The fleet
-    // skein-server runs inside is mounted at exactly such an ancestor (docs/delivery.md §3 4c: the volume
+    // skein-server runs inside is mounted at exactly such an ancestor (the volume
     // holding `credentials/`, `private/api-token` and `private/github-pats/`), so from every box on
     // that fleet the fleet's own credentials were one `cat` away. Measured, not reasoned:
     // `tests/isolation_bwrap/` runs bwrap and reads them back.
@@ -389,7 +389,7 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     //
     // **`requests/<box>/`, not `requests/`, and the difference is who a request is from.**
     // Unmasking the queue as one shared directory is the second of the three steps
-    // docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts in order — "bind the artifact, make the request path per box, *then* unmask" — and
+    // docs/decisions/the-approving-side-keeps-the-bytes.md puts in order — "bind the artifact, make the request path per box, *then* unmask" — and
     // it was the step that got skipped. With one directory every box could delete, rewrite or flip
     // the state of every other box's pending request, and could file one in another box's name; the
     // only thing standing against the last of those was `$SKEIN_BOX`, which is an environment

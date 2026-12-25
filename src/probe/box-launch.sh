@@ -50,7 +50,7 @@ agent="${2:-}"
 code="${3:-}"
 extra=''
 # 1 for a variable set to 1, true, yes or on (any case), else 0. Only `1` was measured (Claude
-# Code 2.1.332, docs/inventory.md §9.1); the other three spellings are assumed, not measured.
+# Code 2.1.332, docs/architecture.md §11.1); the other three spellings are assumed, not measured.
 on() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in 1 | true | yes | on) echo 1 ;; *) echo 0 ;; esac; }
 pid=''
 resumed=''

@@ -36,7 +36,7 @@ the GUI tools can't match.
    namespace), **tmux** (the box's session, and the thing skein addresses a box by), **git**,
    **GitHub's own API** over HTTP, and the **browser** for the surface. If a feature already
    lives in one of those, Skein calls it — it doesn't grow its own copy. See
-   `ARCHITECTURE.md` and the four documents it points at.
+   `ARCHITECTURE.md` and the documents it points at.
 2. **The volume is the state.** Everything durable lives under one relocatable root, and each
    kind of state is meant to have one writer — a goal skein is measured against, not a claim
    it has arrived. The half that is already a rule: **what a box writes, skein reads as input

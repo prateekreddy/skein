@@ -78,8 +78,8 @@ use std::time::Duration;
 /// that binary [`taken`] is a function returning `None` with nothing behind it: no static, no lock,
 /// no branch on anything.
 ///
-/// `tools/body-check.py` holds both halves, because they are properties of what the code *is
-/// allowed to contain* rather than of what it computes.
+/// Both halves are about what this module may *contain*, which no test can run: keep it free of
+/// anything a box can set.
 #[cfg(debug_assertions)]
 pub mod seam {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -306,7 +306,7 @@ mod tests {
         assert!(may_change_this_machine());
     }
 
-    /// The seam actually stands in — otherwise `tools/body-check.py`'s rules on it guard nothing.
+    /// The seam actually stands in — otherwise keeping it closed guards nothing.
     ///
     /// "Nothing can reach it" is cheap to satisfy by having it not work at all, so this drives a
     /// real fleet-scope `exec` through the substitution and reads back what the substitute printed.

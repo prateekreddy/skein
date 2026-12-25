@@ -3,8 +3,7 @@
 What skein is built from, as the code on `master` has it today. Nothing here describes a design that
 is not yet code: a design waits in its tracker item, and this page changes in the commit that makes
 it real. Why things are the way they are, and what they used to be, is in
-[`docs/decisions/`](decisions/README.md). Each record there that keeps part of the previous version
-of this page names the sections it keeps, under their old numbers and headings.
+[`docs/decisions/`](decisions/README.md).
 
 Two rules govern it. **Derive, do not assert** ([`CONTRIBUTING.md`](../CONTRIBUTING.md)): a claim
 names the code that holds it. And the one this page states: **skein is built from five nouns —
@@ -43,7 +42,7 @@ tools rather than a pipeline that polices it
 
 **The volume is the only thing that persists**; everything else can be rebuilt. It is `$SKEIN_HOME`,
 and it carries a `VERSION`. A volume that a newer skein wrote is refused, and an older one is
-adopted (`volume::schema_of`, `src/volume.rs:158`).
+adopted (`volume::schema_of`, `src/volume.rs`).
 
 State comes in four kinds, and each has its own rule:
 
@@ -59,7 +58,7 @@ State comes in four kinds, and each has its own rule:
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
 is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
-(`src/state/access.rs:214`) says it only for a token that is in the box and unexpired, and
+(`src/state/access.rs`) says it only for a token that is in the box and unexpired, and
 `access::reconcile` says which tokens a box should hold, serving a grant only while its expiry has
 not passed; the `tokens` reconciler carries that out. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
@@ -80,7 +79,7 @@ twice.
 **A box asks through its outbox and hears back through its inbox.** One envelope per request, one
 file, `<id>.json`, in `<fleet root>/.skein/outbox/<box>/`. The launcher binds that directory writable
 into that box alone, so the directory is who asked. The kinds an envelope may name are
-`outbox::KINDS` (`src/outbox.rs:38`): a question, a permission prompt, a rule, a package, a write
+`outbox::KINDS` (`src/outbox.rs`): a question, a permission prompt, a rule, a package, a write
 grant, disk, a restart, a measurement, more time before a restart, and a withdrawal.
 
 - **skein copies each envelope once** into its own record on the host and acts only on that copy
@@ -101,12 +100,12 @@ grant, disk, a restart, a measurement, more time before a restart, and a withdra
 ### 2.3 Signal
 
 **Turn state** is what a box is doing and whether it waits on you (`src/signals.rs`). It has one
-writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs:156`)
+writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs`)
 reads three things in order: the launch record, where the shell that ran the agent says its process
 is gone; the engine file skein's mod writes, which hears the moments a hook misses (a prompt
 answered, a dialog dismissed, a turn interrupted); and last the plugin's command-hook edge, exactly
 as written. Every answer carries its provenance (`StatusFrom`), so a row that rests on the edge alone
-says so. What only the screen used to tell, and where each now comes from, is `docs/inventory.md` §9.1.
+says so. What only the screen used to tell, and where each now comes from, is §11.1.
 
 **Every signal the board reads declares its cost** in `src/signal.rs`: forks, GitHub units or model
 spend, each with the basis it was measured from. `tests/board_cost.rs` runs a board tick under
@@ -123,13 +122,13 @@ Other signals: each box's resources (`src/resource_signal.rs`), the health check
 `skein doctor` and the cockpit's health page (`src/health/`), and what needs you, ranked by what each
 row waits for (`queue::Need`) and summed into one standing (`queue::Standing`, `src/queue.rs`). The
 event stream has one producer, started by the first client and stopped with the last, and sends what
-changed every `stream::TICK` (`src/stream.rs`). The history of these rules is
+changed every `stream::TICK` (`src/stream.rs`). Why these rules are what they are is
 [`a-signal-says-where-it-came-from.md`](decisions/a-signal-says-where-it-came-from.md).
 
 ### 2.4 Act
 
 An act has no desired state and no check: doing it twice is doing it twice. There are four,
-`act::Act` (`src/act.rs:75`): **say** (send a message, or answer the question an agent stopped on),
+`act::Act` (`src/act.rs`): **say** (send a message, or answer the question an agent stopped on),
 **interrupt**, **upload** and **attach**. Every act reports its outcome.
 
 `act::begin` keeps a bounded transcript of something running that any surface can watch, reload
@@ -236,6 +235,79 @@ for working files kept out of git
 ([`store-is-not-dot-claude.md`](decisions/store-is-not-dot-claude.md),
 [`shared-home-outside-claude.md`](decisions/shared-home-outside-claude.md)).
 
+### 4.1 What a box runs for skein is skein's, and read-only to the box
+
+**A repository implements nothing for skein's sake.** A box is a coding agent in a checkout, and
+everything skein needs from it — turn state, the current task, the diff, the session — comes from
+the host's own reads or from a probe skein ships. If a capability needed the repository to carry a
+script or a hook, that would be a coupling bug, and the fix would be to pull it into skein. What
+stays the project's is what is the project's: its own hooks, dependency install and environment,
+none of which skein touches.
+
+**Where the probe lives is a trust decision, not a packaging one.** It used to be installed into
+the store, `<store>/skein/bin/` with its hooks merged into the store's `settings.json`, and the
+store is written by every box of the repo (`STORE_PROBE`, `src/probes.rs`) — so one box could
+choose what a sibling ran as it started. Now the hooks load from a plugin skein installs under the
+fleet root's `.skein`, which the launcher binds read-only into every box (`turn_state_hooks`,
+`plugin_install`, and `install_launcher` in `src/fleet/launcher.rs`), and each hook runs the
+plugin's own copy of its script (`PLUGIN_PROBE`). What a box runs as it starts, and what the
+status line runs, comes from the same read-only directory (`box_probe_dir`). The store
+keeps copies under `skein/bin/` for an agent that runs one by hand; nothing skein starts runs them,
+and `store_settings` writes no hook into the store's `settings.json`.
+
+### 4.2 "Restart to apply"
+
+A start keeps in the box's `PlaceRecord` what it was started with (`BornAs`): the spec, the walls
+rendered from it, and the environment skein sets in the box, name and value.
+`fleet::why_cover_is_stale` is one comparison of that with now, in two halves:
+
+* **What skein was told** (`respecified`): the stored spec against `BoxSpec::now`, field by field.
+  The function takes the spec apart without `..`, so a field added to `BoxSpec` does not compile until
+  somebody says which reason it is, or why a change to it is none.
+* **What skein's code makes of it** (`remade`): the stored walls, environment and inherited names
+  against the ones today's code makes *from the stored spec*. A difference there is the last update's
+  and reads `launcher`. A session name that changes is noticed here.
+
+| Reason | Fields |
+|---|---|
+| `workshop`, `exposure` | `privileged`, `mounts` (empty or not) |
+| `mounts` | `mounts`: one added that is there to be covered, for a covered box |
+| `store` | `store`, `master` |
+| `scope` | `repo` |
+| `moved` | `fleet_root`, `root`, `state` |
+| `telemetry` | `telemetry` |
+| `agent-cli`, `rust-toolchain` | `versions` |
+| `cgroup` | `boxes_cgroup`, onto agent's user manager |
+| `broker-address` | `gh_broker`, when both name a broker |
+| `home` | `mounts` that left skein's home open (SKEIN-2012) |
+
+**No reason**, each because a restart is not what a change to it needs: the memory limits and
+guarantees, which are applied to running boxes; a mount taken away, which stays hidden; the paths of
+the sandbox's own user, which are read from whoever asks; and the project's kinds (`kinds`), which
+only say where its tools keep their caches. An agent adding a `package.json` is ordinary work, and a
+badge that comes up for that teaches people to ignore the badge, so the new caches wait for the next
+start, whenever it is. Two directories are the same when they
+resolve to the same one.
+
+**Three things stay beside the spec.** The launcher's text and the shims' bodies are a program and
+not an input, so `launcher_revision` stays while there are any. The kit is run by a provision after
+the start (`kit`). The route to GitHub is what the start left behind, not what it was told
+(`gh-broker`). *Not covered*: the start's own Rust past the walls and the environment (the binds of
+`fleet::binds`, the gitconfig, the signal wall), whose result depends on what it finds in the
+sandbox, so a release that changes only those does not ask for a restart.
+
+**A box started before the spec was kept** has none in its record. It is held to what its record
+does say (`respecified_unrecorded`): the launcher revision, its walls and their inputs, its cover,
+its telemetry and its versions. What skein sets in every box is compared with a hash of what it set
+when the spec began to be kept, so such a box is left alone until that changes.
+
+**No credential is in the record**: the spec holds the names a box inherits and never a value, and
+the directory a broker's key is in and never the key. **A box cannot write its record**: `places/`
+is under skein's home, which a covered box cannot open.
+
+The words for each reason are `fleet::RESTART_REASONS`, for `skein doctor`, and
+`BOX_RESTART_REASONS` in `cockpit/src/boxview.mjs`, for the page; a test holds them equal.
+
 ---
 
 ## 5. Privilege
@@ -325,8 +397,15 @@ The mechanisms, each with its record:
 - **The CLI**, `skein` (`src/bin/skein.rs`), is the first-run surface: `skein doctor` reports every
   check with the command that fixes it.
 
-Two laws hold for both: never report a problem without the action that resolves it, and never show
-an observation without its freshness. The design history is
+Three laws hold for both: never report a problem without the action that resolves it, never show an
+observation without its freshness, and a destructive action says what is lost, including when that is
+nothing.
+
+**A person is never stranded.** A failure says what happened and what to do, and then skein notices
+when it is done and carries on unasked. It either watches for something specific, and says what, or
+offers a control; "try again" is the fallback, not the mechanism.
+
+Why:
 [`surfaces-are-designed-from-five-jobs.md`](decisions/surfaces-are-designed-from-five-jobs.md).
 
 ---
@@ -349,6 +428,126 @@ answers is fenced, the verb runs in-process, as it did before (SKEIN-1519, check
 
 Four verbs are standalone and never ask the server: `doctor`, `migrate`, `repoint` and `attach`. The
 server still runs `skein start` and the repo-move verbs as its own children (`skein_cli`,
-`src/sandbox.rs:161`), and those run in-process. Declared files are still written under a lock
+`src/sandbox.rs`), and those run in-process. Declared files are still written under a lock
 (§2.1), for the writes the server makes on behalf of several tabs at once.
 
+---
+
+## 11. Turn state, in detail
+
+**skein's plugin writes a box's turn state, and the host reads nothing else** (SKEIN-1523).
+`turn_state` (`src/signals.rs`) reads, in order, and the first with a word decides. Each is in
+the box's own reports, `<fleet root>/.skein/reports/<box>/`, which only that box can write (`src/reports.rs`, SKEIN-1896):
+
+1. the launch record the shell that ran the agent writes, `agent.json`
+   (`agent_launch`, `launch_decides`; below), which also decides a Claude agent that started and
+   from which nothing has come since (the hook heartbeat, `hook-log.jsonl`, not touched, no
+   engine beat, no edge): `agent-starting` for its first minute, `not-started` after it
+   (`before_first_hook`, §11.1). Five agents started on 2026-12-21 ran their first hook 0 to 3 s
+   after their launch record;
+2. the engine signal the plugin's mod writes from inside the session,
+   `mod.json` (`engine_signal`, `engine_decides`), whose `Blocked` kinds are
+   `permission` and `question`;
+3. the hook edge the plugin's command hooks write, `turn.json` (`status_edge`), as
+   written: a busy claim past 45 minutes is dropped, and nothing else corrects it.
+
+`StatusFrom` (`launcher`, `engine`, `edge`) is on the row as `status_from`. The unattended idle test
+(`fleet::idle`, through `board::engine_state` and `board::engine_exact`) reads the engine alone, and a
+box it does not have a word for is not known to be idle.
+
+### 11.1 What the screen said that the plugin does not, since SKEIN-1523
+
+Until SKEIN-1523 an observer beside every agent (`box-pane.sh`) wrote the bottom of the agent's
+screen to `<store>/status/<box>.pane.json`, and the host classified it with a grammar
+(`signals::classify_pane`) and fused the verdict with the hook edge. The engine already decided every
+box it had a word for (SKEIN-1583); what the screen still decided, and what became of each:
+
+| What the screen alone said | What says it now |
+| --- | --- |
+| A permission prompt showing (`Blocked::Permission`) | the engine's `permission` (`attention.ts`, on the `permission_prompt` notification). Nothing for a session with no mod: its edge reads `blocked`, with no kind, until the next hook |
+| A question or plan approval showing (`Blocked::Question`) | the engine's `question`. The same for a session with no mod |
+| The folder-trust dialog (`Blocked::Trust`) | the `agent_trust` health check, from the kit's boot record (SKEIN-1628). It comes before any mod and any hook (measured below), so no plugin signal can say it; the row says it as a prediction instead: a running agent the launch record says started, with no hook, no engine beat and no edge since, is `agent-starting` for a minute and `not-started` after it (`before_first_hook`, SKEIN-2005), and its headline says it waits for the folder to be trusted when the boot record or the agent's environment predicts the dialog (`board::not_started_line`, from the same `trust_prompt_of` the check reads) |
+| The sign-in screen (`Blocked::Auth`) | the `agent_login` health check (SKEIN-1628), and on the row the same `not-started` state, whose headline says it waits for sign-in when the box's home holds no working login (`fleet::box_login`, which the check reads too). An agent held at any other screen before its session says only that it has not started, and to open its terminal |
+| The quota screen (`usage limit reached`, also `Blocked::Auth`) | the engine: `error` with the row's headline saying when the limit resets (`engine_limit_line`, SKEIN-1703), and the hook edge's `error` with the StopFailure detail. A quota shown before the mod's `session.start` is lost; none was measured (below, the limit reached the mod in every case) |
+| An agent exited to a shell (`Screen::Dead`) | the launch record, for every session made since SKEIN-1678. Lost for an older session, which reads its last hook edge until it is restarted |
+| A box at work, waiting, or in error, for a session with no mod (a fleet whose plugin switch is off, which loads the plugin's narrow variant with no hooks module; the account's `tengu_plugin_hooks_modules` off. Not an older CLI: the depot binds none below the floor that passed `tools/plugin-check.sh`) | the hook edge as written. Lost: the correction the screen gave an edge no hook clears — a dialog dismissed with `Esc`, a turn interrupted — so such a row can hold `blocked` or `working` until the next hook (a busy one past 45 minutes is dropped) |
+| The task line of a session on a mod from before the prompt line (the terminal title) | nothing: such a session shows no task line until it is restarted onto the current mod (`engine_task`) |
+| A runtime other than Claude (a gone window only) | the hook edge and the launch record. Codex is on hold; no Codex-only screen reading was left, since SKEIN-1511 removed its grammar |
+
+**What a mod can see and answer, measured on Claude Code 2.1.332** (SKEIN-1585, SKEIN-1701,
+2026-12-11). Each line below was seen, not read: an interactive session in a private tmux, a
+private `HOME`, `--plugin-dir` on a throwaway mod that logs every event, and a stand-in Messages API
+on `127.0.0.1` (`ANTHROPIC_BASE_URL`) scripted to answer with one `Bash` call, a 429, or a 400. No
+real login or key; the probe and its logs are in the shared notes,
+`skein-notes/product-review/experiments/permask-probe/`.
+
+* **A `classic.PermissionRequest` hook waits beside the open dialog, and whichever answers first
+  wins.** `tool.check` (`approver: 'person'`, verdict `ask`), then the hook, then the dialog opens
+  while the hook is still waiting. An `allow` from the hook 11 s later closed the open dialog and
+  ran the call ("Allowed by PermissionRequest hook"); a `deny` closed it unrun. A person's `1` in the
+  dialog ran the call while the hook went on waiting, and the hook's later `deny` was ignored. A hook
+  that returns no decision leaves the dialog as it was. `Esc` aborts the hook's own
+  `$.process.run` (the engine prints "its hook threw … aborted" for a hook that does not catch it).
+  The shipped `src/plugin/hooks/permask.ts`, loaded alone against a scratch `SKEIN_FLEET_ROOT` and
+  `SKEIN_STATE`, filed `asks/requests/<box>/permission/<id>.json`, applied an answer written to
+  `$SKEIN_STATE/permission/<id>.json`, and removed its file when the person answered in the dialog
+  and when they pressed `Esc`. So the Inbox answer SKEIN-1592 built needs no further engine change.
+  That is the path before slice 5 of `docs/designs/one-outbox.md`, which files the prompt in the
+  box's outbox and settles it with a `withdraw` envelope instead of removing a file.
+* **A usage limit reaches the mod twice before the turn ends.** With a subscription's 429 and its
+  `anthropic-ratelimit-unified-*` headers, the screen says "Usage limit reached"; the mod hears
+  `session.measure` with `rateLimits` `[{kind: 'five_hour', percentUsed: 100, resetsAt}]` and
+  `changed` naming `rateLimits`, then `classic.StopFailure` with `error: 'rate_limit'` and the
+  screen's text as `last_assistant_message`, then `turn.complete` with `reason: 'error'`, all in one
+  millisecond. A credit balance too low is `error: 'billing_error'`; a 429 without those headers is
+  `rate_limit` with "not your usage limit". `attention.ts` already writes the first into the engine
+  file as `limit` (mark 100, by `onMeasure`); `EngineSignal` (`src/signals.rs`) does not read
+  `limit`, so `engine_decides` shows a quota-stopped box as `error`, not `Blocked::Auth`. The
+  smallest change is host-side: read `limit`, and an `error` state whose `limit` is at 100 with
+  `resetsAt` still ahead is the quota. The classic command hook's payload names the kind `error`,
+  not `error_type`, which `src/probe/box-status.sh` reads, so its detail is always "API error".
+* **The trust dialog comes before any mod, and its two overrides are the agent's environment.** In
+  an untrusted folder, and in a trusted one under `CLAUDE_CODE_IGNORE_PERSISTED_TRUST=1`, the
+  dialog opened (default "No, exit") and the mod heard nothing, not even `session.start`; under
+  `CLAUDE_CODE_SANDBOXED=1` an untrusted folder opened no dialog and the mod's `session.start` read
+  the variable with `$.env.get`. So no engine event can say a dialog is open. The shell that runs
+  the agent (`guarded_agent_command`, `src/runtime.rs`) has the agent's environment one command
+  before it, and `src/probe/box-launch.sh started` could record both variables in the launch
+  record for the trust check to read; skein passes no `--ignore-persisted-trust` itself.
+
+**An agent process that is gone is said by the shell that ran it, and then the engine is not
+asked** (SKEIN-1678). The shell skein gives an agent session
+(`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
+command and again when it returns, and that writes the box's `agent.json` report: the box, the
+runtime, `started` or `exited`, and the exit status. A session closed under the agent (`tmux
+kill-session`, SKEIN-1693) ends the shell before it can say `exited`, so the `started` names its
+shell and leaves a watcher, outside the session's process group, that says `closed` once that
+shell is gone, if the record is still that shell's `started`. The attach shell writes the same record when
+the agent's CLI is still not on PATH after its wait (`agent_session_shell`, `src/sandbox.rs`,
+SKEIN-1685): `missing`, with the command it looked for and how long, and the row says the agent
+never started and what to do about it. `turn_state` reads it first (`agent_launch`,
+`launch_decides`): an exit with nothing written by a session since, no hook edge and no engine
+beat later than it, is `ended`, and the row says the status (`launch_line`). That covers the agent
+that could not start, the one that crashed, and the one that was killed, whose engine file would
+otherwise read `working` and then `not-reporting` about a process that is not there. Anything
+written after the exit is a session the record knows nothing of, a person who typed the agent's
+command into the shell the exit left, and then the record is history and the rest of this section
+applies as before. A `started` record decides nothing. A start removes the record with the last
+session's other words (`forget_turn_state`, `src/fleet/start.rs`). One record per box: a second
+runtime's session in the same box writes over the first's, which the reader notices only as a
+record that is not this row's runtime.
+
+**The engine's heartbeat is kept by every event of the session, not only started with it**
+(SKEIN-1677). The mod rewrites its file every 30s and the board believes it for 90s
+(`ENGINE_FRESH_SECS`, `src/signals.rs`), so a session that writes each change and never beats reads
+`not-reporting` from 90s into every turn. One live box did: its file had `seen` equal to `at`,
+minutes old, turn after turn, while its screen moved every second. The state a session holds is the
+engine's and outlives a reload; the timer is the module's and does not. So `keep`
+(`src/plugin/hooks/attention.ts`) runs at every turn's start and end, every tool call's return, every
+usage measure and every start, and starts the heartbeat again when the environment has none or
+when it has not ticked for two beats. Three ways to a held state with no timer are each a test in
+`src/plugin/tests/attention.test.ts`: an interval the engine ended, a later start that could not
+find the box, and an end the process outlived (a resume, which like a `/clear` is followed by no
+`session.start`). Which of them the live box met was not established: the file now carries `heart`
+(when its heartbeat was started, by which event, and why), which nothing reads, so the next stale
+file says. A session with no event for 90s and no timer is still stale until its next event.

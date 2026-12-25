@@ -1,4 +1,4 @@
-//! The host warden, as skein reaches it (docs/decisions/five-nouns-replace-the-primitives.md §14's `warden-client`), and the host acts skein shows the
+//! The host warden, as skein reaches it (docs/decisions/five-nouns-replace-the-primitives.md's `warden-client`), and the host acts skein shows the
 //! person instead of doing.
 //!
 //! **The warden audits and observes** (SKEIN-1515, checkpoint 6.10, with `sbx` as the one
@@ -23,7 +23,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-/// Where the warden listens. Loopback, and docs/decisions/the-warden-is-a-separate-host-service.md §8.6 says why.
+/// Where the warden listens. Loopback, and docs/decisions/the-warden-is-a-separate-host-service.md says why.
 pub const DEFAULT_PORT: u16 = 7879;
 
 /// The header the shared secret travels in. Spelled here rather than imported: this crate does not
@@ -143,7 +143,7 @@ fn remember_sighting_failure(why: Option<String>) {
 /// **Two variables because they are two questions, not one setting spelled twice.** `serve::bind`
 /// takes a port and no host at all: the warden works out its own addresses — loopback, and each
 /// Docker bridge — from the machine it is standing on, and a `host:port` variable on that side
-/// would be a way to widen the bind by configuration, which is the one thing docs/decisions/the-warden-is-a-separate-host-service.md §8.6 rules out. The
+/// would be a way to widen the bind by configuration, which is the one thing docs/decisions/the-warden-is-a-separate-host-service.md rules out. The
 /// client needs a full address for the opposite reason: it reaches the host from inside the
 /// sandbox, where the host is not `127.0.0.1`. They share a number and nothing else.
 ///
@@ -431,7 +431,7 @@ impl Warden {
         }
     }
 
-    /// One request, one reply, connection closed — the only shape the warden speaks (docs/decisions/the-warden-is-a-separate-host-service.md §8.6).
+    /// One request, one reply, connection closed — the only shape the warden speaks (docs/decisions/the-warden-is-a-separate-host-service.md).
     fn send(&self, method: &str, path: &str, body: &str) -> Result<(u16, String), String> {
         self.send_within(method, path, body, REPLY)
     }
@@ -742,8 +742,7 @@ impl Act {
     /// What happens if they decline — plainly, because a person who cannot see the cost of "no"
     /// has not been given a choice.
     ///
-    /// The one that gets skipped, and the reason `docs/delivery.md` §7 writes "what a failure means"
-    /// under every command on the page. Declining is a supported outcome and each of these says
+    /// The one that gets skipped. Declining is a supported outcome and each of these says
     /// what skein does next, not what breaks.
     pub fn if_declined(&self) -> String {
         match self {
@@ -795,12 +794,12 @@ impl Act {
     }
 }
 
-/// A privileged command put to the person, in the voice of `docs/delivery.md` §7.
+/// A privileged command put to the person, in the voice of `docs/operating.md`, "What only a live fleet can answer".
 ///
 /// **Three parts, and it is not shippable without the third.** The command, why skein wants it, and
 /// what happens if they decline. The third is the one that gets skipped: a person who cannot see
 /// the cost of "no" has not been given a choice, they have been given an instruction with a
-/// decoration. `docs/delivery.md` §7 already writes every entry this way — the command, what a pass
+/// decoration. That page already writes every entry this way — the command, what a pass
 /// looks like, and what a failure *means*, "because half of these fail in a way that looks like
 /// something else" — and this reuses that voice rather than inventing a second one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1212,7 +1211,7 @@ mod tests {
     /// A warden that cannot read its own secret fails closed and refuses **everything** with a 503
     /// (`warden/src/serve.rs`, `secret.missing()`), including the endpoints that only report —
     /// and skein presents the secret on every request, so a mispaired `$SKEIN_HOME` produces exactly
-    /// this. `docs/delivery.md` §7 warns that it "reads as a broken warden rather than as a
+    /// this. `docs/operating.md` warns that it "reads as a broken warden rather than as a
     /// disagreement"; here it reads as lines you type yourself, which a person can act on.
     #[test]
     fn an_unpaired_warden_prompts_for_every_act_rather_than_reading_as_a_fleet_that_can_do_nothing()

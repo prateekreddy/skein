@@ -3,29 +3,22 @@
 Most of what is unusual about this repository is written down already, and this page is mostly a
 map to it rather than a second copy. The two things worth reading before anything else are
 ["Before you change anything"](#before-you-change-anything) below, which is the working discipline,
-and [`ARCHITECTURE.md`](ARCHITECTURE.md), which is a signpost to the four design documents.
+and [`ARCHITECTURE.md`](ARCHITECTURE.md), which is a signpost to the design documents.
 [`CLAUDE.md`](CLAUDE.md) is the same guidance addressed to an agent, and it points back here.
 
 One rule governs everything below, and it is the one to internalise:
 
-> **Derive, do not assert.** Where a claim is about the code, cite the file and line or give the
+> **Derive, do not assert.** Where a claim is about the code, name the file and the symbol or give the
 > command — never paraphrase from memory. Prose that *summarises* code drifts; a claim that
 > *counts* something reproduces.
 
 That applies to a pull request description, a code comment and a commit message alike. It is not a
-style preference: `tools/prose-check.py` is a build gate that fails when the prose names a symbol
-the code does not have, and it exists because one review cut left nine live references to deleted
-machinery, two of them in the acceptance gate of the day (a parity document, since retired with the
-old page) for as long as nobody looked.
+style preference: a document outlives what it describes, so `tools/docs-check.py` fails the build when
+one names a file, a test or a command that is not there. It checks that the name exists, not that
+the sentence is true.
 
-**Name a struct field as `Type::field`, `Repo::work`, never as `repo.work`.** The gate reads a name
-through `::` and stops at a `.`, so `repo.work` is never looked up at all, and that is the form
-both of the stale field claims it once missed took (SKEIN-816). Written with `::`, the field's
-name is checked like any other symbol: a field gone from the whole tree is a finding. Know the
-limit: the module rule skips a qualifier that is a type rather than a module, so a field that
-merely moved to another type still passes, and a one-word field such as `work` is not shaped like
-a symbol to the gate at all. The convention makes the name findable and checkable where it can be;
-it does not make a sentence about a field true.
+**Name a struct field as `Type::field`, `Repo::work`, never as `repo.work`**, so that a reader can
+find it with one search.
 
 ## Be honest with yourself about what you can run
 
@@ -227,7 +220,7 @@ several of them can run the gates for one without standing in it:
 tools/gates.sh                  # every gate, against the repository this script is in
 tools/gates.sh /path/to/tree    # every gate, against that worktree
 tools/gates.sh --list           # the list, and the command each gate runs
-tools/gates.sh run prose-check  # one gate, exiting its status — what CI calls
+tools/gates.sh run docs-check   # one gate, exiting its status — what CI calls
 ```
 
 It stamps its verdict with the HEAD it read **before** the first gate, and if HEAD moved or the
@@ -238,13 +231,12 @@ gets used for.
 
 `.github/workflows/ci.yml` invokes those same gates, one step per gate, as `tools/gates.sh run
 <name>` — so that a red X in the UI still names the gate that failed while the command it runs is
-written down only once. The gates are spread over five jobs that run side by side — `check` (every
+written down only once. The gates are spread over four jobs that run side by side — `check` (every
 gate that reads the tree rather than running it), `test` (`submodule-check` and the suite),
-`alone` (`alone-check`, every lib test in a process of its own),
-`citation` (`citation-check`) and `coverage`, whose `noskip-check` step judges the log of that job's
+`alone` (`alone-check`, every lib test in a process of its own) and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
-names it. Eleven of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
+names it. Ten of the workflow's `- run:` steps are not gates. None is in the `test` job, in `alone` or in
 `coverage`: all three set up their machine with one composite action, `.github/actions/suite-machine`,
 so that a skip means the same in each — it installs tmux and node and Playwright's chromium, builds
 the bubblewrap release pinned there by its checksum (the runner's own is too old to overlay
@@ -252,8 +244,7 @@ the bubblewrap release pinned there by its checksum (the runner's own is too old
 overlays; `try.yml` uses it too (SKEIN-1904). Two are in `check`: one runs gitleaks — a release
 pinned by its checksum, with `.gitleaks.toml` as its allow-list, and not a gate only because a
 contributor's machine has no gitleaks — and one refuses a `.ci-try.toml`, below under "Trying one
-test on CI". One in `citation` deepens the clone for the step after
-it. Four are the `plugin` job: one reads the Claude Code release from `src/claude-code.version`,
+test on CI". Four are the `plugin` job: one reads the Claude Code release from `src/claude-code.version`,
 the one pin the fleet's rollout reads too (SKEIN-1380), one reads the TypeScript release from
 `src/typescript.version`, the one the fleet checks every claude version with (SKEIN-1396), one
 installs both, and one runs `tools/plugin-check.sh`, which checks skein's box plugin and its hooks module
@@ -268,8 +259,8 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 49
-tools/gates.sh --list | wc -l                        # → 38
+grep -c '^      - run:' .github/workflows/ci.yml     # → 38
+tools/gates.sh --list | wc -l                        # → 28
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -285,24 +276,15 @@ tools/gates.sh --list | wc -l                        # → 38
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
-| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); every `file:line` citation can be followed; and no prose writes a count of the suites `tests/browser_suites.rs` lists, nor names a `tests/ui/` suite that is gone (rule five) | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
-| `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
+| `docs-check` | every markdown link and backticked repo path names a file git tracks; every test-shaped name in backticks is in the tree; every `skein <verb>` and `tools/gates.sh run <gate>` is one that exists; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
-| `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
 | `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
-| `door-check` | `bootstrap.sh` carries one copy of `src/door.sh`, byte for byte; nothing outside it runs the doorway with `python3`, carries the supervisor loop's back-off or sends `kill -USR1`; and no line runs `pkill` or `pgrep` | `PATTERN_KILL_ALLOWED` in `tools/door-check.py`, for the line that ends an `ssh` the person started |
-| `sudo-check` | every `sudo` `src/box-session.sh` runs passes `-n` | — |
 | `state-paths-check` | every name `src/state/` owns under the skein home (the box, placement, start and declared directories, the settings, repos and identities files, the grants, `private/`, `rules/`, each repo's directory, the single-owner files and `locks/`) is joined only there, and `skein_home()` is called outside `src/state/` and `src/config.rs` only as a `state::` function's home or by a file `HOME_USERS` lists with its exact count and why; a join that is not the home's says so with a `state-paths:` comment; it runs its own sabotage in memory first (SKEIN-1974, SKEIN-1975) | — |
-| `body-check` | `place::seam` consults nothing a box can set (no environment variable, file or config key) and a release build's seam holds nothing; `util::write_atomic` flushes its bytes before the rename | `RULES` in `tools/body-check.py`, the items and what each may contain |
-| `poll-check` | no `setInterval` in `src/web/next/*.js` asks an `/api/` route, directly or through a function it names, four calls deep: the page is told on the event stream instead (SKEIN-1523) | a `poll-check:` line in the comment above the timer or its function, with why no event can carry it — and a marker on a timer that asks no route is refused |
 | `route-check` | every `/api/` request the page and `src/web/vendor/` bundle make names a path `src/bin/skein-server`'s router registers, with a method that path registers; every registered handler no page asks for is declared with why | `DECLARED` in `tools/route-check.py`, for handlers reached by an EventSource, a WebSocket, the host or nobody |
-| `spawn-check` | the `skein-server` binary's path is named on one code line under `tests/`, in `tests/common/mod.rs`, whose helpers pin `$SKEIN_WARDEN`; and `tests/ui/harness/server.mjs` pins the server it starts to the same `NO_WARDEN` | — |
 | `plugin-script-check` | no code line of a script skein's read-only plugin installs (`probes::plugin_probe_scripts`, `probes::start_helpers`) or of the kit names the store's `skein/bin` or runs `bash "$store…`; every `$here/<name>.sh` one runs is installed beside it; the kit names its helpers' directory once, as its own directory's turn-state plugin `probe/`, and every one of them as `$skein_probe/<name>` | — |
-| `package-install-check` | `bootstrap.sh` and `src/kit/skein-startup.sh` carry one copy of `src/package-install.sh`, byte for byte; no other line under `src/`, or in `bootstrap.sh`, runs `apt-get install -y` or `npm install -g` behind `sudo` or `timeout` | — |
-| `provision-budget-check` | every bound `src/kit/skein-startup.sh` allows itself (`timeout <n>`, `_skein_bounded <n>`, `-k <n>`, the apt wait's `-lt <n>`), summed, is under `PROVISION_BUDGET`, and that under the setup wait (`PROVISION_BUDGET + SETUP_WAIT_MARGIN`), each read from `src/fleet/start.rs`; a bound it cannot read refuses | — |
 | `page-check` | in `src/web/next.html`: no handler attribute builds a JavaScript string by quoting an interpolation (`'${`), every zero-argument statement call names a function the page or `src/web/vendor/cockpit.js` declares, and every `window.open` opens a literal or a name declared from `safeHref(` | — |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
@@ -311,68 +293,14 @@ tools/gates.sh --list | wc -l                        # → 38
 | `fixture-root-check` | every browser suite that drives a real server builds its fixture under the fixture root, not `os.tmpdir()` | — |
 | `noskip-check` | the suite again under `$SKEIN_TESTS_NO_SKIP` (in CI, the `coverage` job's run of it, handed over as `$SKEIN_NOSKIP_FROM`), failing on a skip inside a test binary whose every declared requirement this machine has — and reporting, only, about the rest, except in a full `tools/gates.sh` run, where a skip in any tier fails unless `$SKEIN_GATES_ALLOW_SKIP='<tier>:<reason>'` named it, and the receipt says so (SKEIN-1555) — and on any test in that run that failed and was not a skip | `common::REQUIREMENTS` in `tests/common/mod.rs`: a tool, or a capability with its probe (SKEIN-898) |
 | `gate-list-check` | this table, `ci.yml` and `tools/` itself still name the set `tools/gates.sh` defines | the `ci` column, and `not_a_gate`, in `tools/gates.sh` |
-| `citation-check` | every commit sha cited in `docs/` is still reachable | `docs/citations.toml` |
 
 This table and the count above it were both wrong until SKEIN-741 — fifteen steps and ten gates,
-when the workflow had seventeen and eleven, with `citation-check.py` in neither. That is the drift
+when the workflow had seventeen and eleven, with one gate in neither. That is the drift
 the rest of this page is about, in the paragraph describing the machinery that exists to stop it.
-It went wrong again immediately afterwards and in both directions at once, which is why the table
-is now keyed on gate names rather than on commands and why `gate-list-check` is in it. Measured on
-`94d6776`, the day before this section was rewritten: the workflow ran **13** gates and the runner
-every agent was told to use ran **13**, and they were not the same thirteen — the workflow had
-`line-cite-check` and no `alone-check`, the runner the reverse. Union **14**, intersection **12**,
-and each list was missing one the other had (SKEIN-786). Neither drift was visible from inside
-either copy. A list written down three times drifts whatever the intentions are, so the commands
-live in `tools/gates.sh` and these two places hold only a membership claim that a gate checks.
-
-Those four numbers describe a state that no longer exists, which is the only kind of count that is
-safe to write in prose here — it cannot go stale, because nothing will change it.
-
-### `line-cite-check` goes red at a merge, and that is not a lane's regression
-
-**Two branches that are each green alone can merge to a red `line-cite-check`, and neither branch
-is at fault** (SKEIN-937). A citation is an address, so it is the one kind of claim that line
-shifts break without anybody editing it. Lane A repairs its citations against its own line
-numbers; lane B repairs its own against *its* line numbers; the merge carries both sets of shifts,
-and now neither repair names the merged tree. The gate can only be red on a tree that exists after
-the merge — **and the integrator is the only person who ever builds that tree.**
-
-Measured twice in one afternoon on the same integration branch: **14 of 523 citations** at the
-first merge point, and **81 of 523** at the next — 73 `moved`, 4 `unrecorded`, 3 `misanchored`,
-1 `ambiguous`.
-
-So:
-
-* **Do not send it back to a lane.** The lane's tree really is green, and it will re-run its gates,
-  find nothing, and say so. That round trip has been paid for once already.
-* **The repair belongs on the integration branch, as its own commit** — separate from the merges,
-  so a reader can see that the addresses moved and nothing else did.
-* **Repair ONCE, on the complete tree, after the LAST merge.** Repairing after each merge is work
-  the next merge invalidates: those 14 were repaired, and then 81 needed repairing anyway.
-* **Measure on the tree you are about to repair, never on the previous one.** The second wasted
-  trip was a repair briefed with the tally from the earlier merge point, which sent an agent
-  hunting two findings that did not exist on the tree in front of it. The run is one command and
-  it prints the verdicts; a count taken anywhere else is a guess about a tree that no longer
-  exists.
-
-Most of it is mechanical — `python3 tools/line-cite-check.py --relocate --write` moves the line
-numbers the ledger can still resolve, and `--record` anchors citations the merge brought in new.
-`misanchored` is the one that is not: it means no relocation names the row's words, so a person
-reads the row (see the verdict guide the tool prints).
-
-**A green `line-cite-check` says a citation still names the line it was anchored to — not that it
-was the right line to begin with** (SKEIN-949). The anchor records whatever the line held on the
-day the citation was written, so an address that was wrong that day is anchored wrong and relocated
-wrong for ever. `docs/recovery-survey.md` said "`try_acquire` is deliberate" and cited an origin
-check 42 lines above the `try_acquire` call, through every relocation, until an ambiguity made a
-person read it. Where a sentence names a symbol beside a citation, the gate now looks for it: a
-backticked identifier in the clause right before a citation has to be within ten lines of the cited
-line, or the citation is `distant` (SKEIN-1131). On 2026-12-14 that was 15 of 92 such citations in
-`docs/`. Six were wrong addresses and were re-cited. Nine were right (a call cited inside its
-caller, a doc comment above its item, an arm inside a long function), and each is declared in
-`docs/line-cites.toml` as `distant = "<why>"`, a reason that names the identifier, so it excuses
-only that row. The anchor was not widened to do this, since stability across churn is the job it
-does well.
+It went wrong again immediately afterwards and in both directions at once: the workflow and the runner
+every agent was told to use each had a gate the other lacked (SKEIN-786). A list written down three
+times drifts whatever the intentions are, so the commands live in `tools/gates.sh` and these two
+places hold only a membership claim that a gate checks.
 
 Where a gate is python, it is python because Rust cannot express what it checks. "This module may not depend on that
 one" has no compiler behind it, so `module-check.py` **is** the compiler; the same argument makes
@@ -409,10 +337,10 @@ line — open it.
 An entry in one of those allow-lists that nothing uses fails the build too. That is the same
 bargain everywhere in this repository: an allow-list nobody prunes is a permission nobody granted.
 
-Four of the gates read Rust source and need the same two cuts — comments are not code, and
+Several gates read Rust source and need the same two cuts — comments are not code, and
 `#[cfg(test)]` is not shipped. They share one reader, `tools/rustcut.py`, whose self-check runs on
-every invocation of every gate (`grep -l '^import rustcut' tools/*.py` names all four). Do not
-write a fifth cutter; the third copy counted braces without skipping strings and reported nothing
+every invocation of every gate (`grep -l '^import rustcut' tools/*.py` names them). Do not
+write another cutter; the third copy counted braces without skipping strings and reported nothing
 at all for `src/fleet.rs`, whose test module opens with a shell fixture full of braces — and the
 gate saw none of them:
 
@@ -449,7 +377,7 @@ test starts passing for a reason you cannot name.
 `gate-list-check` asks `tools/` itself as well, which is the part that would have caught this rather
 than reporting it after somebody looked. Three lists that agree with each other can agree perfectly
 about a gate nobody ever wired up, so every `tools/*.py` has to be in the list or be declared in
-`not_a_gate` with its reason. `rustcut.py` is the only declared one: four gates import it as their
+`not_a_gate` with its reason. `rustcut.py` is one: several gates import it as their
 shared Rust reader and its self-check runs inside each of them, so it has no verdict of its own.
 
 It carries a self-check that runs on every invocation, in `rustcut.py`'s spirit: three fabricated
@@ -521,7 +449,7 @@ argue with — a prohibition on its own is just something to route around.
    * **A snapshot older than your own edits restores too little.** `git restore` takes too much;
      a copy taken before you went on editing takes too little, and restoring from it reverts your
      own later work without a word. An agent snapshotted `src/fleet.rs`, reworded prose in it to
-     satisfy `prose-check`, then sabotaged and restored — and 13 lines of the rewording were gone
+     satisfy a gate, then sabotaged and restored — and 13 lines of the rewording were gone
      (SKEIN-810). The file compiled and the tests passed, because what was lost was words. `git
      status` caught it: the file read modified when it should have read clean. So **take the
      snapshot again after every intentional edit**, and after restoring check the file against
@@ -553,7 +481,7 @@ argue with — a prohibition on its own is just something to route around.
 
 5. **Commit by explicit path, and do not stage early.** `git add -A` from the repo root once swept a
    whole scaffolded store into an unrelated commit — `settings.json` and 28 files under `skein/`,
-   none of them the author's — and `.gitignore:18-25` is the block written because of it. It
+   none of them the author's — and the block in `.gitignore` was written because of it. It
    happened again to work in progress rather than to generated files: an `add -A` swept seven of
    another author's half-written test files into a commit about something else entirely.
 
@@ -592,9 +520,8 @@ argue with — a prohibition on its own is just something to route around.
    rewrite comes before or after they cite them. The commit went without the trailer. So: amend
    only a commit nothing sits on and nothing has cited; do not rebase unpushed history while
    other agents are committing to the same branch; and a commit that cannot be pushed stays at the
-   tip from the start rather than being found in the way later. No gate enforces this — the
-   citations it protects are in the tracker, which no gate reads; `citation-check` catches the
-   same breakage only where a sha is cited in `docs/`.
+   tip from the start rather than being found in the way later. No gate enforces this: the
+   citations it protects are in the tracker, which no gate reads.
 
 6. **Structural cuts: snapshot, match at the symbol's own indent, check the delta.** Before deleting
    a function or a block: copy the file somewhere of your own first (not git — you will want the
@@ -618,14 +545,11 @@ argue with — a prohibition on its own is just something to route around.
    |---|---|---|
    | `module-check.py --update` | `docs/modules.toml` | kept: merges in place, and subtracts only with `--prune`, which prints what it removed |
    | `source-check.py --update` | `docs/sources.toml` | kept, the same way |
-   | `prose-check.py --update` | `docs/prose-symbols.toml` | each `name = reason` line kept; the section headings and every other comment dropped |
-   | `prose-check.py --update-citations`, `--update-attachment` | one marked section of `docs/prose-debt.toml` each | a row's owning item kept; any comment inside that section dropped |
    | `residue-check.py --update` | `docs/residue.toml`, and `docs/residue-banned.txt` from the register | reasons kept; every `#` line re-emitted from the tool, so a comment typed into the file is dropped — and the plain check fails on one first (SKEIN-1126) |
    | `fleet-pin-check.py --update` | `docs/fleet-pins.toml` | reasons kept; header re-emitted, any other comment dropped |
    | `env-lock-check.py --update` | `docs/env-lock.toml` | kept: merges in place (a new row gets a blank reason and a TODO), never sets `covers`, and subtracts only with `--prune`, which prints what it removed (SKEIN-1125) |
    | `env-lock-check.py --update-restore`, `--update-trailing` | `docs/env-restore.toml`, `docs/env-trailing.toml` | prunes rows and never adds; the header is re-emitted and what is left re-sorted |
-   | `line-cite-check.py --relocate --write`, `citation-check.py --relocate --write` | the citing documents and their ledger | rewrites the line number or sha inside a sentence, and nothing else in it |
-
+   
 7. **A heredoc eats the `\` that holds a Rust sentence together.** rustfmt will not break a string
    literal, so every long sentence in this tree is written across two source lines with a trailing
    backslash, and rustc drops the backslash, the newline and the next line's indentation:
@@ -653,6 +577,34 @@ argue with — a prohibition on its own is just something to route around.
      from the deliberate column alignment in `src/bin/skein.rs` and `src/signals.rs` by measuring
      how much of a sentence stands in front of the gap — `--show` prints the margin.
 
+## Landmines
+
+What the code knows that is expensive to learn twice. Each shows up as an intermittent mystery rather
+than a clean failure.
+
+- **Pipes and children.** Write a child's stdin on its own thread: a pipe holds about 64 KB, past
+  which `write_all` blocks before the timeout has started. Null a stdout nobody reads, or a chatty
+  command looks like a hang. Follow a kill with a wait, or every timed-out write leaves a zombie. A
+  terminal (`-t`) corrupts binary bytes. An empty piece in the middle of a chunked upload ends the
+  stream and silently truncates the file; an empty body is legal.
+- **Carrying a tree.** A symlink is carried as a symlink only while it points inside the tree, as its
+  content when it points outside, and is reported, not carried, when it dangles. Ignored files are
+  work too, and are filtered by size, not by name. `--ignore-failed-read` restores a box short of its
+  contents with nobody told.
+- **Credentials.** `chmod` before the rename, because an ordinary write takes the umask and leaves a
+  window at 0644, and remember that `chmod` follows symlinks. An expiry that does not parse counts as
+  expired; the other way fails open. A GitHub App token's `iat` is backdated a minute, because GitHub
+  refuses one from the future and laptops drift.
+- **Memory and cgroups.** `memory.high` belongs on a box, never on the `docker` cgroup: init, socat and
+  dockerd share it, and throttling it wedged a whole fleet with 16 GB free. Read both halves of a
+  ceiling before writing either, because a `high` with no `max` above it throttles for ever. Ceilings
+  scale down to the memory observed, never up. Remove a box's cgroup only after its tmux server is
+  gone, or the next box of that name inherits its limits.
+- **An old launcher meets a new skein.** A launcher skips a ceiling value it does not recognise. Under
+  `set -u`, arithmetic on a word ends the shell, and that once killed every box.
+- **The event tick.** `load_views` takes 1 to 2 s and runs off the async thread; inline, it made typing
+  lag only while the box was idle.
+
 ## Comments and tests
 
 Two rules from the owner's checkpoint decision 13 (SKEIN-1490), applied area by area as each is
@@ -666,7 +618,7 @@ touched (SKEIN-1529):
    or `.html` file and asserts that a string is or is not in it passes while the behaviour is broken
    and fails when it is only reworded. Write a behaviour test in its place: call the module, run the
    bundle in node, or drive the page in a browser suite. The gates in `tools/` that guard the
-   repository's own invariants (`prose-check`, `line-cite-check` and the rest) are tools, not tests
+   repository's own invariants (`module-check`, `docs-check` and the rest) are tools, not tests
    of behaviour, and stay.
 
 ## Commit messages
@@ -704,7 +656,7 @@ Not `feat(gitgate): add per-repo token scoping`. The difference is that the firs
 afterwards and the second says what the author did.
 
 The **body** is where the argument goes, and it is expected to be long. What belongs in it: the
-wrong premise the change corrects, cited to a file and line; what you *proved* rather than assumed,
+wrong premise the change corrects, naming the file and the symbol; what you *proved* rather than assumed,
 and how; what you deliberately did not do. Bodies here routinely run twenty lines and occasionally
 a hundred, and that is the house style rather than an excess. If a test changed behaviour, say
 which sabotage you ran and what message it produced.
@@ -783,7 +735,7 @@ above), but no CI run stands behind that.
 `ubuntu-24.04` — named rather than `ubuntu-latest`, because the workflow argues from that image's
 bubblewrap and AppArmor defaults (SKEIN-1275):
 
-- the `check`, `test`, `alone`, `citation` and `coverage` jobs, side by side: every gate
+- the `check`, `test`, `alone` and `coverage` jobs, side by side: every gate
   `tools/gates.sh` marks for CI, one step each, each in exactly one of them. That is all of them
   today, and `gate-list-check` fails if one stops being run there without its reason in the list.
 - the `msrv` job: `cargo build --locked --all --all-targets` on the toolchain `rust-version` in

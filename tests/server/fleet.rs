@@ -123,7 +123,7 @@ fn a_server_start_removes_the_socket_file_from_before_the_move() {
 }
 
 /// **A server start with a host `gh` login present asks `sbx` nothing** (SKEIN-521,
-/// docs/decisions/five-nouns-replace-the-primitives.md §13a).
+/// docs/decisions/five-nouns-replace-the-primitives.md).
 ///
 /// The fleet's GitHub credential lives on the fleet's volume, per repository; `sbx secret set -g`
 /// would put one in a store that belongs to the machine, shared by every fleet on it, and on

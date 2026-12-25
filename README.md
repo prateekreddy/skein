@@ -4,14 +4,13 @@
 > microVM (a bwrap namespace per box) and a mounted shared store — the layer
 > Conductor-likes have but that's missing from the sbx workflow. *Compose, don't
 > reinvent* — see [`docs/architecture.md`](docs/architecture.md); the why is in
-> [`VISION.md`](VISION.md). [`ARCHITECTURE.md`](ARCHITECTURE.md) is the signpost to all four
+> [`VISION.md`](VISION.md). [`ARCHITECTURE.md`](ARCHITECTURE.md) is the signpost to the
 > design documents.
 
 **Status:** v0 — a live **web cockpit** (fleet board over SSE) with an **embedded
 per-box terminal** (click a box → talk to that agent in the browser) + a CLI. The goal is the
-web UI as the *single pane of glass*. What is being built next, in order, is
-[`docs/delivery.md`](docs/delivery.md) — the sequence lives there rather than here, because a
-roadmap copied into a README is a second place to update and the copy is what goes stale.
+web UI as the *single pane of glass*. What is being built next is in the
+project's work tracker.
 
 [![ci](https://github.com/prateekreddy/skein/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/prateekreddy/skein/actions/workflows/ci.yml?query=branch%3Amaster)
 
@@ -336,7 +335,7 @@ A box's turn state is read from three places, in order (`turn_state`, `src/signa
 record, which knows whether the agent is running at all; the engine, skein's mod inside Claude Code,
 which sees a permission prompt, a question or a usage limit as it happens; and the hooks' edges as
 written. A row that rests on a hook edge alone says so. What the box's screen used to add, and what
-says it now, is [`docs/inventory.md`](docs/inventory.md) §9.1.
+says it now, is [`docs/architecture.md`](docs/architecture.md) §11.1.
 
 Signals come through Claude's `Notification`, `TodoWrite`, and turn lifecycle hooks, written as status,
 task, session and mailbox files that skein reads and ranks.

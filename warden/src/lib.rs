@@ -6,7 +6,7 @@
 //! Fleet create, destroy and the cockpit port's publish are not the warden's: each is one `sbx`
 //! command skein shows the person, and skein sees the result for itself.
 //!
-//! A separate crate, with no dependency on `skein`. docs/decisions/five-nouns-replace-the-primitives.md §14 gives this module an empty depends-on column
+//! A separate crate, with no dependency on `skein`. docs/decisions/five-nouns-replace-the-primitives.md gives this module an empty depends-on column
 //! and the note "(separate binary)", and the reason is the whole point of the component: the warden
 //! is what a compromised skein has to get past. A shared library is a shared blast radius.
 
@@ -173,7 +173,7 @@ impl AsRef<std::ffi::OsStr> for Scratch {
 /// **Why the home splits at all.** [`home()`] follows the volume root so the secret stays under
 /// the cover derived over that root (docs/decisions/the-warden-is-a-separate-host-service.md, R5). Delivery step 4c mounts that volume INTO the fleet
 /// sandbox, where skein runs — so a home that is right for the secret is exactly wrong for the log:
-/// docs/decisions/the-volume-is-the-only-thing-that-persists.md §5 argues skein cannot audit itself, and architecture.md's queue table says it in one line — "a
+/// docs/decisions/the-volume-is-the-only-thing-that-persists.md argues skein cannot audit itself, and architecture.md's queue table says it in one line — "a
 /// record of an approval must not live where the thing being audited can reach it". The two halves
 /// want opposite things from the same directory, so they no longer share one.
 ///

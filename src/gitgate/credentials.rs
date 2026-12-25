@@ -1610,7 +1610,7 @@ pub enum GhToken {
     /// The queue's last resort on a machine where somebody has run `gh auth login` and stored
     /// nothing else: without it, such a machine would show every pull request queue failing while a
     /// credential that can say who you are sits on the host. No fleet-wide caller reads this login
-    /// (docs/decisions/five-nouns-replace-the-primitives.md §13a); this arm reaches it through
+    /// (docs/decisions/five-nouns-replace-the-primitives.md); this arm reaches it through
     /// [`crate::repos::gh_cli_token`] and nothing else does.
     GhCli,
     /// Nothing. The queue says so instead of reporting an empty queue, which is the one failure it
