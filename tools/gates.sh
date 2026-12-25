@@ -219,6 +219,7 @@ gates() {
     "install-check|yes|python3 tools/install-check.py" \
     "continuation-check|yes|python3 tools/continuation-check.py" \
     "residue-check|yes|python3 tools/residue-check.py" \
+    "provision-budget-check|yes|python3 tools/provision-budget-check.py" \
     "verb-check|yes|python3 tools/verb-check.py" \
     "pointer-check|yes|python3 tools/pointer-check.py" \
     "state-paths-check|yes|python3 tools/state-paths-check.py" \

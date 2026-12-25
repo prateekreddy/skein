@@ -4,7 +4,7 @@
 # embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
 # `<<< door.sh` marker lines. The supervisor's loop and the reload's signal are written nowhere
-# else. Edit this file, then paste it there: nothing checks that the copy is the same.
+# else. Edit this file, then paste it there: `tests/platform_gates.rs` fails when it differs.
 #
 # Nothing here finds a process by its command line, which a box's process that mentions the
 # doorway's or the server's path would match too: the reload signals the pid the stamp names, and

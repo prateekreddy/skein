@@ -259,8 +259,8 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 38
-tools/gates.sh --list | wc -l                        # → 28
+grep -c '^      - run:' .github/workflows/ci.yml     # → 39
+tools/gates.sh --list | wc -l                        # → 29
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -280,6 +280,7 @@ tools/gates.sh --list | wc -l                        # → 28
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
+| `provision-budget-check` | every bound `src/kit/skein-startup.sh` allows itself (`timeout <n>`, `_skein_bounded <n>`, `-k <n>`, the apt wait's `-lt <n>`), summed, is under `PROVISION_BUDGET`, and that under the setup wait (`PROVISION_BUDGET + SETUP_WAIT_MARGIN`), each read from `src/fleet/start.rs`; a bound it cannot read refuses | — |
 | `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
 | `state-paths-check` | every name `src/state/` owns under the skein home (the box, placement, start and declared directories, the settings, repos and identities files, the grants, `private/`, `rules/`, each repo's directory, the single-owner files and `locks/`) is joined only there, and `skein_home()` is called outside `src/state/` and `src/config.rs` only as a `state::` function's home or by a file `HOME_USERS` lists with its exact count and why; a join that is not the home's says so with a `state-paths:` comment; it runs its own sabotage in memory first (SKEIN-1974, SKEIN-1975) | — |

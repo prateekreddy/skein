@@ -2265,3 +2265,29 @@ fn every_action_is_pinned_and_every_workflow_says_what_its_token_may_do() {
         assert_eq!(got.len(), want, "{what}: {got:?}");
     }
 }
+
+/// **The scripts that run before skein exists carry the shared shell files byte for byte.**
+///
+/// What would make it fail: a fix made in `src/door.sh` or `src/package-install.sh` and not pasted
+/// into its copies, or made in a copy alone.
+#[test]
+fn the_pasted_shell_files_are_the_same_as_their_sources() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).expect(p);
+    for (source, copy) in [
+        ("door.sh", "bootstrap.sh"),
+        ("package-install.sh", "bootstrap.sh"),
+        ("package-install.sh", "src/kit/skein-startup.sh"),
+    ] {
+        let text = read(copy);
+        let (_, after) = text.split_once(&format!("\n# >>> {source} ")).expect(copy);
+        let (_, after) = after.split_once('\n').expect(copy);
+        let (pasted, _) = after
+            .split_once(&format!("\n# <<< {source}\n"))
+            .expect(copy);
+        assert!(
+            pasted.trim() == read(&format!("src/{source}")).trim(),
+            "{copy}'s copy of src/{source} differs: paste the file there again"
+        );
+    }
+}
