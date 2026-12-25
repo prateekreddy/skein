@@ -206,6 +206,7 @@ fn add_repo_with_token_with(
         copied_from: String::new(),
         // Off until the owner says its jobs may run on other machines (SKEIN-1743).
         jobs_may_leave: false,
+        move_ended: None,
         tracker_gateway: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does

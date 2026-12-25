@@ -12,7 +12,7 @@ use super::repo::{receive_repo, repo_boxes, send_repo, RepoSendOptions};
 use super::seal::{is_sealed, migrate_seal, migrate_unseal, PassphraseFrom};
 use super::send::{box_caches, box_reports, real_dir, Unit};
 use crate::config::skein_home;
-use crate::repos::{load_repos, move_to_text, sized};
+use crate::repos::{load_repos, move_to_text, sized, Stage};
 use crate::state::belongs;
 use crate::util::fleet_root;
 use serde::Serialize;
@@ -267,14 +267,14 @@ fn plain_beside(sealed: &Path) -> PathBuf {
 /// **Pack repo `id` and seal it with a passphrase into `sealed`** (`docs/designs/move-a-repo.md`,
 /// "By file", owner's answer 2): [`send_repo`] into a plain bundle beside it, then
 /// [`migrate_seal`], then the plain bundle removed, sealed or not, so nothing readable is left.
-/// The repo must already be stopped for the move, as for [`send_repo`]. `said` is told each stage
-/// as it begins.
+/// The repo must already be stopped for the move, as for [`send_repo`]. `begins` is told each stage
+/// before it begins, and may refuse it.
 pub fn send_repo_sealed(
     id: &str,
     sealed: &Path,
     options: &RepoSendOptions,
     from: &PassphraseFrom,
-    mut said: impl FnMut(&str),
+    mut begins: impl FnMut(Stage) -> Result<(), String>,
 ) -> Result<String, String> {
     if fs::symlink_metadata(sealed).is_ok() {
         return Err(format!(
@@ -284,10 +284,10 @@ pub fn send_repo_sealed(
     }
     let plain = plain_beside(sealed);
     let _ = fs::remove_file(&plain);
-    said(&format!("packing {id}"));
+    begins(Stage::Pack)?;
     let packed = send_repo(id, &plain.to_string_lossy(), options);
     let sealed_said = packed.and_then(|_| {
-        said("sealing it with the passphrase");
+        begins(Stage::Seal)?;
         migrate_seal(&plain, sealed, from)
     });
     let _ = fs::remove_file(&plain);
@@ -486,9 +486,10 @@ mod tests {
             moving: Some(Move {
                 to,
                 at: "2026-12-11T10:00:00Z".into(),
-                running: vec![],
                 bundle: "ab".repeat(32),
                 arrived,
+                outgoing: file(&format!(".{id}-1.outgoing")),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -503,18 +504,24 @@ mod tests {
             "going-1.sealed",
             ".going-1.sealed.unsealed.42",
             ".going-1.sealed.partial.42.0",
-            ".streaming-20261211-100000.outgoing",
+            ".streaming-1.outgoing",
         ];
         let removed = [
             "gone-1.sealed",
             "nobody-1.sealed",
             ".gone-1.sealed.partial.42.0",
-            ".landed-20261211-100000.outgoing",
-            ".stream-20261211-100000.outgoing",
+            ".landed-1.outgoing",
+            ".streaming-0.outgoing",
         ];
         for name in kept.iter().chain(removed.iter()) {
             write(&moves.join(name), 10);
         }
+        // A list that cannot be read is not one with no moves.
+        let list = crate::state::home::repos(&home);
+        let whole = fs::read(&list).unwrap();
+        fs::write(&list, "[{").unwrap();
+        assert_eq!(sweep_moves(), Vec::<String>::new());
+        fs::write(&list, whole).unwrap();
         let mut said = sweep_moves();
         said.sort();
         let mut expected: Vec<String> = removed.iter().map(|n| n.to_string()).collect();
@@ -528,7 +535,7 @@ mod tests {
         crate::repos::set_archived("going", false).unwrap();
         assert!(!moves.join("going-1.sealed").exists());
         assert!(!moves.join(".going-1.sealed.partial.42.0").exists());
-        assert!(moves.join(".streaming-20261211-100000.outgoing").is_file());
+        assert!(moves.join(".streaming-1.outgoing").is_file());
     }
 
     /// Broken by: a repo already moving, archived, or moved here offered a second move.
@@ -558,9 +565,7 @@ mod tests {
                 moving: Some(Move {
                     to: MoveTo::Machine("mac-studio".into()),
                     at: "2026-12-11T10:00:00Z".into(),
-                    running: vec![],
-                    bundle: String::new(),
-                    arrived: false,
+                    ..Default::default()
                 }),
                 ..row("going")
             },

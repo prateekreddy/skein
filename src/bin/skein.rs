@@ -1013,7 +1013,11 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
 
 /// `skein send-repo <repo> <file>`: archive the repo with its move recorded, stop its boxes, then
 /// pack it (`docs/designs/move-a-repo.md` §2 and §3). Asked again after a failed pack, it goes on.
+///
+/// Each stage is written to the move's record as it begins, and how it ended: the server that ran
+/// this, or one started since, goes on from there.
 fn cmd_send_repo(args: &[String]) -> Result<(), String> {
+    use skein::repos::Stage;
     const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
                          [--leave-out-build-output] [--skip-unreadable] [--now] [--seal \
                          [--passphrase-fd <n>] | --for-machine <name>]";
@@ -1065,23 +1069,38 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     for warning in &archived.warnings {
         eprintln!("{DIM}skein:{RESET} {warning}");
     }
-    if !archived.warnings.is_empty() && archived.stopped.len() < running.len() {
-        return Err(format!(
-            "{id} is archived for the move, but not every box of it stopped, so it was not \
-             packed. Stop them, then run this again; `skein unarchive {id}` calls the move off."
-        ));
-    }
-    let sent = if seal {
+    let on = archived.repo.moving.unwrap_or_default();
+    let at = |stage| skein::repos::update_move(id, &on.at, |on| on.stage = Some(stage));
+    let sent = if !archived.warnings.is_empty() && archived.stopped.len() < running.len() {
+        Err(format!(
+            "{}\nNot every box of {id} stopped, so it was not packed.",
+            archived.warnings.join("\n")
+        ))
+    } else if seal {
         skein::volume::send_repo_sealed(id, std::path::Path::new(file), &options, &from, |stage| {
-            eprintln!("{DIM}skein:{RESET} {stage}…")
+            match stage {
+                Stage::Pack => eprintln!("{DIM}skein:{RESET} packing {id}…"),
+                _ => eprintln!("{DIM}skein:{RESET} sealing it with the passphrase…"),
+            }
+            at(stage)
         })
     } else {
-        skein::volume::send_repo(id, file, &options)
+        at(Stage::Pack).and_then(|()| skein::volume::send_repo(id, file, &options))
     };
-    sent.map(|report| println!("{report}"))
-        .map_err(|why| {
-            format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off.")
-        })
+    let next = match on.to {
+        skein::repos::MoveTo::Machine(_) => Stage::Send,
+        skein::repos::MoveTo::File(_) => Stage::Done,
+    };
+    match sent.and_then(|report| at(next).map(|()| report)) {
+        Ok(report) => {
+            println!("{report}");
+            Ok(())
+        }
+        Err(why) => {
+            let _ = skein::repos::update_move(id, &on.at, |on| on.not_packed(id, &why));
+            Err(format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off."))
+        }
+    }
 }
 
 /// The passphrase's descriptor, from the word after `--passphrase-fd`.

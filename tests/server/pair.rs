@@ -1016,7 +1016,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
 /// near end as its status does: each is answered by that machine's own refusal, with its two
 /// switches off. The job is filed as a box's wrapper files one and sent by the server's own queue.
 ///
-/// What would make it fail: `machine::call::call` dialling the peer's `address`, which for this
+/// What would make it fail: `machine::call::Link` dialling the peer's `address`, which for this
 /// peer is the `ssh://` text (both then say mini-01 did not answer).
 #[test]
 fn a_job_and_a_repos_first_question_go_through_the_tunnel() {

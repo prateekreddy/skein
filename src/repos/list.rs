@@ -88,7 +88,7 @@ fn read_repos_uncached() -> Vec<Repo> {
 /// So a missing file is `Ok(no repos)`, which is what a fresh install genuinely is, and anything
 /// else — a read error, a parse error, the zero-length file a crash between
 /// a write and its rename can leave behind — is `Err`.
-fn read_repos_or_why() -> Result<Vec<Repo>, String> {
+pub fn read_repos_or_why() -> Result<Vec<Repo>, String> {
     crate::state::repos::read(&skein_home())
 }
 
@@ -627,7 +627,8 @@ pub fn archive_repo(
 /// One update, so no box can start between the flag and the record, and the record never stands
 /// on a repo that still runs. Refused for a repo that has arrived somewhere (it was moved, and is
 /// moved back from there), and for one already moving somewhere else. The same move asked again
-/// goes on, so a pack that failed partway can be run again.
+/// goes on, so a pack that failed partway can be run again, by one process at a time
+/// ([`Move::by`]).
 pub fn archive_for_move(
     id: &str,
     to: MoveTo,
@@ -635,6 +636,13 @@ pub fn archive_for_move(
     running: &[String],
     stop: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<ArchivedRepo, String> {
+    let me = std::process::id();
+    // A file the person was given is not packed over; one that is gone is written again.
+    let packed = |on: &Move| match (on.stage, &on.to) {
+        (Some(Stage::Send | Stage::Start), _) => true,
+        (Some(Stage::Done), MoveTo::File(path)) => Path::new(path).exists(),
+        _ => false,
+    };
     let repo = update_repos(|repos| {
         let repo = repos
             .iter_mut()
@@ -656,16 +664,35 @@ pub fn archive_for_move(
                     move_to_text(&was.to)
                 ))
             }
-            Some(_) => {}
-            None => {
-                repo.moving = Some(Move {
-                    to,
-                    at: chrono::Utc::now().to_rfc3339(),
-                    running: running.to_vec(),
-                    bundle: String::new(),
-                    arrived: false,
-                })
+            Some(was) if packed(was) => {
+                return Err(format!(
+                    "{id} is already packed for its move to {}. Unarchive, on its page, calls \
+                     that move off; then move it again.",
+                    move_to_text(&was.to)
+                ))
             }
+            Some(was)
+                if was
+                    .by
+                    .as_ref()
+                    .is_some_and(|by| by.0 != me && crate::util::still_runs(by)) =>
+            {
+                return Err(format!("{id} is already being packed for this move."))
+            }
+            Some(_) => {}
+            None => begin(
+                repo,
+                Move {
+                    to,
+                    ..Move::default()
+                },
+                running,
+            ),
+        }
+        if let Some(on) = repo.moving.as_mut() {
+            on.stage = Some(Stage::Stop);
+            on.said.clear();
+            on.by = crate::util::process_now(me.into()).map(|(boot, at)| (me, boot, at));
         }
         repo.archived = true;
         Ok(repo.clone())
@@ -997,9 +1024,8 @@ mod tests {
             repos[0].moving = Some(Move {
                 to: MoveTo::Machine("mac-studio".into()),
                 at: "2026-12-11T00:00:00Z".into(),
-                running: Vec::new(),
-                bundle: String::new(),
                 arrived: true,
+                ..Move::default()
             });
             Ok(())
         })
