@@ -159,6 +159,7 @@ WRITERS = {
 # `path::fn` -> why this function takes a credential's bytes out of `Secret`.
 EXPOSED = {
     "src/apiauth.rs::derived": "the key of an HMAC computed in this process, which makes the browser's cookie and the page's key; only the digests leave, each in a Secret",
+    "src/github.rs::spender": "hashed in this process into the key a rate limit's hold is kept under, or, for an App's JWT, read for the App it names; only the digest is kept",
     "src/bin/skein-server/door.rs::page": "the browser's cookie and the page's key in the one answer that hands them over, `Set-Cookie` and the redirect's `#k=`; neither is the token, and neither opens the API alone",
     "src/fleet/boxgithub.rs::through_broker": "the box's own key to the GitHub broker, in the proxy address of that box's environment, which is where its git and gh present it",
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
