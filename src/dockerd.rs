@@ -34,7 +34,7 @@
 //! this exists to avoid.
 
 use serde_json::json;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How often a pass runs when nothing is wrong.
@@ -108,8 +108,8 @@ pub struct World {
     pub spawn: Spawn,
     /// The clock, for the restart stamp.
     pub now: Box<dyn FnMut() -> String + Send>,
-    /// The grace, and the backoff.
-    pub sleep: Box<dyn FnMut(Duration) + Send>,
+    /// The grace, and the backoff. Shared, so it can be called while nothing holds the [`Watch`].
+    pub sleep: Arc<dyn Fn(Duration) + Send + Sync>,
     /// Where a line a person should read goes.
     pub log: Box<dyn FnMut(&str) + Send>,
     /// Every pid of the fleet's own whose `comm` is one of these.
@@ -126,7 +126,7 @@ impl World {
             argv_of: Box::new(|pid| daemon_argv(pid, "/proc")),
             spawn: Box::new(start_detached),
             now: Box::new(|| chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
-            sleep: Box::new(std::thread::sleep),
+            sleep: Arc::new(std::thread::sleep),
             log: Box::new(|line| eprintln!("{line}")),
             kin: Box::new(|names| pids_named(names, "/proc")),
             shield: Box::new(|pid| shield(pid, OOM_SCORE, "/proc")),
@@ -152,6 +152,8 @@ pub struct Watch {
     /// empty once the daemon is back by any hand. What the health report reads (SKEIN-1591), so a
     /// repair that failed is a sentence in the Inbox and not only a line in a log.
     pub failed: String,
+    /// Whether it is gone and the wait before starting it again is running.
+    pub waiting: bool,
     backoff: Duration,
     complained: bool,
 }
@@ -167,6 +169,7 @@ impl Watch {
             shielded: 0,
             note: "watching".into(),
             failed: String::new(),
+            waiting: false,
             backoff: GRACE,
             complained: false,
         }
@@ -187,11 +190,24 @@ impl Watch {
             "shielded": self.shielded,
             "note": self.note,
             "failed": self.failed,
+            "waiting": self.waiting,
         })
     }
 
-    /// One pass.
+    /// One pass, waiting where it stands: [`Watch::begin`], the wait it asks for, and
+    /// [`Watch::finish`].
     pub fn look(&mut self) -> Verdict {
+        match self.begin() {
+            Step::Done(verdict) => verdict,
+            Step::Wait(how_long) => {
+                (self.world.sleep)(how_long);
+                self.finish()
+            }
+        }
+    }
+
+    /// The part of a pass before its wait: all of it, unless the daemon is gone and can be started.
+    fn begin(&mut self) -> Step {
         if let Some(pid) = (self.world.find)() {
             // Refreshed rather than remembered once: if something else restarts dockerd with
             // different arguments, the truth is whatever is running now.
@@ -207,10 +223,10 @@ impl Watch {
             // early once the value is already what was asked for.
             let kin = (self.world.kin)(&PROCESSES);
             self.shielded = kin.into_iter().filter(|p| (self.world.shield)(*p)).count();
-            return Verdict::Alive;
+            return Step::Done(Verdict::Alive);
         }
 
-        let Some(argv) = self.argv.clone() else {
+        if self.argv.is_none() {
             // Nothing to bring back. Said once, because a line every five seconds is noise and the
             // condition does not change on its own.
             if !self.complained {
@@ -221,12 +237,20 @@ impl Watch {
                 );
             }
             self.note = "gone, and no command line was ever seen".into();
-            return Verdict::Unknown;
-        };
+            return Step::Done(Verdict::Unknown);
+        }
 
         // The grace. Anything else that supervises this daemon gets to win, because two dockerds is
         // a worse failure than none — and a `PPID 1` says nothing about whether such a thing exists.
-        (self.world.sleep)(self.backoff);
+        self.note = "gone, and waiting for something else to start it".into();
+        self.waiting = true;
+        Step::Wait(self.backoff)
+    }
+
+    /// The part of a pass after its wait: start the daemon, unless something else has.
+    fn finish(&mut self) -> Verdict {
+        self.waiting = false;
+        let argv = self.argv.clone().unwrap_or_default();
         if (self.world.find)().is_some() {
             self.note = "something else restarted it".into();
             self.failed.clear();
@@ -257,21 +281,84 @@ impl Watch {
     }
 }
 
+/// What the first part of a pass came to.
+enum Step {
+    /// The pass is over.
+    Done(Verdict),
+    /// The daemon is gone: wait this long, then [`Watch::finish`].
+    Wait(Duration),
+}
+
+/// A [`Watch`] that one thread runs and others read. **No reader waits out a pass's sleep**, up to
+/// five minutes: the state is held for the parts of a pass on either side of it and not across it.
+/// `pass` is held for all of it, so two passes never run at once.
+pub struct Watchdog {
+    pass: Mutex<()>,
+    watch: Mutex<Option<Watch>>,
+}
+
+impl Watchdog {
+    /// One that has not looked yet, and watches the real `/proc` when it does.
+    pub const fn new() -> Watchdog {
+        Watchdog {
+            pass: Mutex::new(()),
+            watch: Mutex::new(None),
+        }
+    }
+
+    /// One over the given watch.
+    pub fn over(watch: Watch) -> Watchdog {
+        Watchdog {
+            pass: Mutex::new(()),
+            watch: Mutex::new(Some(watch)),
+        }
+    }
+
+    /// One pass. `Err` is a state another pass panicked over.
+    pub fn look(&self) -> Result<Verdict, String> {
+        // It guards no state, so a pass that panicked leaves nothing wrong behind it here.
+        let _one = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        let poisoned = || "the docker watchdog's state is poisoned".to_string();
+        let (how_long, sleep) = {
+            let mut held = self.watch.lock().map_err(|_| poisoned())?;
+            let watch = held.get_or_insert_with(Watch::real);
+            match watch.begin() {
+                Step::Done(verdict) => return Ok(verdict),
+                Step::Wait(how_long) => (how_long, watch.world.sleep.clone()),
+            }
+        };
+        sleep(how_long);
+        let mut held = self.watch.lock().map_err(|_| poisoned())?;
+        Ok(held.get_or_insert_with(Watch::real).finish())
+    }
+
+    /// What the last pass, or the one running, found. `null` before the first.
+    pub fn snapshot(&self) -> serde_json::Value {
+        match self.watch.lock() {
+            Ok(mut held) => match held.as_mut() {
+                Some(watch) => watch.snapshot(),
+                None => serde_json::Value::Null,
+            },
+            Err(_) => serde_json::Value::Null,
+        }
+    }
+}
+
+impl Default for Watchdog {
+    fn default() -> Watchdog {
+        Watchdog::new()
+    }
+}
+
 /// The one watchdog this process runs, so the reading and the loop are the same state.
-static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+static WATCH: Watchdog = Watchdog::new();
 
 /// What the watchdog last found about the daemon, for the health report's repairs.
 ///
 /// `null` until the loop has started, which is honest: a snapshot from a watchdog that has never
 /// looked would be a fact nobody established.
 pub fn snapshot() -> serde_json::Value {
-    match WATCH.lock() {
-        Ok(mut held) => match held.as_mut() {
-            Some(watch) => watch.snapshot(),
-            None => serde_json::Value::Null,
-        },
-        Err(_) => serde_json::Value::Null,
-    }
+    WATCH.snapshot()
 }
 
 /// One look at the daemon, as a pass: what `skein-server`'s watchdog thread runs every [`POLL`]
@@ -289,11 +376,7 @@ pub fn look_once(ours: bool) -> Result<Vec<String>, String> {
     if !ours {
         return Ok(Vec::new());
     }
-    let mut held = WATCH
-        .lock()
-        .map_err(|_| "the docker watchdog's state is poisoned".to_string())?;
-    let watch = held.get_or_insert_with(Watch::real);
-    match watch.look() {
+    match WATCH.look()? {
         Verdict::Alive | Verdict::Unknown => Ok(Vec::new()),
         Verdict::Restarted => Ok(vec!["dockerd was gone, and was started again".into()]),
         Verdict::Recovered => Ok(vec!["dockerd was gone, and came back by itself".into()]),

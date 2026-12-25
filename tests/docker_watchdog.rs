@@ -18,7 +18,7 @@
 
 mod common;
 
-use skein::dockerd::{Verdict, Watch, World, BACKOFF_MAX, GRACE, OOM_SCORE, PROCESSES};
+use skein::dockerd::{Verdict, Watch, Watchdog, World, BACKOFF_MAX, GRACE, OOM_SCORE, PROCESSES};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ fn watching(pids: Vec<Option<u32>>, argv: Option<Vec<String>>) -> (Watch, Arc<Mu
             Ok(())
         }),
         now: Box::new(|| "2026-01-01T00:00:00Z".to_string()),
-        sleep: Box::new(move |d| sleep.lock().unwrap().slept.push(d)),
+        sleep: Arc::new(move |d| sleep.lock().unwrap().slept.push(d)),
         log: Box::new(move |line| log.lock().unwrap().said.push(line.to_string())),
         kin: Box::new(|_| Vec::new()),
         shield: Box::new(|_| true),
@@ -158,7 +158,7 @@ fn the_daemon_is_shielded_from_the_global_killer_on_every_pass() {
         argv_of: Box::new(|_| Some(vec!["/usr/bin/dockerd".to_string()])),
         spawn: Box::new(|_| Ok(())),
         now: Box::new(String::new),
-        sleep: Box::new(|_| {}),
+        sleep: Arc::new(|_| {}),
         log: Box::new(|_| {}),
         kin: Box::new(|names| match names.contains(&"dockerd") {
             true => vec![11, 12],
@@ -256,7 +256,9 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
             "note",
             "pid",
             "restarts",
-            "shielded"
+            "shielded",
+            // The daemon is gone and the wait before starting it is running.
+            "waiting"
         ],
         "the reading the board shows changed shape"
     );
@@ -266,6 +268,65 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
         snap["failed"], "",
         "a daemon that is running has no failed restart"
     );
+}
+
+/// **Whoever reads the watchdog's state does not wait for its sleep, and a second pass does.** The
+/// health report, the Inbox and the board all read it, and the sleep is up to five minutes.
+///
+/// What would make it fail: the state held across the sleep, when the snapshot is not answered
+/// until the sleep is let go; or a pass that does not wait for the one running, when a second sleep
+/// begins beside the first.
+#[test]
+fn the_state_is_read_while_a_pass_sleeps_and_a_second_pass_waits_for_it() {
+    use std::sync::mpsc::channel;
+    let running = Arc::new(Mutex::new(Some(9)));
+    let (find, spawn) = (running.clone(), running.clone());
+    let (asleep, sleeping) = channel::<()>();
+    let (wake, woken) = channel::<()>();
+    let woken = Mutex::new(woken);
+    let dog = Arc::new(Watchdog::over(Watch::over(World {
+        find: Box::new(move || *find.lock().unwrap()),
+        argv_of: Box::new(|_| Some(vec!["/usr/bin/dockerd".to_string()])),
+        spawn: Box::new(move |_| {
+            *spawn.lock().unwrap() = Some(4242);
+            Ok(())
+        }),
+        now: Box::new(String::new),
+        sleep: Arc::new(move |_| {
+            asleep.send(()).unwrap();
+            let _ = woken.lock().unwrap().recv();
+        }),
+        log: Box::new(|_| {}),
+        kin: Box::new(|_| Vec::new()),
+        shield: Box::new(|_| true),
+    })));
+    assert_eq!(dog.look(), Ok(Verdict::Alive));
+    *running.lock().unwrap() = None;
+
+    let pass = |dog: &Arc<Watchdog>| {
+        let dog = dog.clone();
+        std::thread::spawn(move || dog.look())
+    };
+    let first = pass(&dog);
+    sleeping.recv().unwrap();
+
+    let (answer, answered) = channel();
+    let reader = dog.clone();
+    std::thread::spawn(move || answer.send(reader.snapshot()));
+    let read = answered.recv_timeout(Duration::from_secs(10));
+
+    let second = pass(&dog);
+    let beside = sleeping.recv_timeout(Duration::from_millis(500));
+
+    // Dropped, so that no sleep waits for anything any more, whatever the above found.
+    drop(wake);
+    let ended = (first.join().unwrap(), second.join().unwrap());
+    let snap = read.expect("the reader waited for the watchdog's sleep");
+    assert_eq!(snap["pid"], serde_json::Value::Null, "{snap}");
+    assert_eq!(snap["waiting"], true, "{snap}");
+    assert!(beside.is_err(), "two passes ran at once");
+    assert_eq!(ended, (Ok(Verdict::Restarted), Ok(Verdict::Alive)));
+    assert_eq!(dog.snapshot()["waiting"], false);
 }
 
 /// A `/proc` of made-up processes: each one's entry, name, uid, `NSpid` and cgroup.
@@ -396,7 +457,7 @@ fn a_restart_never_runs_a_command_line_from_a_box() {
             Ok(())
         }),
         now: Box::new(String::new),
-        sleep: Box::new(|_| {}),
+        sleep: Arc::new(|_| {}),
         log: Box::new(|_| {}),
         kin: Box::new(move |names| skein::dockerd::pids_named(names, &c)),
         shield: Box::new(move |pid| {
