@@ -541,9 +541,11 @@ impl Machines {
 ///
 /// - packing: archived, and nothing went on; packed again.
 /// - sending: the same; mac-studio is asked, has none of it, and it is sent whole.
-/// - sent, waiting for the import: the copy landed there and waited for a code nobody had; asked
-///   after until it has landed, then recorded and started.
-/// - imported there, not recorded here: the same.
+/// - sent, waiting for the import: the same, with the whole bundle on mac-studio, which does not
+///   import what came over a connection that ended; asked after, and sent whole again. An import
+///   that had begun goes on, and is asked after until it has landed.
+/// - imported there, not recorded here: the copy waited there for a code nobody had; recorded here
+///   and started there.
 /// - recorded here, not started there: archived on both; started there.
 ///
 /// At every one the laptop said nothing was being moved, and refused Cancel.
