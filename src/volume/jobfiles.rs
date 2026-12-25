@@ -5,8 +5,8 @@
 //! (it runs git, skein does not: a box controls its own `.git/config`), and skein reads the listed
 //! files straight out of the checkout ([`listed`]). A listed path that steps outside the tree, has a
 //! link on the way, or is not a file or a link, is left out and named; so is anything that never
-//! travels in a bundle ([`super::plan::never_moves`]). Each side then has a list of paths, sizes and
-//! modification times; the far side answers which it lacks ([`lacking`]); only those cross, as a
+//! travels in a bundle ([`super::plan::never_moves`]). Each side then has a list of paths, sizes,
+//! modification times and permission bits; the far side answers which it lacks ([`lacking`]); only those cross, as a
 //! tar ([`write_tar`]), with their modification times, so cargo's freshness checks hold there and
 //! a second run is incremental.
 //!
@@ -156,8 +156,8 @@ pub fn listed(tree: &Path, list: &[u8]) -> io::Result<Listed> {
     Ok(out)
 }
 
-/// Which of `entries` the checkout at `tree` lacks: absent, or of another kind, size or
-/// modification time, or a link to elsewhere. A path that is not one is lacked, and refused later.
+/// Which of `entries` the checkout at `tree` lacks: absent, or of another kind, size, modification
+/// time or permission bits (a `chmod` changes nothing else), or a link to elsewhere. A path that is not one is lacked, and refused later.
 pub fn lacking(tree: &Path, entries: &[Entry]) -> io::Result<Vec<String>> {
     let root = Beneath::root(tree)?;
     Ok(entries
@@ -167,7 +167,8 @@ pub fn lacking(tree: &Path, entries: &[Entry]) -> io::Result<Vec<String>> {
                 return true;
             };
             entry_at(&root, &want.path, &parts).map_or(true, |have| {
-                (have.size, have.mtime, &have.link) != (want.size, want.mtime, &want.link)
+                (have.size, have.mtime, have.mode, &have.link)
+                    != (want.size, want.mtime, want.mode, &want.link)
             })
         })
         .map(|e| e.path.clone())
@@ -499,6 +500,19 @@ mod tests {
             lacking(&to, &got.entries).unwrap().is_empty(),
             "times were kept"
         );
+
+        // A file made executable, which is no other change (SKEIN-2103): it crosses and lands so.
+        std::fs::set_permissions(
+            from.join("Cargo.toml"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let chmod = listed(&from, &list).unwrap();
+        assert_eq!(lacking(&to, &chmod.entries).unwrap(), ["Cargo.toml"]);
+        let mut tar = Vec::new();
+        write_tar(&from, &chmod.entries[..1], &mut tar).unwrap();
+        assert_eq!(unpack(&tar).unwrap(), 1);
+        assert!(lacking(&to, &chmod.entries).unwrap().is_empty());
 
         // A change, and a deletion.
         std::fs::write(from.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
