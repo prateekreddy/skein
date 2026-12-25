@@ -1665,7 +1665,7 @@ mod tests {
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&a, "fleet-bbbb", "m3-max");
-        let route = super::super::tunnel::parse("ssh://pat@m3-max")
+        let route = super::super::tunnel::parse("ssh://pat@mini-01.example.net")
             .unwrap()
             .unwrap();
         let known = Peer {
@@ -1683,7 +1683,10 @@ mod tests {
         answer(&mini, &asked, &seen(), 1_001).unwrap();
         let again = peers(&a).remove(0);
         assert_eq!(again.fingerprint, seen().joiner, "the old pin was kept");
-        assert_eq!(again.address.as_deref(), Some("ssh://pat@m3-max"));
+        assert_eq!(
+            again.address.as_deref(),
+            Some("ssh://pat@mini-01.example.net")
+        );
         assert_eq!(again.ssh, Some(route));
 
         let offered = offer(&mini, "127.0.0.1", 2_000).unwrap();

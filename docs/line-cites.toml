@@ -273,44 +273,44 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:140"]
+["src/bin/skein-server/main.rs:141"]
 line = "eprintln!(\"skein-server: {msg}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:220"]
+["src/bin/skein-server/main.rs:221"]
 line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:389"]
+["src/bin/skein-server/main.rs:390"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:717"]
+["src/bin/skein-server/main.rs:722"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:826"]
+["src/bin/skein-server/main.rs:831"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:832"]
+["src/bin/skein-server/main.rs:837"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1053"]
+["src/bin/skein-server/main.rs:1058"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1061"]
+["src/bin/skein-server/main.rs:1066"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1071"]
+["src/bin/skein-server/main.rs:1076"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1081"]
+["src/bin/skein-server/main.rs:1086"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -784,10 +784,6 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fence.rs:43"]
 line = "pub struct Owner {"
-cited_by = ["docs/designs/jobs-on-another-machine.md"]
-
-["src/fence.rs:295"]
-line = "fn sandbox_hostname() -> String {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
 ["src/files.rs:69"]
@@ -2122,7 +2118,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/ward
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:246"]
+["src/web/next/boot.js:247"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2130,15 +2126,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:1129"]
+["tests/common/mod.rs:1132"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1169"]
+["tests/common/mod.rs:1172"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1183"]
+["tests/common/mod.rs:1186"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 

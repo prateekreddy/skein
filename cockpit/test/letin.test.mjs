@@ -36,7 +36,7 @@ test("a line says it works once and until when, and is gone when its time is ove
 test("a join sends the pasted line, and an SSH destination only when one was given", () => {
   // Fails if an empty address is sent, which would be read as one the person typed.
   assert.deepEqual(letInJoin(" skein-pair://x/A\n", ""), { line: "skein-pair://x/A" });
-  assert.deepEqual(letInJoin("skein-pair://x/A", " ssh://me@mini "), { line: "skein-pair://x/A", address: "ssh://me@mini" });
+  assert.deepEqual(letInJoin("skein-pair://x/A", " ssh://me@mini-01.example.net "), { line: "skein-pair://x/A", address: "ssh://me@mini-01.example.net" });
 });
 
 test("the machine that used the line is the one not there before", () => {
@@ -60,7 +60,7 @@ test("each pair says which way works, and what to do for the other", () => {
   assert.equal(back.line, "One way works: air reaches this machine, so its jobs can come here.");
   assert.match(back.fix, /turn on "Let my other machines reach this skein" on air/);
   assert.match(peerWays(peer({ asked_ago: 3, status: { lets_in: true, reached_at: ["10.0.0.3:7879"] } }), vm).fix, /reach one of air's addresses \(10\.0\.0\.3:7879\)/);
-  assert.match(peerWays(peer({ asked_ago: 3 }, { address: "ssh://me@air" }), vm).fix, /SSH tunnel to air/);
+  assert.match(peerWays(peer({ asked_ago: 3 }, { address: "ssh://me@mini-01.example.net" }), vm).fix, /SSH tunnel to air/);
 
   // Fails if jobs are said to go to a machine that takes none, here or there.
   const none = peerWays(peer({ answered_ago: 3, asked_ago: 3, status: { takes_jobs: false } }), vm, 30, false);
