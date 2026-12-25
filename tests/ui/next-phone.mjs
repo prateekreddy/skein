@@ -111,6 +111,8 @@ async function phone(width, height, touch) {
   });
   p.on = async want => { if (!(await p.until(async () => (await p.screen()) === want))) throw new Error(`the screen is ${await p.screen()}, not ${want}`); };
   p.back = () => page.evaluate(() => history.back());
+  // Read in one step: a redraw replaces the element, and `boundingBox` finds one that has gone.
+  p.box = sel => page.evaluate(sel => { const { x, y, width, height } = document.querySelector(sel).getBoundingClientRect(); return { x, y, width, height }; }, sel);
   p.ask = () => page.locator("#inboxdetail .idask").innerText();
   p.shot = async name => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${width}-${name}.png`) }); };
   /** What is wrong with the screen up: anything past the window's sides, a scroller that moves
@@ -212,7 +214,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.press(row(p, "web-checkout"));
     await p.on("ask");
     await p.until(async () => (await page.locator("#inboxdetail .opt").count()) === 3);
-    const d = await page.locator("#inboxdetail").boundingBox();
+    const d = await p.box("#inboxdetail");
     same([d.x, d.width], [0, width], "the ask");
     same(await page.locator(".idclose").innerText(), "‹ Inbox, 1 of 4", "over it");
     same((await page.locator("#inboxdetail .opt").allInnerTexts()).map(t => t.split("\n")[0]), ["Optional", "Yes, required", "No"], "the answers");
@@ -263,7 +265,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     await p.press("#inboxreply");
     await keyboard(left);
     for (const sel of ["#inboxreply", "#inboxdetail [data-reply]"]) {
-      const b = await page.locator(sel).boundingBox();
+      const b = await p.box(sel);
       if (b.y < 0 || b.y + b.height > left) throw new Error(`${sel} is at ${b.y}–${b.y + b.height}, over ${left}px`);
     }
     await p.reach("#inboxreply, #inboxdetail [data-reply]");
@@ -290,7 +292,7 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
   await check(`the second tap of a double tap does not answer the next ask (${how})`, async () => {
     await page.waitForTimeout(800);
     const n = p.sent.length;
-    const at = await page.locator("#inboxdetail .opt").first().boundingBox();
+    const at = await p.box("#inboxdetail .opt");
     const tap = () => (touch ? page.touchscreen.tap(at.x + 40, at.y + 10) : page.mouse.click(at.x + 40, at.y + 10));
     await tap();
     if (!(await p.until(async () => (await page.locator(".idask").count()) === 1 && (await p.ask()).startsWith("python3")))) throw new Error("the next ask did not open");
