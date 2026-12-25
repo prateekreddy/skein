@@ -1767,8 +1767,8 @@ mod tests {
     /// **Mail `mailbox.sh wake` printed to nobody is still unread** (SKEIN-2092): the session that
     /// ran it had ended, so what it printed was told to no agent.
     ///
-    /// What would make it fail: a message marked seen before it is printed (`unread` reads 1, the
-    /// first being lost), or a copy made for the mark left in the mailbox.
+    /// What would make it fail: messages marked seen before they are printed (`unread` reads 0,
+    /// both lost), or a copy made for the mark left in the mailbox.
     #[cfg(target_os = "linux")]
     #[test]
     fn mail_a_wake_printed_to_an_ended_session_is_still_unread() {
