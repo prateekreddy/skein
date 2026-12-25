@@ -346,13 +346,14 @@ test("leading up to this is one line a step, the agent's tools when it said noth
     { role: "assistant", ts, text: "", tools: ["Bash(cargo test)", "Read(ci.yml)"] },
     { role: "assistant", ts, text: "x".repeat(300) },
     { role: "assistant", ts, text: "a subagent", sidechain: true },
+    { role: "harness", ts, text: "a subagent finished" },
   ] });
   assert.deepEqual(steps.slice(0, 2), [
     { time: "13:05", who: "you", text: "run the attest tests" },
     { time: "13:05", who: "agent", text: "Bash(cargo test), Read(ci.yml)" },
   ]);
   assert.equal(steps[2].text.length, 160);
-  assert.equal(steps.length, 3);
+  assert.deepEqual(steps.slice(3).map(s => [s.who, s.text]), [["system", "a subagent finished"]]);
 });
 
 test("the keys, and stepping the selection", () => {

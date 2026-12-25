@@ -9,6 +9,7 @@ use crate::place::shared_record;
 use crate::repos::agent_for_box;
 use crate::util::*;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use std::time::Duration;
 /// summarised, never inlined: a single tool_result can be megabytes.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TranscriptMsg {
+    /// Whose words these are: `user` the person's, `assistant` the agent's, and `harness` what was
+    /// written into the conversation in the person's place ([`whose`]).
     pub role: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ts: String,
@@ -96,6 +99,89 @@ pub(crate) fn tool_summary(block: &serde_json::Value) -> String {
     }
 }
 
+/// Whose words a `user` record holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// The person's, or not told apart from theirs.
+    Person,
+    /// What Claude Code, a plugin or another agent put where the person's words go.
+    Harness,
+}
+
+/// What Claude Code wraps around what it writes itself. A record that is one of these from its
+/// first character to its last, and says nothing of where it came from, is Claude Code's.
+const HARNESS_TAGS: [&str; 6] = [
+    "task-notification",
+    "system-reminder",
+    "local-command-stdout",
+    "local-command-stderr",
+    "bash-stdout",
+    "bash-stderr",
+];
+
+/// How the message that skein's own plugin ends a compaction with begins: `KEPT_HEADING` in
+/// `src/plugin/hooks/keeper.ts`. The record of it is not marked as anyone's.
+const KEPT_HEADING: &str =
+    "skein: what this box must not forget, read again as the conversation was compacted.";
+
+/// **Whose words a `user` record holds**, for every reader of one: Claude Code gives that type to
+/// what the person typed and to what it, a plugin or another agent says to the agent.
+///
+/// The record's own marks decide, the person's first: `origin.kind` and `promptSource`, then
+/// `isMeta` and `isCompactSummary`. Only a record with no mark is judged by its text, and only by
+/// text that Claude Code or skein writes whole. **What cannot be told is the person's**, a kind
+/// of origin not known here included: their words read as someone else's is the worse mistake.
+///
+/// `/compact` and `! ls` as typed, and "[Request interrupted by user]", are the person's: the first
+/// two are what they typed, and the third is what they did.
+fn whose(v: &serde_json::Value, text: &str) -> Whose {
+    let is = |key: &str| v.get(key).and_then(|b| b.as_bool()) == Some(true);
+    let origin = |key: &str| v.get("origin").and_then(|o| o.get(key));
+    let kind = origin("kind").and_then(|k| k.as_str());
+    let source = v.get("promptSource").and_then(|s| s.as_str());
+    if kind == Some("human")
+        || matches!(source, Some("typed" | "queued" | "suggestion_accepted"))
+        // A plugin's control that the person pressed, which sends its words as theirs.
+        || origin("asUser").and_then(|b| b.as_bool()) == Some(true)
+    {
+        return Whose::Person;
+    }
+    let theirs = match kind {
+        Some("task-notification" | "peer" | "coordinator" | "plugin" | "auto-continuation") => true,
+        Some(_) => false,
+        // A subagent is given its words by the agent that started it.
+        None => {
+            is("isMeta") || is("isCompactSummary") || is("isSidechain") || source == Some("system")
+        }
+    };
+    let unmarked = kind.is_none() && source.is_none();
+    match theirs || (unmarked && harness_wrote(v, text.trim())) {
+        true => Whose::Harness,
+        false => Whose::Person,
+    }
+}
+
+/// Whether `text`, of a record that carries no mark, is one that Claude Code or skein writes whole.
+fn harness_wrote(v: &serde_json::Value, text: &str) -> bool {
+    let tagged = |tag: &&str| text.starts_with(&format!("<{tag}>"));
+    let closed = |tag: &&str| text.ends_with(&format!("</{tag}>"));
+    // Beside the result of the call that loads a tool.
+    let loaded = || text == "Tool loaded." && results(v);
+    (HARNESS_TAGS.iter().any(tagged) && HARNESS_TAGS.iter().any(closed))
+        || text.starts_with(KEPT_HEADING)
+        || loaded()
+}
+
+/// Whether a record carries a tool's result.
+fn results(v: &serde_json::Value) -> bool {
+    let content = v.get("message").and_then(|m| m.get("content"));
+    content.and_then(|c| c.as_array()).is_some_and(|blocks| {
+        blocks
+            .iter()
+            .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
+    })
+}
+
 /// One line of a runtime's JSONL record as a readable message, with its text whole — unclipped,
 /// because search reads it — or `None` for a line that is not the conversation.
 fn parse_line(v: &serde_json::Value, at: u64) -> Option<TranscriptMsg> {
@@ -132,6 +218,10 @@ fn parse_line(v: &serde_json::Value, at: u64) -> Option<TranscriptMsg> {
     if text.trim().is_empty() && tools.is_empty() {
         return None;
     }
+    let role = match role == "user" && whose(v, &text) == Whose::Harness {
+        true => "harness",
+        false => role,
+    };
     Some(TranscriptMsg {
         role: role.to_string(),
         ts: v
@@ -604,9 +694,10 @@ pub fn read_transcript_before(
 /// new `at`, so "working since after the ask" does not mean "a new turn"; and once a later turn has
 /// ended the engine reads `waiting`, as it does for the turn that asked. The record names each
 /// turn: every main-thread `user` line carries the `promptId` of the prompt whose turn it is in,
-/// the person's, a plugin's, a peer's or a task notification's alike. So the turn at `since` is the
-/// `promptId` of the last such line at or before it, and the box has moved on when a line after it
-/// names another.
+/// the person's, a plugin's, a peer's or a task notification's alike. So the turns up to `since` are
+/// the `promptId`s of the lines at or before it, and the box has moved on when a line after it
+/// names another **that the harness did not begin** ([`whose`]): a subagent that finished, or a
+/// conversation compacted, starts a turn of its own while the box still waits on what it asked.
 ///
 /// `None` when it cannot be said: a runtime other than Claude, a box whose record is not on the
 /// host, no record, or a window of [`TRANSCRIPT_MAX_BYTES`] that is all after `since` and holds no
@@ -641,23 +732,33 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
                 .position(|b| *b == b'\n')
                 .map_or(buf.len(), |i| i + 1),
         };
-        let mut then: Option<String> = None;
-        let mut after: Vec<String> = Vec::new();
+        let mut then: HashSet<String> = HashSet::new();
+        // Each turn after, and whether it is only the harness's: no line of it is the person's.
+        let mut after: HashMap<String, bool> = HashMap::new();
         for line in buf[start..].split_inclusive(|b| *b == b'\n') {
-            let Some((at, turn)) = turn_of(line) else {
+            let Some((at, turn, by)) = turn_of(line) else {
                 continue;
             };
-            match at <= since {
-                true => then = Some(turn),
-                false => after.push(turn),
+            if at <= since {
+                then.insert(turn);
+                continue;
+            }
+            let harness = after.entry(turn).or_insert(by == Some(Whose::Harness));
+            match by {
+                Some(Whose::Person) => *harness = false,
+                Some(Whose::Harness) | None => {}
             }
         }
-        if then.is_some() || complete || bytes >= TRANSCRIPT_MAX_BYTES {
-            return match (then, complete) {
-                (Some(then), _) => Some(after.iter().any(|t| *t != then)),
+        if !then.is_empty() || complete || bytes >= TRANSCRIPT_MAX_BYTES {
+            return match (then.is_empty(), complete) {
+                (false, _) => Some(
+                    after
+                        .iter()
+                        .any(|(t, harness)| !harness && !then.contains(t)),
+                ),
                 // The whole session is after `since`: it began after, which is a turn of its own.
-                (None, true) => Some(!after.is_empty()),
-                (None, false) => None,
+                (true, true) => Some(!after.is_empty()),
+                (true, false) => None,
             };
         }
         bytes = (bytes * 2).min(TRANSCRIPT_MAX_BYTES);
@@ -712,9 +813,10 @@ pub fn answered_late(name: &str, asked: &str, session: &str) -> bool {
             .is_ok_and(|at| moved_on_since(name, at.with_timezone(&chrono::Utc)) == Some(true))
 }
 
-/// A main-thread `user` line's time and the turn it is in ([`moved_on_since`]), or `None` for any
-/// other line: the assistant's, a subagent's, bookkeeping, one with no `promptId` or no time.
-fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String)> {
+/// A main-thread `user` line's time, the turn it is in and whose words it holds
+/// ([`moved_on_since`]), or `None` for any other line: the assistant's, a subagent's, bookkeeping,
+/// one with no `promptId` or no time. A tool's result is nobody's words.
+fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String, Option<Whose>)> {
     let v = serde_json::from_slice::<serde_json::Value>(line).ok()?;
     if v.get("type")?.as_str()? != "user"
         || v.get("isSidechain").and_then(|s| s.as_bool()) == Some(true)
@@ -723,7 +825,11 @@ fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String)> {
     }
     let turn = v.get("promptId")?.as_str().filter(|p| !p.is_empty())?;
     let at = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?;
-    Some((at.with_timezone(&chrono::Utc), turn.to_string()))
+    let by = parse_line(&v, 0).map(|m| match m.role == "harness" {
+        true => Whose::Harness,
+        false => Whose::Person,
+    });
+    Some((at.with_timezone(&chrono::Utc), turn.to_string(), by))
 }
 
 // ---------- search: the whole record, not the loaded tail ----------
@@ -747,7 +853,7 @@ pub const SEARCH_MAX_QUERY: usize = 200;
 const SNIPPET_BEFORE: usize = 60;
 const SNIPPET_AFTER: usize = 120;
 
-/// Whose words a search reads.
+/// Whose words a search reads: the person's, the agent's, or everyone's, the harness's included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     User,
@@ -1697,6 +1803,199 @@ mod tests {
 
         write(&[turn("2026-10-02T09:02:00Z", "p-new-session", false)]);
         assert_eq!(moved_on_since("web-main", ask), Some(true), "a new session");
+    }
+
+    /// **What the harness writes in the person's place is never told as theirs, and theirs always
+    /// is** (SKEIN-2104). Each shape is one Claude Code writes, with made-up words.
+    ///
+    /// What would make it fail: `whose` not asked, or one of its marks not read; a mark of the
+    /// person's losing to the look of what they typed; or a record that cannot be told taken from
+    /// them.
+    #[test]
+    fn a_user_record_is_told_as_the_persons_or_the_harnesss() {
+        use serde_json::json;
+        let notice = "<task-notification>\n<task-id>a1</task-id>\n</task-notification>";
+        let kept = format!("{KEPT_HEADING}\n\nTracker items you hold: none");
+        let cases = [
+            // The harness's, by their marks.
+            (
+                "harness",
+                json!({"origin": {"kind": "task-notification"}, "promptSource": "system"}),
+                notice,
+            ),
+            (
+                "harness",
+                json!({"origin": {"kind": "task-notification"}, "isMeta": true}),
+                "keep going",
+            ),
+            (
+                "harness",
+                json!({"origin": {"kind": "peer", "from": "b2"}, "isMeta": true}),
+                "Another Claude session sent a message",
+            ),
+            (
+                "harness",
+                json!({"origin": {"kind": "coordinator"}, "isMeta": true}),
+                "one more thing",
+            ),
+            (
+                "harness",
+                json!({"origin": {"kind": "plugin", "name": "skein"}, "promptSource": "system"}),
+                "The skein plugin sent a message",
+            ),
+            ("harness", json!({"promptSource": "system"}), "a wakeup"),
+            (
+                "harness",
+                json!({"isMeta": true}),
+                "Stop hook feedback:\nnot yet",
+            ),
+            (
+                "harness",
+                json!({"isCompactSummary": true}),
+                "This session is being continued",
+            ),
+            ("harness", json!({"isSidechain": true}), "find every widget"),
+            // The harness's with no mark, by text it writes whole.
+            ("harness", json!({}), notice),
+            (
+                "harness",
+                json!({}),
+                "<system-reminder>\nthe date changed\n</system-reminder>",
+            ),
+            (
+                "harness",
+                json!({}),
+                "<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>",
+            ),
+            ("harness", json!({}), kept.as_str()),
+            // The person's, by their marks, whatever they typed.
+            (
+                "user",
+                json!({"origin": {"kind": "human"}, "promptSource": "typed"}),
+                notice,
+            ),
+            (
+                "user",
+                json!({"origin": {"kind": "human"}, "isMeta": true}),
+                "stop there",
+            ),
+            (
+                "user",
+                json!({"origin": {"kind": "human"}, "isSidechain": true}),
+                "look in tests too",
+            ),
+            ("user", json!({"promptSource": "queued"}), kept.as_str()),
+            (
+                "user",
+                json!({"origin": {"kind": "plugin", "asUser": true}, "promptSource": "system"}),
+                "start the plan",
+            ),
+            // What cannot be told.
+            ("user", json!({}), "rename the widget"),
+            ("user", json!({}), "why does <task-notification> show here?"),
+            ("user", json!({}), "<task-notification> is what I see"),
+            ("user", json!({}), "Tool loaded."),
+            (
+                "user",
+                json!({"origin": {"kind": "not known here"}, "isMeta": true}),
+                "hello",
+            ),
+            ("user", json!({"promptSource": "sdk"}), "rename the widget"),
+            ("user", json!({}), "<command-name>/compact</command-name>"),
+            ("user", json!({}), "[Request interrupted by user]"),
+        ];
+        let mut wrong = Vec::new();
+        for (role, marks, text) in cases {
+            let mut line = json!({"type": "user", "message": {"content": text}});
+            for (k, v) in marks.as_object().unwrap() {
+                line[k] = v.clone();
+            }
+            let said = parse_transcript_jsonl(&line.to_string());
+            if said.len() != 1 || said[0].role != role || said[0].text != text {
+                wrong.push(format!("{marks} {text:?}, wanted {role}: {said:?}"));
+            }
+        }
+        let loaded = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": "found"}, {"type": "text", "text": "Tool loaded."}]}});
+        let said = parse_transcript_jsonl(&loaded.to_string());
+        if said.len() != 1 || said[0].role != "harness" {
+            wrong.push(format!("beside a tool's result: {said:?}"));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // The plugin writes the heading in a language of its own.
+        assert!(include_str!("plugin/hooks/keeper.ts").contains(&format!("'{KEPT_HEADING}'")));
+    }
+
+    /// **A turn the harness began is not the box moving on** (SKEIN-2104): its own subagent
+    /// finishing, or its conversation compacted, while it waits for the answer. The person's next
+    /// words are, though they came in a turn the harness began.
+    ///
+    /// What would make it fail: `moved_on_since` taking any new `promptId`; only the last turn
+    /// before the moment remembered, so the asking turn going on after a notice reads as another;
+    /// or the person's words in a turn that a notice began not counted.
+    #[test]
+    fn a_turn_the_harness_began_is_not_the_box_moving_on() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let record = searchable_box(&home).join("session.jsonl");
+        let line = |s: u32, prompt: &str, kind: Option<&str>, content: serde_json::Value| {
+            let mut v = serde_json::json!({"type": "user", "promptId": prompt,
+                "timestamp": format!("2026-10-02T09:00:{s:02}Z"), "message": {"content": content}});
+            if let Some(kind) = kind {
+                v["origin"] = serde_json::json!({ "kind": kind });
+            }
+            v.to_string()
+        };
+        let result = || serde_json::json!([{"type": "tool_result", "content": "ok"}]);
+        let ask = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:00:05Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut lines = vec![
+            line(0, "p-ask", Some("human"), "tidy the widgets".into()),
+            line(
+                3,
+                "p-notice",
+                Some("task-notification"),
+                "one finished".into(),
+            ),
+        ];
+        let mut moved = |more: Vec<String>| {
+            lines.extend(more);
+            fs::write(&record, lines.join("\n") + "\n").unwrap();
+            stamp(&record, 60);
+            moved_on_since("web-main", ask)
+        };
+        assert_eq!(
+            moved(vec![line(10, "p-ask", None, result())]),
+            Some(false),
+            "the asking turn going on"
+        );
+        assert_eq!(
+            moved(vec![
+                line(
+                    20,
+                    "p-done",
+                    Some("task-notification"),
+                    "another finished".into()
+                ),
+                line(21, "p-done", None, result()),
+            ]),
+            Some(false),
+            "a subagent finished"
+        );
+        assert_eq!(
+            moved(vec![line(
+                30,
+                "p-done",
+                Some("human"),
+                "do this instead".into()
+            )]),
+            Some(true),
+            "the person's words"
+        );
     }
 
     /// **A box's transcript is its own conversation, however recently a subagent wrote**

@@ -161,6 +161,24 @@ test('a turn says what it was started with: the first line of its prompt, cut to
   expect(box.last().prompt).toBe(`${'x'.repeat(120)}…`)
 })
 
+// What would make it fail: the notice's first line, `<task-notification>`, written as what the box
+// is working on; its turn not read as working; or words of the person's that name the tag not
+// taken as theirs.
+test('a turn begun by a finished subagent keeps the words the person began with', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'fix the flaky board test', turnId: 't1' })
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+
+  const notice = '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>'
+  await $.turn.start({ text: notice, turnId: 't2' })
+  expect(box.last().state).toBe('working')
+  expect(box.last().prompt).toBe('fix the flaky board test')
+
+  await $.turn.start({ text: '<task-notification> is shown on the board, why?', turnId: 't3' })
+  expect(box.last().prompt).toBe('<task-notification> is shown on the board, why?')
+})
+
 test('a session that is not interactive writes nothing: one writer per box', async ($, on) => {
   const box = engine(on)
 

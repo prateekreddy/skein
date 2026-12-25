@@ -329,7 +329,7 @@ fn shape(v: &Value, at: &str, out: &mut std::collections::BTreeSet<String>) {
 /// for a box's tree, a `_` in the box's name included, so a start leaves it alone; the box's own
 /// session, and not the subagent's; what each request spent, the subagent's too, counted once
 /// although the CLI writes a record for each block of an answer; and a new turn told from the one
-/// before it.
+/// before it. The notice that the subagent finished is the CLI's, and what was asked the person's.
 ///
 /// What would make it fail: a slug that is not the CLI's, when a start copies the conversation into
 /// a second folder; and any field skein reads having another name or place in what the CLI writes.
@@ -379,7 +379,7 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
         .messages
         .iter()
         .map(|m| (m.role.as_str(), m.text.as_str()))
-        .filter(|(_, text)| !text.is_empty() && !text.starts_with("<task-notification>"))
+        .filter(|(role, text)| !text.is_empty() && *role != "harness")
         .collect();
     assert_eq!(said.first(), Some(&("user", "send someone")), "{view:?}");
     assert_eq!(said[1], ("assistant", "Sending one."), "{view:?}");
@@ -390,6 +390,13 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
             ("assistant", "The stand-in answers.")
         ],
         "{view:?}"
+    );
+    let noticed = |m: &skein::transcript::TranscriptMsg| m.text.starts_with("<task-notification>");
+    assert!(
+        view.messages
+            .iter()
+            .any(|m| noticed(m) && m.role == "harness"),
+        "the subagent's end, told as the CLI's words: {view:?}"
     );
     assert!(
         view.messages.iter().any(|m| !m.tools.is_empty()),

@@ -5079,8 +5079,8 @@ async function showTranscript(name, want) {
   const body = (d.messages || []).map(m => {
     const text = m.text ? `<div class="txtext">${m.role === "assistant" ? marked.parse(m.text) : esc(m.text)}</div>` : "";
     const tools = (m.tools || []).map(t => `<div class="txtool mono">${esc(t)}</div>`).join("");
-    return `<div class="txmsg ${m.role === "user" ? "user" : "assistant"}${m.sidechain ? " side" : ""}" data-at="${Number(m.at) || 0}">`
-      + `<div class="txwho">${m.role === "user" ? "you" : "agent"}${m.sidechain ? " · subagent" : ""}<span class="dim">${esc(txTime(m.ts))}</span></div>`
+    return `<div class="txmsg ${m.role === "user" ? "user" : m.role === "harness" ? "harness" : "assistant"}${m.sidechain ? " side" : ""}" data-at="${Number(m.at) || 0}">`
+      + `<div class="txwho">${saidBy(m.role)}${m.sidechain ? " · subagent" : ""}<span class="dim">${esc(txTime(m.ts))}</span></div>`
       + text + tools + `</div>`;
   }).join("");
   const back = txFindBack(d);
@@ -5145,7 +5145,7 @@ function txShowResults(name) {
     list = (d.hits || []).map((h, i) => {
       const where = txFindWhere(h, d, f.all);
       return `<button type="button" class="txhit" data-hit="${i}"><span class="txhitwho">`
-        + `<span>${h.role === "user" ? "you" : "agent"}${h.sidechain ? " · subagent" : ""}</span>`
+        + `<span>${saidBy(h.role)}${h.sidechain ? " · subagent" : ""}</span>`
         + `<span class="dim">${esc(txTime(h.ts))}</span>${where ? `<span class="dim">${esc(where)}</span>` : ""}</span>`
         + `<span class="txsnip">${esc(h.before)}<mark>${esc(h.matched)}</mark>${esc(h.after)}</span></button>`;
     }).join("");
