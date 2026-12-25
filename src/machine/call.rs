@@ -462,6 +462,7 @@ pub(crate) mod tests {
         };
         let (said, first) = ask("one");
         assert_eq!(said, Ok(Some("one".to_string())));
+        assert!(first.is_some(), "the connection was dropped after an answer");
         assert_eq!(ask("two"), (Ok(Some("two".to_string())), first));
         let (said, none) = ask("end");
         assert!(said.is_err() && none.is_none(), "{said:?}");
