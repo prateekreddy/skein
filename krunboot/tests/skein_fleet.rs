@@ -688,6 +688,38 @@ fn an_update_writes_the_service_again_and_keeps_two_releases() {
     );
 }
 
+/// **An update or a rollback of a VM that is stopped is done in full where something else has the
+/// cockpit's port** (SKEIN-2103): it says so, and then that the VM was not started, and why.
+///
+/// What would make it fail: the start asked for before the old releases are taken away and the
+/// update is said, as it ends the command.
+#[test]
+fn an_update_beside_another_cockpit_is_done_before_the_start_is_refused() {
+    let r = Rig::installed("taken", "1");
+    r.serve("2");
+    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
+    let (out, said) = r.run(&update);
+    assert!(out.status.success(), "{said}");
+    let (_, said) = r.run(&["stop"]);
+    assert!(!r.top.join("active").exists(), "{said}");
+    r.sandbox("running");
+
+    r.serve("3");
+    let refused = "skein-fleet: the VM was not started: the sbx sandbox skein-fleet has";
+    for (args, done, now) in [
+        (&update[..], "updated from 2 to 3", "3"),
+        (&["rollback"], "rolled back from 3 to 2", "2"),
+    ] {
+        let (out, said) = r.run(args);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let told = said.find(done).unwrap_or_else(|| panic!("{said}"));
+        assert!(said[told..].contains(refused), "{said}");
+        assert_eq!(r.releases(), ["2", "3"], "{said}");
+        assert!(r.unit().contains(&format!("release {now}, written by")));
+        assert!(!r.top.join("active").exists(), "{said}");
+    }
+}
+
 /// **An install ends with a cockpit that answers and a link that signs in, and says the VM's size
 /// and what changes it.** A token's file that is a link, or holds something else, is not shown.
 ///
