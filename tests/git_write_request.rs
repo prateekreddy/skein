@@ -1076,26 +1076,83 @@ fn a_box_started_inside_a_box_says_once_that_github_is_blocked() {
     }
 }
 
-/// **A push is asked about in the repository it pushes, however git is told which one**
-/// (SKEIN-2069): the shim of a box standing in one repository, given `-C`, `--git-dir` or `-c`
-/// before the verb, files the ask for the other one's remote and names its branch. A push option's
-/// own value is not taken for the remote.
-///
-/// The git is the real one. Each push goes to a repository on this disk through `pushurl`, while the
-/// fetch URL is what the shim reads.
-///
-/// What makes it fail: the shim asking the real git for the branch, the remote or its URL without
-/// the options before the verb (the ask names the repository it stands in); `--git-dir`'s value read
-/// as the verb (none is filed); `-o`'s value read as the remote (none is filed).
-#[test]
-fn a_push_to_a_repository_elsewhere_asks_for_that_one() {
-    let b = Box_::new("elsewhere");
-    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|d| d.join("git"))
-        .find(|p| p.is_file())
-        .expect("git");
-    let git = |dir: &Path, args: &[&str]| {
-        let out = Command::new(&real)
+/// A box's `git` shim over the real git, and repositories to push from. A push over ssh lands in one
+/// bare repository on this disk, whatever URL it was for, and that URL's repository is written down:
+/// where git took the push, beside what the shim asked for.
+struct Pushes {
+    b: Box_,
+    real: PathBuf,
+    shim: PathBuf,
+    asked: PathBuf,
+    ran: PathBuf,
+    went: PathBuf,
+    ssh: PathBuf,
+}
+
+impl Pushes {
+    fn new(what: &str) -> Pushes {
+        let b = Box_::new(what);
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())
+            .expect("git");
+        let boxes = b.root.join("boxes");
+        // What the shim files its ask through, there before the start that names it: it writes down
+        // the words it was given.
+        let asked = b.root.join("asked");
+        let files = boxes.join(".skein/skein");
+        fs::create_dir_all(files.parent().unwrap()).unwrap();
+        crate::common::write_executable(
+            &files,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                asked.display()
+            ),
+        );
+        let only_git = b.root.join("only-git");
+        fs::create_dir_all(&only_git).unwrap();
+        // The git behind the shim writes down each command it is run with.
+        let ran = b.root.join("ran");
+        crate::common::write_executable(
+            only_git.join("git"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                ran.display(),
+                real.display()
+            ),
+        );
+        let shim = git_of_a_box(&boxes, "web-main", &only_git);
+
+        let bare = b.root.join("pushed.git");
+        let went = b.root.join("went");
+        let ssh = b.root.join("ssh");
+        // Its last word is the command for the other side: `git-receive-pack '<owner>/<name>.git'`.
+        crate::common::write_executable(
+            &ssh,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' \"$last\" >> '{}'\nexec '{}' receive-pack '{}'\n",
+                went.display(),
+                real.display(),
+                bare.display()
+            ),
+        );
+        let p = Pushes {
+            b,
+            real,
+            shim,
+            asked,
+            ran,
+            went,
+            ssh,
+        };
+        p.git(&p.b.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        p.git(&bare, &["config", "receive.advertisePushOptions", "true"]);
+        p
+    }
+
+    /// Run the real git, to set something up.
+    fn git(&self, dir: &Path, args: &[&str]) {
+        let out = Command::new(&self.real)
             .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1103,93 +1160,300 @@ fn a_push_to_a_repository_elsewhere_asks_for_that_one() {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
-    };
-    let bare = b.root.join("pushed.git");
-    git(&b.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-    git(&bare, &["config", "receive.advertisePushOptions", "true"]);
-    let repo = |name: &str, branch: &str| {
-        let dir = b.root.join(name);
+    }
+
+    /// A repository with one commit on `branch`, each of whose `remotes` is GitHub's
+    /// `acme/<branch>-<remote>`.
+    fn repo(&self, name: &str, branch: &str, remotes: &[&str]) -> PathBuf {
+        let dir = self.b.root.join(name);
         fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "-q", "-b", branch]);
+        self.git(&dir, &["init", "-q", "-b", branch]);
         for (k, v) in [
             ("user.name", "t"),
             ("user.email", "t@example.com"),
             ("push.default", "current"),
         ] {
-            git(&dir, &["config", k, v]);
+            self.git(&dir, &["config", k, v]);
         }
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        for remote in ["origin", "fork"] {
-            let url = format!("https://github.com/acme/{branch}-{remote}.git");
-            git(&dir, &["remote", "add", remote, &url]);
-            let to = bare.to_str().unwrap();
-            git(&dir, &["remote", "set-url", "--push", remote, to]);
+        self.git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        for remote in remotes {
+            let url = format!("git@github.com:acme/{branch}-{remote}.git");
+            self.git(&dir, &["remote", "add", remote, &url]);
         }
         dir
-    };
-    let here = repo("here", "main");
+    }
+
+    /// Run the box's `git` in `dir`: the asks it filed, the repositories git pushed to, whether it
+    /// succeeded, and what it said.
+    fn run(&self, dir: &Path, args: &[&str]) -> (Vec<String>, Vec<String>, bool, String) {
+        for f in [&self.asked, &self.ran, &self.went] {
+            let _ = fs::remove_file(f);
+        }
+        let out = Command::new("sh")
+            .arg(&self.shim)
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_SSH", &self.ssh)
+            .env("GIT_SSH_VARIANT", "simple")
+            .env_remove("GIT_SSH_COMMAND")
+            .env("SKEIN_GIT_TOKENS", &self.b.tokens)
+            .env("SKEIN_GITHUB_REACH_URL", "http://127.0.0.1:1/")
+            .env_remove("SKEIN_GIT_ASKED")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let lines = |f: &Path, before: &str, after: &str| -> Vec<String> {
+            fs::read_to_string(f)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| {
+                    l.strip_prefix(before)
+                        .and_then(|l| l.strip_suffix(after))
+                        .unwrap_or_else(|| panic!("git {args:?}: unexpected {l:?}"))
+                        .to_string()
+                })
+                .collect()
+        };
+        (
+            lines(&self.asked, "box-request write web-main ", ""),
+            lines(&self.went, "git-receive-pack '", ".git'"),
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// Run each push in its directory and check that it files one ask, `want`, and that git did
+    /// push to the repository the ask names. Every case that does not is told, not only the first.
+    fn each_asks(&self, cases: &[(&Path, &[&str], &str)]) {
+        let mut wrong = String::new();
+        for (dir, args, want) in cases {
+            let (asked, went, ok, said) = self.run(dir, args);
+            let repo = want.split(' ').next().unwrap();
+            // An `ssh://` URL hands the other side its path with the slash in front.
+            let there = went.iter().any(|w| w.trim_start_matches('/') == repo);
+            if asked != [*want] || !there || !ok {
+                wrong += &format!(
+                    "\ngit {args:?}: wanted {want:?}, asked {asked:?}, pushed to {went:?}, \
+                     succeeded {ok}: {said}"
+                );
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong}");
+    }
+}
+
+/// **A push is asked about in the repository it pushes, however git is told which one**
+/// (SKEIN-2069): the shim of a box standing in one repository, given `-C`, `--git-dir` or `-c`
+/// before the verb, files the ask for the other one's remote and names its branch. A push option's
+/// own value is not taken for the remote.
+///
+/// What makes it fail: the shim asking the real git for the branch, the remote or its URL without
+/// the options before the verb (the ask names the repository it stands in); `--git-dir`'s value read
+/// as the verb (none is filed); `-o`'s value read as the remote (none is filed).
+#[test]
+fn a_push_to_a_repository_elsewhere_asks_for_that_one() {
+    let p = Pushes::new("elsewhere");
+    let here = p.repo("here", "main", &["origin", "fork"]);
     // A path with a space, which the shim has to hand on whole.
-    let there = repo("over there", "topic");
+    let there = p.repo("over there", "topic", &["origin", "fork"]);
     // Its branch follows `fork`, which only the repository itself can say.
-    git(&there, &["config", "branch.topic.remote", "fork"]);
+    p.git(&there, &["config", "branch.topic.remote", "fork"]);
     let at = there.to_str().unwrap();
     let git_dir = there.join(".git");
     let git_dir = git_dir.to_str().unwrap();
-
-    let boxes = b.root.join("boxes");
-    // What the shim files its ask through, there before the start that names it: it writes down
-    // the words it was given.
-    let log = b.root.join("asked");
-    let files = boxes.join(".skein/skein");
-    fs::create_dir_all(files.parent().unwrap()).unwrap();
-    crate::common::write_executable(
-        &files,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
-    );
-    let only_git = b.root.join("only-git");
-    fs::create_dir_all(&only_git).unwrap();
-    std::os::unix::fs::symlink(&real, only_git.join("git")).unwrap();
-    let git_shim = git_of_a_box(&boxes, "web-main", &only_git);
-
-    let cases: &[(&[&str], &str)] = &[
-        (&["push"], "acme/main-origin pushing main"),
-        (&["-C", at, "push"], "acme/topic-fork pushing topic"),
+    p.each_asks(&[
+        (&here, &["push"], "acme/main-origin pushing main"),
+        (&here, &["-C", at, "push"], "acme/topic-fork pushing topic"),
         (
+            &here,
             &["-C", at, "push", "origin"],
             "acme/topic-origin pushing topic",
         ),
         (
+            &here,
             &["--git-dir", git_dir, "push"],
             "acme/topic-fork pushing topic",
         ),
         (
+            &here,
             &["-c", "branch.main.remote=fork", "push"],
             "acme/main-fork pushing main",
         ),
         (
+            &here,
             &["push", "-o", "ci.skip", "fork", "HEAD:refs/heads/x"],
             "acme/main-fork pushing main",
         ),
-    ];
-    for (args, want) in cases {
-        let _ = fs::remove_file(&log);
-        let out = Command::new("sh")
-            .arg(&git_shim)
-            .args(*args)
-            .current_dir(&here)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("SKEIN_GIT_TOKENS", &b.tokens)
-            .env("SKEIN_GITHUB_REACH_URL", "http://127.0.0.1:1/")
-            .env_remove("SKEIN_GIT_ASKED")
-            .output()
-            .unwrap();
-        let asked = fs::read_to_string(&log).unwrap_or_default();
-        let said = String::from_utf8_lossy(&out.stderr);
-        let want = format!("box-request write web-main {want}");
-        assert_eq!(asked.trim(), want, "git {args:?}: {said}");
-        assert!(out.status.success(), "git {args:?} did not push: {said}");
+    ]);
+}
+
+/// **The ask names the repository git pushes to, whichever setting or option decides it**
+/// (SKEIN-2091): `branch.<name>.pushRemote`, `remote.pushDefault`, a remote's `pushurl`,
+/// `url.<base>.pushInsteadOf`, `push --repo`, and the one remote there is when it is not `origin`.
+///
+/// What makes it fail: any one of them not read, or read in another order than git does; the fetch
+/// URL read for the push URL; a push to two URLs asked for by the one this box may write.
+#[test]
+fn a_push_asks_for_the_repository_git_pushes_to() {
+    let p = Pushes::new("pushwhere");
+    p.b.place_token("acme/held", "skein-test-write-held");
+    let two = p.repo("two", "main", &["origin", "fork"]);
+    let only = p.repo("only", "solo", &["upstream"]);
+    let detached = p.repo("detached", "gone", &["origin", "fork"]);
+    p.git(&detached, &["tag", "v1"]);
+    p.git(&detached, &["checkout", "-q", "--detach"]);
+    let to_fork = "acme/main-fork pushing main";
+    let to_origin = "acme/main-origin pushing main";
+    let rewritten = "url.ssh://git@github.com/acme/.pushInsteadOf=https://example.com/";
+    p.each_asks(&[
+        (
+            &two,
+            &["-c", "branch.main.pushRemote=fork", "push"],
+            to_fork,
+        ),
+        (&two, &["-c", "remote.pushDefault=fork", "push"], to_fork),
+        (
+            &two,
+            &[
+                "-c",
+                "branch.main.remote=origin",
+                "-c",
+                "remote.pushDefault=fork",
+                "push",
+            ],
+            to_fork,
+        ),
+        (
+            &two,
+            &[
+                "-c",
+                "remote.pushDefault=origin",
+                "-c",
+                "branch.main.pushRemote=fork",
+                "push",
+            ],
+            to_fork,
+        ),
+        (
+            &detached,
+            &["-c", "remote.pushDefault=fork", "push", "--tags"],
+            "acme/gone-fork pushing HEAD",
+        ),
+        (&only, &["push"], "acme/solo-upstream pushing solo"),
+        (
+            &two,
+            &[
+                "-c",
+                "remote.origin.pushurl=git@github.com:acme/elsewhere.git",
+                "push",
+                "origin",
+            ],
+            "acme/elsewhere pushing main",
+        ),
+        (
+            &two,
+            &[
+                "-c",
+                "remote.origin.pushurl=git@github.com:acme/held.git",
+                "-c",
+                "remote.origin.pushurl=git@github.com:acme/second.git",
+                "push",
+            ],
+            "acme/second pushing main",
+        ),
+        (
+            &two,
+            &[
+                "-c",
+                rewritten,
+                "-c",
+                "remote.far.url=https://example.com/named.git",
+                "push",
+                "far",
+            ],
+            "acme/named pushing main",
+        ),
+        (
+            &two,
+            &[
+                "-c",
+                rewritten,
+                "push",
+                "https://example.com/url.git",
+                "HEAD",
+            ],
+            "acme/url pushing main",
+        ),
+        (&two, &["push", "--repo=fork"], to_fork),
+        (&two, &["push", "--repo", "fork"], to_fork),
+        (
+            &two,
+            &["-c", "branch.main.pushRemote=origin", "push", "--repo=fork"],
+            to_fork,
+        ),
+        (&two, &["push", "--repo=fork", "origin", "HEAD"], to_origin),
+        (
+            &two,
+            &["push", "--recurse-submodules", "no", "fork", "HEAD"],
+            to_fork,
+        ),
+    ]);
+
+    // An https URL as it stands. Nothing listens at the proxy, so git gets no further than trying.
+    let (asked, _, ok, said) = p.run(
+        &two,
+        &[
+            "-c",
+            "http.proxy=http://127.0.0.1:1",
+            "push",
+            "https://github.com/acme/plain.git",
+            "HEAD",
+        ],
+    );
+    assert_eq!(asked, ["acme/plain pushing main"], "{said}");
+    assert!(!ok, "a push through a proxy that is not there succeeded");
+
+    // One the box holds the token for, and nothing else: no ask, and the push.
+    let held = ["push", "git@github.com:acme/held.git", "HEAD"];
+    let (asked, went, ok, said) = p.run(&two, &held);
+    assert!(asked.is_empty() && ok, "asked {asked:?}: {said}");
+    assert_eq!(went, ["acme/held"], "{said}");
+}
+
+/// **A command that only names `push` is git's, run once as it was given, and files no ask**
+/// (SKEIN-2091): git shows a page, a version or a path, and pushes nothing.
+///
+/// What makes it fail: `push` read as the verb after an option that has git print and stop
+/// (git is asked where the push goes first), or push's own `--help` or `-h` read as one more option
+/// of a push (an ask is filed).
+#[test]
+fn asking_git_about_push_files_no_ask() {
+    let p = Pushes::new("nopush");
+    let here = p.repo("here", "main", &["origin"]);
+    // There to be asked for: the same repository's push files one.
+    p.each_asks(&[(&here, &["push"], "acme/main-origin pushing main")]);
+    let mut wrong = String::new();
+    for args in [
+        &["--help", "push"][..],
+        &["-h", "push"],
+        &["--version", "push"],
+        &["-v", "push"],
+        &["--exec-path", "push"],
+        &["push", "--help"],
+        &["push", "-h"],
+    ] {
+        let (asked, went, _, said) = p.run(&here, args);
+        let ran = fs::read_to_string(&p.ran).unwrap_or_default();
+        if !asked.is_empty() || !went.is_empty() || ran.trim_end() != args.join(" ") {
+            wrong += &format!(
+                "\ngit {args:?}: asked {asked:?}, pushed to {went:?}, ran {ran:?}: {said}"
+            );
+        }
     }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// The sentence an inbox answer says, once its fields are checked to say the same (as
