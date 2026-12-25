@@ -96,6 +96,22 @@ connections you set up under Settings → Work tracking), and the **Plane projec
 tokens bind to. The connection is a picker, not a URL, because a gateway and the token that mints at
 it are one thing (see below). Each setting saves as you change it; they live in `repos.json`.
 
+## Using your other machines for heavy jobs
+
+Each machine is its own skein, and any two of them are paired once:
+
+1. On one, Settings, Other machines, turn on **Let my other machines reach this skein**, and copy the
+   line that appears. It works once, within 10 minutes.
+2. On the other, Settings, Other machines, paste it.
+
+Both pages then list the other machine and say which way works. Jobs run on a machine only while
+its **Takes jobs from other machines** is on, on the same page, and leave a repo's boxes only while
+that repo's page allows it. Turning the first switch off closes the port at once and says what stops.
+
+The machines need a network in common: the same local network, or a private one such as Tailscale. On
+an sbx sandbox or an Incus container the page also shows one command to run on the computer around
+it, and one that takes it back. A firewall on the computer has to let port 7879 in.
+
 ## Work tracking — a backlog the fleet claims from
 
 Boxes each keep their intentions in their own context, which is exactly where an intention goes to

@@ -80,7 +80,10 @@ impl LetIn {
             odd: None,
         };
         if let Some(folder) = new.folder() {
-            folder.remove(ASK)?;
+            // The guest can make one that will not go, a folder say; that must not stop its VM.
+            if let Err(e) = folder.remove(ASK) {
+                new.say_odd(e);
+            }
         }
         new.look();
         Ok(new)
@@ -491,6 +494,18 @@ mod tests {
         symlink(&real, &r.dir).unwrap();
         r.let_in.look();
         assert!(r.connect().is_err(), "a folder that is a link was used");
+    }
+
+    /// **What the guest leaves where the request goes cannot stop its VM from starting**, and is no
+    /// request. What would make it fail: `new` returning the error of removing it.
+    #[test]
+    fn a_folder_where_the_request_goes_is_no_request_and_stops_nothing() {
+        let r = Rig::new("folder");
+        fs::create_dir_all(r.dir.join(ASK).join("in it")).unwrap();
+        let mut again = LetIn::new(&r.top).unwrap();
+        again.at = r.let_in.at;
+        again.look();
+        assert!(r.connect().is_err(), "a folder was taken for a request");
     }
 
     /// **The addresses offered are ones another machine can be behind.** What would make it fail:

@@ -166,7 +166,7 @@ the pass ends.
 | `disk-asks` (`diskask::settle_covered`, carrying out `state::disk::reconcile`), each minute | no disk ask left waiting once the allowance covers it |
 | `revocations`, `moves`, `uploads`, every five minutes | a revocation retried, a finished move's sealed file and an abandoned upload removed |
 | `heavy-jobs` (`jobs::watch_jobs`), its own clock | the fleet's heavy-work queue |
-| `paired-machines` (`machine::look::look_once`) | each paired machine told this one's status, and its own heard |
+| `paired-machines` (`machine::look::look_once`) | the machine port as its switch says, each paired machine told this one's status, and its own heard |
 | `fleet-disk` (`announce::watch_fleet_disk`), `box-resources` | the fleet's disk and each box's resource file |
 | `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
