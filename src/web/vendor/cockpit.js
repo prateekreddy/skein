@@ -5147,8 +5147,8 @@ function movePassProblem(first, second) {
 
 // ── narrow.mjs ──
 // A narrow window, about 820px (screen 16, SKEIN-1985): the rail folds to a 52px strip and the
-// tab strip keeps to one row. Between 721px and 900px wide only; under that the full rail goes above
-// the work area (next.css), and over it the rail is the full one.
+// tab strip keeps to one row. Between 721px and 900px wide only; under that the full rail is a
+// screen of its own (phone.css), and over it the rail is the full one.
 //
 // Leaf functions, like every module here: what a strip shows and which tabs fit, from numbers the
 // page measures and readings it already has. The CPU and memory gauges are `fleetCpuGauge`'s and

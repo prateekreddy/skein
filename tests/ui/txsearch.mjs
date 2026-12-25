@@ -262,7 +262,7 @@ await check("Clear on the list clears it too", async () => {
 console.log("\nin a narrow window");
 await check("in a narrow window the choice and toggle wrap under the field, and nothing scrolls sideways", async () => {
   // A view 504px wide, narrow enough that the field and its options do not fit on one line. Under
-  // 720px the rail goes above the view, so the view is the window's width; between 721 and 900 the
+  // 720px the rail is a screen of its own, so the view is the window's width; between 721 and 900 the
   // rail is a 52px strip (screen 16), which leaves the view 669px or more, and there the row fits.
   await page.setViewportSize({ width: 504, height: 844 });
   await page.waitForTimeout(300);

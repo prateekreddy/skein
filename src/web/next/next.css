@@ -100,7 +100,7 @@
   #tabs { flex:none; display:flex; flex-wrap:wrap; align-items:stretch; min-height:34px; background:var(--panel);
           border-bottom:1px solid var(--line); }
   /* A tab is a full row tall even when the strip wraps: the strip's 34px is its least height, which a
-     wrapped strip would otherwise share among its rows (14px tabs at 390px, SKEIN-1789). */
+     wrapped strip would otherwise share among its rows (SKEIN-1789). */
   .tab { display:flex; align-items:center; gap:8px; min-height:34px; padding:0 6px 0 12px; border:0; border-right:1px solid var(--line);
          background:transparent; color:var(--text-2); cursor:pointer; }
   .tab .tn { font-family:var(--mono); font-size:12px; }
