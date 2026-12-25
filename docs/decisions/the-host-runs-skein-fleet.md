@@ -35,6 +35,14 @@ answers recorded in own-the-vm.md §12.
   passt with skein's AppArmor profile (krunboot/apparmor/skein-passt says why Ubuntu's own profile
   is not used). A different answer is a change to one line.
 
+- *A stop is the guest's to finish* (SKEIN-2078). When a user manager stops, systemd stops its units
+  at once unless one is ordered after another, so a VM in a scope of its own was killed while the
+  service's `ExecStop` was still asking its guest to power off. The VM is in the service's own cgroup
+  instead (`Delegate=yes`, `skein-krun up --delegated`), which systemd ends after `ExecStop`, and which
+  leaves no VM behind when the service dies. Debian's and Ubuntu's systemd also kill a whole user
+  manager 5 s into its stop (`user@.service.d/timeout.conf`), so the install gives this person's
+  manager 120 s, in a drop-in of its own.
+
 - *A move from sbx is one command, and moves only the boxes* (SKEIN-2021). `skein-fleet migrate`
   runs `skein migrate send --stop` inside the sbx sandbox (its boxes stop once idle and their
   starts are held), copies the backup out of the sandbox into `~/.skein/.skein-move`, and restarts
@@ -76,7 +84,7 @@ answers recorded in own-the-vm.md §12.
 
 - `.github/workflows/install.yml`, job `linux`: a fresh ubuntu-24.04 runner goes from the curl line
   (a release built from the commit and served on 127.0.0.1) to the cockpit answering on
-  127.0.0.1:7878, through a resize, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
+  127.0.0.1:7878, through a resize, a stop of the person's whole user manager and a stop during a boot, then `uninstall --delete-data`, and `krunboot/ci/leftovers.py`
   fails on any file, link, unit, AppArmor profile or package left behind or taken away.
 - `.github/workflows/install.yml`, job `migrate`: a fixture sbx fleet on a fresh runner, moved by
   `skein-fleet migrate`; `krunboot/ci/sbxmove.py` fails unless each class arrived (the box read

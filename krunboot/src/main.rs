@@ -29,7 +29,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   skein-krun up --release DIR --state DIR --share DIR [--sockets DIR] [--cpus N] [--memory MIB]
                 [--volume-size GIB] [--port N]... [--cmdline-append STR] [--jail PATH]
-                [--seccomp enforce|log] [--passt PATH] [--gvproxy PATH] [--no-scope]
+                [--seccomp enforce|log] [--passt PATH] [--gvproxy PATH]
+                [--no-scope | --delegated]
   skein-krun status --sockets DIR
   skein-krun stop --sockets DIR [--wait SECONDS | --force]";
 

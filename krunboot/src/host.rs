@@ -16,16 +16,21 @@
 //!    - macOS: gvproxy in vfkit mode, on a configuration file of skein's own ([`gvproxy_config`])
 //!      that forwards each `--port` from 127.0.0.1 and gives the guest no way to the host's
 //!      loopback and none to change what is forwarded.
-//! 5. Start `skein-vmmjail` with this binary inside as `vmm`. On Linux it runs in a cgroup
-//!    `systemd-run --user --scope -p Delegate=yes` makes, with cpu, memory and pids limits.
-//! 6. Wait for the jail to end, end the helper, and exit with the jail's code.
+//! 5. Start `skein-vmmjail` with this binary inside as `vmm`. On Linux it runs in a delegated
+//!    cgroup, with cpu, memory and pids limits: the fleet service's own (`--delegated`), so that
+//!    systemd stops the VM with the service and never before it, or, started by hand, one that
+//!    `systemd-run --user --scope -p Delegate=yes` makes.
+//! 6. Wait for the jail to end, end the helper, and exit with the jail's code. Told to end
+//!    (SIGTERM, which is all launchd says at a logout), power the guest off first.
 
+use crate::control;
 use crate::kernel;
 use crate::volumes;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "macos"))]
@@ -40,6 +45,17 @@ const RELEASE: [(&str, &str); 3] = [
     ("skein-fleet.raw", "fleet.raw"),
 ];
 const PROGRAM: &str = "skein-krun";
+
+/// The delegated cgroup the jail runs in, on Linux.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cgroup {
+    /// One `systemd-run` makes.
+    Scope,
+    /// The one this process was started in, which is the service's and holds nothing else.
+    Service,
+    /// Whatever the jail command given arranges (the boot test's, under strace).
+    Caller,
+}
 
 #[derive(Debug)]
 pub struct Config {
@@ -56,7 +72,7 @@ pub struct Config {
     pub seccomp_log: bool,
     pub passt: PathBuf,
     pub gvproxy: PathBuf,
-    pub scope: bool,
+    pub cgroup: Cgroup,
     /// Extra files bound read-only into the jail's root, beside the fleet's (the boot test's
     /// canary).
     pub jail_files: Vec<PathBuf>,
@@ -86,7 +102,7 @@ pub fn parse(args: Vec<String>) -> Result<Config, String> {
         seccomp_log: false,
         passt: PathBuf::from("passt"),
         gvproxy: PathBuf::from("gvproxy"),
-        scope: true,
+        cgroup: Cgroup::Scope,
         jail_files: Vec::new(),
     };
     fn val(it: &mut std::vec::IntoIter<String>, f: &str) -> Result<String, String> {
@@ -117,7 +133,8 @@ pub fn parse(args: Vec<String>) -> Result<Config, String> {
             }
             "--passt" => cfg.passt = PathBuf::from(val(&mut it, &a)?),
             "--gvproxy" => cfg.gvproxy = PathBuf::from(val(&mut it, &a)?),
-            "--no-scope" => cfg.scope = false,
+            "--no-scope" => cfg.cgroup = Cgroup::Caller,
+            "--delegated" => cfg.cgroup = Cgroup::Service,
             "--jail-file" => cfg.jail_files.push(PathBuf::from(val(&mut it, &a)?)),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -434,10 +451,66 @@ fn inside(jail_path: &str, real: &Path) -> String {
     }
 }
 
+/// Step out of the service's cgroup into `supervisor/` below it, where the jail expects everything
+/// but the VMM: a cgroup that holds a process cannot put limits on its children.
+#[cfg(target_os = "linux")]
+fn step_aside() -> Result<(), String> {
+    let own = fs::read_to_string("/proc/self/cgroup").map_err(|e| format!("own cgroup: {e}"))?;
+    let own = own
+        .lines()
+        .find_map(|l| l.strip_prefix("0::/"))
+        .ok_or("no cgroup v2 line in /proc/self/cgroup")?;
+    let dir = Path::new("/sys/fs/cgroup").join(own).join("supervisor");
+    fs::create_dir_all(&dir)
+        .and_then(|()| fs::write(dir.join("cgroup.procs"), std::process::id().to_string()))
+        .map_err(|e| {
+            format!(
+                "move to {}: {e} (--delegated is for a service with Delegate=yes)",
+                dir.display()
+            )
+        })
+}
+
+/// Set once this process has been told to end.
+static TOLD_TO_END: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn told_to_end(_: libc::c_int) {
+    TOLD_TO_END.store(true, Ordering::SeqCst);
+}
+
+/// End the VM and return how its jail ended.
+fn end_vm(jail: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
+    if let Err(e) = control::finish(sockets, control::POWER_OFF) {
+        eprintln!("skein-krun: {e}; ending its jail");
+        let _ = jail.kill();
+    }
+    jail.wait().map_err(|e| format!("wait for the jail: {e}"))
+}
+
+/// Wait for the VM to end, and end it when this process is told to end.
+fn watch(jail: &mut Child, sockets: &Path) -> Result<ExitStatus, String> {
+    loop {
+        match jail.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(e) => return Err(format!("wait for the jail: {e}")),
+        }
+        if TOLD_TO_END.load(Ordering::SeqCst) {
+            eprintln!("skein-krun: told to end; powering the VM off");
+            return end_vm(jail, sockets);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 pub fn up(cfg: &Config) -> Result<u8, String> {
     let t0 = Instant::now();
     let volumes_dir = cfg.state.join("volumes");
     let mut held = volumes::take(&volumes_dir, Duration::from_secs(5))?;
+    #[cfg(target_os = "linux")]
+    if cfg.cgroup == Cgroup::Service {
+        step_aside()?;
+    }
     let kernel_bytes = fs::read(cfg.release.join("skein-fleet.vmlinuz"))
         .map_err(|e| format!("{}: {e}", cfg.release.join("skein-fleet.vmlinuz").display()))?;
     let format = kernel::detect(&kernel_bytes)?;
@@ -456,7 +529,7 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
     socket_dir(&cfg.sockets)?;
     let mut helper = start_network(cfg)?;
 
-    let mut c = if cfg.scope && cfg!(target_os = "linux") {
+    let mut c = if cfg.cgroup == Cgroup::Scope && cfg!(target_os = "linux") {
         let mut c = Command::new("systemd-run");
         c.args([
             "--user",
@@ -517,6 +590,10 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
                 _ => Ok(()),
             }
         });
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            let f = told_to_end as extern "C" fn(libc::c_int);
+            libc::signal(signal, f as libc::sighandler_t);
+        }
     }
 
     eprintln!(
@@ -525,13 +602,16 @@ pub fn up(cfg: &Config) -> Result<u8, String> {
     );
     let status = spawn(c, "the jail").and_then(|mut jail| {
         let _ = held.name(jail.id());
-        jail.wait()
-            .map_err(|e| format!("wait for the jail: {e}"))
+        watch(&mut jail, &cfg.sockets)
     });
     let _ = helper.kill();
     let _ = helper.wait();
     let status = status?;
     eprintln!("skein-krun: the VM ended: {status}");
+    // The VM has ended, which is what was asked; a stop may have ended the jail by a signal too.
+    if TOLD_TO_END.load(Ordering::SeqCst) {
+        return Ok(0);
+    }
     Ok(match status.code() {
         Some(c) => c as u8,
         None => 128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0) as u8,

@@ -36,6 +36,7 @@
 #   ~/Library/LaunchAgents/dev.skein.fleet.plist        macOS: a launch agent, started at login
 #   /usr/local/libexec/skein-vmmjail, /etc/apparmor.d/skein-vmmjail   Linux, as root: the VMM jail
 #   /usr/local/libexec/skein-passt, /etc/apparmor.d/skein-passt       Ubuntu, as root: see below
+#   /etc/systemd/system/user@<uid>.service.d/zz-skein-fleet.conf   Linux, as root: see stop_time
 
 set -eu
 
@@ -80,6 +81,9 @@ libexec=/usr/local/libexec
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
 plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
 label=dev.skein.fleet
+maclog="$HOME/Library/Logs/skein-fleet.log"
+lingering=/var/lib/systemd/linger
+managers=/etc/systemd/system
 
 say() { printf 'skein-fleet: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -181,6 +185,7 @@ apparmor() { [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null 2>&
 host_setup() {
     rel=$1
     [ "$os" = Linux ] || return 0
+    stop_time
     say "installing the VMM jail as root"
     mkdirs dir "$libexec"
     run sudo install -m 0755 "$rel/skein-vmmjail" "$libexec/skein-vmmjail"
@@ -205,6 +210,39 @@ host_setup() {
     else
         command -v passt >/dev/null 2>&1 \
             || die "passt is the VM's network, and there is none on the PATH; install it with your package manager"
+    fi
+}
+
+# Give the person's user manager, which runs the fleet's service, the time the service's stop takes.
+# Debian's and Ubuntu's systemd kill a user manager 5 s after a logout or a shutdown has told it to
+# stop, with everything it runs (user@.service.d/timeout.conf), and a guest needs longer than that to
+# power off. For this person's manager alone, and named to be read after that file.
+stop_time() {
+    dir="$managers/user@$(id -u).service.d"
+    [ ! -f "$dir/zz-skein-fleet.conf" ] || return 0
+    say "a logout or a shutdown waits up to 2 minutes for the VM to power off"
+    mkdirs dir "$dir"
+    printf '%s\n' '# Written by skein-fleet: time for the fleet VM to power off (skein-fleet, stop_time).' \
+        '[Service]' 'TimeoutStopSec=120' > "$data/stop-time"
+    run sudo install -m 0644 "$data/stop-time" "$dir/zz-skein-fleet.conf"
+    rm -f "$data/stop-time"
+    record "file $dir/zz-skein-fleet.conf"
+    run sudo systemctl daemon-reload
+}
+
+# Have the person's user manager, and the fleet with it, start when this computer does and go on
+# after they log out (systemd's lingering): boxes work for hours with nobody at the machine. It is
+# left as it is when it is on already, and turned off by the uninstall when it was not.
+linger() {
+    [ "$os" = Linux ] || return 0
+    me=$(id -un)
+    [ ! -e "$lingering/$me" ] || return 0
+    if run sudo loginctl enable-linger "$me"; then
+        record "linger $me"
+        say "the fleet starts when this computer does, and goes on when you log out"
+    else
+        say "the fleet will stop when you log out, and start when you log in. To have it start with"
+        say "this computer and go on when you log out, run: sudo loginctl enable-linger $me"
     fi
 }
 
@@ -281,6 +319,10 @@ use_release() {
 
 # ## The service
 
+# The whole VM is in the Linux service's own cgroup (Delegate, `run --service`), so systemd runs
+# ExecStop with the VM still there, and ends whatever is left of it with the service. In a scope of
+# its own the VM was killed at a logout or a shutdown while ExecStop was asking its guest to power
+# off: systemd stops units with no order between them at once.
 write_service() {
     if [ "$os" = Linux ]; then
         # The wants directory too: `enable` makes it, and `disable` leaves it behind empty.
@@ -292,11 +334,12 @@ write_service() {
 Description=skein's fleet VM
 
 [Service]
-ExecStart=$link run
+ExecStart=$link run --service
 ExecStop=$link halt
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=90
+Delegate=yes
 
 [Install]
 WantedBy=default.target
@@ -317,8 +360,9 @@ EOF
   <key>ProgramArguments</key><array><string>$link</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/skein-fleet.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/skein-fleet.log</string>
+  <key>ExitTimeOut</key><integer>90</integer>
+  <key>StandardOutPath</key><string>$maclog</string>
+  <key>StandardErrorPath</key><string>$maclog</string>
 </dict>
 </plist>
 EOF
@@ -404,9 +448,7 @@ cmd_status() {
 }
 
 # The VM's console, and the lines skein-krun and the network helper write, since $1 (seconds since
-# the epoch): the console is the VMM's stdout, which the journal files under the scope the VMM runs
-# in rather than under skein-fleet.service, so it is found by the name it is written under, not by
-# the unit (journalctl -u skein-fleet shows none of it). On macOS, the launch agent's log.
+# the epoch), found by the names they are written under. On macOS, the launch agent's whole log.
 #
 # The VM writes most of it, so its colours and control characters are taken out: it is printed on
 # the person's terminal.
@@ -415,7 +457,7 @@ fleet_lines() {
         journalctl --user --no-pager -o cat --since "@$1" \
             -t skein-fleet -t passt -t passt.avx2 -t skein-passt 2>/dev/null || true
     else
-        cat "$HOME/Library/Logs/skein-fleet.log" 2>/dev/null || true
+        cat "$maclog" 2>/dev/null || true
     fi | LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[A-Za-z]//g" | LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
 
@@ -543,7 +585,8 @@ cmd_run() {
     load_settings
     passt_check
     if [ "$os" = Linux ]; then
-        set -- --jail "$libexec/skein-vmmjail" --passt "$(passt_path)"
+        if [ "${1:-}" = --service ]; then set -- --delegated; else set --; fi
+        set -- "$@" --jail "$libexec/skein-vmmjail" --passt "$(passt_path)"
     else
         set -- --jail "$current/skein-vmmjail" --gvproxy "$current/gvproxy"
     fi
@@ -682,11 +725,13 @@ cmd_uninstall() {
             apparmor)
                 run sudo apparmor_parser -R "$path" </dev/null 2>/dev/null || true
                 run sudo rm -f "$path" </dev/null ;;
-            file) run sudo rm -f "$path" </dev/null ;;
+            file)
+                run sudo rm -f "$path" </dev/null
+                case $path in "$managers"/*) run sudo systemctl daemon-reload </dev/null ;; esac ;;
             package) run sudo apt-get purge -y -qq "$path" </dev/null ;;
         esac
     done
-    run rm -f "$link" "$manifest" "$HOME/Library/Logs/skein-fleet.log"
+    run rm -f "$link" "$manifest" "$maclog"
     run rm -rf "$releases" "$current" "$previous"
     if [ -n "$delete_data" ]; then
         run rm -rf "$state" "$config"
@@ -897,7 +942,7 @@ case $cmd in
     rollback) cmd_rollback ;;
     uninstall) cmd_uninstall "$@" ;;
     migrate) cmd_migrate "$@" ;;
-    run) cmd_run ;;
+    run) cmd_run "$@" ;;
     halt) cmd_halt ;;
     sign) sign "$1" ;;
     *) sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

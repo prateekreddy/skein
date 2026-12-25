@@ -187,6 +187,19 @@ fn a_second_vm_is_refused_while_the_first_has_the_volumes() {
     assert_eq!(code(&mut third, 20), Some(0));
 }
 
+/// **`up` told to end has the guest power off first**: launchd says no more than this at a logout.
+///
+/// What would make it fail: `up` ending at the signal, which ends the VM as a power cut does.
+#[test]
+fn up_told_to_end_powers_the_guest_off() {
+    let r = Rig::new("term");
+    let mut up = r.up();
+    r.started();
+    unsafe { libc::kill(up.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(code(&mut up, 20), Some(0), "{}", r.read("said"));
+    assert_eq!(r.read("asked"), "stop\n");
+}
+
 /// **A VMM does not start on a volume another has open**, and leaves that one's sockets alone.
 ///
 /// What would make it fail: no lock taken by the VMM itself, which is what holds the volumes on
