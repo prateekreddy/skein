@@ -226,7 +226,7 @@ function renderFleet() {
     + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
     + `</div>`;
 
-  redraw(list, `<div class="fpage">${pulse}${heavy}${memory}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`);
+  redraw(list, `<div class="fpage">${pulse}${heavy}${memory}${leftRunningPart()}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`);
   flFitLabels();
 }
 

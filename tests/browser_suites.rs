@@ -153,6 +153,11 @@ const BROWSER_SUITES: &[&str] = &[
     // waiting with a rough start, and finished, Stop, the By repo order, and the rail's CPU gauge
     // drawn from the cores in use now (SKEIN-1594, SKEIN-1588).
     "next-fleet",
+    // What still runs and belongs to no box, on the Fleet page at /next: a leftover container and a
+    // deleted box's processes with their sizes and the commands to copy, at a desktop's and a
+    // phone's width; nothing when there is none; and a Docker that did not answer said as that
+    // (SKEIN-2126).
+    "next-leftrunning",
     // Settings → Cost at /next: one chosen day, week, month or all time asked of `/api/usage` and
     // every figure drawn from that answer, the owner's own week, the chart and the days as the
     // picker, a late answer for an old choice not drawn, Refresh, and a failed answer said

@@ -1438,9 +1438,11 @@ fn cmd_doctor() -> Result<(), String> {
     // say, is host-only and absent in the fleet by design, and a doctor that reported it missing
     // would be handing somebody a fault they cannot clear, which is worse than silence, because the
     // next real fault on the list gets read the same way.
-    for (label, check) in skein::health::doctors_checks() {
+    let (checks, unowned) = skein::health::doctors_checks();
+    for (label, check) in checks {
         println!("{}", check.printed(&label));
     }
+    println!("{}", skein::fleet::unowned_printed(unowned.as_deref()));
 
     {
         // The host's own GitHub token, the one no repository's call runs on. It feeds reports only

@@ -10,6 +10,7 @@
 //! one whose last result is older than [`Look::old`] each read as that, never as well.
 
 use super::*;
+use crate::fleet::Said;
 use crate::reconcile::Happened;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -364,28 +365,39 @@ pub fn health_report() -> HealthReport {
     kept.report(Utc::now())
 }
 
-/// Every check under its label, for `skein doctor`: what the server last found, or, where none is
-/// serving, what looking now finds.
-pub fn doctors_checks() -> Vec<(String, HealthCheck)> {
+/// Every check under its label, and what no box owns ([`HealthReport::unowned`]).
+type ForDoctor = (Vec<(String, HealthCheck)>, Option<Vec<Said>>);
+
+/// What `skein doctor` prints of the report: what the server last found, or, where none is serving,
+/// what looking now finds.
+pub fn doctors_checks() -> ForDoctor {
     let served = crate::fleet::ask_if_serving("doctor", "/api/health", Duration::from_secs(10));
     match served.as_ref().and_then(checks_served) {
-        Some(checks) => checks,
+        Some(found) => found,
         None => {
             let report = health_report();
             let checks = report.checks();
-            checks.map(|(l, c)| (l.to_string(), c.clone())).collect()
+            let checks = checks.map(|(l, c)| (l.to_string(), c.clone())).collect();
+            (checks, crate::fleet::look_for_unowned())
         }
     }
 }
 
 /// The checks of a report as `/api/health` serves it, or `None` for anything else.
-fn checks_served(report: &serde_json::Value) -> Option<Vec<(String, HealthCheck)>> {
+fn checks_served(report: &serde_json::Value) -> Option<ForDoctor> {
     let one = |l: &serde_json::Value| {
         let check = report.get(l["key"].as_str()?)?;
         let check = serde_json::from_value(check.clone()).ok()?;
         Some((l["label"].as_str()?.to_string(), check))
     };
-    report["labels"].as_array()?.iter().map(one).collect()
+    let checks: Option<_> = report["labels"].as_array()?.iter().map(one).collect();
+    // Left out until the server's first pass, so what is there and does not read is a report from
+    // another build, and not "nothing found".
+    let unowned = match report.get("unowned") {
+        Some(said) => Some(serde_json::from_value(said.clone()).ok()?),
+        None => None,
+    };
+    Some((checks?, unowned))
 }
 
 /// How full the disk was when it was last looked at: what `announce::watch_fleet_disk` announces.
@@ -490,7 +502,7 @@ mod tests {
         let by_itself = doctors_checks();
         let from_the_server = checks_served(&served).expect("a report doctor cannot read");
         for said in [by_itself, from_the_server] {
-            let (label, check) = said.last().unwrap();
+            let (label, check) = said.0.last().unwrap();
             let printed = check.printed(label);
             assert!(
                 printed.contains("tide          the tide is in") && printed.contains("→ wait six"),
