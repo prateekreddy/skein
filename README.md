@@ -1,8 +1,8 @@
 # skein
 
-> See and steer your fleet of agent boxes. A thin control surface over one shared `sbx`
-> microVM (a bwrap namespace per box) and a mounted shared store — the layer
-> Conductor-likes have but that's missing from the sbx workflow. *Compose, don't
+> See and steer your fleet of agent boxes. A thin control surface over one shared
+> microVM (skein's own, or an `sbx` sandbox; a bwrap namespace per box) and a mounted shared
+> store — the layer Conductor-likes have but that's missing from the sbx workflow. *Compose, don't
 > reinvent* — see [`docs/architecture.md`](docs/architecture.md); the why is in
 > [`VISION.md`](VISION.md). [`ARCHITECTURE.md`](ARCHITECTURE.md) is the signpost to the
 > design documents.
@@ -19,14 +19,92 @@ unpinned badge would report their permanent red as this project's state.
 
 ## Getting started
 
-**You need:** [`sbx`](https://docs.docker.com/ai/sandboxes/) (Docker Sandboxes) on your `PATH` with
-Docker running, and `git`. macOS or Linux. `jq` inside the sandbox is installed for you. A Linux
-machine with no hypervisor, where sbx cannot run, uses an Incus container instead:
-[Linux without virtualisation](#linux-without-virtualisation-an-incus-container).
+skein runs a *fleet*: one machine inside your computer that holds every box, with the cockpit as a
+page in your browser. That machine can be made in three ways. All three are supported, and skein is
+the same in each.
+
+| | needs | its size | the wall around it |
+|---|---|---|---|
+| [skein's own VM](#skeins-own-vm) | Linux with KVM, or a Mac with Apple silicon | changed at any time | a VM |
+| [an sbx sandbox](#an-sbx-sandbox) | macOS or Linux, with Docker Sandboxes | fixed when it is made | a VM |
+| [an Incus container](#linux-without-virtualisation-an-incus-container) | Linux; no virtualisation needed | changed at any time | your computer's own kernel, which is weaker |
+
+If you already use Docker Sandboxes, sbx adds no program of skein's to your computer. If you do not,
+skein's own VM needs nothing else installed first on Ubuntu or a Mac, and starts by itself. You can
+[move from sbx to the VM and back](docs/operating.md#moving-from-an-sbx-sandbox-and-back) later.
 
 skein does **not** need [`gh`](https://cli.github.com). It reads GitHub over the API with a token
 you have already given it — see [One credential](docs/operating.md#configuration) — so there is no CLI to install and
 nothing to authenticate. `curl` carries those calls and is on every macOS and ordinary Linux.
+
+### skein's own VM
+
+> **Not released yet.** The VM comes with skein v0.3. Until that is out, the install line below ends
+> in a `404` and changes nothing, so use one of the other two ways.
+
+**You need:**
+
+* Linux on x86-64 or arm64, with KVM and systemd, and an account that can use `sudo`; or a Mac with
+  Apple silicon.
+* `curl`, which a Mac and most Linux systems have.
+* 20 GB of free disk. The install takes about 6 GB, and your boxes need the rest.
+* On Linux other than Ubuntu, the package `passt`, which is the VM's network. On Ubuntu the install
+  brings it.
+
+**On Linux, let your account use KVM**, once, and then restart the computer:
+
+<!-- run: kvm -->
+```sh
+sudo usermod -aG kvm "$USER"
+```
+
+If the computer has no `/dev/kvm` at all, it has no virtualisation to give: it is turned off in the
+firmware settings, or the computer is itself a rented VM. The install says so and stops. On a rented
+VM, use [an Incus container](#linux-without-virtualisation-an-incus-container).
+
+**Install:**
+
+<!-- run: install -->
+```sh
+curl -fsSL https://github.com/prateekreddy/skein/releases/latest/download/install.sh | sh
+```
+
+It prints each command before it runs it, with a `+` in front. On Linux some of them use `sudo`, so
+it may ask for your password. It downloads about 0.8 GB, starts the VM, and the VM builds skein.
+The build takes about 5 minutes on a small server, and the install says every half minute what the VM
+is doing. You can stop watching with Ctrl-C: the VM goes on, and `skein-fleet wait` watches again.
+
+It ends with a link that signs your browser in to the cockpit. Open it, keep it to yourself, and go
+on with [your first box](#your-first-box).
+
+**The install puts one command on your computer, `skein-fleet`**, in `~/.local/bin`. If your shell
+does not find it, run this, and add the same line to your shell's startup file (`~/.zprofile` on a
+Mac, `~/.profile` on Linux):
+
+<!-- run: install -->
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The VM starts with 2 CPUs and 4 GB of memory, which every box shares. Give it more before you run
+many boxes: [Its size](docs/operating.md#its-size) has the line. The same document says how to
+stop, update, repair and remove it: [Looking after skein's own
+VM](docs/operating.md#looking-after-skeins-own-vm).
+
+**What the VM protects is your computer.** An agent runs any command it likes, and so does the code
+it downloads. In the VM they can reach one folder of yours, `~/.skein`, and no other file. They
+cannot reach a service that listens only on your computer (`127.0.0.1`). They can reach the
+internet, and other machines your computer can reach. Between two boxes the walls stop accidents,
+not an agent that means harm. [`docs/threat-model.md`](docs/threat-model.md#the-v03-vm) has each
+claim with the test behind it. **Most of those tests run on Linux only**: nothing has yet tested the
+VM running on a Mac.
+
+### An sbx sandbox
+
+**You need:** [`sbx`](https://docs.docker.com/ai/sandboxes/) (Docker Sandboxes) on your `PATH` with
+Docker running, and `git`. macOS or Linux. `jq` inside the sandbox is installed for you. A Linux
+machine with no hypervisor, where sbx cannot run, uses an Incus container instead:
+[Linux without virtualisation](#linux-without-virtualisation-an-incus-container).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/prateekreddy/skein/HEAD/bootstrap.sh -o bootstrap.sh
@@ -99,7 +177,7 @@ whether anybody ever chose them.
 **Pick those three numbers for your machine before you paste that.** Memory, CPUs and disk are
 **fixed for the life of the sandbox** — sbx has no resize, so changing one means destroying the
 sandbox and building a new one, which discards every box's working tree (checkouts live on
-VM-local disk, deliberately: see [Getting started](#getting-started) on mounts). They are the least
+VM-local disk, deliberately: see below on mounts). They are the least
 revisitable decisions in the install, and the only ones nothing asks you about.
 
 | flag | what it is | if you leave it out |
@@ -152,9 +230,12 @@ host to repair a fleet with, so these lines are also the repair. `skein` lives i
 on its `PATH`: the install, every update and every sandbox start link it there, so
 `sbx exec skein-fleet skein <command>` runs it from the host.
 
-Then three things, in this order: open the cockpit, sign an agent in, and add a repo.
+### Your first box
 
-**Open the cockpit with its token**, not `127.0.0.1:7878` on its own. On the host:
+Three things, in this order: open the cockpit, sign an agent in, and add a repo.
+
+**Open the cockpit with its token**, not `127.0.0.1:7878` on its own. The link that the install of
+skein's own VM ends with has it. Otherwise, on the host:
 
 ```sh
 open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"
@@ -171,9 +252,11 @@ terminal in the cockpit.
 
 **Then add a repo** (**+ Repo** in the rail, or ⌘K → "Add a repo…"), press **New box** on its page,
 and an agent starts working on it. The board's
-first-run walk (`src/web/next/firstrun.js`) says what is left, and `sbx exec skein-fleet skein doctor` diagnoses the environment if anything looks wrong.
+first-run walk (`src/web/next/firstrun.js`) says what is left, and in an sbx sandbox `sbx exec skein-fleet skein doctor` diagnoses the environment if anything
+looks wrong. For skein's own VM, see [When something is
+wrong](docs/operating.md#when-something-is-wrong).
 
-**Creating and destroying the sandbox stays yours.** It is the most privileged thing in skein, and
+**Creating and destroying an sbx sandbox stays yours.** It is the most privileged thing in skein, and
 skein inside the fleet cannot do it at all — there is no skein until the fleet exists. So the create
 above is a line you ran, and a later resize or recreate is a line the cockpit **shows you to run**,
 with what it is for and what declining costs, and skein notices when it is done. `skein-warden` is
@@ -296,7 +379,7 @@ incus exec skein-fleet -- su - agent -c 'env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_
 
 There is no detached start to do afterwards: the container keeps running, and `skein-door.service`
 brings the cockpit back each time it starts. Open the cockpit with `xdg-open` and the line under
-[Getting started](#getting-started), or through `ssh -L 7878:127.0.0.1:7878` from another machine.
+[Your first box](#your-first-box), or through `ssh -L 7878:127.0.0.1:7878` from another machine.
 `skein` runs inside the container, so `incus exec skein-fleet -- su - agent -c 'skein doctor'` is
 the doctor.
 
@@ -306,8 +389,8 @@ the doctor.
 ./target/release/skein-server          # → http://127.0.0.1:7878
 ```
 
-*(The [install above](#getting-started) is already serving this — the kit's `start-door.sh` starts it
-at every sandbox start, so the cockpit is up before you type anything. The raw command is the host
+*(The [install above](#getting-started) is already serving this — `start-door.sh` starts it
+at every start of the fleet, so the cockpit is up before you type anything. The raw command is the host
 route, against a checkout you have [built](#build) yourself.)*
 
 
@@ -385,7 +468,7 @@ a box that can read every other box's credentials should never be one you have t
 ### Opening the cockpit
 
 The API needs the fleet's token, which lives at `~/.skein/private/api-token` (0600). Open the cockpit once
-with the line from [Getting started](#getting-started) — the same one a page without the token
+with the line from [Your first box](#your-first-box) — the same one a page without the token
 shows — and after that plain `http://127.0.0.1:7878` works. The browser keeps two values made from
 the token, a `HttpOnly` cookie and a key in that address's own storage, and needs both. So another
 address, such as a Tailscale name, needs its own link once: the same `?t=` with that address in
@@ -411,6 +494,8 @@ open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"
 ```
 
 and open the new link once at each other address and device. Boxes and their agents go on working.
+The second line is for an sbx sandbox; for skein's own VM, see [Changing the cockpit's
+token](docs/operating.md#changing-the-cockpits-token).
 
 ### Remote access (Tailscale)
 
@@ -455,8 +540,9 @@ still preferred where you can use it — it keeps the bind on loopback and gives
 
 ## CLI (terminal client, same core)
 
-The CLI runs inside the fleet sandbox, so from the host each command goes through `sbx exec`. A
-box's live terminal is its **Agent** tab in the cockpit.
+The CLI runs inside the fleet, so from the host each command goes through `sbx exec` or `incus
+exec`. skein's own VM has no such way in yet: there you use the cockpit. A box's live terminal is its
+**Agent** tab in the cockpit.
 
 ```sh
 sbx exec skein-fleet skein          # = skein ls — the fleet, the boxes that need you first
@@ -486,7 +572,7 @@ State prefers the explicit status a box's hooks report (`needs-input` / `waiting
 ## Build
 
 **You do not need this to run skein** — the [install above](#getting-started) builds it inside the
-sandbox. This is the developer route, for working on skein itself:
+fleet. This is the developer route, for working on skein itself:
 
 ```sh
 cargo build --release --workspace   # → target/release/{skein, skein-server, skein-warden}

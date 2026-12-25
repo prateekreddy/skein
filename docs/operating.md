@@ -8,18 +8,216 @@ It is for the person **running** a fleet rather than deciding whether to try one
 cockpit is already open and does not re-introduce what the README has shown you. Read it through
 once and the fleet stops surprising you; past that it is a reference, and every section stands on
 its own. The order is the order you meet these things in rather than a sequence you have to follow:
-repos first, then what boxes do with work and credentials, then the configuration underneath all of
+the machine the fleet runs in, then repos, then what boxes do with work and credentials, then the configuration underneath all of
 it.
 
 It is not a design document. [`ARCHITECTURE.md`](../ARCHITECTURE.md) is the signpost to those, and
 they answer why skein is shaped the way it is; this one answers what it does today and how to drive
 it.
 
+## Looking after skein's own VM
+
+This section is for a fleet in [skein's own VM](../README.md#skeins-own-vm). For an sbx sandbox or
+an Incus container, go on to [Adding repos](#adding-repos).
+
+`skein-fleet` on your computer looks after the VM. skein itself runs inside it, and you use that in
+the cockpit. Each command prints what it runs, with a `+` in front. Commands below that start with
+`sbx exec skein-fleet skein` are for an sbx sandbox: from the computer there is no way yet to run
+`skein` inside the VM, so use the cockpit, which has a page or a button for the everyday ones.
+
+### Day to day
+
+| | |
+|---|---|
+| `skein-fleet status` | says whether the VM is running, and what its first install said if that failed |
+| `skein-fleet wait` | waits until the cockpit answers, says every half minute what the VM is doing, and gives the link that signs a browser in |
+| `skein-fleet log` | the last 200 lines the VM wrote; `-n 1000` for more |
+| `skein-fleet stop` | powers the VM off, and frees its memory and CPUs |
+| `skein-fleet start` | starts it again |
+
+<!-- run: day -->
+```sh
+skein-fleet status
+skein-fleet log -n 1000
+skein-fleet stop
+skein-fleet start
+skein-fleet wait
+```
+
+**A stop ends everything running in the boxes.** Their files and chats are kept. A box starts again
+when you open it in the cockpit, and its agent goes on with the same conversation.
+
+**On Linux the VM starts with the computer and goes on when you log out.** On a Mac it runs only
+while you are logged in: it starts when you log in and stops when you log out.
+
+### Its size
+
+A new VM has 2 CPUs, 4096 MiB of memory and disks of up to 64 GiB. Every box shares them. Name only
+the ones you want to change:
+
+<!-- run: size -->
+```sh
+skein-fleet resize --cpus 4 --memory 8192 --disk 100
+skein-fleet wait
+```
+
+This stops the VM and starts it again, so what is running in the boxes ends.
+
+* **CPUs**: leave at least one for the computer.
+* **Memory** is in MiB, and is the most the VM can take. What it does not use goes back to the
+  computer.
+* **Disk** is in GiB, for each of the VM's five disks. A disk takes only the room that has been
+  written to it, and it can grow and never shrink, so a smaller number is refused.
+
+Settings → Fleet in the cockpit writes this line for you from the sizes you choose there.
+
+### Updating
+
+There are two things to update, and each leaves the other alone:
+
+* **skein**, the cockpit and what runs the boxes: Settings → Update, in the cockpit.
+* **the VM**: its Debian system, its kernel and `skein-fleet` itself. They come with a skein release,
+  and nothing tells you yet that there is a new one: look at the
+  [releases](https://github.com/prateekreddy/skein/releases).
+
+<!-- run: update -->
+```sh
+skein-fleet update
+skein-fleet wait
+```
+
+It downloads the newest release, stops the VM, and starts it on that release. Boxes and their files
+are kept, and packages you approved are installed again. Any other change to the VM's own system
+files is lost. If you are on the newest release already, it says so and stops nothing.
+
+If the new one is worse, go back to the one before. Only the VM goes back: skein and your boxes stay
+as they are.
+
+<!-- run: rollback -->
+```sh
+skein-fleet rollback
+skein-fleet wait
+```
+
+### Moving from an sbx sandbox, and back
+
+1. **Install the VM** with the line in the [README](../README.md#skeins-own-vm). While your sandbox is
+   running it has the cockpit's address, so the install does not start the VM. It ends by saying so.
+2. **Move:**
+
+   <!-- run: move -->
+   ```sh
+   skein-fleet migrate
+   skein-fleet wait
+   ```
+
+   The boxes stop once each is idle, and are copied to the VM. The sandbox is stopped. Your
+   settings, repos, rules and logins do not move: both fleets read them from `~/.skein`. The VM
+   builds skein first if it has not run before, which takes minutes. If your sandbox is not called
+   `skein-fleet`, add `--sandbox` and its name.
+
+The sandbox keeps its copy of every box, so you can go back, and what was done in the VM comes with
+you:
+
+<!-- run: back -->
+```sh
+skein-fleet migrate --back
+```
+
+If either is cut off, run the same line again. A move that cannot finish says how things stand and
+what to run. Once you are happy with the VM, the sandbox is yours to remove; the move's last lines
+give the command, and after it there is no way back.
+
+### When something is wrong
+
+**The cockpit does not open.** Ask what the VM is doing. This waits for the cockpit, and if it cannot
+come it says why and what to run:
+
+<!-- run: wrong -->
+```sh
+skein-fleet wait
+```
+
+**The VM is running and the cockpit still does not answer.** Restart it. What is running in the boxes
+ends:
+
+<!-- run: wrong -->
+```sh
+skein-fleet stop
+skein-fleet start
+skein-fleet wait
+```
+
+| what you see | what to do |
+|---|---|
+| `skein-fleet: command not found` | `~/.local/bin` is not on your `PATH`: the [README](../README.md#skeins-own-vm) has the line |
+| a page that asks for the cockpit's token | `skein-fleet wait` gives a link that signs you in. In a script or a log it does not show the link |
+| "the VM's first install has stopped" | the lines after it say why, and "to go on" says what to run: most often more memory or more disk |
+| "has 127.0.0.1:7878" | another program has the cockpit's address. The message names it, and says what to run. An sbx fleet is one: only one of the two runs at a time |
+| "this computer has no /dev/kvm" or "cannot open /dev/kvm" | the [README](../README.md#skeins-own-vm) says what each means |
+| "an older copy of passt" | Ubuntu has a newer `passt` than the VM is using. The message has the line that brings it up to date |
+| it went wrong after an update | [go back](#updating) |
+
+**There is no way yet to open a shell in the VM when the cockpit does not answer.** `skein-fleet log`
+is what there is to read. When you ask for help, send the output of `skein-fleet status` and
+`skein-fleet log -n 1000`. Read it first, and take out anything that looks like a password or a
+token.
+
+### Changing the cockpit's token
+
+This ends every browser's access, and every script's. It restarts the VM.
+
+<!-- run: token -->
+```sh
+rm ~/.skein/private/api-token
+skein-fleet stop
+skein-fleet start
+skein-fleet wait
+```
+
+The last line gives the new link. Open it once at each address and device you use.
+
+### What is on your computer
+
+| where | what |
+|---|---|
+| `~/.skein` | skein's settings, repos, rules, memory and logins. The one folder the VM can see |
+| `~/.local/share/skein-fleet/state` | the VM's disks. Every box is in here: its files, its chats and its work that is not pushed |
+| `~/.local/share/skein-fleet/releases` | the release in use, and the one before it |
+| `~/.config/skein-fleet/settings` | the VM's size, and where releases and skein's source come from |
+| `~/.local/bin/skein-fleet` | the command |
+
+On Linux the install also puts a few files outside your home, with `sudo`. They are listed, one a
+line, in `~/.local/share/skein-fleet/installed`, and an uninstall takes away those and nothing else.
+The [top of `skein-fleet`](../krunboot/install/skein-fleet) says what each is and what each setting
+does.
+
+### Removing it
+
+This takes the VM away and keeps your data: `~/.skein`, the VM's disks and its settings. The
+[install line](../README.md#skeins-own-vm) brings the same fleet back.
+
+<!-- run: remove -->
+```sh
+skein-fleet uninstall
+```
+
+This deletes the data too, **with every box's work**. `~/.skein` stays if it was there before the
+install, as it is if you moved from sbx:
+
+<!-- run: delete -->
+```sh
+skein-fleet uninstall --delete-data
+```
+
+If you ran the first and now want the second, use the `rm` line that the first one printed: by then
+`skein-fleet` itself has gone.
+
 ## Adding repos
 
 skein manages a set of repos itself — you don't wire anything into the repo. Add one by its git
-URL; **a repo is a remote**, and a local path is refused, because skein runs inside the fleet
-sandbox and cannot reach a checkout on your machine:
+URL; **a repo is a remote**, and a local path is refused, because skein runs inside the
+fleet and cannot reach a checkout on your machine:
 
 ```
 sbx exec skein-fleet skein add https://github.com/org/app.git   # mirrors it into ~/.skein/repos/app/mirror
@@ -254,7 +452,7 @@ the boxes with work running and stop nothing, unless you add `--now`.
 
 ### One disk or two
 
-A fleet sandbox carries two disks: the root filesystem the boxes live on (`DOCKER_SANDBOXES_ROOT_SIZE`)
+An sbx sandbox carries two disks: the root filesystem the boxes live on (`DOCKER_SANDBOXES_ROOT_SIZE`)
 and a second mounted at `/var/lib/docker` (`DOCKER_SANDBOXES_DOCKER_SIZE`). Both are fixed when the
 sandbox is created — sbx has no resize — so changing either destroys and recreates the VM.
 
@@ -534,7 +732,7 @@ surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-i
 
 ## Configuration
 
-`sbx exec skein-fleet skein doctor` reports the resolved registry, the bind address, the cockpit URL, whether `git` and
+In an sbx sandbox, `sbx exec skein-fleet skein doctor` reports the resolved registry, the bind address, the cockpit URL, whether `git` and
 `curl` are on `PATH`, and the warden (`cmd_doctor`, `src/bin/skein.rs`) — run it first if something
 looks off. Most settings live in the cockpit, under Settings, and are saved to
 `~/.skein/config.json`; the variables below are the rest, plus the few that override a setting for
@@ -555,11 +753,11 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_WARDEN` | `host:port` of the host warden. Set it when the warden was started on another port; the warden's own start line prints the export (`Warden::configured`, `src/warden_client.rs`) | `host.docker.internal:7879` |
 
 `bootstrap.sh` reads a few more. They are not read from `.env`: put them on the `sbx exec … env …
-bash < bootstrap.sh` line, as [Getting started](../README.md#getting-started) does.
+bash < bootstrap.sh` line, as [An sbx sandbox](../README.md#an-sbx-sandbox) does.
 
 | var | what | default |
 |-----|------|---------|
-| `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (the size gate in `bootstrap.sh`, before the toolchain is installed). In an Incus container and in skein's own VM, whose size a host command changes in place, an update measures the size again and records it. The numbers to choose are in the README's [sizing table](../README.md#getting-started) | none: the install refuses |
+| `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (the size gate in `bootstrap.sh`, before the toolchain is installed). In an Incus container and in skein's own VM, whose size a host command changes in place, an update measures the size again and records it. The numbers to choose are in the README's [sizing table](../README.md#an-sbx-sandbox) | none: the install refuses |
 | `SKEIN_SOURCE_URL` | the repository the fleet builds skein from: a fork, or a private mirror with an `sbx secret` behind it | the address last built from, and `https://github.com/prateekreddy/skein.git` on a first install |
 | `SKEIN_SOURCE_REF` | the branch, tag or sha to build. The cockpit's Update fetches the address and the branch last built; run the install again with these set to change them, and with this one set to nothing for the remote's `HEAD` | the one last built, and the remote's `HEAD` on a first install |
 | `SKEIN_NET_STALL_SECS` | seconds a download may stall before the install gives up on it; a whole number, or it is ignored | `60` |
@@ -583,14 +781,15 @@ is asked once per run, because asking it can unlock a keyring. `skein doctor` sa
 which one reads and which one writes. Host calls never use the App: an installation token
 authenticates an installation, not a person.
 
-**Sizing the fleet.** Every box runs inside one sbx sandbox, and its memory, CPUs and disk are
-fixed when that sandbox is created — sbx has no resize, so changing any of them means making a new
-one. You choose them on the `sbx create` line in the README's [Getting
-started](../README.md#getting-started), and its table is where the sizes and their defaults are
-stated. Settings → Fleet shows what this machine has, and the lines to run on the host to make the
-sandbox again at other numbers; skein cannot do that from inside the sandbox it would be destroying.
+**Sizing the fleet.** Every box shares the fleet's memory, CPUs and disk. skein's own VM and an Incus
+container change size in place: [Its size](#its-size) is the VM's line, and Settings → Fleet writes
+either one's. An sbx sandbox's size is fixed when it is created, since sbx has no resize, so changing
+it means making a new one. You choose it on the `sbx create` line in the README's [An sbx
+sandbox](../README.md#an-sbx-sandbox), and the table there has the sizes and their defaults. There,
+Settings → Fleet shows what this machine has, and the lines to run on the host to make the sandbox
+again at other numbers; skein cannot do that from inside the sandbox it would be destroying.
 
-**How skein reaches a box.** skein runs inside the fleet sandbox, so it reaches a box by entering
+**How skein reaches a box.** skein runs inside the fleet, so it reaches a box by entering
 the box's namespace directly (`Place::exec`, `src/place/mod.rs`). There is no `sbx exec` hop to fall
 back from, and no transport to choose (`reach`, `src/place/argv.rs`).
 

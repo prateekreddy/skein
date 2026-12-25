@@ -5,7 +5,7 @@ name: install
 # a release (skein-krun, the jail, the image), does root's part, and runs the fleet as a user
 # service; docs/decisions/the-host-runs-skein-fleet.md says why.
 #
-# Three jobs, and the `first-install` and `migrate` jobs below, which say what they prove:
+# Three jobs, and the `documents`, `first-install` and `migrate` jobs below, which say what they prove:
 #   release fleet-linux.yml, the Linux half of what a `v*` tag publishes (fleet-release.yml), built
 #           from this commit with install.sh pointing at 127.0.0.1:8765.
 #   macos   fleet-macos.yml, the other half: skein-krun built and signed for a Mac, and the whole
@@ -38,6 +38,7 @@ name: install
 #                       (src/util.rs), where each thing on the volume is and its lock (src/state),
 #                       when a box is idle, and a box's project quota.
 #   the one ceiling     src/fleet/containers.rs, which decides where boxes and containers go.
+#   the documents       README.md and docs/operating.md, whose commands the `documents` job runs.
 # The rest of skein is built and run here too, and is left out because ci.yml tests it without a VM:
 # src/bin/skein.rs's verbs (tests/migrate_fleetmove.rs), and the launcher and the docker shim, which
 # image.yml also runs in the image. Runs on `try/install-*`, `try/fleetmove-*` and `try/fleetback-*` pushes,
@@ -45,9 +46,9 @@ name: install
 on:
   push:
     branches: ["**"]
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
+    paths: ["README.md", "docs/operating.md", "krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   pull_request:
-    paths: ["krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
+    paths: ["README.md", "docs/operating.md", "krunboot/**", "vmmjail/**", "image/**", "bootstrap.sh", "src/server-doorway.py", "Cargo.toml", "Cargo.lock", "build.rs", "src/volume/**", "src/volume.rs", "src/fence.rs", "src/util.rs", "src/state/home.rs", "src/state/boxes.rs", "src/state/places.rs", "src/state/repos.rs", "src/state/locks.rs", "src/fleet/idle.rs", "src/fleet/quota.rs", "src/fleet/containers.rs", ".github/workflows/install.yml", ".github/workflows/fleet-release.yml", ".github/workflows/fleet-linux.yml", ".github/workflows/fleet-macos.yml"]
   workflow_dispatch:
     inputs:
       macos_for:
@@ -230,6 +231,118 @@ jobs:
           path: |
             ${{ runner.temp }}/boot-logs
             ${{ runner.temp }}/http.log
+          if-no-files-found: ignore
+
+
+  # **Someone new can install, use, repair and remove the VM with the documents' own commands
+  # (SKEIN-2106).** On a fresh runner, in the order README.md and docs/operating.md have them,
+  # krunboot/ci/docs.py runs the blocks they mark. The steps between are what a person does without a
+  # command (restarting the computer, opening a new terminal), a newer release for the update to
+  # find, and what has to be so after each. The two blocks of the move are the `migrate` job's.
+  documents:
+    needs: release
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (!startsWith(github.ref_name, 'try/') || startsWith(github.ref_name, 'try/install-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RELEASE_URL: http://127.0.0.1:8765
+      SKEIN_FLEET_SOURCE_REF: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 krunboot/ci/docs.py check
+      - uses: actions/download-artifact@v8
+        with:
+          name: fleet-release-linux
+          path: ${{ runner.temp }}/release
+      - name: a release, served
+        run: |
+          nohup python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" \
+            > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -fsS -o /dev/null "$RELEASE_URL/SHA256SUMS" && break; sleep 0.2; done
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      # /dev/kvm is left as Ubuntu has it, for the kvm group. The user manager started after the step
+      # is in that group, as after a restart; `sg` gives it to this job's own shell.
+      - name: let the account use KVM, and restart the computer
+        run: |
+          ls -l /dev/kvm
+          if [ -w /dev/kvm ]; then echo "::error::/dev/kvm is open already, so this step proves nothing"; exit 1; fi
+          python3 krunboot/ci/docs.py run kvm
+          uid=$(id -u)
+          krunboot/ci/logged-in.sh
+          for _ in $(seq 50); do test -S "/run/user/$uid/bus" && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - run: python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/before.json"
+      # With a PATH that does not have ~/.local/bin, as a person's may not, until the step adds it.
+      - name: install
+        run: |
+          df -B1M --output=used "$HOME" | tail -n 1 > "$RUNNER_TEMP/used"
+          env PATH=/usr/sbin:/usr/bin:/sbin:/bin sg kvm -c 'python3 krunboot/ci/docs.py run install'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "the install took $(($(df -B1M --output=used "$HOME" | tail -n 1) - $(cat "$RUNNER_TEMP/used"))) MiB of the disk"
+      - name: day to day
+        run: python3 krunboot/ci/docs.py run day
+      - name: its size
+        run: |
+          python3 krunboot/ci/docs.py run size
+          skein-fleet log -n 100000 | grep 'skein-grow: grew skein-boxes to 100 GiB'
+      # The same release under another name, with an image the VM takes for another one, so its root
+      # starts again as after a real update.
+      - name: a newer release
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir newer
+          tar -xzf release/skein-fleet-linux-x86_64.tar.gz -C newer
+          echo newer > newer/VERSION
+          sed -i 's/skein\.image=[0-9a-f]*/skein.image=newer/' newer/skein-fleet.cmdline
+          grep -q 'skein.image=newer' newer/skein-fleet.cmdline
+          tar -C newer -cf - . | gzip -1 > release/skein-fleet-linux-x86_64.tar.gz
+          rm -rf newer
+          cd release && sha256sum install.sh skein-fleet skein-fleet-*.tar.gz > SHA256SUMS
+      - name: update, and back
+        run: |
+          current() { basename "$(readlink ~/.local/share/skein-fleet/current)"; }
+          python3 krunboot/ci/docs.py run update
+          test "$(current)" = newer
+          python3 krunboot/ci/docs.py run rollback
+          test "$(current)" = "$GITHUB_SHA"
+      - name: when something is wrong
+        run: python3 krunboot/ci/docs.py run wrong
+      - name: change the token
+        run: |
+          token=~/.skein/private/api-token
+          sha256sum "$token" > "$RUNNER_TEMP/token"
+          python3 krunboot/ci/docs.py run token
+          grep -qE '^[0-9a-f]{64}$' "$token"
+          if sha256sum -c --status "$RUNNER_TEMP/token"; then echo "::error::the token is the old one"; exit 1; fi
+      # Installed again, the fleet is the one that was there: its cockpit is not built again, and the
+      # token is the same.
+      - name: remove it and keep the data, and install it again
+        run: |
+          sha256sum ~/.skein/private/api-token > "$RUNNER_TEMP/token"
+          python3 krunboot/ci/docs.py run remove
+          test ! -e ~/.local/bin/skein-fleet
+          # The uninstall turned the lingering off, and this job is not logged in as a person is.
+          krunboot/ci/logged-in.sh
+          sg kvm -c 'python3 krunboot/ci/docs.py run install'
+          sha256sum -c --status "$RUNNER_TEMP/token"
+          skein-fleet status
+      - name: what the boots left, with no credential in it
+        if: always()
+        run: krunboot/ci/bootlog.sh "$RUNNER_TEMP/boot-logs"
+      - name: remove it and the data
+        run: |
+          python3 krunboot/ci/docs.py run delete
+          krunboot/ci/logged-in.sh
+          python3 krunboot/ci/leftovers.py snapshot "$RUNNER_TEMP/after.json"
+          python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: documents-logs
+          path: ${{ runner.temp }}/boot-logs
           if-no-files-found: ignore
 
 
@@ -436,8 +549,7 @@ jobs:
           curl -fsS http://127.0.0.1:7878/ | grep "the sandbox's cockpit"
       - name: skein-fleet migrate
         run: |
-          ~/.local/bin/skein-fleet migrate
-          ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300
+          PATH="$HOME/.local/bin:$PATH" python3 krunboot/ci/docs.py run move
           sbx ls --json | grep '"status": "stopped"'
           systemctl --user is-active skein-fleet.service
       - name: the box is on the VM's volume, in a project quota of its own
@@ -495,7 +607,7 @@ jobs:
       - name: skein-fleet migrate --back, run again
         run: |
           set -o pipefail
-          ~/.local/bin/skein-fleet migrate --back 2>&1 | tee "$RUNNER_TEMP/back.log"
+          PATH="$HOME/.local/bin:$PATH" python3 krunboot/ci/docs.py run back 2>&1 | tee "$RUNNER_TEMP/back.log"
           grep -q 'does not start at login any more; systemctl --user enable skein-fleet.service' "$RUNNER_TEMP/back.log"
           grep -q "still hold the boxes' own logins" "$RUNNER_TEMP/back.log"
           grep -qE '/\.skein/set-aside/[0-9a-f]+ \([0-9.]+[KMG]\)' "$RUNNER_TEMP/back.log"

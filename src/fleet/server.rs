@@ -739,10 +739,13 @@ mod tests {
         // the repair for a sandbox created without `-p`, which is a different thing from a step in
         // the install.
         let install = readme
+            .split("\n### An sbx sandbox\n")
+            .nth(1)
+            .expect("the README no longer has the sbx install under its own heading")
             .split("```sh")
             .nth(1)
             .and_then(|b| b.split("```").next())
-            .expect("the README no longer opens with a shell block");
+            .expect("the sbx install no longer opens with a shell block");
         assert!(
             install.contains("sbx exec -i skein-fleet"),
             "the block read is not the install block: {install}"

@@ -163,9 +163,14 @@ check_host() {
         Linux-x86_64 | Linux-aarch64 | Darwin-aarch64) ;;
         *) die "skein's fleet runs on Linux (x86_64, aarch64) and Apple silicon Macs; this is $os $arch" ;;
     esac
+    if [ "$os" = Linux ] && [ ! -e /dev/kvm ]; then
+        die "the fleet is a KVM virtual machine, and this computer has no /dev/kvm. On a computer of your own,
+turn virtualisation on in its firmware settings (Intel VT-x, AMD-V or SVM). On a rented one, ask for
+one with nested virtualisation, or run skein in an Incus container, as its README says."
+    fi
     if [ "$os" = Linux ] && { ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; }; then
         die "the fleet is a KVM virtual machine, and $(id -un) cannot open /dev/kvm. Add yourself to the
-kvm group, log in again, and run this again:
+kvm group, restart this computer, and run this again:
 
     sudo usermod -aG kvm $(id -un)"
     fi
@@ -180,6 +185,14 @@ kvm group, log in again, and run this again:
 # jail and passt each need an AppArmor profile that grants one.
 userns_restricted() {
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]
+}
+# Whether the install brings passt itself; everywhere else on Linux it has to be there already.
+passt_ours() { userns_restricted && [ "$SKEIN_FLEET_PASST" = install ]; }
+passt_wanted() {
+    [ "$os" = Linux ] || return 0
+    passt_ours || command -v passt >/dev/null 2>&1 \
+        || die "passt is the VM's network, and there is none on the PATH; install it with your package manager,
+and run this again"
 }
 apparmor() { [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null 2>&1; }
 
@@ -199,7 +212,7 @@ host_setup() {
         run sudo apparmor_parser -r /etc/apparmor.d/skein-vmmjail
         record "apparmor /etc/apparmor.d/skein-vmmjail"
     fi
-    if userns_restricted && [ "$SKEIN_FLEET_PASST" = install ]; then
+    if passt_ours; then
         if ! dpkg-query -W -f='${Status}' passt 2>/dev/null | grep -q 'install ok installed'; then
             say "passt is the VM's network, and it is not installed"
             run sudo apt-get install -y passt
@@ -212,8 +225,7 @@ host_setup() {
         record "apparmor /etc/apparmor.d/skein-passt"
         say "passt runs as $libexec/skein-passt, under /etc/apparmor.d/skein-passt"
     else
-        command -v passt >/dev/null 2>&1 \
-            || die "passt is the VM's network, and there is none on the PATH; install it with your package manager"
+        passt_wanted
     fi
 }
 
@@ -274,7 +286,7 @@ passt_check() {
 }
 
 passt_path() {
-    if [ -x "$libexec/skein-passt" ] && userns_restricted && [ "$SKEIN_FLEET_PASST" = install ]; then
+    if [ -x "$libexec/skein-passt" ] && passt_ours; then
         echo "$libexec/skein-passt"
     else
         command -v passt
@@ -529,12 +541,17 @@ cmd_status() {
     else
         run launchctl print "gui/$(id -u)/$label" || true
     fi
-    run "$current/skein-krun" status --sockets "$state/sockets"
+    up=yes
+    run "$current/skein-krun" status --sockets "$state/sockets" || up=''
+    if [ -z "$up" ] && ! vm_running; then
+        say "the VM is not running; skein-fleet start starts it"
+    fi
     verdict=$(this_start | install_verdict)
     if [ -n "$verdict" ]; then
         say "the VM's first install said:"
         printf '%s\n' "$verdict" | sed 's/^/    /' >&2
     fi
+    [ -n "$up" ]
 }
 
 # The VM's console, and the lines skein-krun and the network helper write, since $1 (seconds since
@@ -771,6 +788,8 @@ cmd_install() {
     done
     check_host
     load_settings
+    # Before the release, which is a long download to end in this.
+    passt_wanted
     mkdirs userdir "$data"
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
     host_setup "$rel"
@@ -894,6 +913,9 @@ cmd_uninstall() {
             linger) run sudo loginctl disable-linger "$path" </dev/null || true ;;
         esac
     done
+    # With the data kept, the directories it is in stay the install's to take away one day.
+    dirs=''
+    if [ -z "$delete_data" ] && [ -f "$manifest" ]; then dirs=$(grep -E '^(user)?dir ' "$manifest" || true); fi
     run rm -f "$link" "$manifest" "$maclog"
     run rm -rf "$releases" "$current" "$previous"
     if [ -n "$delete_data" ]; then
@@ -906,7 +928,10 @@ cmd_uninstall() {
         run rm -f "$data/made-share"
     else
         say "kept the fleet's data: $state (its volumes), $share and $config."
-        say "\`skein-fleet uninstall --delete-data\` deletes them too, with every box's work."
+        say "An install picks it up again. This command has gone with the rest, so to delete the data"
+        say "too, with every box's work:"
+        if [ -f "$data/made-share" ]; then ours=" $share"; else ours=''; fi
+        say "    rm -rf $data $config$ours"
     fi
     # A directory that still holds something (the data, when it is kept) stays.
     printf '%s\n' "$made" | while read -r kind path; do
@@ -914,6 +939,10 @@ cmd_uninstall() {
             dir) run sudo rmdir "$path" </dev/null 2>/dev/null || true ;;
             userdir) run rmdir "$path" 2>/dev/null || true ;;
         esac
+    done
+    [ -n "$dirs" ] || return 0
+    printf '%s\n' "$dirs" | while read -r kind path; do
+        if [ -d "$path" ]; then record "$kind $path"; fi
     done
 }
 
