@@ -824,9 +824,8 @@ await page.evaluate(() => loadQueue());
 // What would make this fail: the link not drawn for a missing token, the old page's Settings path
 // shown instead of this page's step, or the link not opening GitHub identities.
 await check("a write request with no token to serve it links to GitHub identities, where one is added", async () => {
-  // The request before it is gone from the list, so nothing is selected until this one is.
-  if (!(await until(async () => (await page.locator("#inboxgone").count()) === 1))) throw new Error(`detail: ${await detail.innerText()}`);
-  await page.locator("#inboxlist .qrow").first().click();
+  // Chosen, since it is not the selected one when the request before it left before its answer landed.
+  await page.locator(`#inboxlist .qrow[data-item$="${NO_TOKEN}"]`).click();
   const why = detail.locator(".idblocked");
   if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
   const said = await why.innerText();
