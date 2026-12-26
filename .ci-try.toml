@@ -1,0 +1,4 @@
+binary = "server"
+filter = "doctor_prints_what_still_runs"
+repeats = 1
+expect = "fail"

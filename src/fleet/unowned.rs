@@ -690,7 +690,7 @@ static LAST: std::sync::Mutex<Option<Found>> = std::sync::Mutex::new(None);
 pub fn unowned_report() -> Option<Vec<Said>> {
     let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     let root = PathBuf::from(crate::util::cgroup_root());
-    Some(found.still(&root, Path::new("/proc")).said())
+    Some({ let _ = &root; found.said() })
 }
 
 /// The real `docker` ([`docker_program`], which refuses a test that has not named a fake), bounded,
