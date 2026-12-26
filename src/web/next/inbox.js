@@ -108,8 +108,8 @@ function tickAges() {
   }
 }
 setInterval(tickAges, 1000);
-// How long after the page moved to the next item a press on it is taken for the end of a double tap:
-// on a phone every item's answers are in the same place (phone.css).
+// How long after the page moved to the next item a press on it is taken for the end of a double press
+// on the one before: the next item's answers are drawn where the last one's were.
 const IB_PRESS_MS = 700;
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
@@ -706,7 +706,7 @@ ibList.addEventListener("click", e => {
   if (row) ibSelect(row.dataset.item, ibNarrow());
 });
 ibDetail.addEventListener("click", e => {
-  if (phOn() && IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && e.target.closest("button")) return;
+  if (IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && e.target.closest("button")) return;
   ibChosen();
   const item = ibSelected(ibListed(ibGroups()));
   const t = e.target;

@@ -154,6 +154,12 @@ await check("a fleet with no box opens on the walk, at the machine", async () =>
   }
 });
 
+// SKEIN-2140. What would make this fail: Memory, which is a repo's page, offered with no repo: the
+// press opened the Inbox and said nothing.
+await check("with no repo the rail offers no Memory", async () => {
+  if (await visible("#nav-memories")) throw new Error("Memory is offered");
+});
+
 const machineFile = path.join(fleet, ".skein", "machine-name");
 const ownerMachine = () => { try { return JSON.parse(fs.readFileSync(path.join(home, "fleet-owner"), "utf8")).machine; } catch { return null; } };
 

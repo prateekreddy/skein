@@ -94,7 +94,7 @@
   .arfoot .dim { flex:1 1 260px; }
   .arfields { display:flex; flex-wrap:wrap; gap:10px; }
   .arfields label { flex:1 1 150px; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
-  .arfields label.arwide { flex-basis:100%; }
+  .arfields label.arwide, .arfields .rpsaid.arwide { flex-basis:100%; }
   .arfields textarea { box-sizing:border-box; padding:6px 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; resize:vertical; min-height:44px; }
   .arfields label.archeck { flex:0 0 auto; flex-direction:row; align-items:center; gap:6px; align-self:flex-end; height:26px; }

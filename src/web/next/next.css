@@ -39,6 +39,7 @@
   .navi:hover { background:var(--elevated); }
   .navi.on { background:var(--overlay); color:var(--text); font-weight:600; }
   .navi .t { flex:1 1 0; }
+  .navi[hidden] { display:none; }
   .count { font-family:var(--mono); font-size:11px; font-weight:600; color:#0a0c0f; background:var(--waiting);
            border-radius:8px; padding:0 6px; }
   .count.more { color:var(--text-2); background:var(--elevated); }
@@ -60,7 +61,7 @@
   .rrepo:not(.folded) .rn { font-weight:600; }
   .rrepo .rc { font-family:var(--mono); font-size:11px; color:var(--dim); white-space:nowrap; }
   .rrepo.folded .rc { font-family:var(--ui); }
-  .rbox { gap:8px; height:26px; padding:0 10px 0 22px; }
+  .rbox { gap:8px; flex:none; height:26px; padding:0 10px 0 22px; }
   .rbox.on { background:var(--accent-bg); }
   .rbox .bn { flex:1 1 0; min-width:0; font-family:var(--mono); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rbox.open .bn { color:var(--text); font-weight:600; }

@@ -152,9 +152,19 @@ pub fn box_memory_problem(max: &str, high: &str) -> Option<String> {
 }
 
 /// Why `value` cannot be saved as the fleet-wide size setting `key`, in a sentence, or `None` when
-/// it can: the sandbox's memory and disk, and the per-box disk share, which may also be `none`.
+/// it can: the sandbox's memory, cores and disk, and the per-box disk share, which may also be `none`.
 /// Empty is no size stated, and is fine for each; a key that is no such setting is not judged here.
 pub fn fleet_size_problem(key: &str, value: &str) -> Option<String> {
+    if key == "fleet_cpus" {
+        let value = value.trim();
+        let fine = value.is_empty() || value.parse::<u32>().is_ok_and(|n| n > 0);
+        return (!fine).then(|| {
+            format!(
+                "CPUs: {value:?} is not a number of cores. Write a whole number, like 8, or leave \
+                 it empty for every core of the host."
+            )
+        });
+    }
     let (label, or) = match key {
         "fleet_memory" => ("Memory", "."),
         "fleet_disk" => ("Disk", "."),

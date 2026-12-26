@@ -821,6 +821,40 @@ await check("after an answer, no number key answers the next item until the pers
   await page.keyboard.press("1");
   await answered(4);
 });
+// SKEIN-2140. What would make this fail: the page taking the second press of a double press on an
+// answer, which lands on the next item's: its answers are drawn where the last one's were.
+await check("the second press of a double press on an answer does not answer the next item, and a later one does", async () => {
+  await showQueue([PUSH, OF_B, OF_C], 0);
+  if (!(await until(async () => (await asks()) === "git push origin main"))) throw new Error(`open: ${await asks()}`);
+  const before = answers.length;
+  await page.evaluate(async () => {
+    const first = () => document.querySelector('#inboxdetail [data-choice="0"]');
+    const was = document.querySelector("#inboxdetail .idinput").textContent;
+    first().click();
+    for (const end = Date.now() + 6000; Date.now() < end;) {
+      const now = document.querySelector("#inboxdetail .idinput");
+      if (now && now.textContent !== was) { first().click(); return; }
+      await new Promise(requestAnimationFrame);
+    }
+    throw new Error("the page did not move to the next item");
+  });
+  await page.waitForTimeout(900);
+  if (answers.length !== before + 1) throw new Error(`the second press answered ${answers.at(-1).path}`);
+  if ((await asks()) !== "/etc/hosts") throw new Error(`open: ${await asks()}`);
+  await detail.locator('[data-choice="0"]').click();
+  if (!(await until(() => answers.length === before + 2))) throw new Error("a press on the item it moved to does not answer it");
+  if (answers.at(-1).path !== `/api/queue/${OF_B.ref}`) throw new Error(`it answered ${answers.at(-1).path}`);
+});
+// SKEIN-2140. What would make this fail: a box that never started said to be waiting in its
+// terminal, or offered a field whose words the server can only refuse, since nothing runs in it.
+await check("a box whose start failed says opening it starts it again, and takes no message", async () => {
+  await showQueue([{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "the clone was refused", state: "failed", url: "" }], 0);
+  if (!(await until(async () => (await detail.innerText()).includes("the clone was refused")))) throw new Error(`it reads ${await detail.innerText()}`);
+  const says = await detail.locator(".idstuck").innerText();
+  if (!says.includes("Its last start failed, so nothing is running in it. Opening it starts it again.")) throw new Error(`it says ${JSON.stringify(says)}`);
+  if (await detail.locator(".opt .on").innerText() !== "Starts it again") throw new Error(`its answer reads ${await detail.locator(".opt").innerText()}`);
+  if (await page.locator("#inboxreply").count()) throw new Error("it offers to write to a box nothing runs in");
+});
 // The answered item can leave the list before its own answer lands. What would make this fail: that
 // read as an item that went away, so answering down the list stops after each one.
 await check("an answer whose item leaves before it lands still moves on to the next item", async () => {

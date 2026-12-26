@@ -72,6 +72,13 @@ pub(super) struct JoinReq {
 impl JoinReq {
     fn read(self) -> Result<(String, String), String> {
         if self.line.trim().is_empty() {
+            if self.code.trim().is_empty() {
+                return Err(format!(
+                    "There is no line here yet. On the other machine, open Settings, Other machines, \
+                     and copy the whole line it shows; it starts with {}",
+                    skein::machine::pair::LINE
+                ));
+            }
             return Ok((self.address, self.code));
         }
         let (address, code) = skein::machine::pair::parse_line(&self.line)?;
@@ -745,6 +752,31 @@ pub(super) async fn serve_machine_port(
 mod tests {
     use super::*;
     use skein::machine::{call, pair, tls};
+
+    /// **Pair pressed with nothing pasted asks for the line**, and an address and a code with no line
+    /// are taken as they are (SKEIN-2140).
+    ///
+    /// What would make it fail: `JoinReq::read` handing on an empty address, which is then refused
+    /// with a sentence about a field the page does not show.
+    #[test]
+    fn pairing_with_no_line_asks_for_the_line() {
+        let ask = |address: &str, code: &str| {
+            JoinReq {
+                line: " ".into(),
+                address: address.into(),
+                code: code.into(),
+            }
+            .read()
+        };
+        for address in ["", "me@mini"] {
+            let why = ask(address, "").unwrap_err();
+            assert!(why.contains("copy the whole line it shows"), "{why}");
+        }
+        assert_eq!(
+            ask("mini", "c0de").unwrap(),
+            ("mini".to_string(), "c0de".to_string())
+        );
+    }
 
     /// **A route made up here is asked and answered by its [`Route`] and one line of what is
     /// served**, only its own caller reaches it, and a connection nobody asks over ends.

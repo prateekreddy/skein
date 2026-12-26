@@ -266,7 +266,7 @@ mod tests {
         let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
         let stored = || {
             let c = skein::config::load_config();
-            [c.box_disk_max, c.fleet_memory, c.fleet_disk]
+            [c.box_disk_max, c.fleet_memory, c.fleet_disk, c.fleet_cpus]
         };
         let before = stored();
         for (key, value) in [
@@ -280,6 +280,18 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{key}={value}: {why}");
             assert!(why.contains("is not a size"), "{key}={value}: {why}");
             assert_eq!(stored(), before, "a refused size was written");
+        }
+        // The cores go on the line that makes the sandbox, which `-1` or `0` would fail (SKEIN-2140).
+        for value in ["-1", "0", "2.5", "all"] {
+            let (status, why) = post(serde_json::json!({ "fleet_cpus": value }));
+            assert_eq!(status, StatusCode::BAD_REQUEST, "fleet_cpus={value}: {why}");
+            assert!(why.contains("is not a number of cores"), "{value}: {why}");
+            assert_eq!(stored(), before, "a refused number of cores was written");
+        }
+        for value in ["8", ""] {
+            let (status, why) = post(serde_json::json!({ "fleet_cpus": value }));
+            assert_eq!(status, StatusCode::OK, "{value:?}: {why}");
+            assert_eq!(stored()[3], value);
         }
         for value in ["12g", "", "none"] {
             let (status, why) = post(serde_json::json!({ "box_disk_max": value }));

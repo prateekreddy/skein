@@ -69,6 +69,7 @@
   .navi:hover { background:var(--elevated); }
   .navi.on { background:var(--overlay); color:var(--text); font-weight:600; }
   .navi .t { flex:1 1 0; }
+  .navi[hidden] { display:none; }
   .count { font-family:var(--mono); font-size:11px; font-weight:600; color:#0a0c0f; background:var(--waiting);
            border-radius:8px; padding:0 6px; }
   .count.more { color:var(--text-2); background:var(--elevated); }
@@ -90,7 +91,7 @@
   .rrepo:not(.folded) .rn { font-weight:600; }
   .rrepo .rc { font-family:var(--mono); font-size:11px; color:var(--dim); white-space:nowrap; }
   .rrepo.folded .rc { font-family:var(--ui); }
-  .rbox { gap:8px; height:26px; padding:0 10px 0 22px; }
+  .rbox { gap:8px; flex:none; height:26px; padding:0 10px 0 22px; }
   .rbox.on { background:var(--accent-bg); }
   .rbox .bn { flex:1 1 0; min-width:0; font-family:var(--mono); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rbox.open .bn { color:var(--text); font-weight:600; }
@@ -773,7 +774,7 @@
   .arfoot .dim { flex:1 1 260px; }
   .arfields { display:flex; flex-wrap:wrap; gap:10px; }
   .arfields label { flex:1 1 150px; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
-  .arfields label.arwide { flex-basis:100%; }
+  .arfields label.arwide, .arfields .rpsaid.arwide { flex-basis:100%; }
   .arfields textarea { box-sizing:border-box; padding:6px 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; resize:vertical; min-height:44px; }
   .arfields label.archeck { flex:0 0 auto; flex-direction:row; align-items:center; gap:6px; align-self:flex-end; height:26px; }
@@ -2498,8 +2499,8 @@ function tickAges() {
   }
 }
 setInterval(tickAges, 1000);
-// How long after the page moved to the next item a press on it is taken for the end of a double tap:
-// on a phone every item's answers are in the same place (phone.css).
+// How long after the page moved to the next item a press on it is taken for the end of a double press
+// on the one before: the next item's answers are drawn where the last one's were.
 const IB_PRESS_MS = 700;
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
@@ -3096,7 +3097,7 @@ ibList.addEventListener("click", e => {
   if (row) ibSelect(row.dataset.item, ibNarrow());
 });
 ibDetail.addEventListener("click", e => {
-  if (phOn() && IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && e.target.closest("button")) return;
+  if (IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && e.target.closest("button")) return;
   ibChosen();
   const item = ibSelected(ibListed(ibGroups()));
   const t = e.target;
@@ -7114,7 +7115,8 @@ if (repoEl) {
   });
 }
 // A new box from the repo's page: the suggested short name, the repo's base branch, and the box
-// opened at once so its start steps are on screen (the box view draws them, SKEIN-1629).
+// opened at once so its start steps are on screen (the box view draws them, SKEIN-1629). A person who
+// has gone elsewhere since the press is left there: the rail has the box.
 async function newBoxFromRepo(id) {
   const btn = document.getElementById("rpnew");
   if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
@@ -7122,7 +7124,8 @@ async function newBoxFromRepo(id) {
     const { box } = await ask(`/api/repos/${encodeURIComponent(id)}/box-name`);
     await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo: id } });
     await loadBoxes();
-    openBox(box);
+    if (NX.place === "repo" && NX.repo === id) openBox(box);
+    else if (btn) { btn.disabled = false; btn.textContent = "New box"; }
   } catch (e) {
     RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     renderRepo();
@@ -7604,6 +7607,7 @@ const AR = {
   query: "", pick: null, paste: "", create: { owner: "", name: "", private: true },
   box: "", branch: "", task: "", at: "", done: [], failed: "", notes: [], busy: false,
   made: null, added: null, boxKey: "", act: "",
+  tried: null,   // { key, branch, task } of the box whose start failed here, which Carry on starts again
   local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
 };
 let arTicket = 0;
@@ -7613,12 +7617,19 @@ arEl.className = "rpover";
 arEl.hidden = true;
 document.body.appendChild(arEl);
 
-async function openAddRepo(mode = "github") {
+// Everything chosen and typed in the dialog, put back to what a first opening shows.
+function arEmpty() {
   Object.assign(AR, {
-    open: true, mode, query: "", pick: null, paste: "", box: "", branch: "", task: "", at: "", done: [], failed: "",
-    notes: [], busy: false, made: null, added: null, boxKey: "", act: "", create: { owner: "", name: "", private: true },
+    mode: "github", query: "", pick: null, paste: "", box: "", branch: "", task: "", at: "", done: [], failed: "",
+    notes: [], busy: false, made: null, added: null, boxKey: "", act: "", tried: null, create: { owner: "", name: "", private: true },
     local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
   });
+}
+// `mode` is the way to add it that the opener asks for; without one, the dialog opens on the last
+// one chosen, with what was typed when it was closed.
+async function openAddRepo(mode = "") {
+  if (mode) AR.mode = mode;
+  AR.open = true;
   arEl.hidden = false;
   renderAddRepo();
   try {
@@ -7636,18 +7647,20 @@ async function openAddRepo(mode = "github") {
 function arForgetFolder() {
   const ticket = AR.local.ticket;
   if (!ticket || AR.added) return;
-  AR.local.ticket = "";
+  Object.assign(AR.local, { ticket: "", sent: 0, uploaded: false });
   fetch(`/api/repo-folders/${encodeURIComponent(ticket)}`, { method: "DELETE" }).catch(() => {});
 }
-function closeAddRepo() {
+// Escape, a click outside, a phone's Back and × keep what was typed for the next opening, as a page
+// left half filled does. Cancel (`drop`) empties it, and so does a repo added.
+function closeAddRepo(drop = false) {
   if (AR.busy) return;
   arForgetFolder();
   // What an add ended with (an SSH origin pushed over HTTPS, the token it used, a master copy kept
   // from before) outlives the dialog as a notice, which stays until it is closed (SKEIN-1771): the
   // dialog closes itself once the first box starts, before anyone could read it there.
   if (AR.added) for (const n of AR.notes) notice(`${AR.added.id}: ${n}`);
-  AR.notes = [];
-  AR.open = false;
+  if (drop || AR.added) arEmpty();
+  Object.assign(AR, { notes: [], open: false, at: "", failed: "", done: [] });
   arEl.hidden = true;
   arEl.innerHTML = "";
 }
@@ -7769,10 +7782,12 @@ function renderAddRepo() {
       + ((L.name || L.from) && lt.problem && lt.problem !== addRepoFolderProblem(L.picked) ? `<div class="rpsaid bad" id="arlocalprob">${esc(lt.problem)}</div>` : "");
   }
   const t = arTarget();
+  const boxProblem = addRepoBoxNameProblem(AR.box);
   body += `<div class="arbox"><span class="lab">First box</span><div class="arfields">`
     + `<label>Name<input type="text" id="arboxname" value="${esc(AR.box)}" placeholder="chosen for you" spellcheck="false"></label>`
     + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label>`
     // The owner's words, sent as they are: the server makes them the agent's first prompt (SKEIN-1675).
+    + (boxProblem ? `<div class="rpsaid bad arwide" id="arboxprob">${esc(boxProblem)}</div>` : "")
     + `<label class="arwide">First task<textarea id="artask" rows="2" maxlength="${ADD_REPO_FIRST_TASK_MAX}" placeholder="What the agent starts on. Leave empty to start it idle." spellcheck="true">${esc(AR.task)}</textarea></label></div></div>`;
   const local = AR.mode === "local";
   const sending = local && AR.local.picked && AR.at === "upload" ? `${AR.local.sent} of ${AR.local.picked.files.length} files sent` : "";
@@ -7794,15 +7809,15 @@ function renderAddRepo() {
     + `<button type="button" class="btn quiet" data-ar="close" aria-label="Close"${AR.busy ? " disabled" : ""}>×</button></div>`
     + `<div class="arbody"><div class="armain">${body}</div>${side}</div>`
     + `<div class="rpcfoot"><span class="mono" id="arsummary">${esc(summary)}</span><span class="grow"></span>`
-    + `<button type="button" class="btn quiet" data-ar="close"${AR.busy ? " disabled" : ""}>Cancel</button>`
-    + `<button type="button" class="btn primary" id="argo"${t && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`);
+    + `<button type="button" class="btn quiet" data-ar="close" data-drop${AR.busy ? " disabled" : ""}>Cancel</button>`
+    + `<button type="button" class="btn primary" id="argo"${t && !boxProblem && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`);
 }
 
 // ---------- the add, a step at a time ----------
 const arFail = (step, why) => { AR.at = step; AR.failed = why; };
 async function runAddRepo() {
   const t = arTarget();
-  if (!t || AR.busy) return;
+  if (!t || AR.busy || addRepoBoxNameProblem(AR.box)) return;
   AR.busy = true; AR.failed = "";
   // The method is written at each call, where the route check can read it
   // (`tools/route-check.py`); this is the rest of a JSON post.
@@ -7854,13 +7869,19 @@ async function runAddRepo() {
     if (!AR.act) {
       AR.at = "box"; renderAddRepo();
       try {
-        let key = AR.box.trim() ? `${id}-${AR.box.trim()}` : "";
+        const branch = AR.branch.trim(), task = AR.task.trim(), tried = AR.tried;
+        let key = AR.box.trim() ? `${id}-${AR.box.trim()}` : (tried || {}).key || "";
         if (!key) key = (await ask(`/api/repos/${encodeURIComponent(id)}/box-name`)).box;
         AR.boxKey = key;
-        const body = { repo: id };
-        if (AR.branch.trim()) body.branch = AR.branch.trim();
-        if (AR.task.trim()) body.task = AR.task.trim();
+        // A start that failed left its box on record, which refuses a second create of the name: the
+        // one asked for already is started again (`fleet::admit_again`).
+        const again = tried && tried.key === key && tried.branch === branch && tried.task === task;
+        const body = again ? { repo: id, again: true } : { repo: id };
+        if (branch && !again) body.branch = branch;
+        if (task && !again) body.task = task;
+        AR.tried = null;
         AR.act = (await ask(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).id;
+        AR.tried = { key, branch, task };
       } catch (e) { arFail("box", `${e.message}. The repo is added; name the box differently and carry on, or close and make one from the repo's page.`); return; }
       AR.done.push("box");
     }
@@ -7907,7 +7928,8 @@ async function arActEnded(id) {
 
 arEl.addEventListener("click", e => {
   // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
-  if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
+  const close = e.target.closest('[data-ar="close"]');
+  if (close) { closeAddRepo(close.dataset.drop !== undefined); return; }
   const mode = e.target.closest("[data-armode]");
   if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; arChosen(); renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }

@@ -182,7 +182,7 @@ fs.writeFileSync(path.join(fleet, BOX, "home", ".cache", "ci-target", "lib.rlib"
 }
 
 // A dialog a failed check left open covers the page the next one clicks.
-const { check, report } = ledger({ putBack: () => page.evaluate(() => { AR.busy = false; for (const [id, close] of DLG_LIST) if (close && dlgIsOpen(document.getElementById(id))) close(); }) });
+const { check, report } = ledger({ putBack: () => page.evaluate(() => { AR.busy = false; for (const [id, close] of DLG_LIST) if (close && dlgIsOpen(document.getElementById(id))) close(); arEmpty(); }) });
 const door = await openDoor();
 const { log } = await startServer({
   door,
@@ -334,9 +334,10 @@ await page.route("**/api/repo-folders/*", route => {
   if (sent.method === "POST" && folderSends.length === refuseFolderSend) return route.fulfill({ status: 400, contentType: "text/plain", body: "refused here, to stop the upload part-way" });
   route.continue();
 });
+let suggested = "quiet-lynx";
 await page.route("**/api/repos/*/box-name", route => {
   const id = new URL(route.request().url()).pathname.split("/")[3];
-  route.fulfill(json({ name: "quiet-lynx", box: `${id}-quiet-lynx` }));
+  route.fulfill(json({ name: suggested, box: `${id}-${suggested}` }));
 });
 const boxCreates = [];
 // Set to a promise to hold the next box create's answer back, so what the dialog says while its
@@ -348,7 +349,9 @@ await page.route("**/api/boxes/*/create", async route => {
   route.fulfill(json({ id: `act-${boxCreates.length}`, state: "running", output: "", started_at: "" }, 202));
 });
 let actAsks = 0;
+let failStart = false;
 await page.route("**/api/acts/*", route => {
+  if (failStart) return route.fulfill(json({ id: "a", state: "ended", code: 1, output: "the clone was refused", started_at: "" }));
   actAsks++;
   route.fulfill(json(actAsks % 2 ? { id: "a", state: "running", output: "cloning", started_at: "" } : { id: "a", state: "ended", code: 0, output: "ready", started_at: "" }));
 });
@@ -811,6 +814,105 @@ await check("a failed clone's reason goes when another URL is typed, and stays f
   await page.locator("#arpaste").fill("https://git.example.com/a/two.git");
   await nothingFailed("another URL");
   await page.locator('#addrepo [data-ar="close"]').first().click();
+});
+// SKEIN-2140. What would make it fail: the dialog emptied as it closes, so Escape pressed by mistake
+// loses a first task; or Cancel leaving what was given up on for the next opening.
+await check("what was typed is there again after Escape, and gone after Cancel", async () => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://git.example.com/a/kept.git");
+  await page.locator("#artask").fill("Port the login page.");
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#addrepo .rpcard"))))) throw new Error("Escape did not close the dialog");
+  await page.locator("#addrepobtn").click();
+  if (!(await visible("#arpaste"))) throw new Error("it opened on another way to add a repo");
+  const now = [await page.locator("#arpaste").inputValue(), await page.locator("#artask").inputValue()];
+  if (JSON.stringify(now) !== JSON.stringify(["https://git.example.com/a/kept.git", "Port the login page."])) throw new Error(`it holds ${JSON.stringify(now)}`);
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+  await page.locator("#addrepobtn").click();
+  if (await visible("#arpaste")) throw new Error("after Cancel it opened on the way given up on");
+  if (await page.locator("#artask").inputValue() !== "") throw new Error("after Cancel it kept the first task");
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+});
+// SKEIN-2140. What would make it fail: a name the server refuses for the first box found out only
+// once the repo has been added.
+await check("a first box's name the server would refuse is said as it is typed, and Add waits", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://git.example.com/a/one.git");
+  await page.locator("#arboxname").fill("Bad Name");
+  if (!(await until(() => visible("#arboxprob")))) throw new Error("nothing is said of the name");
+  if (!(await text("#arboxprob")).startsWith("A box's name is lowercase letters, digits and dashes")) throw new Error(`it says ${await text("#arboxprob")}`);
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable");
+  await page.locator("#arboxname").fill("good-name");
+  if (await visible("#arboxprob") || await page.locator("#argo").isDisabled()) throw new Error("a good name is refused");
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+});
+// SKEIN-2140. What would make it fail: Carry on after a failed start making a second box beside the
+// one that failed, or asking for that one as a new box, which the server refuses once the start left
+// anything of it; or a first task changed since not sent.
+await check("carrying on after a failed start starts that box again, with what was changed since", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://git.example.com/a/one.git");
+  await page.locator("#artask").fill("Look around.");
+  const creates = boxCreates.length;
+  const failedStart = async n => {
+    if (!(await until(() => boxCreates.length === creates + n))) throw new Error(`${boxCreates.length - creates} creates, want ${n}`);
+    if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="agent"]').count()) === 1))) throw new Error("the failed start is not said");
+  };
+  failStart = true;
+  try {
+    await page.locator("#argo").click();
+    await failedStart(1);
+    suggested = "loud-otter";
+    await page.locator("#argo").click();
+    await failedStart(2);
+    await page.locator("#artask").fill("Look around twice.");
+    await page.locator("#argo").click();
+    await failedStart(3);
+  } finally { failStart = false; suggested = "quiet-lynx"; }
+  const want = [
+    { box: "web-quiet-lynx", body: { repo: "web", task: "Look around." } },
+    { box: "web-quiet-lynx", body: { repo: "web", again: true } },
+    { box: "web-quiet-lynx", body: { repo: "web", task: "Look around twice." } },
+  ];
+  if (JSON.stringify(boxCreates.slice(creates)) !== JSON.stringify(want)) throw new Error(`it asked for ${JSON.stringify(boxCreates.slice(creates))}`);
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+});
+// SKEIN-2140. What would make it fail: the page going to the new box from wherever the person went
+// while it was being made, with the next keys they type going to its terminal.
+await check("a new box made after the person has gone elsewhere does not take them there", async () => {
+  await page.evaluate(() => openRepo("alpha"));
+  await page.locator("#rpnew").waitFor();
+  const creates = boxCreates.length;
+  let release;
+  holdCreate = new Promise(r => { release = r; });
+  try {
+    await page.locator("#rpnew").click();
+    await page.locator("#nav-fleet").click();
+    const read = page.waitForResponse(r => new URL(r.url()).pathname === "/api/boxes" && boxCreates.length === creates + 1);
+    release();
+    await read;
+  } finally { release(); holdCreate = null; }
+  await page.waitForTimeout(500);
+  const at = await page.evaluate(() => NX.place);
+  if (at !== "fleet") throw new Error(`the page went to ${at}`);
+  await page.evaluate(() => openRepo("alpha"));
+  if (!(await until(async () => (await text("#rpnew")) === "New box" && !(await page.locator("#rpnew").isDisabled())))) throw new Error(`New box reads ${await text("#rpnew")}`);
+});
+// SKEIN-2140. What would make it fail: the rail's rows squeezed to fit instead of scrolled, down to
+// the height of their text.
+await check("a repo with forty boxes has rail rows as tall as any", async () => {
+  const few = extraBoxes;
+  extraBoxes = [...few, ...Array.from({ length: 40 }, (_, i) => ({ name: `alpha-node-${i}`, repo: "alpha", state: "working", branch: "main" }))];
+  try {
+    await page.evaluate(() => loadBoxes());
+    if (!(await until(async () => (await page.locator("#railbody .rbox").count()) > 40))) throw new Error("the rail does not list them");
+    const tall = await page.locator("#railbody .rbox").evaluateAll(els => [...new Set(els.map(e => Math.round(e.getBoundingClientRect().height)))]);
+    if (JSON.stringify(tall) !== "[26]") throw new Error(`its rows are ${tall} px tall`);
+  } finally { extraBoxes = few; await page.evaluate(() => loadBoxes()); }
 });
 // SKEIN-2072. Both adds are refused, so neither makes a box. What would make it fail: the repository
 // made for the first choice sent whatever is chosen after it.

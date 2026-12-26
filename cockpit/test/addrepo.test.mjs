@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   ADD_REPO_FOLDER_MAX_BYTES, ADD_REPO_FOLDER_MAX_FILES, ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderProblem, addRepoFolderSays, addRepoIdentities,
-  addRepoLocalBody, addRepoLocalNameProblem, addRepoLocalTarget, addRepoNameProblem, addRepoPasted,
+  addRepoBoxNameProblem, addRepoLocalBody, addRepoLocalNameProblem, addRepoLocalTarget, addRepoNameProblem, addRepoPasted,
   addRepoPushed, addRepoRows, addRepoSlugOf, addRepoSteps, addRepoSummary,
 } from "../src/addrepo.mjs";
 
@@ -176,4 +176,11 @@ test("the steps and the summary of a machine-only repo say nothing of GitHub", (
   assert.match(addRepoSteps({ local: "copy", slug: "c" })[0].note, /copies every branch and tag once/);
   assert.equal(addRepoSteps({ slug: "a/b" })[0].title, "Check access and clone");
   assert.equal(addRepoSummary({ slug: "notes", identity: "work", local: true, box: "first" }), "notes · only on this machine · no GitHub token · box first");
+});
+
+// SKEIN-2140. What would make it fail: a rule other than `fleet::valid_short_name`'s, which refuses
+// the box only once its repo has been added.
+test("a first box's name is judged as the server judges it, and an empty one is skein's to choose", () => {
+  for (const good of ["", "  ", "a", "swift-otter", "v2", "x".repeat(40)]) assert.equal(addRepoBoxNameProblem(good), "", JSON.stringify(good));
+  for (const bad of ["Bad", "a b", "a_b", "-a", "a-", "x".repeat(41)]) assert.notEqual(addRepoBoxNameProblem(bad), "", JSON.stringify(bad));
 });

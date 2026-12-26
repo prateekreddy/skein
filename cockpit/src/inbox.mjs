@@ -138,6 +138,7 @@ export function inboxItems(rows) {
       // "What it stops" as a dead login's is: the third part of what a fix line proposes.
       stops: r.if_declined || "",
       blocked: r.blocked || "",
+      failed: r.source === "box" && r.state === "failed",
       // A box's last message while it waits on you (SKEIN-2028): its own words, as markdown.
       last: r.source === "box" && typeof r.last_said === "string" ? r.last_said : "",
       id: r.id || (r.disk && r.disk.id) || "",
@@ -357,9 +358,11 @@ export const INBOX_STUCK = {
   question: "It is asking a question on its screen that did not reach the Inbox: answer it in its terminal.",
   "": "It stopped, and is waiting for you: only its terminal can take what it needs.",
 };
+// A box whose last start failed: nothing runs in it, so it has nothing to answer and takes no words.
+export const INBOX_NOT_STARTED = "Its last start failed, so nothing is running in it. Opening it starts it again.";
 export function inboxStuck(item) {
   if (!item || item.source !== "box") return null;
-  const says = Object.hasOwn(INBOX_STUCK, item.blocked || "") ? INBOX_STUCK[item.blocked || ""] : INBOX_STUCK[""];
+  const says = item.failed ? INBOX_NOT_STARTED : Object.hasOwn(INBOX_STUCK, item.blocked || "") ? INBOX_STUCK[item.blocked || ""] : INBOX_STUCK[""];
   return { says, last: String(item.last || "") };
 }
 
@@ -491,7 +494,7 @@ const INBOX_WRITE_GRANTS = [
 // message, whatever becomes of the item. Every item about a box has one of the two (SKEIN-2085).
 export function inboxAnswers(item, record) {
   const answers = inboxOwnAnswers(item, record);
-  if (!item || !item.box || answers.reply) return answers;
+  if (!item || !item.box || answers.reply || item.failed) return answers;
   // Not before its record is read: the field would turn into the answer's under what was typed.
   if ((INBOX_KINDS[item.source] || {}).record && !record) return answers;
   return { ...answers, words: text => ({ url: `/api/boxes/${encodeURIComponent(item.box)}/say`, method: "POST",
@@ -507,7 +510,7 @@ function inboxOwnAnswers(item, record) {
       send: { url: `/api/boxes/${enc(item.box)}/set-aside`, method: "POST", body: { finish: item.finish } } } };
   }
   if (item.source === "box") {
-    return { ...none, choices: [{ label: "Open the box", note: "Only its terminal can take this answer", open: item.box }] };
+    return { ...none, choices: [{ label: "Open the box", note: item.failed ? "Starts it again" : "Only its terminal can take this answer", open: item.box }] };
   }
   // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
   // and the page opens its terminal rather than sending anything.

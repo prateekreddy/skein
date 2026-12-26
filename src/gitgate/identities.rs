@@ -1400,7 +1400,18 @@ mod tests {
         }
         assert!(!token.exists(), "a box set to no identity keeps a token");
         assert_eq!(identity_questions(), Vec::new());
-        assert!(probe_credentials().is_empty());
+        // A repo that is not on GitHub is not one GitHub said a box may push to (SKEIN-2140).
+        crate::repos::update_repos(|all| {
+            all.push(crate::repos::Repo {
+                id: "notes".into(),
+                source: "/srv/notes".into(),
+                ..Default::default()
+            });
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        let checked = probe_credentials();
+        assert!(checked.is_empty(), "{checked:?}");
         assert!(credential_for("acme/web").is_none());
         assert_eq!(identity_committer("web-main").0, "");
         let refusal = grant_refusal_parts("web-main", "acme/other").unwrap();
