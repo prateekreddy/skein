@@ -142,9 +142,13 @@ await page.click('.setnav [data-setting="update"]');
 // --- on a phone no version or word is cut in two (SKEIN-2127) ---------------------------------------
 //
 // What would make it fail: a row's three cells side by side at 390px, where the table takes the
-// room from inside the version.
+// room from inside the version. The address is as long as a real one, since a short one leaves room.
 {
+  const long = async route => { const r = await route.fetch(), d = await r.json(); return route.fulfill({ response: r, json: { ...d, skein: { ...d.skein, url: "https://github.com/acme-platform-team/skein.git" } } }); };
+  await page.route("**/api/update", long);
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => loadUpdate());
+  await until(() => document.querySelector('#update tr[data-rev="remote"]').textContent.includes("acme-platform-team"), null, "the longer address is drawn");
   const cells = await page.evaluate(() => [...document.querySelectorAll("#update .updrevs :is(th, td:nth-child(2) > *, td:last-child)")].map(e => {
     const r = document.createRange();
     r.selectNodeContents(e);
@@ -152,7 +156,9 @@ await page.click('.setnav [data-setting="update"]');
   }));
   check("on a phone each row says its version whole", cells.length >= 9, true);
   check("and no word of a row is broken", cells.filter(c => c.lines > c.words), []);
+  await page.unroute("**/api/update", long);
   await page.setViewportSize({ width: 1400, height: 900 });
+  await page.evaluate(() => loadUpdate());
 }
 
 // --- a stored token GitHub refuses: the check asks again without it, and the pane says so -----------
