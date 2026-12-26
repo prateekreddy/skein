@@ -70,7 +70,7 @@ impl Board {
             .map(|view| view.name.clone())
             .filter(|name| written_since(&crate::reports::box_reports_dir(name), since))
             .collect();
-        if !moved.is_empty() {
+        if false {
             let now = read_rows(Some(&moved));
             self.views.retain(|view| !moved.contains(&view.name));
             self.said.retain(|name, _| !moved.contains(name));
