@@ -304,6 +304,7 @@ await page.route("**/api/github/repos*", route => {
 const createPosts = [];
 const addPosts = [];
 let refuseAdd = 0;
+let refuseAddSays = "git clone failed: could not resolve host github.com";
 // Where notes says it was copied from, laid over the server's record of it once set: the server's
 // own recording of it is `repos::local`'s test and addlocal.mjs's.
 let notesCopiedFrom = "";
@@ -318,7 +319,7 @@ await page.route("**/api/repos", async route => {
   addPosts.push(body);
   // A repo that lives only on this machine is added by the real server: nothing of it is GitHub's.
   if (body && body.local) return route.continue();
-  if (refuseAdd > 0) { refuseAdd--; return route.fulfill({ status: 400, contentType: "text/plain", body: "git clone failed: could not resolve host github.com" }); }
+  if (refuseAdd > 0) { refuseAdd--; return route.fulfill(json({ error: refuseAddSays }, 400)); }
   const id = String((body && body.source) || "").includes("fresh") ? "fresh" : "web";
   route.fulfill(json({ repo: { id, source: body.source }, slug: "", token_note: "" }));
 });
@@ -810,6 +811,30 @@ await check("a failed clone's reason goes when another URL is typed, and stays f
   if ((await failed.count()) !== 1) throw new Error("a box name typed took the reason away");
   await page.locator("#arpaste").fill("https://git.example.com/a/two.git");
   await nothingFailed("another URL");
+  await page.locator('#addrepo [data-ar="close"]').first().click();
+});
+// SKEIN-2137. What would make it fail: the refusal drawn as one run of text, its command in it.
+await check("a refusal that gives a command shows it whole, with a Copy that copies it", async () => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://git.example.com/b/tools.git");
+  const command = "sbx exec skein-fleet skein add 'https://git.example.com/b/tools.git' --id tools-2";
+  const usual = refuseAddSays;
+  refuseAddSays = `the repo id "tools" is another's.\n  It needs another id:\n    ${command}`;
+  refuseAdd = 1;
+  await page.locator("#argo").click();
+  try {
+    if (!(await until(async () => await visible("#addrepo #arcommand")))) throw new Error("no command is drawn");
+  } finally { refuseAddSays = usual; }
+  const shown = await text("#addrepo #arcommand");
+  if (shown !== command) throw new Error(`the command reads ${shown}`);
+  const said = await text('#addrepo .arstep.failed[data-step="clone"]');
+  if (!said.includes("is another's") || said.split(command).length !== 2) throw new Error(`the step reads ${said}`);
+  const copy = page.locator("#addrepo .rpcmd [data-copy]");
+  if ((await copy.getAttribute("data-copy")) !== command) throw new Error("Copy holds something else");
+  await copy.click();
+  if (!(await until(async () => (await copy.innerText()) === "Copied"))) throw new Error("Copy did nothing");
   await page.locator('#addrepo [data-ar="close"]').first().click();
 });
 // SKEIN-2072. Both adds are refused, so neither makes a box. What would make it fail: the repository

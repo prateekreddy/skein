@@ -758,6 +758,13 @@ fn with_turn_state(own: &str, turn_state: &serde_json::Value) -> serde_json::Val
     merged
 }
 
+/// Whether a store's `settings.json` sets nothing but what [`store_settings`] adds.
+pub(crate) fn only_defaults(text: &[u8]) -> bool {
+    let ours = store_settings(&serde_json::Value::Null);
+    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(text)
+        .is_ok_and(|set| set.keys().all(|key| ours.get(key).is_some()))
+}
+
 /// The store's `settings.json`, with skein's `tui`, `subagentPromptCacheTtl` and `statusLine`
 /// defaults added where the store sets none, and everything else in it, the repo's own hooks
 /// included, kept exactly. Idempotent. Pure — the testable core of `ensure_probe_in`.

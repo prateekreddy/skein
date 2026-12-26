@@ -183,6 +183,34 @@ fn ensure_repo_cache(store: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether anything a person, an agent or a box put there is in `store`, a repo's `store/`: anything
+/// but what skein writes into a new one ([`ensure_store`]) and the download cache. What cannot be
+/// read is taken for something.
+pub(crate) fn store_is_used(store: &Path) -> bool {
+    fn used(dir: &Path, skeins: &dyn Fn(&Path) -> bool) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return true;
+        };
+        entries.into_iter().any(|entry| {
+            let Ok(entry) = entry else { return true };
+            let path = entry.path();
+            match entry.file_type() {
+                _ if skeins(&path) => false,
+                Ok(kind) if kind.is_dir() => used(&path, skeins),
+                _ => true,
+            }
+        })
+    }
+    let data = store.join(STORE_NAME);
+    let read = |path: &Path| fs::read(path).unwrap_or_default();
+    used(store, &|path| {
+        path == store.join("cache")
+            || path == data.join("skein")
+            || (path == data.join("README.md") && is_a_store_readme(&read(path)))
+            || (path == data.join("settings.json") && crate::probes::only_defaults(&read(path)))
+    })
+}
+
 /// The name a managed store sits under in `repos/<id>/store/`, since SKEIN-1330.
 ///
 /// `data` and not `.claude`: Claude Code treats any path that is, or resolves to, something under a

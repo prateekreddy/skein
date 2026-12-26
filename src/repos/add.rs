@@ -84,33 +84,7 @@ fn add_repo_with_token_with(
         AddToken::Credential(c) if c.trim().is_empty() => AddToken::None,
         chosen => chosen,
     };
-    let id = id
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| repo_id_from_source(source));
-    if id.is_empty() {
-        return Err(no_id_in_source(source));
-    }
-    // **This is the one place a repo id is ever minted**, so it is the one place the id has to be
-    // checked — and everything that later joins an id onto a path (`mirror_path` here) reads it
-    // back out of `repos.json` and is safe by that. The alternative, a guard at each join, is the shape that
-    // left two review routes writing outside `~/.skein`.
-    //
-    // `POST /api/repos {"id": "../../x"}` wrote a bare git mirror at `<home>/repos/../../x/mirror`
-    // before this line existed; reproduced against a running server, not reasoned.
-    if !valid_name(&id) {
-        return Err(repo_id_refusal(&id));
-    }
-    // **A visiting repo's prefix is skein's own** (SKEIN-1796): the job queue ranks a job after
-    // every one of this machine's own when its repo id starts with it (`VISITING_PREFIX`), so a repo
-    // of the person's named so would have its jobs wait behind everyone else's.
-    if id.starts_with(VISITING_PREFIX) {
-        return Err(format!(
-            "{id:?} cannot be a repo id: ids starting with `{}` are kept for the boxes that run \
-             another machine's jobs here, and a repo of yours named so would have its jobs wait \
-             behind every other repo's. Pass `--id <name>` to choose another.",
-            VISITING_PREFIX
-        ));
-    }
+    let id = id_for(source, id)?;
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
     // cross-box memory/mailbox/skills/statusline. Always skein's own, under its home, named `data`
     // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). An add takes
@@ -152,7 +126,8 @@ fn add_repo_with_token_with(
         }
     };
     // Before anything is written: the store and the mirror are both named by the id, so going on
-    // would fetch this repository into the other one's mirror (SKEIN-1505).
+    // would fetch this repository into the other one's mirror (SKEIN-1505), or start it with the
+    // files of one that was removed (SKEIN-2137).
     if let Some(why) = id_collision(&load_repos(), &id, source) {
         return Err(why);
     }
@@ -164,7 +139,6 @@ fn add_repo_with_token_with(
     if let Some(why) = store_refusal(&store, &id) {
         return Err(why);
     }
-    ensure_store(&store)?;
 
     let mut repo = Repo {
         id: id.clone(),
@@ -234,25 +208,19 @@ fn add_repo_with_token_with(
     }
     let mirror = ensure_mirror_at_add(&repo, offered, true, git_env)?;
     drop(given);
+    // Another add of the same id may have made that mirror since this one looked.
+    if let Some(why) = id_collision(&load_repos(), &id, source) {
+        return Err(why);
+    }
+    // After the clone, so an add that fails there leaves nothing under the id to be told apart
+    // from a removed repo's files.
+    ensure_store(&store)?;
     // A mirror kept from before (a repo removed and added again keeps its files) still fetches from
     // whatever it was pointed at, which may be the same repository spelled another way.
     // `id_collision` has already said it is this same repository, so it is pointed at what was
     // typed (SKEIN-1671). A mirror this add just cloned already is.
-    if origin_as_configured(&mirror).as_deref() != Some(source.trim()) {
-        let mut set = Command::new("git");
-        set.arg("-C")
-            .arg(&mirror)
-            .args(["remote", "set-url", "origin", source.trim()]);
-        let out = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10))?;
-        if !out.status.success() {
-            return Err(set_url_refusal(
-                source,
-                &id,
-                &mirror,
-                String::from_utf8_lossy(&out.stderr).trim(),
-            ));
-        }
-    }
+    point_mirror(&mirror, source.trim())
+        .map_err(|git| set_url_refusal(source, &id, &mirror, &git))?;
     let saved = match token {
         AddToken::None => Ok(None),
         AddToken::Paste(t) => crate::gitgate::store_repo_token_reaching(&slug, t).map(Some),
@@ -322,6 +290,69 @@ fn add_repo_with_token_with(
     })
 }
 
+/// Have `mirror` fetch from `origin`, if it does not already; or git's words for why not.
+pub(super) fn point_mirror(mirror: &Path, origin: &str) -> Result<(), String> {
+    if origin_as_configured(mirror).as_deref() == Some(origin) {
+        return Ok(());
+    }
+    let mut set = Command::new("git");
+    set.arg("-C")
+        .arg(mirror)
+        .args(["remote", "set-url", "origin", origin]);
+    let out = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+}
+
+/// The id a repo at `source` is added under: `given`, or the last part of its address.
+///
+/// **This is the one place a repo id is ever minted**, so it is the one place the id has to be
+/// checked — and everything that later joins an id onto a path (`mirror_path`) reads it back out of
+/// `repos.json` and is safe by that. The alternative, a guard at each join, is the shape that left
+/// two review routes writing outside `~/.skein`.
+///
+/// `POST /api/repos {"id": "../../x"}` wrote a bare git mirror at `<home>/repos/../../x/mirror`
+/// before this existed; reproduced against a running server, not reasoned.
+fn id_for(source: &str, given: Option<&str>) -> Result<String, String> {
+    let id = given
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| repo_id_from_source(source));
+    if id.is_empty() {
+        return Err(no_id_in_source(source));
+    }
+    if !valid_name(&id) {
+        return Err(repo_id_refusal(&id));
+    }
+    // **A visiting repo's prefix is skein's own** (SKEIN-1796): the job queue ranks a job after
+    // every one of this machine's own when its repo id starts with it (`VISITING_PREFIX`), so a repo
+    // of the person's named so would have its jobs wait behind everyone else's.
+    if id.starts_with(VISITING_PREFIX) {
+        return Err(format!(
+            "{id:?} cannot be a repo id: ids starting with `{}` are kept for the boxes that run \
+             another machine's jobs here, and a repo of yours named so would have its jobs wait \
+             behind every other repo's. Pass `--id <name>` to choose another.",
+            VISITING_PREFIX
+        ));
+    }
+    Ok(id)
+}
+
+/// Why a repository about to be made at `source` could not then be added, said before it is made
+/// (SKEIN-2137).
+pub fn new_repo_refusal(source: &str) -> Option<String> {
+    let why = match id_for(source, None) {
+        Ok(id) => id_collision(&load_repos(), &id, source)?,
+        Err(why) => why,
+    };
+    // Its own name is the person's to choose still, so no command is needed for another id.
+    let why = why.split("\n").next().unwrap_or_default();
+    Some(format!(
+        "{why}\n  Nothing was made on GitHub. Give the new repository another name."
+    ))
+}
+
 /// Why a repo was refused for want of an id, and the two ways to give one (SKEIN-752). The add
 /// dialog sends no id, so the address is the one it can fix; a command takes `--id` as well, and is
 /// named only by its flag, since no shell the person has holds a `skein` (SKEIN-1939).
@@ -346,60 +377,6 @@ fn set_url_refusal(source: &str, id: &str, mirror: &Path, git: &str) -> String {
          on the fleet is what failed; once it succeeds, add {id} again.",
         mirror.display()
     )
-}
-
-/// Why `add` must refuse this id, if it already names a **different** repository (SKEIN-1505).
-///
-/// The id defaults to the last path segment, so `owner-b/tools` after `owner-a/tools` asked for the
-/// same id, and the second replaced the first while its store, memory and boxes stayed.
-///
-/// Re-adding the same repository stays allowed, however its URL is spelled. So does replacing an
-/// entry registered from a path whose remote cannot be read: adding it again by URL is the way
-/// forward the repo card gives it (SKEIN-812).
-fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
-    let held = repos.iter().find(|r| r.id == id)?;
-    // A repo that lives only on this machine has no remote to compare, and its master copy is the
-    // one place its history is kept: an add that took its id would use that copy as the new repo's
-    // mirror and fetch another repository's branches into it (SKEIN-1660).
-    if held.machine_only {
-        return Some(format!(
-            "the repo id {id:?} is already a repo that lives only on this machine, so adding \
-             {source} under it would fetch into its master copy, the only copy of its history. \
-             Nothing was changed.\n  It needs another id: from a command, `--id <id>` gives \
-             one; the add dialog names a repo after its address and cannot."
-        ));
-    }
-    let theirs = repo_origin_url(held).filter(|url| registrable_source(url).is_ok())?;
-    if same_remote(&theirs, source) {
-        return None;
-    }
-    let suggested = crate::gitgate::slug_from_url(source)
-        .map(|slug| slug.replace('/', "-"))
-        .filter(|name| valid_name(name) && !repos.iter().any(|r| r.id == *name))
-        .unwrap_or_else(|| "<id>".to_string());
-    Some(format!(
-        "the repo id {id:?} is already {theirs}, so adding {source} under it would replace that \
-         repo and leave its store, memory and boxes pointing at the wrong one. Nothing was \
-         changed.\n  It needs another id, such as {suggested}: from a command, `--id {suggested}` \
-         gives it; the add dialog names a repo after its address and cannot."
-    ))
-}
-
-/// Do these two URLs reach the same repository? By `owner/name` on GitHub, which ignores case, and
-/// by host and path elsewhere, where a path's case is the host's to interpret.
-fn same_remote(a: &str, b: &str) -> bool {
-    use crate::gitgate::{same_repo, slug_from_url};
-    if let (Some(a), Some(b)) = (slug_from_url(a), slug_from_url(b)) {
-        return same_repo(&a, &b);
-    }
-    let place = |url: &str| {
-        let url = url.trim().trim_end_matches('/');
-        let url = url.strip_suffix(".git").unwrap_or(url);
-        let rest = url.split_once("://").map_or(url, |(_, r)| r);
-        let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
-        rest.replacen(':', "/", 1)
-    };
-    place(a) == place(b)
 }
 
 /// Why `add` must refuse this store, if the fleet would decline to mount it. `None` when the fleet
@@ -458,6 +435,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let first = Repo {
             id: "tools".into(),
             source: "https://127.0.0.1:1/owner-a/tools.git".into(),
@@ -470,7 +451,7 @@ mod tests {
         let second = "https://127.0.0.1:1/owner-b/tools.git";
         let why = add_repo(second, None).expect_err("the id belongs to another repo");
         assert!(
-            why.contains(&first.source) && why.contains(second) && why.contains("--id <id>"),
+            why.contains(&first.source) && why.contains(second) && why.contains("--id tools-2"),
             "the refusal does not name both repos and a way to choose an id: {why}"
         );
         assert_eq!(
@@ -565,6 +546,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let held = |source: &str| {
             vec![Repo {
                 id: "tools".into(),
@@ -618,7 +603,12 @@ mod tests {
             "https://github.com/b/tools.git",
         )
         .unwrap();
-        assert!(why.contains("--id b-tools"), "no id to copy: {why}");
+        assert!(
+            why.ends_with(
+                "\n    sbx exec skein-fleet skein add 'https://github.com/b/tools.git' --id b-tools"
+            ),
+            "no whole command to copy: {why}"
+        );
         assert_eq!(
             id_collision(
                 &held("https://github.com/a/x"),
@@ -647,6 +637,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let checkout = tempdir();
         origin_repo(&checkout);
 
@@ -722,26 +716,26 @@ mod tests {
     /// **skein's own default store is under the volume and is NOT refused** — the one store a
     /// repo can be added with since `--store` went (SKEIN-1607).
     ///
-    /// It gets past the guard and fails later, at the clone of an address that answers nothing,
-    /// and the proof it got past it is that the store was scaffolded: `ensure_store` runs after the
-    /// guard and before the clone. Flipping `exposure_among` to refuse everything under the volume
-    /// (dropping the `repos/`/`boxes/` exception) fails the assertion here.
+    /// The add gets past the guard and fails at the clone, which comes after it, of an address that
+    /// answers nothing. Flipping `exposure_among` to refuse everything under the volume (dropping
+    /// the `repos/`/`boxes/` exception) fails the assertion here.
     #[test]
     fn the_default_store_is_accepted() {
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let source = "https://127.0.0.1:1/thing.git";
 
         let why = add_repo(source, Some("thing"))
             .expect_err("nothing answers at that address, so the clone fails");
         assert!(
-            !why.contains("skein's own volume")
-                && crate::state::home::repo_store(&home, "thing")
-                    .join("data")
-                    .is_dir(),
-            "skein's default store was refused, or not scaffolded: {why}"
+            !why.contains("skein's own volume") && why.contains("mirroring https://127.0.0.1:1"),
+            "skein's default store was refused: {why}"
         );
     }
 

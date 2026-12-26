@@ -346,6 +346,12 @@ pub fn create_repo(id: &str, owner: &str, name: &str, private: bool) -> Result<C
     };
     let mine = owner.is_empty() || owner.eq_ignore_ascii_case(&identity.login);
     let org = (!mine).then_some(owner);
+    let account = if mine { &identity.login } else { owner };
+    if let Some(why) =
+        crate::repos::new_repo_refusal(&format!("https://github.com/{account}/{name}.git"))
+    {
+        return Err(why);
+    }
     let mut tokens: Vec<&WriteCredential> = identity
         .credentials
         .iter()
@@ -717,5 +723,50 @@ mod tests {
             "{why}"
         );
         assert!(api.asked()[1..].iter().all(|a| a == "POST /user/repos"));
+    }
+
+    /// **A repository skein could not then add is not made** (SKEIN-2137): its name is the id of a
+    /// registered repo, of one that was removed, or no id at all.
+    ///
+    /// What fails it: `create_repo` not asking `repos::new_repo_refusal`. GitHub is then asked.
+    #[test]
+    fn a_repository_whose_name_skein_has_is_not_made() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        identity_holding(&home, &[("cl", "classic")]);
+        let api = Github::start(vec![]);
+        env.set("SKEIN_GITHUB_API", &api.url);
+        let there = "https://github.com/other/there.git";
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "there".into(),
+            source: there.into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let mirror = crate::repos::mirror_path("gone");
+        for dir in ["objects", "refs"] {
+            std::fs::create_dir_all(mirror.join(dir)).unwrap();
+        }
+        std::fs::write(mirror.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let gone = "https://github.com/other/gone.git";
+        let origin = format!("[remote \"origin\"]\n\turl = {gone}\n");
+        std::fs::write(
+            mirror.join("config"),
+            format!("[core]\n\tbare = true\n{origin}"),
+        )
+        .unwrap();
+        for (name, says) in [
+            ("there", there),
+            ("gone", gone),
+            (".github", "starting with a dot"),
+            ("visiting-tools", "another machine's jobs"),
+        ] {
+            let why = create_repo("work", "acme", name, true).expect_err(name);
+            assert!(
+                why.contains(says) && why.contains("Give the new repository another name"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(api.asked(), [""; 0], "GitHub was asked to make one");
     }
 }

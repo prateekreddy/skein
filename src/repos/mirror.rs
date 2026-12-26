@@ -734,7 +734,7 @@ mod tests {
         );
         // And its origin is where the code really comes from, so a fetch goes to the right place.
         assert_eq!(
-            crate::util::resolved(&remote_origin_url(&mirror.to_string_lossy()).unwrap()),
+            crate::util::resolved(&origin_as_configured(&mirror).unwrap()),
             crate::util::resolved(&checkout.to_string_lossy()),
             "a mirror fetches from the source its repo was registered with"
         );
@@ -951,7 +951,7 @@ mod tests {
         // two questions have the same answer, which is exactly why they had to be separated for the
         // path-source case below.
         assert_eq!(
-            remote_origin_url(&mirror.to_string_lossy()).unwrap(),
+            origin_as_configured(&mirror).unwrap(),
             upstream.to_string_lossy()
         );
         assert_eq!(
@@ -1010,9 +1010,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            crate::util::resolved(
-                &remote_origin_url(&mirror_path("skein").to_string_lossy()).unwrap()
-            ),
+            crate::util::resolved(&origin_as_configured(&mirror_path("skein")).unwrap()),
             crate::util::resolved(&checkout.to_string_lossy()),
             "the mirror must fetch from the checkout it was made from"
         );

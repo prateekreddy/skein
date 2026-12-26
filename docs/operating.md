@@ -230,6 +230,11 @@ push is the GitHub identity it uses, set up under Settings → GitHub identities
 with **New box** on the repo's page, or ⌘K → "New box…" and the repo; it is named
 `<repo>-<two words>`, such as `app-quiet-otter`.
 
+Removing a repo deletes its boxes and leaves its files: its mirror, memory, shared files and rules.
+Add the same repo again and it finds them. Another repo whose address ends in the same name is
+refused, as it is while the first one is still here, and the refusal gives the command that adds it
+under a name of its own (`--id`).
+
 The registry lives at `~/.skein/repos.json` (override the home with `$SKEIN_HOME`). The kit that
 provisions a box is embedded in the binary and installed under the fleet root — no repo-side kit
 needed. The agent runs inside a `skein-agent` tmux session, so reconnecting (attach) re-joins the **same** live

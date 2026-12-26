@@ -439,6 +439,22 @@ fn a_taken_repo_id_or_box_key_is_refused_before_anything_lands() {
         "{said}"
     );
     assert!(!fx.fleet.join("web-one").exists());
+    fs::remove_dir_all(fx.fleet.join(".skein/reports/web-one")).unwrap();
+
+    // What a repo removed here left, which is another's: said whose (SKEIN-2137).
+    let mirror = fx.to.join("repos/web/mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    git_in(&mirror, &["init", "-q", "--bare"]);
+    let other = "https://git.example.test/other/web.git";
+    git_in(&mirror, &["remote", "add", "origin", other]);
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains(&format!("They are of {other}")) && said.contains("Remove those files here"),
+        "{said}"
+    );
+    assert_eq!(fx.rows(&fx.to).len(), 0);
 }
 
 /// Every path under `dir`, relative to it, sorted: what a refusal must leave as it found it. Not

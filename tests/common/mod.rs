@@ -456,6 +456,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("mail_provenance", &[JQ, FLOCK, GIT]),
     // A moved box's checkout is a real repository with a worktree (SKEIN-1746, SKEIN-1747).
     ("move_repo", &[GIT]),
+    // The repos added and removed are real ones (SKEIN-2137).
+    ("removed_repo", &[GIT]),
     // Every lane is a real worktree of a real repository (SKEIN-1374).
     ("plugin_lanes", &[GIT]),
     // **`tmux` was always needed here and was written down nowhere** (SKEIN-765). Every spawn in
