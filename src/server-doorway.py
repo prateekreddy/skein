@@ -739,7 +739,7 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
     # The last thing in the log until a reload, which is where `STOPPED` sends an owner.
     sys.stderr.write(
         "server-doorway: skein is stopped. When you have dealt with it, run this on your host to "
-        f"start skein again: {owners['command']}\n"
+        "start skein again\n"
     )
     serve_stopped(door, skein_dir, owners, state)
     return False
