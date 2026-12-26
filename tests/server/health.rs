@@ -256,4 +256,13 @@ fn doctor_prints_what_still_runs_and_belongs_to_no_box() {
         before,
         "doctor asked docker what the server had found"
     );
+
+    // What has ended since is not said, with nobody looking again (SKEIN-2135).
+    std::fs::write(cgroup.join("skein/box-old/cgroup.procs"), "").unwrap();
+    let said = doctor(addr.rsplit(':').next().unwrap());
+    assert!(
+        said.contains("pg-scratch") && !said.contains("box-old"),
+        "{said}"
+    );
+    assert_eq!(looks(), before, "docker was asked again");
 }

@@ -4342,7 +4342,7 @@ function leftRunning(unowned, every) {
   const note = [
     said.some(s => s.offers.length)
       && "Skein stops and deletes none of this. Run a command below on the host, unless it says to run it elsewhere.",
-    mins > 0 && `Skein looks every ${mins === 1 ? "minute" : `${mins} minutes`}, so this can be that much out of date.`,
+    mins > 0 && `What has ended goes from here by itself. Skein looks for more every ${mins === 1 ? "minute" : `${mins} minutes`}.`,
   ].filter(Boolean).join(" ");
   return { note, said };
 }

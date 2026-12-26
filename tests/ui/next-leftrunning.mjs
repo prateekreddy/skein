@@ -14,6 +14,7 @@
 // - `leftRunningPart()` gone from `renderFleet`: "… says the container and the deleted box's …".
 // - `unowned_said` saying nothing for a docker that did not answer: "a Docker that did not answer …".
 // - `leftRunning` drawing a panel for an empty answer: "nothing is drawn when nothing was found".
+// - `leftRunningEnded` not asked, or the report not reading what ended: "a deleted box's processes …".
 // - `leftRunningLooked` reading only once: "it goes when a later look finds nothing".
 //
 //   node tests/ui/next-leftrunning.mjs        SKEIN_LEFT_SHOTS=<dir> keeps a picture at each width
@@ -108,7 +109,7 @@ for (const width of [1440, 390]) {
       "1 container belongs to no box skein can name: pg-scratch (210M memory, 3.0G on disk).",
       "alpha-old no longer exists, but 3 of its processes still run, using 180M of memory.",
       "Skein stops and deletes none of this.",
-      "Skein looks every 10 minutes",
+      "Skein looks for more every 10 minutes",
     ]) if (!said.includes(want)) throw new Error(`it does not say ${JSON.stringify(want)}: ${said}`);
     if (/cgroup/i.test(await left.locator("p").allInnerTexts().then(t => t.join(" ")))) throw new Error(`a person is told of cgroups: ${said}`);
     const commands = await left.locator(".rpcmd .mono").allInnerTexts();
@@ -132,6 +133,13 @@ await check("its only buttons copy, and copy the command as shown", async () => 
 await check("docker was only ever asked what runs", async () => {
   const asked = found.asked();
   if (!asked.includes("inspect") || asked.some(v => v !== "ps" && v !== "inspect")) throw new Error(`docker was asked ${JSON.stringify(asked)}`);
+});
+await check("a deleted box's processes go from the list soon after they end, with no new look", async () => {
+  const [asked, seen] = [found.asked().length, await found.page.evaluate(() => LR.seen)];
+  fs.writeFileSync(path.join(root, "found", "cgroup", "skein", "alpha-old", "cgroup.procs"), "");
+  await left.getByText("alpha-old").first().waitFor({ state: "detached", timeout: 9000 });
+  if (!(await left.innerText()).includes("pg-scratch")) throw new Error("the container that still runs went too");
+  if (found.asked().length !== asked || (await found.page.evaluate(() => LR.seen)) !== seen) throw new Error("docker was asked again");
 });
 await check("it goes when a later look finds nothing", async () => {
   await found.page.route("**/api/health", async route => {

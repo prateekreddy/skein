@@ -3236,7 +3236,8 @@ document.getElementById("loginterm-close").addEventListener("click", closeLogin)
 //
 // Under Memory on the Fleet page, only when there is something to say (`leftRunning`,
 // cockpit/src/leftrunning.mjs). The server looks on a loop of its own, so `/api/health` is asked when
-// the event stream says that loop ended a pass, and on no clock here.
+// the event stream says that loop ended a pass; and, while something is listed and the page is in
+// front, every few seconds, because its answer leaves out what has ended since.
 const LR = { unowned: null, seen: "", every: 0, asking: "" };
 
 async function leftRunningLooked(list) {
@@ -3250,6 +3251,17 @@ async function leftRunningLooked(list) {
   Object.assign(LR, { unowned: health.unowned, seen: pass.ended, every: pass.every });
   renderFleet();
 }
+
+async function leftRunningEnded() {
+  if (document.hidden || LR.asking || !document.getElementById("fleetleft")?.offsetParent) return;
+  const pass = LR.seen;
+  const health = await readJson("/api/health").catch(() => null);
+  if (!health || LR.seen !== pass || LR.asking || JSON.stringify(health.unowned) === JSON.stringify(LR.unowned)) return;
+  LR.unowned = health.unowned;
+  renderFleet();
+}
+setInterval(leftRunningEnded, 5000);
+document.addEventListener("visibilitychange", leftRunningEnded);
 
 function leftRunningPart() {
   const left = leftRunning(LR.unowned, LR.every);
