@@ -1,114 +1,46 @@
 name: try
-
-# **One test, run N times, on the runner the suite is judged on (SKEIN-1904).** A lane proves its
-# sabotage here (`expect = "fail"`: every run must fail on the test) and loops a flake here (`repeats`
-# up to 200), instead of on the owner's machine. Push a branch named `try/<anything>` whose root holds
-# a `.ci-try.toml`; `.github/try.py` says what goes in it, and CONTRIBUTING.md, "Trying one test on
-# CI", says how a lane uses it. A `node = "cockpit/test/<file>.test.mjs"` in place of `binary` runs
-# one of the cockpit's node unit tests instead — the `cockpit-tests` gate's, which `ci.yml` runs in
-# `check` — on that job's node, with no Rust built (SKEIN-1930). A `plugin =
-# "src/plugin/tests/<file>.test.ts"` runs one file of skein's plugin tests with `claude plugin test`,
-# on the `plugin` job's node and pinned Claude Code, with no Rust built either. `ci.yml` does not run
-# on `try/**`, and refuses `.ci-try.toml` everywhere it does run, so a try file cannot reach master.
-#
-# A `workflow_dispatch` takes the five cargo fields as inputs, on any branch, with no file; a node
-# or plugin test is tried from a file only.
 on:
   push:
     branches: ["try/**"]
-  workflow_dispatch:
-    inputs:
-      binary:
-        description: '"lib", or a tests/ binary by name, e.g. "cli_add_local"'
-        required: true
-      filter:
-        description: "The test filter given to the binary after `--`"
-        required: true
-      exact:
-        description: "Pass --exact, so the filter must be one test's full name"
-        type: boolean
-        default: false
-      repeats:
-        description: "How many runs, 1 to 200"
-        required: true
-        default: "1"
-      expect:
-        description: "pass: every run must pass. fail: every run must fail on the test, not on a build or a skip"
-        type: choice
-        options: [pass, fail]
-        default: pass
-
-# A second push to the same try branch supersedes the first: the answer wanted is about the newer one.
-concurrency:
-  group: try-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
-
 jobs:
-  try:
+  measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # Set for the build and the listing too, not only the runs, so nothing that reads it at build
-    # time makes the first run rebuild — a build inside a run would be read as that run failing.
     env:
-      SKEIN_TESTS_NO_SKIP: "1"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
         with:
-          # The `test` job's checkout, for its reason: two drift tests read the `upstream/sync`
-          # submodule and skip without it.
-          submodules: true
-      # First, so a skip below has its explanation above it: the kernel, and whether it speaks
-      # Landlock and at which ABI, are what the isolation tests' guards ask about.
-      - run: python3 .github/try.py platform
-      # Checked before anything is built, so a typo costs seconds rather than a compile.
-      - id: plan
-        run: python3 .github/try.py plan
-        env:
-          TRY_BINARY: ${{ inputs.binary }}
-          TRY_FILTER: ${{ inputs.filter }}
-          TRY_EXACT: ${{ inputs.exact }}
-          TRY_REPEATS: ${{ inputs.repeats }}
-          TRY_EXPECT: ${{ inputs.expect }}
-      # A node test's machine is `ci.yml`'s `check` job's, where the `cockpit-tests` gate runs: its
-      # checkout and this node, and nothing of the suite's below, which a cargo try alone needs.
-      - if: steps.plan.outputs.kind == 'node' || steps.plan.outputs.kind == 'plugin'
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      # A plugin test's machine is `ci.yml`'s `plugin` job's: that node, and the Claude Code the one
-      # pin names, installed the same way. No TypeScript: a try runs the tests, not the type check.
-      - if: steps.plan.outputs.kind == 'plugin'
-        run: npm install -g "@anthropic-ai/claude-code@$(tr -d '[:space:]' < src/claude-code.version)"
-      - if: steps.plan.outputs.kind == 'cargo'
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-      # The `test` job's cache key, so a try starts from master's build of the same targets. Never
-      # saved from here: a try branch is short-lived, and a cache per try branch would crowd the
-      # repository's quota out from under the caches `ci.yml` keeps.
-      - if: steps.plan.outputs.kind == 'cargo'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: suite
-          save-if: false
-      # The same machine `ci.yml`'s `test` and `coverage` jobs run the suite on, from the one action
-      # all three use, so a test that passes or skips here does so for the reasons it would there.
-      - if: steps.plan.outputs.kind == 'cargo'
-        uses: ./.github/actions/suite-machine
-      # Built once, as its own step, so a build error is a red step named for the build and never
-      # counted as a run — least of all as the failure an `expect = "fail"` is waiting for.
-      - if: steps.plan.outputs.kind == 'cargo'
-        run: |
-          set -euo pipefail
-          read -ra target < <(python3 -c 'import json,os; print(" ".join(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "try-plan.json")))["cargo"]))')
-          cargo test --locked --no-run "${target[@]}"
-      - run: python3 .github/try.py run
-      - uses: actions/upload-artifact@v6
-        if: ${{ !cancelled() }}
-        with:
-          name: try-logs
-          path: ${{ runner.temp }}/try-logs
-          if-no-files-found: ignore
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -q && sudo apt-get install -y -q tmux strace; nproc; uname -r; df -h /tmp; strace --version | head -1
+      - run: |
+          set -eux
+          echo "M=$PWD/measure" >> "$GITHUB_ENV"
+          git worktree add ../old 96ea812bf479df6369933e56f0032678a9c90df8; git worktree add ../new "$(cat measure/NEW)"
+          for t in old new; do
+            cp measure/busy.rs measure/idle.rs ../$t/tests/server/
+            grep -q '^mod busy;' ../$t/tests/server/main.rs || sed -i 's/^mod idle;/mod busy;\nmod idle;/' ../$t/tests/server/main.rs
+          done
+          (cd ../old && cargo test --locked --no-run --test server)
+          cp -r ../old/target ../new/target
+          (cd ../new && cargo clean -p skein)
+          (cd ../new && cargo test --locked --no-run --test server)
+          for t in old new; do (cd ../$t; b=$(cargo test --locked --no-run --test server --message-format=json 2>/dev/null | python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads,sys.stdin) if m.get("executable") and m["target"]["name"]=="server"][-1])'); test -x "$b"; echo "BIN_$t=$b" >> "$GITHUB_ENV"); done
+      - run: |
+          ! cmp ../old/target/debug/skein-server ../new/target/debug/skein-server
+          for t in old new; do b=BIN_$t; BUSY_WARM=5 BUSY_WINDOW=5 bash measure/run.sh $t-smoke ../$t ${!b} 1; done
+          ! grep -L '^BUSY ' $RUNNER_TEMP/out/*-smoke.log | grep .
+      - run: |
+          for p in 1 0; do for r in "old 1" "new 1" "new 2" "old 2" "old 3" "new 3"; do set -- $r
+            b=BIN_$1; bash measure/run.sh $1-p$p-$2 ../$1 ${!b} $p; done; done
+      - run: |
+          for r in 1 2; do for t in old new; do b=BIN_$t; BUSY_LATE=1 BUSY_WARM=10 BUSY_WINDOW=5 bash measure/run.sh $t-late$r ../$t ${!b} 1; done; done
+      - run: |
+          for p in 1 0; do for t in old new; do b=BIN_$t; bash measure/run.sh $t-p$p-strace ../$t ${!b} $p strace; done; done
