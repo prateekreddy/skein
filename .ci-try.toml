@@ -1,0 +1,5 @@
+binary = "browser_suites"
+filter = "the_cockpit_suites_that_drive_a_browser_pass_or_report_that_they_were_skipped"
+exact = true
+repeats = 1
+expect = "fail"

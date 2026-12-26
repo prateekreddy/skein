@@ -23,7 +23,7 @@ marked.use({
 // answered at all.
 const boxAsk = url => ask(url, { line: 200, away: "the host is not answering" });
 const filesPane = document.getElementById("bp-files");
-const filesAt = new Map();   // box -> { dir, file, places, asked }: `asked` counts the folders asked for
+const filesAt = new Map();   // box -> { dir, file, places }
 const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;
 const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const filesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "files";
@@ -49,18 +49,16 @@ async function showFiles(name) {
 }
 async function listDir(name, dir) {
   const st = filesAt.get(name);
-  const turn = st.asked = (st.asked || 0) + 1;
   let d;
   try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }
   catch (e) {
-    if (!filesShown(name) || turn !== st.asked) return;
+    if (!filesShown(name)) return;
     const note = `<div class="note" id="fnote">could not open /${esc(dir)}: ${esc(e.message)}</div>`;
     const view = filesPane.querySelector(".fview");
     if (view) view.innerHTML = note; else filesPane.innerHTML = note;
     return;
   }
-  // The folder pressed last is the one shown, whichever answer comes last.
-  if (!filesShown(name) || turn !== st.asked) return;
+  if (!filesShown(name)) return;
   st.dir = d.path || "";
   if (d.places) st.places = filesPlaces(d.places);
   const crumbs = filesCrumbs(st.dir).map(c => `<button type="button" class="fcr" data-dir="${esc(c.path)}">${esc(c.label)}</button>`).join(`<span class="dim">/</span>`);

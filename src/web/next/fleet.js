@@ -11,7 +11,7 @@
 // while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
 // queue's last tick, a file read, asked for on the same beat while here, and otherwise when the
 // event stream says it changed (`loadJobs`, boot.js), which is what the rail's count is drawn from.
-const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set(), jobSaid: "", finishedOpen: false };
+const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set(), finishedOpen: false };
 try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
 
 const flUse = c => c
@@ -188,7 +188,6 @@ function renderFleet() {
     + (q.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
     + (NX.jobs && NX.jobs.unread ? `<div class="note fstale" id="fqueueunread">${esc(cannotRead(NX.jobs.unread))}</div>` : "")
     + flBar(fleetCoresBar(NX.jobs, NX.res))
-    + (FL.jobSaid ? `<div class="note fstale" id="fleetjobsaid" role="status">${esc(FL.jobSaid)}</div>` : "")
     + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
     + flQueue(q) + `</section>`;
 
@@ -256,15 +255,6 @@ async function loadFleet() {
 // queue is its tick not turning, which no event from it can say (loadFleet, above).
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
-// Send the owner's press on a job, and answer what to say of it: the server's reason when it
-// refused, `slow` when it took the press and the queue has not acted on it yet, else nothing.
-// `did` is the field of the answer that says the queue has.
-async function flJobPress(send, did, not, slow) {
-  try {
-    const d = await send();
-    return d && d[did] === false ? slow : "";
-  } catch (e) { return `${not}: ${e.message}`; }
-}
 document.getElementById("fleetlist").addEventListener("click", async e => {
   if (e.target.closest("[data-finished]")) { FL.finishedOpen = !FL.finishedOpen; renderFleet(); return; }
   const b = e.target.closest("[data-box]:not([data-stop]):not([data-front])");
@@ -273,12 +263,10 @@ document.getElementById("fleetlist").addEventListener("click", async e => {
   if (front) {
     const key = `${front.dataset.box}/${front.dataset.id}`;
     FL.fronting.add(key);
-    FL.jobSaid = "";
     renderFleet();
-    FL.jobSaid = await flJobPress(
-      () => ask(`/api/fleet/jobs/${encodeURIComponent(front.dataset.box)}/${encodeURIComponent(front.dataset.id)}/front`, { method: "POST" }),
-      "moved", `The job of ${front.dataset.box} was not moved`,
-      `The queue has not moved the job of ${front.dataset.box} yet. It does when it next looks.`);
+    try {
+      await fetch(`/api/fleet/jobs/${encodeURIComponent(front.dataset.box)}/${encodeURIComponent(front.dataset.id)}/front`, { method: "POST" });
+    } catch { /* the next reading says whether it moved */ }
     FL.fronting.delete(key);
     loadFleet();
     return;
@@ -287,12 +275,10 @@ document.getElementById("fleetlist").addEventListener("click", async e => {
   if (!stop) return;
   const key = `${stop.dataset.box}/${stop.dataset.id}`;
   FL.stopping.add(key);
-  FL.jobSaid = "";
   renderFleet();
-  FL.jobSaid = await flJobPress(
-    () => ask(`/api/fleet/jobs/${encodeURIComponent(stop.dataset.box)}/${encodeURIComponent(stop.dataset.id)}/stop`, { method: "POST" }),
-    "stopped", `The job of ${stop.dataset.box} was not stopped`,
-    `The queue has not stopped the job of ${stop.dataset.box} yet. It does when it next looks.`);
+  try {
+    await fetch(`/api/fleet/jobs/${encodeURIComponent(stop.dataset.box)}/${encodeURIComponent(stop.dataset.id)}/stop`, { method: "POST" });
+  } catch { /* the next reading says whether it stopped */ }
   FL.stopping.delete(key);
   loadFleet();
 });

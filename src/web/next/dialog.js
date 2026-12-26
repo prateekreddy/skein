@@ -1,8 +1,8 @@
 // ---------- the dialog layer: what every popup does as a dialog (SKEIN-1773) ----------
 //
-// The page has seven popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
-// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`), Bring it back and Delete the
-// copy here once it has moved (`#rpmvbox`), and the agent's sign-in (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
+// The page has six popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
+// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`) and the agent's sign-in
+// (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
 // once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
 // remembering five things: patched one popup at a time, each patch covers only what its author
 // was looking at.
@@ -36,7 +36,6 @@ const DLG_LIST = [
   ["mailbox", () => closeMailboxReader()],
   ["rprmbox", () => closeRepoRemove()],
   ["rpmovebox", () => closeRepoMove()],
-  ["rpmvbox", () => closeRepoMoveBox()],
   ["loginterm", null],
 ];
 const DLG_CLOSE = new Map(DLG_LIST);
@@ -132,8 +131,8 @@ function dlgChanged() {
     }
   }
 }
-// The static overlays are watched for their open state and their redraws; A repo's three are
-// made on open, so the body's own children are watched for them, each from when it appears. The
+// The static overlays are watched for their open state and their redraws; `#rprmbox` is made on
+// open, so the body's own children are watched for it, and it is watched from when it appears. The
 // sign-in's insides are a terminal, whose redraws are its own, so only its `hidden` is watched.
 const dlgObserver = new MutationObserver(dlgChanged);
 function dlgWatch(el) {
@@ -144,7 +143,7 @@ function dlgWatch(el) {
     : { attributes: true, attributeFilter: ["hidden", "class"], childList: true, subtree: true });
 }
 for (const [id] of DLG_LIST) dlgWatch(document.getElementById(id));
-new MutationObserver(() => { for (const [id] of DLG_LIST) dlgWatch(document.getElementById(id)); dlgChanged(); })
+new MutationObserver(() => { dlgWatch(document.getElementById("rprmbox")); dlgChanged(); })
   .observe(document.body, { childList: true });
 
 // A click outside: the press and the release both on the backdrop, with the primary button.

@@ -2772,7 +2772,7 @@ function renderInboxDetail(item, groups) {
   } else if (answers.words) {
     act += ibWordsHtml(item, answers, busy);
   } else if (item.id && !record && item.source !== "disk" && item.source !== "rule") {
-    act += `<div class="dim">${inboxRecordUnread(item, IB.lists) ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
+    act += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
   }
   if (IB.sending === item.key) act += `<div class="dim">Sending…</div>`;
   act += ibRestartHtml(item);
@@ -2889,19 +2889,17 @@ const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</spa
 function ibStepsHtml(item) {
   const got = IB.steps.get(item.key);
   // A box that has gone on since is read again, with what was read before up until it is.
-  if (!got || got.stamp !== item.stamp || (got.failed && Date.now() - got.failed >= IB_STEPS_AGAIN_MS)) loadInboxSteps(item);
+  if (!got || got.stamp !== item.stamp) loadInboxSteps(item);
   let inner;
   if (!got || got.reading) inner = `<div class="dim idstep">Reading the box's conversation…</div>`;
   else if (!got.steps.length) inner = `<div class="dim idstep">${esc(got.note || (item.asked ? "Nothing in the box's conversation before it asked." : "Nothing in the box's conversation yet."))}</div>`;
   else inner = got.steps.map(s => `<div class="idstep"><span class="t">${esc(s.time)}</span><span class="w">${esc(s.who)}</span><span class="x">${esc(s.text)}</span></div>`).join("");
   return `<div class="idlead"><span class="lab">Leading up to this</span><div class="idsteps">${inner}</div></div>`;
 }
-// How long after a read that failed the open item's steps are asked for again.
-const IB_STEPS_AGAIN_MS = 5000;
 async function loadInboxSteps(item) {
   const was = IB.steps.get(item.key);
   IB.steps.set(item.key, was && !was.reading ? { ...was, stamp: item.stamp } : { stamp: item.stamp, reading: true });
-  let got = { steps: [], note: "Could not read the box's conversation. It is read again in a few seconds.", failed: Date.now() };
+  let got = { steps: [], note: "Could not read the box's conversation." };
   try {
     const before = item.asked || new Date().toISOString();
     const view = await ask(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`);
@@ -2909,7 +2907,6 @@ async function loadInboxSteps(item) {
   } catch { /* the note above says so */ }
   if (IB.steps.get(item.key)?.stamp !== item.stamp) return;   // read again since, for what it said next
   IB.steps.set(item.key, { ...got, stamp: item.stamp });
-  if (got.failed) setTimeout(() => { if (IB.sel === item.key) renderInbox(); }, IB_STEPS_AGAIN_MS + 50);
   if (IB.sel === item.key) renderInbox();
 }
 
@@ -3287,7 +3284,7 @@ document.getElementById("fleetlist").addEventListener("click", e => {
 // while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
 // queue's last tick, a file read, asked for on the same beat while here, and otherwise when the
 // event stream says it changed (`loadJobs`, boot.js), which is what the rail's count is drawn from.
-const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set(), jobSaid: "", finishedOpen: false };
+const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set(), finishedOpen: false };
 try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
 
 const flUse = c => c
@@ -3464,7 +3461,6 @@ function renderFleet() {
     + (q.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
     + (NX.jobs && NX.jobs.unread ? `<div class="note fstale" id="fqueueunread">${esc(cannotRead(NX.jobs.unread))}</div>` : "")
     + flBar(fleetCoresBar(NX.jobs, NX.res))
-    + (FL.jobSaid ? `<div class="note fstale" id="fleetjobsaid" role="status">${esc(FL.jobSaid)}</div>` : "")
     + `<div class="fsub"><span class="lab">Waiting</span><span class="dim fcount">${q.lines.length}</span></div>`
     + flQueue(q) + `</section>`;
 
@@ -3532,15 +3528,6 @@ async function loadFleet() {
 // queue is its tick not turning, which no event from it can say (loadFleet, above).
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
-// Send the owner's press on a job, and answer what to say of it: the server's reason when it
-// refused, `slow` when it took the press and the queue has not acted on it yet, else nothing.
-// `did` is the field of the answer that says the queue has.
-async function flJobPress(send, did, not, slow) {
-  try {
-    const d = await send();
-    return d && d[did] === false ? slow : "";
-  } catch (e) { return `${not}: ${e.message}`; }
-}
 document.getElementById("fleetlist").addEventListener("click", async e => {
   if (e.target.closest("[data-finished]")) { FL.finishedOpen = !FL.finishedOpen; renderFleet(); return; }
   const b = e.target.closest("[data-box]:not([data-stop]):not([data-front])");
@@ -3549,12 +3536,10 @@ document.getElementById("fleetlist").addEventListener("click", async e => {
   if (front) {
     const key = `${front.dataset.box}/${front.dataset.id}`;
     FL.fronting.add(key);
-    FL.jobSaid = "";
     renderFleet();
-    FL.jobSaid = await flJobPress(
-      () => ask(`/api/fleet/jobs/${encodeURIComponent(front.dataset.box)}/${encodeURIComponent(front.dataset.id)}/front`, { method: "POST" }),
-      "moved", `The job of ${front.dataset.box} was not moved`,
-      `The queue has not moved the job of ${front.dataset.box} yet. It does when it next looks.`);
+    try {
+      await fetch(`/api/fleet/jobs/${encodeURIComponent(front.dataset.box)}/${encodeURIComponent(front.dataset.id)}/front`, { method: "POST" });
+    } catch { /* the next reading says whether it moved */ }
     FL.fronting.delete(key);
     loadFleet();
     return;
@@ -3563,12 +3548,10 @@ document.getElementById("fleetlist").addEventListener("click", async e => {
   if (!stop) return;
   const key = `${stop.dataset.box}/${stop.dataset.id}`;
   FL.stopping.add(key);
-  FL.jobSaid = "";
   renderFleet();
-  FL.jobSaid = await flJobPress(
-    () => ask(`/api/fleet/jobs/${encodeURIComponent(stop.dataset.box)}/${encodeURIComponent(stop.dataset.id)}/stop`, { method: "POST" }),
-    "stopped", `The job of ${stop.dataset.box} was not stopped`,
-    `The queue has not stopped the job of ${stop.dataset.box} yet. It does when it next looks.`);
+  try {
+    await fetch(`/api/fleet/jobs/${encodeURIComponent(stop.dataset.box)}/${encodeURIComponent(stop.dataset.id)}/stop`, { method: "POST" });
+  } catch { /* the next reading says whether it stopped */ }
   FL.stopping.delete(key);
   loadFleet();
 });
@@ -5005,7 +4988,7 @@ marked.use({
 // answered at all.
 const boxAsk = url => ask(url, { line: 200, away: "the host is not answering" });
 const filesPane = document.getElementById("bp-files");
-const filesAt = new Map();   // box -> { dir, file, places, asked }: `asked` counts the folders asked for
+const filesAt = new Map();   // box -> { dir, file, places }
 const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;
 const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const filesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "files";
@@ -5031,18 +5014,16 @@ async function showFiles(name) {
 }
 async function listDir(name, dir) {
   const st = filesAt.get(name);
-  const turn = st.asked = (st.asked || 0) + 1;
   let d;
   try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }
   catch (e) {
-    if (!filesShown(name) || turn !== st.asked) return;
+    if (!filesShown(name)) return;
     const note = `<div class="note" id="fnote">could not open /${esc(dir)}: ${esc(e.message)}</div>`;
     const view = filesPane.querySelector(".fview");
     if (view) view.innerHTML = note; else filesPane.innerHTML = note;
     return;
   }
-  // The folder pressed last is the one shown, whichever answer comes last.
-  if (!filesShown(name) || turn !== st.asked) return;
+  if (!filesShown(name)) return;
   st.dir = d.path || "";
   if (d.places) st.places = filesPlaces(d.places);
   const crumbs = filesCrumbs(st.dir).map(c => `<button type="button" class="fcr" data-dir="${esc(c.path)}">${esc(c.label)}</button>`).join(`<span class="dim">/</span>`);
@@ -5110,7 +5091,7 @@ async function readFile(name, path) {
 //
 // It reads `/api/boxes/<name>/transcript?bytes=`: the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
-// reads four times as far back, and leaves the messages on screen where they were.
+// doubles the window.
 //
 // Its search (SKEIN-1722) is the server's (`/transcript/search`), over the whole session or every
 // session; what the answer says is cockpit/src/txfind.mjs. A result opens the record at that
@@ -5140,18 +5121,7 @@ function txCannot(name, words) {
   txPane.innerHTML = `<div class="note" id="txnote">${esc(words)}</div>`;
 }
 
-// The first message on screen and how far down the pane it is, so older ones can be put above it.
-function txPlace() {
-  const conv = txPane.querySelector("#txconv");
-  if (!conv) return null;
-  const top = conv.getBoundingClientRect().top;
-  const all = [...conv.querySelectorAll(".txmsg")];
-  const el = all.find(m => m.getBoundingClientRect().bottom > top);
-  return el ? { at: el.dataset.at, down: el.getBoundingClientRect().top - top, first: all[0].dataset.at } : null;
-}
-
-// `place` is where the reader was when they asked for older messages (`txPlace`).
-async function showTranscript(name, want, place = null) {
+async function showTranscript(name, want) {
   const w = want || txWant.get(name) || { bytes: TX_FIRST };
   txWant.set(name, w);
   if (txDrawn !== name && !txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
@@ -5165,12 +5135,8 @@ async function showTranscript(name, want, place = null) {
   if (!txShown(name)) return;
   if (d.note && !(d.messages || []).length) { txCannot(name, d.note); return; }
   const kb = n => n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-  // Nothing older came, or the window is as large as the server reads: asking again shows the same.
-  const first = (d.messages || [])[0];
-  if (w.bytes >= TX_MOST || (place && first && String(first.at) === place.first)) w.end = true;
   const older = d.complete
     ? `<div class="txend dim">the beginning of this record</div>`
-    : w.end ? `<div class="txend dim">Nothing older is shown here. Search finds the messages before this, and opens the record at one.</div>`
     : `<button type="button" class="btn quiet" id="txolder">Load older (${kb(d.scanned)} of ${kb(d.size)} read)</button>`;
   const body = (d.messages || []).map(m => {
     const text = m.text ? `<div class="txtext">${m.role === "assistant" ? marked.parse(m.text) : esc(m.text)}</div>` : "";
@@ -5196,13 +5162,11 @@ async function showTranscript(name, want, place = null) {
   else if (typing !== null) { q.focus(); try { q.setSelectionRange(typing, typing); } catch { /* the caret is a convenience */ } }
   const conv = txPane.querySelector("#txconv");
   const found = w.session && txPane.querySelector(`.txmsg[data-at="${Number(w.at) || 0}"]`);
-  const kept = place && conv.querySelector(`.txmsg[data-at="${CSS.escape(place.at)}"]`);
-  if (kept) conv.scrollTop += kept.getBoundingClientRect().top - conv.getBoundingClientRect().top - place.down;
   if (found) {
     found.classList.add("txfound");
     txMark(found, txFindOf(name).q);
-    if (!kept) found.scrollIntoView({ block: "center" });
-  } else if (!kept) {
+    found.scrollIntoView({ block: "center" });
+  } else {
     conv.scrollTop = conv.scrollHeight;   // newest last, like the terminal it stands beside
   }
   if (txFindOf(name).open) txShowResults(name);
@@ -5307,7 +5271,7 @@ function openTxSearch(name) {
 
 txPane.addEventListener("click", e => {
   const name = NX.box;
-  if (e.target.closest("#txolder")) { const w = txWant.get(name) || { bytes: TX_FIRST }; showTranscript(name, { ...w, bytes: Math.min(w.bytes * 4, TX_MOST) }, txPlace()); return; }
+  if (e.target.closest("#txolder")) { const w = txWant.get(name) || { bytes: TX_FIRST }; showTranscript(name, { ...w, bytes: Math.min(w.bytes * 4, TX_MOST) }); return; }
   if (e.target.closest("#txagain")) { showTranscript(name); return; }
   if (e.target.closest("#txback")) { showTranscript(name, { bytes: TX_FIRST }); return; }
   if (e.target.closest("#txclear")) { txClear(name); return; }
@@ -6921,7 +6885,7 @@ document.addEventListener("click", e => {
   }
   const over = e.target.closest("#rpmvbox");
   if (!over) return;
-  if (e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
+  if (e.target === over || e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
   if (e.target.closest("#rpmvboxgo")) repoMoveBoxGo();
 });
 document.addEventListener("input", e => {
@@ -6933,7 +6897,9 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.id === "rpmvcode") { repoMoveCode(); return; }
-  if (repoMv.open && e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
+  if (!repoMv.open) return;
+  if (e.key === "Escape") { e.preventDefault(); closeRepoMoveBox(); }
+  else if (e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
 });
 
 // ---------- Archive (SKEIN-1657) ----------
@@ -7491,14 +7457,6 @@ function repoMovePoll() {
 function repoMoveWaitTick() {
   if (MV.phase !== "waiting") return;
   if (moveInFlight(NX.boxes, NX.jobs, MV.id, groupOf).says) { renderRepoMove(); return; }
-  // The passphrase was changed while it waited and cannot seal the file: the wait ends and says so,
-  // since nothing after this would start the move.
-  if (MV.to === "file" && movePassProblem(MV.pass, MV.again)) {
-    MV.phase = "choose";
-    MV.said = "The agents have finished, and the move did not start: the passphrase is not ready. Nothing was stopped.";
-    renderRepoMove();
-    return;
-  }
   repoMoveStart();
 }
 async function repoMoveCancel() {
@@ -9036,7 +8994,6 @@ function drawUpdate() {
   const log = updEl.querySelector("#updlog");
   const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;
   redraw(updEl, head + `<div class="updbody">`
-    + (UPD.error ? `<div class="updnote bad" id="updunread">${esc(`Could not read the update state again: ${UPD.error}. What is below is as it was last read.`)}</div>` : "")
     + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
     + (fell ? `<div class="updnote warn" id="updfellback"><span id="updfellbackline">${esc(fell.text)}</span>`
       + (fell.why ? `<span class="dim">${esc(fell.why)}</span>` : "") + `</div>` : "")
@@ -10701,9 +10658,9 @@ palInput.addEventListener("keydown", e => {
 document.getElementById("palbtn").addEventListener("click", () => openPalette());
 // ---------- the dialog layer: what every popup does as a dialog (SKEIN-1773) ----------
 //
-// The page has seven popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
-// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`), Bring it back and Delete the
-// copy here once it has moved (`#rpmvbox`), and the agent's sign-in (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
+// The page has six popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
+// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`) and the agent's sign-in
+// (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
 // once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
 // remembering five things: patched one popup at a time, each patch covers only what its author
 // was looking at.
@@ -10737,7 +10694,6 @@ const DLG_LIST = [
   ["mailbox", () => closeMailboxReader()],
   ["rprmbox", () => closeRepoRemove()],
   ["rpmovebox", () => closeRepoMove()],
-  ["rpmvbox", () => closeRepoMoveBox()],
   ["loginterm", null],
 ];
 const DLG_CLOSE = new Map(DLG_LIST);
@@ -10833,8 +10789,8 @@ function dlgChanged() {
     }
   }
 }
-// The static overlays are watched for their open state and their redraws; A repo's three are
-// made on open, so the body's own children are watched for them, each from when it appears. The
+// The static overlays are watched for their open state and their redraws; `#rprmbox` is made on
+// open, so the body's own children are watched for it, and it is watched from when it appears. The
 // sign-in's insides are a terminal, whose redraws are its own, so only its `hidden` is watched.
 const dlgObserver = new MutationObserver(dlgChanged);
 function dlgWatch(el) {
@@ -10845,7 +10801,7 @@ function dlgWatch(el) {
     : { attributes: true, attributeFilter: ["hidden", "class"], childList: true, subtree: true });
 }
 for (const [id] of DLG_LIST) dlgWatch(document.getElementById(id));
-new MutationObserver(() => { for (const [id] of DLG_LIST) dlgWatch(document.getElementById(id)); dlgChanged(); })
+new MutationObserver(() => { dlgWatch(document.getElementById("rprmbox")); dlgChanged(); })
   .observe(document.body, { childList: true });
 
 // A click outside: the press and the release both on the backdrop, with the primary button.
