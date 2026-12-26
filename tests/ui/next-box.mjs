@@ -40,6 +40,7 @@
 //   the sentence without `destroyNotice`, so a clean delete says "but undefined" ("a delete the
 //   server accepts closes the box"); `closeNotice` not removing (the first again, at "Close left
 //   the notice"); the strip put inside `#place-box` (the same, at "inside the box's view").
+// - `listDir` drawing every answer as it comes: "the folder pressed last is the one shown, …".
 // - SKEIN-1994, against next.css before the fix, the page and the server rebuilt: "a long list of
 //   rules scrolls to its last rule…" (the list shrank to the pane and clipped its rows) and "a long
 //   listing and a long file each scroll to their end" (the listing grew past the pane, unscrollable).
@@ -296,6 +297,24 @@ await check("a markdown file is drawn, and Home and the root are a click away", 
 await check("a directory the box refuses says why, in the box's words", async () => {
   await page.evaluate(n => listDir(n, "nowhere"), BOX);
   if (!(await until(async () => (await page.locator("#fnote").count()) && (await text("#fnote")).includes("not a directory")))) throw new Error(`the pane says ${await text("#bp-files")}`);
+});
+await check("the folder pressed last is the one shown, when the one before it answers later", async () => {
+  let answer = null;
+  const slow = async route => {
+    if (new URL(route.request().url()).searchParams.get("path") !== "work/alpha") { await route.fallback(); return; }
+    await new Promise(r => { answer = r; });
+    await route.fallback();
+  };
+  await page.route(`**/api/boxes/${BOX}/files?*`, slow);
+  try {
+    await page.evaluate(n => { window.__slow = listDir(n, "work/alpha"); }, BOX);
+    if (!(await until(() => answer !== null))) throw new Error("the first folder was not asked for");
+    await page.evaluate(n => listDir(n, "home/agent"), BOX);
+    if (!(await text("#fents")).includes(".bashrc")) throw new Error(`Home lists ${await text("#fents")}`);
+    answer();
+    await page.evaluate(() => window.__slow);
+    if (!(await text("#fents")).includes(".bashrc")) throw new Error(`the earlier folder's late answer took its place: ${await text("#fents")}`);
+  } finally { if (answer) answer(); await page.unroute(`**/api/boxes/${BOX}/files?*`, slow); }
 });
 // SKEIN-1994: a long listing and a long file each scroll to their end, at desktop and laptop widths.
 await check("a long listing and a long file each scroll to their end", async () => {
