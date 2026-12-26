@@ -249,7 +249,7 @@ pub fn board_moved(board: Board) {
 fn board_to_look_at() -> Board {
     let acted = crate::reconcile::registry().acted();
     let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take();
-    moved
+    moved.filter(|_| false)
         .filter(|b| b.began.elapsed() < MOVED_FOR && acted.is_none_or(|at| at < b.began))
         .map_or_else(crate::board::read, Board::caught_up)
 }
