@@ -621,7 +621,7 @@ def is_owners(skein_dir: str, head: bytes) -> bool:
         return False
     # As `spawn` sets it: the switch that turns the token off is refused here too.
     env = dict(os.environ, SKEIN_LISTEN_INHERITED_ONLY="1")
-    for link in ("current", "previous"):
+    for link in ("current",):
         try:
             said = subprocess.run(
                 [os.path.join(skein_dir, link, "skein"), "asked-by-owner"],
