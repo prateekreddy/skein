@@ -16,76 +16,13 @@
 
 mod common;
 
-use common::{env_pins, Scratch};
+use common::{counting_path, env_pins, Scratch};
 use skein::signal::{board_tick, Gates};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
-
-/// Every program skein spawns anywhere:
-///     grep -rho 'Command::new("[^"]*")' --include=*.rs src/ | sort -u
-/// Wrapped whether or not a board tick could reach it — the point of the count is to notice a fork
-/// nobody predicted, so predicting which ones to watch would defeat it.
-const WRAPPED: &[&str] = &[
-    "bash",
-    "cp",
-    "curl",
-    "df",
-    "du",
-    "gh",
-    "git",
-    "grep",
-    "nsenter",
-    "openssl",
-    "osascript",
-    "python3",
-    "sbx",
-    "sh",
-    "sha256sum",
-    "sleep",
-    "ssh-add",
-    "sysctl",
-    "tar",
-    "tmux",
-];
 
 const FLEET: &str = "cost-fleet";
 const BOXES: u32 = 12;
-
-fn which(tool: &str, path: &str) -> String {
-    let out = Command::new("/usr/bin/env")
-        .args(["sh", "-c", &format!("command -v {tool} || true")])
-        .env("PATH", path)
-        .output()
-        .expect("look a tool up");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// A `PATH` in which every program skein can spawn writes a line before it runs.
-fn counting_path(dir: &Path, real_path: &str) {
-    fs::create_dir_all(dir).unwrap();
-    // Absolute, so the wrapper's own interpreter is not looked up through the PATH it is part of.
-    let bash = which("bash", real_path);
-    for tool in WRAPPED {
-        let found = which(tool, real_path);
-        let body = match *tool {
-            // Counted and never run, even where a real `sbx` is installed: only the warden runs
-            // it. It used to answer `ls` with this fleet, and nothing has asked since the listing
-            // lost its `sbx` arm (d7b2d9f8) — a tick that forks one is the regression to count.
-            "sbx" => "exit 0".to_string(),
-            _ if found.is_empty() => "exit 0".to_string(),
-            _ => format!("exec {found} \"$@\""),
-        };
-        let p = dir.join(tool);
-        crate::common::write_executable(
-            &p,
-            format!(
-                "#!{bash}\nprintf '%s\\n' \"$(basename \"$0\")\" >> \"$SKEIN_SPAWN_LOG\"\n\
-                 export PATH=\"$SKEIN_REAL_PATH\"\n{body}\n"
-            ),
-        );
-    }
-}
 
 /// Every box's registry entry, in its own reports under the fleet root (SKEIN-1948), and an empty
 /// store registry at `path`, which is no longer read for them.

@@ -236,8 +236,8 @@ static MOVED: std::sync::Mutex<Option<Board>> = std::sync::Mutex::new(None);
 const MOVED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Have the boxes looked at now, by `board`: the caller has just read it and a row of it changed.
-/// While boxes work that is every turn of the page's stream, and a look that read the fleet again
-/// for itself was the larger half of what the server spent (SKEIN-2125).
+/// While boxes work that is every turn of the page's stream, so the look does not read the fleet
+/// again for itself, which costs more than the board did (SKEIN-2125).
 pub fn board_moved(board: Board) {
     *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(board);
     crate::reconcile::happened(crate::reconcile::Happened::Board);
@@ -851,6 +851,46 @@ fn install_cure(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A look at the boxes goes by the board that woke it, once, and never by one begun before
+    /// something was done here** (SKEIN-2125). The board handed over has a row no file says, so
+    /// what the look answers tells which of the two it went by.
+    ///
+    /// What would make it fail: the look reading the fleet for itself when it was given a board;
+    /// a board used for a second look; or one used that a box's stop, a start or a saved setting
+    /// came after, which would keep the old answer until the next look.
+    #[test]
+    fn a_look_goes_by_the_board_that_woke_it_unless_something_was_done_since() {
+        let _g = crate::testutil::env_lock();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
+        let home = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let moved = || {
+            let mut board = crate::board::read();
+            assert!(board.views.is_empty());
+            board.views.push(crate::board::BoxView {
+                name: "web-main".into(),
+                hook_health: "never".into(),
+                ..Default::default()
+            });
+            board
+        };
+        let dark = || look_at_the_boxes().boxes.unwrap().dark_boxes;
+
+        board_moved(moved());
+        assert_eq!(dark(), ["web-main"], "it read the fleet for itself");
+        assert!(dark().is_empty(), "one board was used for two looks");
+
+        let before = moved();
+        crate::reconcile::happened(crate::reconcile::Happened::Boxes);
+        board_moved(before);
+        assert!(dark().is_empty(), "it went by a board from before the act");
+        board_moved(moved());
+        assert_eq!(dark(), ["web-main"], "no board is used after an act");
+    }
 
     /// **Boxes set to go through the broker while it is not running are named on the GitHub line,
     /// by name and as using their own tokens** (SKEIN-2024), and no box makes no line. Fails if the
