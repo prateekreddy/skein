@@ -587,7 +587,7 @@ document.addEventListener("click", e => {
   }
   const over = e.target.closest("#rpmvbox");
   if (!over) return;
-  if (e.target === over || e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
+  if (e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
   if (e.target.closest("#rpmvboxgo")) repoMoveBoxGo();
 });
 document.addEventListener("input", e => {
@@ -599,9 +599,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.id === "rpmvcode") { repoMoveCode(); return; }
-  if (!repoMv.open) return;
-  if (e.key === "Escape") { e.preventDefault(); closeRepoMoveBox(); }
-  else if (e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
+  if (repoMv.open && e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
 });
 
 // ---------- Archive (SKEIN-1657) ----------
