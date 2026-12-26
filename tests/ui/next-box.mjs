@@ -205,7 +205,11 @@ await page.route(`**/api/boxes/${BOX}/rules`, route => {
 // SKEIN_HOME. A check of a box that matches no repo has the server asked about ADRIFT in its place.
 const ADRIFT = "adrift-box";
 let settingsOf = BOX;
-const flagOnDisk = (box, flag) => { const f = path.join(home, "declared", box, flag); return fs.existsSync(f) && fs.readFileSync(f, "utf8").trim() === "1"; };
+// One read, since turning a switch off removes its file, and may between a look and a read.
+const flagOnDisk = (box, flag) => {
+  try { return fs.readFileSync(path.join(home, "declared", box, flag), "utf8").trim() === "1"; }
+  catch (e) { if (e.code === "ENOENT") return false; throw e; }
+};
 const allowedOnDisk = () => flagOnDisk(ADRIFT, "uncovered");
 const brokerOnDisk = () => flagOnDisk(BOX, "gh-broker");
 const posts = [];
