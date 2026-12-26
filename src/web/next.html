@@ -1796,7 +1796,7 @@ window.addEventListener("input", e => {
 // asks again, every couple of seconds and whenever the tab comes back to the front, and the moment
 // an answer is not a 401 it reloads: the page comes up as if it had been opened with the token.
 //
-// The token is never in this page: the line names the file it lives in. The browser is given two
+// The token is not kept by this page: the line names the file it lives in. The browser is given two
 // values made from it (`src/apiauth.rs`), and needs both: a cookie no script can read, and the
 // page's key below.
 
@@ -1823,6 +1823,10 @@ function keepKey() {
     if (!keptKey()) keepKey();
   }
 }
+// The token of a link opened while skein is still starting: the link is not taken then, so it is
+// still in the address (`plain_page`, src/bin/skein-server/door.rs). Sent with the one read that is told
+// what starts skein again (fence.js, whyLost); the reload once skein is ready trades it as always.
+const linkToken = (/[?&]t=([\w-]+)/.exec(location.search) || [])[1] || "";
 // The key on a request to skein, as a header.
 function keyedInit(init, key) {
   const headers = new Headers((init && init.headers) || {});
@@ -1836,7 +1840,8 @@ function keyed(url) {
   return key ? `${url}${url.includes("?") ? "&" : "?"}k=${key}` : url;
 }
 const nxFetch = window.fetch.bind(window);
-window.fetch = (url, init) => nxFetch(url, String(url).startsWith("/") ? keyedInit(init, pageKey()) : init).then(res => {
+const linkInit = (url, init) => (linkToken && url === "/api/fleet/owner" ? { ...init, headers: { authorization: `Bearer ${linkToken}` } } : init);
+window.fetch = (url, init) => nxFetch(url, String(url).startsWith("/") ? keyedInit(linkInit(url, init), pageKey()) : init).then(res => {
   if (res.ok && NXKEY.fresh && !keepKey() && !NXKEY.said) {
     NXKEY.said = true;
     notice("This browser does not let skein keep anything for this address, so this tab works until it is reloaded, and then needs the link with the token again.", "warn");

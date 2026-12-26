@@ -260,6 +260,66 @@ fn a_server_says_it_is_starting_until_its_repairs_are_done() {
     }
 }
 
+/// **What starts skein again is told to the owner alone while it starts**, as a server that runs would
+/// tell nobody else a command or where its files are. A stranger on the cockpit's port, a chat bridge
+/// and another machine on the machine port hear the step and no more.
+///
+/// What would make it fail: the command on every answer, on the machine port's too; an owner who is
+/// not told it by the token or by a cookie that holds it; or the token written over by the look at
+/// it.
+#[test]
+fn only_the_owner_is_told_what_starts_skein_again() {
+    let (home, shims) = fixture("skein-starting-owner-it");
+    hold_the_repairs(&home, &shims);
+    std::fs::write(home.join("private/chat-token"), "chat-token").unwrap();
+    std::fs::create_dir_all(home.join("private/machine")).unwrap();
+    std::fs::write(home.join("private/machine/let-in"), "").unwrap();
+    let (_server, addr) = behind_a_doorway(&home, &shims, |cmd| {
+        cmd.env(KNOWS_STARTING, "1")
+            .env("SKEIN_MACHINE_ADDR", "127.0.0.1:0");
+    });
+    until("the held repair", || home.join("held").exists());
+    let ask = |header: &str| {
+        let more = format!("{header}{CLOSE}");
+        let wait = Duration::from_secs(5);
+        let said = answer(&addr, "GET /api/fleet/owner", &more, wait).unwrap();
+        assert!(said.contains("skein is starting."), "{said}");
+        said.contains("start-door.sh")
+    };
+    assert!(ask("Authorization: Bearer a-token\r\n"));
+    assert!(ask(&format!(
+        "Cookie: {}=a-token\r\n",
+        skein::apiauth::COOKIE
+    )));
+    for stranger in [
+        "",
+        "Authorization: Bearer another\r\n",
+        "Authorization: Bearer chat-token\r\n",
+    ] {
+        assert!(!ask(stranger), "told to {stranger:?}");
+    }
+    let token = std::fs::read_to_string(home.join("private/api-token")).unwrap();
+    assert_eq!(token, "a-token");
+
+    let port = home.join("private/machine/port");
+    until("the machine port", || port.exists());
+    let port = std::fs::read_to_string(port).unwrap();
+    let other = home.join("private/other-machine");
+    std::fs::create_dir_all(&other).unwrap();
+    let id = skein::machine::tls::identity_in(&other).unwrap();
+    let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
+    let sock = TcpStream::connect(format!("127.0.0.1:{}", port.trim())).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    let ask = "GET / HTTP/1.1\r\nHost: skein\r\nAuthorization: Bearer a-token\r\n";
+    write!(tls, "{ask}{CLOSE}\r\n").unwrap();
+    let mut said = Vec::new();
+    let _ = tls.read_to_end(&mut said);
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("skein is starting."), "{said}");
+    assert!(!said.contains("start-door.sh"), "{said}");
+}
+
 /// **Under a doorway that cannot tell a server that is starting from one that works, nothing is
 /// answered until the repairs are done** (SKEIN-2120). The doorway running during the first update
 /// to this build is one, and it would keep a build that never gets past them.

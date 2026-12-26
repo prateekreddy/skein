@@ -5,7 +5,11 @@
 // signed in by the `?t=` it was opened with; a page already open says so across its top at once and
 // goes on; and a step that has taken too long is shown with the command to run.
 //
-// What fails it: the port served only after the repairs (nothing loads); the cover or the line not
+// The command and the log's place are the owner's: every page above is told them, by the link's token
+// before it is traded and by the browser's own two values after, and a request without either is not.
+//
+// What fails it: the command sent to whoever asks, or the link's token not sent (noauth.js);
+// the port served only after the repairs (nothing loads); the cover or the line not
 // asking what the server says; the reload dropped (the cover stays); the token spent on a server that
 // cannot take it (the page comes back signed out).
 //
@@ -64,6 +68,11 @@ async function suite() {
   value("and says the step", await until(page, async () => (await text(page, "#starting-step")).includes("getting the fleet ready to run boxes"), 5000), true);
   value("with no command to run yet", await visible(page, "#starting-command"), false);
   if (process.env.SKEIN_UI_SHOT) await page.screenshot({ path: `${process.env.SKEIN_UI_SHOT}/cover.png` });
+  const told = () => page.evaluate(() => fetch("/api/fleet/owner").then(r => r.json()).then(said => said.command || ""));
+  value("a page opened by its link is told what starts skein again", (await told()).includes("start-door.sh"), true);
+  const stranger = async headers => JSON.stringify(Object.keys(await (await fetch(`http://127.0.0.1:${port}/api/fleet/owner`, { headers })).json()).sort());
+  value("a request without the token is told the step alone", await stranger({}), '["error","starting"]');
+  value("and so is one with another token", await stranger({ authorization: "Bearer nope" }), '["error","starting"]');
   release();
   value("it becomes the ordinary page by itself", await until(page, async () => !(await visible(page, "#fence-banner")) && await signedIn(page), 30000), true);
 
@@ -77,6 +86,7 @@ async function suite() {
   value("an open page says it across the top", await until(page, async () => await visible(page, "#lost")
     && (await text(page, "#lost")).includes("skein is starting. It is getting the fleet ready to run boxes."), 12000), true);
   value("and is not covered", await visible(page, "#fence-banner"), false);
+  value("a browser already let in is told what starts skein again", (await told()).includes("start-door.sh"), true);
   if (process.env.SKEIN_UI_SHOT) await page.screenshot({ path: `${process.env.SKEIN_UI_SHOT}/line.png` });
   release();
   value("and goes on by itself", await until(page, async () => !(await visible(page, "#lost")) && await signedIn(page), 30000), true);
