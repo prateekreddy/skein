@@ -620,7 +620,7 @@ def is_owners(skein_dir: str, head: bytes) -> bool:
     if not names & {b"authorization", b"cookie"}:
         return False
     # As `spawn` sets it: the switch that turns the token off is refused here too.
-    env = dict(os.environ, SKEIN_LISTEN_INHERITED_ONLY="1")
+    env = dict(os.environ)
     for link in ("current", "previous"):
         try:
             said = subprocess.run(
