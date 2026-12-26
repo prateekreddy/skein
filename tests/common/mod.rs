@@ -377,6 +377,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // The stand-in installer is fetched with the real `curl`, on the machine's own PATH — a
     // machine without one has no download to bound and skips.
     ("bootstrap_installer_stall", &[CURL]),
+    // The plugin's tools and the box's shell scripts are run over what skein writes (SKEIN-2132).
+    ("box_files", &[PYTHON3, GIT, JQ]),
     ("browser_suites", &[NODE, CHROMIUM]),
     // The CLI itself writes the files here, on a terminal of tmux's for the screens it draws.
     ("claude_files", &[PINNED_CLAUDE, TMUX]),

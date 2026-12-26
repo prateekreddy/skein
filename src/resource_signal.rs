@@ -113,12 +113,6 @@ pub fn signal_path(state: &Path) -> PathBuf {
     crate::state::boxes::signal_in(state)
 }
 
-/// Where one box's own spend lives, beside [`signal_path`] in the same read-only directory
-/// (SKEIN-1384).
-pub fn usage_path(state: &Path) -> PathBuf {
-    crate::state::boxes::usage_in(state)
-}
-
 // ------------------------------------------------------------------------------------------------
 // What is measured
 // ------------------------------------------------------------------------------------------------
@@ -254,7 +248,8 @@ pub fn fleet_share(name: &str, demand: crate::health::DiskDemand) -> FleetDisk {
 // The file
 // ------------------------------------------------------------------------------------------------
 
-/// `resources.json`. Every field is written whole on every tick.
+/// `resources.json`. Every field is written whole on every tick, and is in the sample both sides are
+/// held to, `src/plugin/tests/box-files.ts`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Signals {
     /// RFC3339, when this was written. The plugin treats a file far older than [`LOOK_EVERY`] as
@@ -335,8 +330,7 @@ pub struct Note {
     pub count: u64,
 }
 
-/// A box's disk ask as its signal file says it. A contract like [`CleanList`]: fields are only
-/// added.
+/// A box's disk ask as its signal file says it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskAskView {
     pub id: String,
@@ -379,8 +373,6 @@ pub struct Update {
     pub have: String,
     /// What a restart gives it, in the same terms.
     pub new: String,
-    /// Always `restart`: nothing else applies it.
-    pub applies: String,
     /// Whether this box has asked to be restarted onto it once its turn ends.
     pub restart_requested: bool,
 }
@@ -395,14 +387,11 @@ pub struct Update {
 /// Every path is the fleet's, which is also where the box sees it: the launcher binds the box's
 /// own directory and its repo's cache back at their own paths (`box-session.sh`).
 ///
-/// **A contract, read by more than skein.** The plugin's `skein-mcp` reads it today and the mod
-/// skein's plugin is becoming will read it too (SKEIN-1358), so a field here is only ever added,
-/// never renamed or given a new meaning: `clean.at`, `box_root`, each item's `path`, `shown`,
-/// `kind`, `bytes` and `live`, and the repo cache's `path`, `bytes`, `items`, `others_running`,
-/// `others_unknown` and `none_running_at`. A new kind is an addition too, and a reader that does
-/// not know a kind removes nothing of it (`skein-mcp` refuses every kind it was not written for):
-/// [`crate::fleet::OLD_BUILD_COPIES_KIND`] (SKEIN-1609) is one, whose clean removes the item's
-/// `parts` and not its `path`.
+/// **Read by the plugin a box started with**, which may be older than this skein: what is promised
+/// to it, and the names both sides are held to, are in `src/plugin/tests/box-files.ts`. A new kind
+/// is an addition like a new field, and a reader that does not know a kind removes nothing of it
+/// (`skein-mcp` refuses every kind it was not written for): [`crate::fleet::OLD_BUILD_COPIES_KIND`]
+/// (SKEIN-1609) is one, whose clean removes the item's `parts` and not its `path`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CleanList {
     /// RFC3339, when the items were listed. They are listed again every [`CLEAN_LIST_EVERY`], or less
@@ -429,8 +418,7 @@ pub struct CleanList {
 }
 
 /// A repo's tools area as one box is told about it, `fleet::repo_tools`. Counted against no box:
-/// it is under the fleet root, outside every box's directory. A contract like [`CleanList`]:
-/// fields are only added.
+/// it is under the fleet root, outside every box's directory.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RepoToolsList {
     /// The area on the fleet's disk. A box sees it at `~/.repo-tools`.
@@ -456,14 +444,11 @@ pub struct RepoToolsList {
 /// open.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolVersionItem {
-    pub path: String,
     /// Relative to the area, so a box finds it under `~/.repo-tools`.
     pub rel: String,
-    pub installer: String,
     /// `Rust 1.92.0 · unused 41 days · 1.3 GB`.
     pub shown: String,
     pub bytes: u64,
-    pub unused_days: u64,
     /// A process on this machine has a file in it open, as of `open_checked_at`.
     #[serde(default)]
     pub open: bool,
@@ -472,12 +457,9 @@ pub struct ToolVersionItem {
 impl From<crate::fleet::ToolVersion> for ToolVersionItem {
     fn from(v: crate::fleet::ToolVersion) -> ToolVersionItem {
         ToolVersionItem {
-            path: v.path,
             rel: v.rel,
-            installer: v.installer.to_string(),
             shown: v.shown,
             bytes: v.bytes,
-            unused_days: v.unused_days,
             open: false,
         }
     }
@@ -2586,7 +2568,6 @@ pub fn write_every_box() -> Result<usize, String> {
                 component: p.component,
                 have: p.have,
                 new: p.new,
-                applies: "restart".into(),
                 restart_requested: asked,
             })
             .collect();
@@ -2655,46 +2636,6 @@ pub fn write_every_box() -> Result<usize, String> {
             crate::fleet::self_asks::grant(&name, crate::fleet::self_asks::MEASURE, &answered)
         {
             failed.push(format!("{name}'s measure asks: {e}"));
-        }
-    }
-    match failed.is_empty() {
-        true => Ok(written),
-        false => Err(failed.join("; ")),
-    }
-}
-
-/// Each box's own spend from one reading of the fleet, [`usage_path`] in every box's state
-/// directory (SKEIN-1384).
-///
-/// The same list of boxes as [`write_every_box`]: every directory under the state root. Each file
-/// is [`crate::usage::box_spend`] for that box alone, zeros for a box with no turn in the reading,
-/// so no box is told another's figure.
-pub fn write_box_spend(report: &crate::usage::UsageReport) -> Result<usize, String> {
-    let root = crate::state::boxes::root(&crate::config::skein_home());
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let mut written = 0;
-    let mut failed = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if name.starts_with('.') || !entry.path().is_dir() {
-            continue;
-        }
-        let path = usage_path(&entry.path());
-        let wrote = path
-            .parent()
-            .ok_or_else(|| format!("{} has no directory", path.display()))
-            .and_then(|dir| {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-                let spend = crate::usage::box_spend(report, &name);
-                let bytes = serde_json::to_vec_pretty(&spend).map_err(|e| e.to_string())?;
-                crate::util::write_atomic(&path, dir, &bytes)
-            });
-        match wrote {
-            Ok(()) => written += 1,
-            Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     match failed.is_empty() {
@@ -6041,191 +5982,6 @@ mod tests {
         );
         mark_open(&mut list, &mut blind, at(3));
         assert_eq!(list.repo_tools.unwrap().open_checked_at, None);
-    }
-
-    /// One assistant turn as the CLI writes it, `input` and `output` tokens on `claude-opus-5`.
-    fn turn_line(id: &str, ts: &str, input: u64, output: u64) -> String {
-        serde_json::json!({
-            "type": "assistant",
-            "timestamp": ts,
-            "requestId": id,
-            "message": {
-                "id": id,
-                "model": "claude-opus-5",
-                "content": [{"type": "text", "text": "a message body"}],
-                "usage": {"input_tokens": input, "output_tokens": output}
-            }
-        })
-        .to_string()
-    }
-
-    /// A fleet of three boxes read by `usage::refresh`, today in UTC: `alpha` with a conversation
-    /// and one subagent's transcript, `beta` with a conversation, `gamma` with nothing. Returns the
-    /// pins and the reading.
-    fn spend_fleet(dir: &Path) -> (crate::testutil::EnvPins, crate::usage::UsageReport) {
-        let home = dir.join("skein");
-        let mut pins = crate::testutil::env_pins();
-        pins.set("SKEIN_HOME", &home);
-        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        let ts = format!("{}T00:00:01Z", Utc::now().format("%Y-%m-%d"));
-        let put = |rel: &str, body: String| {
-            let p = crate::state::boxes::of_box(&home, rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, body).unwrap();
-        };
-        put(
-            "alpha/claude-projects/-w/s1.jsonl",
-            turn_line("m1", &ts, 1000, 2000),
-        );
-        put(
-            "alpha/claude-projects/-w/s1/subagents/agent-a.jsonl",
-            turn_line("m2", &ts, 3000, 4000),
-        );
-        put(
-            "beta/claude-projects/-w/s2.jsonl",
-            turn_line("m3", &ts, 10_000, 0),
-        );
-        std::fs::create_dir_all(crate::state::boxes::of_box(&home, "gamma")).unwrap();
-        let report = crate::usage::refresh().expect("the fixture fleet reads");
-        (pins, report)
-    }
-
-    fn spend_of(name: &str) -> crate::usage::BoxSpend {
-        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name);
-        let body = std::fs::read_to_string(usage_path(&state)).expect("a box's spend was written");
-        serde_json::from_str(&body).unwrap()
-    }
-
-    /// **A box's file carries the cockpit's figure for that box, its subagents included**
-    /// (SKEIN-1384).
-    ///
-    /// `alpha`'s day is $0.17 at Opus 5's rates, $0.115 of it in a subagent's transcript. Fails if
-    /// the file is figured from anything but the cells the cockpit sums, and if subagent
-    /// transcripts are dropped. Watched: with `walk_jsonl` made to skip a `subagents` directory, the
-    /// file read $0.055 and this failed.
-    #[test]
-    fn a_boxs_spend_file_is_the_cockpits_figure_for_it() {
-        let _lock = crate::testutil::env_lock();
-        let dir = crate::testutil::tempdir();
-        let (_pins, report) = spend_fleet(dir.as_ref());
-        assert_eq!(write_box_spend(&report), Ok(3));
-
-        let alpha = spend_of("alpha");
-        let cockpit = report.boxes.iter().find(|b| b.name == "alpha").unwrap();
-        let day = report.daily.last().unwrap();
-        assert!(
-            (alpha.today.cost - 0.17).abs() < 1e-9,
-            "a subagent's spend is missing: {alpha:?}"
-        );
-        assert_eq!(
-            alpha.today.cost, cockpit.cost,
-            "not the cockpit's box figure"
-        );
-        assert_eq!(
-            alpha.today.cost, day.by_box["alpha"],
-            "not the cockpit's day figure"
-        );
-        assert_eq!((alpha.today.input, alpha.today.output), (4000, 6000));
-        assert_eq!(alpha.week, alpha.today, "the only day is today");
-        assert_eq!(alpha.at, report.read_at);
-        assert_eq!(alpha.prices_as_of, crate::usage::PRICES_AS_OF);
-        assert!(!alpha.unpriced);
-    }
-
-    /// **A box's file holds that box's figure and no other's** (SKEIN-1384).
-    ///
-    /// Fails if a box is told the fleet's day, or another box's, or a box with no turn is given
-    /// anything but zeros. Watched: with `box_spend` reading the day's `cost` in place of the box's
-    /// own cell, `alpha` read $0.22, the fleet's day, and this failed.
-    #[test]
-    fn a_boxs_spend_file_holds_only_that_box() {
-        let _lock = crate::testutil::env_lock();
-        let dir = crate::testutil::tempdir();
-        let (_pins, report) = spend_fleet(dir.as_ref());
-        write_box_spend(&report).unwrap();
-
-        let (alpha, beta, gamma) = (spend_of("alpha"), spend_of("beta"), spend_of("gamma"));
-        assert!((alpha.today.cost - 0.17).abs() < 1e-9, "{alpha:?}");
-        assert!((beta.today.cost - 0.05).abs() < 1e-9, "{beta:?}");
-        assert!((alpha.week.cost - 0.17).abs() < 1e-9, "{alpha:?}");
-        assert_eq!(alpha.today.input, 4000, "{alpha:?}");
-        assert_eq!(beta.today.input, 10_000, "{beta:?}");
-        assert_eq!(gamma.today, crate::usage::SpendWindow::default());
-        assert_eq!(gamma.week, crate::usage::SpendWindow::default());
-    }
-
-    /// **A box that used a model skein has no price for is told so, and only that box**
-    /// (SKEIN-1384).
-    ///
-    /// `alpha` made a turn today on `claude-sonnet-5-6`, which the price table does not know; `beta`
-    /// used only a priced model; `gamma`'s unpriced turn is eight days old, outside the week. Fails
-    /// if the flag is dropped on its way to the file (`alpha` reads false), if it is the fleet's
-    /// rather than the box's (`beta` reads true), or if a day outside the week raises it (`gamma`
-    /// reads true). Watched: with `out.unpriced |= false && tokens.unpriced` in `box_spend`, `alpha`
-    /// read false and this failed.
-    #[test]
-    fn a_box_that_used_an_unpriced_model_is_told_so_and_no_other_box_is() {
-        let _lock = crate::testutil::env_lock();
-        let dir = crate::testutil::tempdir();
-        let dir: &Path = dir.as_ref();
-        let home = dir.join("skein");
-        let mut pins = crate::testutil::env_pins();
-        pins.set("SKEIN_HOME", &home);
-        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        let now = Utc::now();
-        let today = format!("{}T00:00:01Z", now.format("%Y-%m-%d"));
-        let old = format!(
-            "{}T00:00:01Z",
-            (now - chrono::Duration::days(8)).format("%Y-%m-%d")
-        );
-        let unpriced = |id: &str, ts: &str| {
-            turn_line(id, ts, 500, 500).replace("claude-opus-5", "claude-sonnet-5-6")
-        };
-        assert!(crate::usage::price_of("claude-sonnet-5-6", false).is_none());
-        let put = |rel: &str, body: String| {
-            let p = crate::state::boxes::of_box(&home, rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, body).unwrap();
-        };
-        put(
-            "alpha/claude-projects/-w/s1.jsonl",
-            [turn_line("a1", &today, 1000, 0), unpriced("a2", &today)].join("\n"),
-        );
-        put(
-            "beta/claude-projects/-w/s2.jsonl",
-            turn_line("b1", &today, 1000, 0),
-        );
-        put(
-            "gamma/claude-projects/-w/s3.jsonl",
-            [turn_line("g1", &today, 1000, 0), unpriced("g2", &old)].join("\n"),
-        );
-        let report = crate::usage::refresh().expect("the fixture fleet reads");
-        assert_eq!(
-            report
-                .unpriced
-                .iter()
-                .map(|u| u.model.as_str())
-                .collect::<Vec<_>>(),
-            vec!["claude-sonnet-5-6"],
-            "the fixture's unpriced model was not read as unpriced"
-        );
-        write_box_spend(&report).unwrap();
-
-        let (alpha, beta, gamma) = (spend_of("alpha"), spend_of("beta"), spend_of("gamma"));
-        assert!(
-            alpha.unpriced,
-            "alpha used an unpriced model today: {alpha:?}"
-        );
-        assert!(!beta.unpriced, "beta used no unpriced model: {beta:?}");
-        assert!(
-            !gamma.unpriced,
-            "gamma's unpriced turn is outside the week: {gamma:?}"
-        );
-        assert!(
-            (alpha.today.cost - 0.005).abs() < 1e-9,
-            "the unpriced turn is priced at nothing: {alpha:?}"
-        );
-        assert_eq!(alpha.today.input, 1500, "its tokens are still counted");
     }
 
     // --------------------------------------------------------------------------------------------

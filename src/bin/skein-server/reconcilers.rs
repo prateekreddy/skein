@@ -413,7 +413,7 @@ pub(super) fn start_reconcilers() {
         skein::reconcile::start(registry, Grants),
         skein::reconcile::start(registry, ToolCaches::default()),
         skein::reconcile::start(registry, TidyFacts),
-        // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
+        // The fleet's usage once an hour.
         skein::reconcile::start(registry, health::Usage),
         // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and
         // tested on skein's own clock, and boxes behind a rollout restarted onto it once idle.

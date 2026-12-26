@@ -198,7 +198,7 @@ A box's own directory, `boxes/<name>/`, is `state::boxes`'s path. Skein writes i
 (`mailbox`), its `rules.jsonl` (`box_rules`), its `permission/` answers (`permask`), its
 `tracking` and `tracking-minted` (`tracking`), its `repo-id` (`fleet::names`), its `git-tokens/`
 (`state::access` names the files, `gitgate::decide` writes them), and its `signals/resources.json`
-and `signals/usage.json` (`resource_signal`). The launcher writes `signals.state` and
+(`resource_signal`). The launcher writes `signals.state` and
 `limits.state`, and the box keeps its conversations in `claude-projects/`.
 
 ## 4. Read in more than one module, and not moved yet

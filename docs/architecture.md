@@ -179,7 +179,7 @@ the pass ends.
 | `git-check` to `repairs-check` (`health::LOOKS`), each on its own period | the last result of each health check, which the report, `/api/health` and the Inbox read |
 | `unowned` (`fleet::reconcile_unowned`) | what still runs and belongs to no box reported, the empty cgroups of deleted boxes removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
-| `usage`, hourly | the fleet's usage and each box's own spend |
+| `usage`, hourly | the fleet's usage |
 | `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
 | `restarts` (`fleet::restarts::pass`, carrying out `state::notice::step`), every two seconds | each box of "Restart them all" told, and restarted once it is idle or due, three at a time |
 | `fleet-owner` (`fence::beat`), its own thread, every five seconds | this server still the owner of the volume, or stopped |

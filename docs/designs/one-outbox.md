@@ -65,7 +65,7 @@ prompts and rule asks (`src/queue.rs`). Four modules each carry their own copy o
   box-to-box mail and carries no answers from skein. This design leaves it alone, and DECISIONS G1
   keeps it.
 * **`signals/`** already exists. It is in the same read-only state directory, and skein writes
-  `resources.json`, `usage.json`, `repo.json`, `jobs.json`, `machines.json` and `remote/` into it.
+  `resources.json`, `repo.json`, `jobs.json`, `machines.json` and `remote/` into it.
   Every one of these is a level that skein rewrites on its tick. This is the item's per-box signal
   directory for skein-to-box signals, and it needs no new mechanism.
 * **Box-to-skein signals** (`status/<box>.mod.json`, `sessions/<box>.json`,

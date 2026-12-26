@@ -822,7 +822,6 @@ mod tests {
             ..Default::default()
         };
         let view = |jobs| crate::jobs::View {
-            schema: 1,
             jobs,
             ..Default::default()
         };

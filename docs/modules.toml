@@ -803,8 +803,6 @@ depends_on = [
 # note goes to, computed once. `health` for the disk demand and `gib`, so figures print as the
 # health row prints them. `fleet` for the box list's root, each box's cgroup path, its disk
 # allowance and the disk walk's figures. `util` to write the file atomically.
-# `usage` for `box_spend`: each box's own spend, written beside its resource signal from a reading
-# skein-server already took (SKEIN-1384). This module writes the file; usage says what is in it.
 # `diskask` for the box's ask for a bigger disk allowance and the owner's answer, written into the
 # file so the box sees it, and for when to say it can ask (SKEIN-1425).
 # `repos` for `repo_for_box`: which repo's tools area a box's list carries, measured once a tick per
@@ -814,13 +812,13 @@ depends_on = [
 # own `jobs.json` does. `jobs` reads this module's file as plain JSON, so the edge closes no cycle.
 # `jobs` for `pulse`: the pauses the queue's two-second look has seen, from which each box's file
 # carries the host's last sleep for its agent (SKEIN-1874). `fleet` already depends on `jobs`.
-# `state` for the signal and spend files' paths in a box's state directory, which `state::boxes`
+# `state` for the signal files' paths in a box's state directory, which `state::boxes`
 # owns (SKEIN-1975).
 # `config` for skein's home, which `state::boxes::root` is given.
 # `reports` for whether a box's reports are there: with no placement either, the box was destroyed,
 # and its repo's view says so (SKEIN-1083).
 # `boxfile` for `Beneath`: a box's checkout and lane records are read through held directories.
-depends_on = ["announce", "boxfile", "config", "diskask", "fleet", "health", "jobs", "reports", "repos", "state", "usage", "util"]
+depends_on = ["announce", "boxfile", "config", "diskask", "fleet", "health", "jobs", "reports", "repos", "state", "util"]
 
 [current.runtime]
 # `config` for one read: the fleet's box-plugin switch (SKEIN-1058). `for_box` is where every start
