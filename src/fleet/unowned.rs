@@ -350,7 +350,7 @@ fn word(name: &str) -> String {
 /// is given no number and says so.
 ///
 /// **A command line is written by whoever ran it**, a box included, so it is shown only here, in the
-/// person's own terminal, by a `ps` that prints a control character as a `?`. skein never reads one
+/// person's own terminal, by a `ps` that passes no control character on. skein never reads one
 /// for the page or for doctor.
 ///
 /// Quoted as [`end_procs`] is, for the same two shells.
