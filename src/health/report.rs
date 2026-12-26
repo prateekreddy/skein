@@ -243,20 +243,20 @@ pub fn board_moved(board: Board) {
     crate::reconcile::happened(crate::reconcile::Happened::Board);
 }
 
-/// The board for one look: the one that woke it, or else read now. Not one whose reading began
-/// before something was last done here, a box stopped or a setting saved, which it may not show.
+/// The board for one look: the one that woke it, with what the boxes have written since, or else
+/// one read now. Not one whose reading began before something was last done here, a box stopped or a
+/// setting saved, which it may not show.
 fn board_to_look_at() -> Board {
     let acted = crate::reconcile::registry().acted();
     let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take();
     moved
         .filter(|b| b.began.elapsed() < MOVED_FOR && acted.is_none_or(|at| at < b.began))
-        .unwrap_or_else(crate::board::read)
+        .map_or_else(crate::board::read, Board::caught_up)
 }
 
 /// The look at the boxes and what they share: their stores and reports, the board's rows, the
 /// fleet's memory and its logins. One look for six checks, because they are read from the same rows.
 pub(super) fn look_at_the_boxes() -> Found {
-    let board = board_to_look_at();
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
     let gib = |mib: u64| format!("{:.1}G", mib as f64 / 1024.0);
@@ -352,6 +352,8 @@ pub(super) fn look_at_the_boxes() -> Found {
             probe_errors.push(format!("{} shared-home directory missing", repo.id));
         }
     }
+    // Only now, so that the rows are as late a reading as this look can go by.
+    let board = board_to_look_at();
     // Each box's boot report, out of its own reports (SKEIN-1954): it was the store's
     // `skein/boot/<box>.json`, where any box of the repo could write lines about a sibling here.
     if let Ok(entries) = fs::read_dir(crate::reports::reports_dir()) {
@@ -857,8 +859,9 @@ mod tests {
     /// what the look answers tells which of the two it went by.
     ///
     /// What would make it fail: the look reading the fleet for itself when it was given a board;
-    /// a board used for a second look; or one used that a box's stop, a start or a saved setting
-    /// came after, which would keep the old answer until the next look.
+    /// a board used for a second look; one used that a box's stop, a start or a saved setting came
+    /// after; or a row used of a box that has reported since, or any row where a box was placed
+    /// since, which would keep the old answer until the next look.
     #[test]
     fn a_look_goes_by_the_board_that_woke_it_unless_something_was_done_since() {
         let _g = crate::testutil::env_lock();
@@ -890,6 +893,30 @@ mod tests {
         assert!(dark().is_empty(), "it went by a board from before the act");
         board_moved(moved());
         assert_eq!(dark(), ["web-main"], "no board is used after an act");
+
+        // Longer than a file's stamp may be behind the clock.
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(60));
+        let reports = crate::reports::box_reports_dir("web-main");
+        fs::create_dir_all(&reports).unwrap();
+        fs::write(reports.join("turn.json"), "{}").unwrap();
+        pause();
+        board_moved(moved());
+        assert_eq!(
+            dark(),
+            ["web-main"],
+            "a report from before it was read again"
+        );
+        let before = moved();
+        pause();
+        fs::write(reports.join("turn.json"), "{ }").unwrap();
+        board_moved(before);
+        assert!(dark().is_empty(), "it went by a row its box reported after");
+
+        let before = moved();
+        pause();
+        fs::create_dir_all(crate::state::places::dir(&home)).unwrap();
+        board_moved(before);
+        assert!(dark().is_empty(), "it went by rows from before a placement");
     }
 
     /// **Boxes set to go through the broker while it is not running are named on the GitHub line,

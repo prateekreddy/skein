@@ -33,14 +33,63 @@ use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 /// The fleet as one look found it: the rows, and what each box reported that its row was worked out
 /// from, by the box's name.
 pub struct Board {
     /// When the look began.
     pub began: std::time::Instant,
+    /// The same by the clock that files are stamped with.
+    began_at: SystemTime,
     pub said: HashMap<String, Reports>,
     pub views: Vec<BoxView>,
+}
+
+/// How far a file's stamp may be behind the clock: the kernel stamps with the time of its last
+/// timer tick.
+const STAMP_BEHIND: Duration = Duration::from_millis(20);
+
+impl Board {
+    /// This board with what has been written since it was begun: the rows of the boxes that have
+    /// reported since are read again, and every row where a box was placed, started or removed.
+    pub fn caught_up(mut self) -> Board {
+        let since = self.began_at - STAMP_BEHIND;
+        let home = crate::config::skein_home();
+        let placed = [
+            crate::state::places::dir(&home),
+            crate::state::starts::dir(&home),
+        ];
+        if placed.iter().any(|dir| written_since(dir, since)) {
+            return read();
+        }
+        let moved: BTreeSet<String> = self
+            .views
+            .iter()
+            .map(|view| view.name.clone())
+            .filter(|name| written_since(&crate::reports::box_reports_dir(name), since))
+            .collect();
+        if !moved.is_empty() {
+            let now = read_rows(Some(&moved));
+            self.views.retain(|view| !moved.contains(&view.name));
+            self.said.retain(|name, _| !moved.contains(name));
+            self.views.extend(now.views);
+            self.said.extend(now.said);
+            sort(&mut self.views);
+        }
+        self
+    }
+}
+
+/// Whether `dir`, or a file in it, was written at `since` or later. A file put in place by a rename
+/// keeps its own older stamp and moves the directory's.
+fn written_since(dir: &Path, since: SystemTime) -> bool {
+    let later = |at: std::io::Result<std::fs::Metadata>| {
+        at.and_then(|at| at.modified()).is_ok_and(|at| at >= since)
+    };
+    let within = |dir| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    later(dir.symlink_metadata()) || within(dir).any(|file| later(file.metadata()))
 }
 
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
@@ -53,7 +102,12 @@ pub fn load_views() -> Vec<BoxView> {
 
 /// [`load_views`], with the reports the rows were worked out from.
 pub fn read() -> Board {
-    let began = std::time::Instant::now();
+    read_rows(None)
+}
+
+/// [`read`], or only the rows of the boxes `only` names.
+fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
+    let (began, began_at) = (std::time::Instant::now(), SystemTime::now());
     // **Which boxes exist is a question the placements answer, and `sbx ls` cannot** — see the
     // module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes
     // `placed_boxes` unconditional here rather than one arm of a fork.
@@ -102,6 +156,9 @@ pub fn read() -> Board {
     // Last: the sandbox that hosts the boxes is not one of them, and it would otherwise appear as a
     // box that is permanently stale with no repo and no branch.
     names.remove(&fleet);
+    if let Some(only) = only {
+        names.retain(|name| only.contains(name));
+    }
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
     let usage = crate::fleet::fleet_disk_shown().unwrap_or_default();
@@ -375,13 +432,23 @@ pub fn read() -> Board {
             ((name, said), view)
         })
         .unzip();
+    sort(&mut views);
+    Board {
+        began,
+        began_at,
+        said,
+        views,
+    }
+}
+
+/// "Who needs me first": by tier, then what the row waits for, then name.
+fn sort(views: &mut [BoxView]) {
     views.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
             .then(a.pause.rank().cmp(&b.pause.rank()))
             .then(a.name.cmp(&b.name))
     });
-    Board { began, said, views }
 }
 
 /// **A box's headline, from what it reported**: the first of these that applies to a row in `state`,
