@@ -134,10 +134,14 @@ fs.writeFileSync(path.join(records, "s-1.jsonl"), [
   line("user", now - 4 * min, "now look at the docs", "p-docs"),
 ].join("\n") + "\n");
 
-// The narrow window a failed check left, and the list as the server has it.
+// The narrow window a failed check left, the list as the server has it, and its first item selected.
 const { check, report } = ledger({ putBack: async () => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.evaluate(() => { go("inbox"); return loadQueue(); });
+  await page.evaluate(async () => {
+    go("inbox");
+    await loadQueue();
+    document.querySelector("#inboxlist .qrow")?.click();
+  });
 } });
 const door = await openDoor();
 const { log } = await startServer({
