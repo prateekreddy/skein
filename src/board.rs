@@ -34,23 +34,6 @@ use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-/// Whether this server is running a create of `name` that has left nothing on record yet: no start,
-/// no reason one failed, no placement. The create runs in a child, and the child writes the start
-/// record once it has begun (SKEIN-2127).
-fn create_under_way(name: &str) -> bool {
-    crate::act::creates_running().iter().any(|n| n == name)
-        && shared_record(name).is_none()
-        && crate::fleet::start_failure_now(name).is_none()
-}
-
-/// [`crate::fleet::absent_box_reason`], in the server that may be running the box's create.
-pub fn absent_box_reason(name: &str) -> Option<String> {
-    match create_under_way(name) {
-        true => Some(crate::fleet::being_made(name)),
-        false => crate::fleet::absent_box_reason(name),
-    }
-}
-
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
 ///
 /// Not a `Result`: no path through the body returned `Err`, and a `Result` that is never `Err` had
@@ -101,7 +84,6 @@ pub fn load_views() -> Vec<BoxView> {
     // start, and one whose create failed never gets one, so without these the board said nothing
     // about either — a box that was asked for and is not there (SKEIN-1580).
     names.extend(crate::fleet::boxes_with_start_records());
-    names.extend(crate::act::creates_running());
     // Last: the sandbox that hosts the boxes is not one of them, and it would otherwise appear as a
     // box that is permanently stale with no repo and no branch.
     names.remove(&fleet);
@@ -175,7 +157,7 @@ pub fn load_views() -> Vec<BoxView> {
             // `fleet::start` keeps them; a failure after the box came up (SKEIN-1922) is said
             // beside the status its signals give, and `skein doctor`'s `starts` line reads the
             // same row (`health::unfinished_of`).
-            let starting = crate::fleet::start_in_progress(&name) || create_under_way(&name);
+            let starting = crate::fleet::start_in_progress(&name);
             let shown = box_status::derive(&box_status::Observed {
                 turn: status.unwrap_or_default(),
                 live,

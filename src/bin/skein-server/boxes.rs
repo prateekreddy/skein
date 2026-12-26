@@ -87,6 +87,11 @@ pub(super) async fn api_create_box(
     }
     let id = skein::act::creating(&name);
     let boxed = name.clone();
+    // From here the board says the box is starting, and nothing an earlier start left.
+    let starting = name.clone();
+    let asked = blocking(move || skein::fleet::StartAsked::take(&starting))
+        .await?
+        .ok_or_else(|| conflict(format!("{name} is already starting.")))?;
     // The command makes the box and does not attach to it: a surface that wants its terminal opens
     // it separately, and an attach with nobody on the other end is a tmux session talking to a
     // closed pipe.
@@ -96,7 +101,7 @@ pub(super) async fn api_create_box(
     // 409, because the thing that stops a second create is that one is already running — which is a
     // conflict rather than a bad request, and the message says which act to watch.
     let look = skein::act::begin(&id, &command).map_err(conflict)?;
-    keep_a_launch_that_never_ran(id, boxed.to_string());
+    keep_a_launch_that_never_ran(id, boxed.to_string(), asked);
     Ok((StatusCode::ACCEPTED, Json(look)))
 }
 
@@ -107,7 +112,10 @@ pub(super) async fn api_create_box(
 /// and then forgets it, and it is only ever in this server's memory — so a create that died because
 /// `skein` could not be executed leaves nothing behind, and the next surface to ask about the box
 /// reads `starts/<box>.err`, finds nothing, and says no start was attempted (SKEIN-589).
-fn keep_a_launch_that_never_ran(id: String, name: String) {
+///
+/// `asked` is held until then: the board says the box is starting until its start has a record, or
+/// its command is over.
+fn keep_a_launch_that_never_ran(id: String, name: String, asked: skein::fleet::StartAsked) {
     tokio::spawn(async move {
         let Some((_, mut rest)) = skein::act::watch(&id) else {
             return;
@@ -135,24 +143,22 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
         // The create ran in a child, whose settle reached the child's gates; these are this
         // server's, which the board reads (SKEIN-1887). However it ended, as the child's does.
         skein::fleet::settle(skein::operation::BoxLifecycle::Start);
+        if let Some(skein::act::State::Ended { code }) = skein::act::look(&id).map(|l| l.state) {
+            let _ = tokio::task::spawn_blocking(move || {
+                // `-1` is act's word for "killed by a signal", which is not an exit code and not a
+                // command that never ran.
+                if let Ok(code) = u32::try_from(code) {
+                    skein::sandbox::remember_launch_never_ran(&name, code);
+                }
+                if code != 0 {
+                    asked.failed();
+                }
+            })
+            .await;
+        }
         // The add dialog that made the box waits on this act's route rather than asking it every
         // second (SKEIN-1938): it ended, so its answer changed.
         skein::stream::stale(&format!("/api/acts/{id}"));
-        let Some(look) = skein::act::look(&id) else {
-            return;
-        };
-        // `-1` is act's word for "killed by a signal", which is not an exit code and not this
-        // failure; `u32::try_from` is what refuses it rather than a second check that could disagree.
-        let skein::act::State::Ended { code } = look.state else {
-            return;
-        };
-        let Ok(code) = u32::try_from(code) else {
-            return;
-        };
-        let _ = tokio::task::spawn_blocking(move || {
-            skein::sandbox::remember_launch_never_ran(&name, code)
-        })
-        .await;
     });
 }
 
@@ -830,7 +836,8 @@ mod tests {
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
                 assert!(ended(), "`exit 0` did not end within ten seconds");
-                keep_a_launch_that_never_ran(id.clone(), "thing-1938".into());
+                let asked = skein::fleet::StartAsked::take("thing-1938").expect("asked once");
+                keep_a_launch_that_never_ran(id.clone(), "thing-1938".into(), asked);
                 tokio::time::timeout(std::time::Duration::from_secs(10), async {
                     loop {
                         match rest.recv().await {

@@ -510,8 +510,8 @@ pub(super) struct Starting {
     step: std::cell::Cell<Option<&'static StartStep>>,
     /// What the step is doing this moment ([`StartView::now`]), cleared as each step begins.
     now: std::cell::RefCell<Option<String>>,
-    /// Whether nobody is told of its steps: a start the board has no row for ([`Kind::Reopened`],
-    /// whose terminal is one a person is typing into, and [`Kind::Visiting`]).
+    /// Whether its steps are not said on this process's output: [`Kind::Reopened`], whose terminal is
+    /// one a person is typing into, and [`Kind::Visiting`].
     quiet: bool,
 }
 
@@ -530,7 +530,7 @@ impl Starting {
         starting.quiet = false;
         // One already under way keeps the record: taken over, it would be removed when this second
         // start is refused, and the box would read as failed while the first goes on.
-        if start_in_progress(name) {
+        if start_running(name).is_some() {
             return starting;
         }
         if let Some(path) = starting_path(name) {
@@ -559,15 +559,14 @@ impl Starting {
     /// output, which is the act's transcript when the cockpit started it.
     fn reached(&self, name: &str, step: &'static StartStep) {
         self.step.set(Some(step));
-        if self.quiet {
-            return;
-        }
         *self.now.borrow_mut() = None;
-        let view = step.view(false);
-        eprintln!(
-            "skein: {name}: step {} of {} ({}): {}",
-            view.number, view.of, view.step, view.doing
-        );
+        if !self.quiet {
+            let view = step.view(false);
+            eprintln!(
+                "skein: {name}: step {} of {} ({}): {}",
+                view.number, view.of, view.step, view.doing
+            );
+        }
         if let Some(path) = &self.path {
             let _ = self.write(path);
         }
@@ -578,11 +577,10 @@ impl Starting {
     /// Within the step under way, the start is now doing `words` (SKEIN-409): on the record, so the
     /// board's row names it, and on the start's own output, which is the create act's transcript.
     fn doing_now(&self, name: &str, words: &str) {
-        if self.quiet {
-            return;
-        }
         *self.now.borrow_mut() = Some(words.to_string());
-        eprintln!("skein: {name}:   {words}");
+        if !self.quiet {
+            eprintln!("skein: {name}:   {words}");
+        }
         if let Some(path) = &self.path {
             let _ = self.write(path);
         }
@@ -603,10 +601,85 @@ fn starting_path(name: &str) -> Option<std::path::PathBuf> {
     valid_name(name).then(|| crate::state::starts::starting(&skein_home(), name))
 }
 
-/// Whether a start of this box is running now: its record is there, and the process that wrote it
-/// is alive.
+/// Whether a start of this box is under way now: its record is there and the process that wrote it
+/// is alive, or this server was asked for it and nothing has come of that yet ([`StartAsked`]).
+///
+/// **The one answer to that question**, so what is on record of an earlier start is never shown for
+/// the one under way: [`start_failure_now`] and [`last_failed_step`] say nothing while this is true.
 pub fn start_in_progress(name: &str) -> bool {
-    start_running(name).is_some()
+    start_running(name).is_some() || asked_and_unanswered(name)
+}
+
+/// **A start this server was asked for and runs in a child process**, held until that command is
+/// over: the child writes the start's record, and only once it has begun (SKEIN-2127, SKEIN-2134).
+///
+/// It counts for as long as nothing has come of it. What was on record of the box when it was asked
+/// is the last start's, and a record that is not that one is this start's own word, which is read
+/// instead; so is a placement. In memory alone, as the act running the command is.
+pub struct StartAsked {
+    name: String,
+    was: OnRecord,
+    id: u64,
+}
+
+/// Which files a box's failed-start reason and start record are: when each was written, and which
+/// file it is, as a clock can give two writes one time.
+type OnRecord = [Option<(std::time::SystemTime, u64)>; 2];
+
+fn on_record(name: &str) -> OnRecord {
+    use std::os::unix::fs::MetadataExt;
+    [start_failure_path(name), starting_path(name)].map(|path| {
+        let file = std::fs::metadata(path?).ok()?;
+        Some((file.modified().ok()?, file.ino()))
+    })
+}
+
+/// The starts asked for now: the box, what was on its record, and whose entry it is.
+static ASKED: std::sync::Mutex<Vec<(String, OnRecord, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn asked() -> std::sync::MutexGuard<'static, Vec<(String, OnRecord, u64)>> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn asked_and_unanswered(name: &str) -> bool {
+    let was = asked().iter().find(|a| a.0 == name).map(|a| a.1);
+    was.is_some_and(|was| was == on_record(name)) && shared_record(name).is_none()
+}
+
+impl StartAsked {
+    /// `None` while a start of the box is under way.
+    pub fn take(name: &str) -> Option<StartAsked> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if start_in_progress(name) {
+            return None;
+        }
+        let was = on_record(name);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut asked = asked();
+        // One left here has been answered, and only its command is still ending.
+        asked.retain(|a| a.0 != name);
+        asked.push((name.to_string(), was, id));
+        Some(StartAsked {
+            name: name.to_string(),
+            was,
+            id,
+        })
+    }
+
+    /// The command that was to start the box is over, having failed. One that left nothing of its
+    /// own on record is kept as stopped before it finished, so an earlier start's reason is not
+    /// read as this one's.
+    pub fn failed(self) {
+        if self.was == on_record(&self.name) && shared_record(&self.name).is_none() {
+            remember_start_failure(&self.name, START_INTERRUPTED);
+        }
+    }
+}
+
+impl Drop for StartAsked {
+    fn drop(&mut self) {
+        asked().retain(|a| a.2 != self.id);
+    }
 }
 
 /// Whether a start of this box is running now in another process than this one.
@@ -668,14 +741,22 @@ fn answered_since(name: &str, path: &std::path::Path) -> bool {
         .is_ok_and(|at| at < placed)
 }
 
-/// Every box with a start record — one running, or one that failed — whether or not it was ever
-/// placed: the names the board adds to the placements, so a box being created, and a create that
+/// Whether a start of the box has written its record since the one at `path` was written.
+fn begun_since(name: &str, path: &std::path::Path) -> bool {
+    let written = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let begun = starting_path(name).and_then(|p| written(&p));
+    begun.is_some() && written(path) < begun
+}
+
+/// Every box with a start record — one running, or one that failed — or with a start asked for here
+/// ([`StartAsked`]), whether or not it was ever placed: the names the board adds to the placements, so a box being created, and a create that
 /// failed, each have a row.
 pub fn boxes_with_start_records() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir(crate::state::starts::dir(&skein_home())) else {
-        return Vec::new();
-    };
+    // No directory until the first start writes a record.
+    let dir = std::fs::read_dir(crate::state::starts::dir(&skein_home()));
     let mut names: Vec<String> = dir
+        .into_iter()
+        .flatten()
         .flatten()
         .filter_map(|entry| {
             let file = entry.file_name().into_string().ok()?;
@@ -689,6 +770,7 @@ pub fn boxes_with_start_records() -> Vec<String> {
             valid_name(name).then(|| name.to_string())
         })
         .collect();
+    names.extend(asked().iter().map(|a| a.0.clone()));
     names.sort();
     names.dedup();
     names
@@ -704,9 +786,8 @@ fn recorded_step(name: &str) -> Option<&'static StartStep> {
 /// Where a start running now is. `None` when no start is running, and while one is still in the
 /// refusals before its first step.
 pub fn start_step_now(name: &str) -> Option<StartView> {
-    start_in_progress(name)
-        .then(|| recorded_step(name))
-        .flatten()
+    start_running(name)
+        .and_then(|_| recorded_step(name))
         .map(|s| StartView {
             now: recorded_now(name),
             ..s.view(false)
@@ -732,9 +813,7 @@ pub fn last_failed_step(name: &str) -> Option<&'static StartStep> {
     if start_in_progress(name) {
         return None;
     }
-    if start_failure_path(name).is_some_and(|p| p.exists()) {
-        // Answered by a later start or relaunch, so no step either.
-        last_start_failure(name)?;
+    if last_start_failure(name).is_some() {
         std::fs::read_to_string(failed_step_path(name)?)
             .ok()
             .and_then(|s| start_step(s.trim()))
@@ -906,10 +985,12 @@ const START_FAILURE_CAP: usize = 4000;
 /// front is skein's own framing of it.
 ///
 /// And `None` for a reason older than the box's last success ([`answered_since`]): that start has
-/// been answered, by a start or a relaunch that came after it (SKEIN-1916).
+/// been answered, by a start or a relaunch that came after it (SKEIN-1916). Nor for one older than
+/// the box's start record: a later start wrote that, and one that was killed left no reason of its
+/// own ([`START_INTERRUPTED`]), which is not the earlier start's.
 pub fn last_start_failure(name: &str) -> Option<String> {
     let path = start_failure_path(name)?;
-    if answered_since(name, &path) {
+    if answered_since(name, &path) || begun_since(name, &path) {
         return None;
     }
     let text = std::fs::read_to_string(&path).ok()?;
@@ -1298,7 +1379,7 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
 }
 
 /// What is said of a box with no placement whose first start is under way.
-pub fn being_made(name: &str) -> String {
+fn being_made(name: &str) -> String {
     format!("box {name} is still being made: its first start is under way.\r\n")
 }
 
@@ -1311,13 +1392,14 @@ pub fn being_made(name: &str) -> String {
 /// both that the box is absent and that it is running, in one block. The step is the evidence, not
 /// the words: it is what the start recorded about how far it got.
 fn absent_start_line(name: &str) -> String {
-    match last_start_failure(name) {
+    match start_failure_now(name) {
         Some(_) if last_failed_step(name).is_some_and(StartStep::box_is_up) => {
             format!(
                 "Its last start brought it up and failed after, and {name} has been removed since: \
                  that start's failure no longer describes it."
             )
         }
+        Some(why) if why == START_INTERRUPTED => why,
         Some(why) => format!("Its last start failed: {why}"),
         None => "There is no record of a start having been attempted.".to_string(),
     }
@@ -1551,8 +1633,8 @@ const DELETE_WAITS: Duration = Duration::from_secs(10);
 /// nothing until the start launches it, so before that the start goes on and brings the box up. The
 /// wait does end, since each of a start's steps has a time limit.
 ///
-/// Every start but a terminal's of a stopped box and a visiting box's has a start record while it
-/// runs, and a delete has none; without one the words are true of any of them.
+/// Every start but a visiting box's and a terminal's of a box whose last start did not fail has a
+/// start record while it runs, and a delete has none; without one the words are true of any of them.
 pub(crate) fn hold_to_delete(name: &Name) -> Result<Option<crate::state::locks::Held>, String> {
     let lock = crate::state::locks::box_start(&skein_home(), name);
     match crate::state::locks::take_within(&lock, DELETE_WAITS) {
@@ -1635,7 +1717,9 @@ fn start_without_checkout(
     record: &PlaceRecord,
     tell: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    refuse_if_uncovered(name)?;
+    // Kept as a failed start, as `start_box` keeps its own.
+    let kept = |why: &String| remember_start_failure(name, why);
+    refuse_if_uncovered(name).inspect_err(kept)?;
     let repo = repo_for_box(name).ok_or_else(|| {
         format!(
             "box {name} has no checkout in {} and belongs to no registered repository, so there \
@@ -1643,7 +1727,8 @@ fn start_without_checkout(
              afterwards starts it",
             record.sandbox
         )
-    })?;
+    });
+    let repo = repo.inspect_err(kept)?;
     // `repos::branch_of` is `sandbox::start_target`'s answer for a box of a repo: the branch its
     // registry last saw, else its launch spec's, else the repo's base, which is the empty string.
     let branch = crate::repos::branch_of(name).unwrap_or_default();
@@ -2128,6 +2213,39 @@ mod tests {
             start_step_now("web-main").map(|s| s.step).as_deref(),
             Some("clone"),
             "a second start that failed took the running one's record"
+        );
+    }
+
+    /// **A start killed after an earlier one failed is what the box's last start is** (SKEIN-2134):
+    /// the row says it was stopped, and at its own step, not the earlier start's reason and step.
+    ///
+    /// What would make it fail: the reason on record believed whatever was started after it.
+    #[test]
+    fn a_start_killed_after_a_failed_one_is_not_told_as_that_failure() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+
+        remember_start_failure("web-main", "the clone was refused");
+        remember_failed_step("web-main", start_step("clone").unwrap());
+        // Coarse file clocks: the start is visibly later than the failure.
+        std::thread::sleep(Duration::from_millis(30));
+        let killed = crate::state::starts::Starting {
+            boot: Some("an-earlier-boot".into()),
+            step: Some("launch".into()),
+            ..crate::state::starts::Starting::here()
+        };
+        std::fs::write(starting_path("web-main").unwrap(), killed.render()).unwrap();
+        assert_eq!(
+            start_failure_now("web-main").as_deref(),
+            Some(START_INTERRUPTED)
+        );
+        assert_eq!(last_failed_step("web-main").map(|s| s.key), Some("launch"));
+        let told = absent_box_reason("web-main").expect("it has no placement");
+        assert!(
+            told.contains(START_INTERRUPTED) && !told.contains("refused"),
+            "{told}"
         );
     }
 

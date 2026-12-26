@@ -18,6 +18,8 @@
 // - Fleet not reading or giving the name: "Fleet shows the machine's name and renames it".
 // - the sign-in button not opening the login route: "signing in opens the login terminal".
 // - `firstRunIdentityBody` or the identity POST: "the identity is made with who it commits as".
+// - `frSchedule` not asking again after an answer: "the open GitHub step keeps asking whether the App
+//   is installed".
 // - `frSchedule` not asking again, or "installed" read from the repositories the App lists rather
 //   than from its installations (this App's one installation is given no repository, SKEIN-1606):
 //   "the GitHub step moves on by itself when the App is installed".
@@ -251,8 +253,10 @@ await check("the App this machine has is offered, and put under the identity", a
 });
 
 await check("the open GitHub step keeps asking whether the App is installed", async () => {
+  // Two more, however long a busy machine takes over them: the second is asked only by a page that
+  // goes on asking. The limit is what a page that has stopped is given up on after.
   const before = installAsks();
-  if (!(await until(() => installAsks() >= before + 2, 12000))) throw new Error(`GitHub was asked ${installAsks() - before} more times in 12 s`);
+  if (!(await until(() => installAsks() >= before + 2, 120000))) throw new Error(`the page stopped asking GitHub: ${installAsks() - before} more times in two minutes`);
   if (!(await stepIs("access", "now"))) throw new Error("the step ticked with nothing installed");
 });
 

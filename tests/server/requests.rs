@@ -1141,3 +1141,110 @@ fn a_create_sent_again_keeps_the_branch_and_the_task_the_box_was_given() {
         "the task the box was given was lost"
     );
 }
+
+/// **A box whose create is sent again after it failed is starting from that moment, and says nothing
+/// of the start before** (SKEIN-2134): before the new start has written any record, on the board and
+/// in its terminal's words. A start that fails is then on the row with its own reason, and one that
+/// is killed before it could write anything is said to have stopped, not to be starting still.
+///
+/// The launch is a stand-in that fails with a reason the first two times, waiting to be told to the
+/// second time, and is killed the third. What would make it fail: the old failure read while the
+/// create runs (the row says failed, and the first reason), or nothing kept for the killed one (the
+/// row goes back to the second reason, or says starting for ever).
+#[test]
+fn a_create_sent_again_never_shows_the_reason_the_last_one_failed() {
+    let home = token_home("createagainrow");
+    let at = home.to_path_buf();
+    let script = at.join("launch.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "cd '{}'; mkdir -p starts; echo run >> runs\n\
+             case $(wc -l < runs) in\n\
+             1) echo 'the first reason' > starts/$1.err; exit 1 ;;\n\
+             2) for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done\n\
+                echo 'the second reason' > starts/$1.err; exit 1 ;;\n\
+             *) kill -9 $$ ;;\n\
+             esac\n",
+            at.display()
+        ),
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env(
+                "SKEIN_LAUNCH_CMD",
+                format!("exec sh '{}' {{name}}", script.display()),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let json = "Content-Type: application/json\r\n";
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"notes","start":"empty"}}"#,
+    );
+    assert_eq!(code, 200, "{said}");
+    let row = || {
+        let (_, body) = http_get(&addr, "/api/boxes");
+        let rows = &body[body.find('[').expect("a list of boxes")..];
+        let rows: serde_json::Value =
+            serde_json::from_str(&rows[..=rows.rfind(']').unwrap()]).unwrap();
+        let rows = rows.as_array().unwrap();
+        let row = rows.iter().find(|b| b["name"] == "notes-first");
+        let row = row.unwrap_or_else(|| panic!("the box has no row: {body}"));
+        let said = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+        (said("state"), said("failure"))
+    };
+    // Until the board says other than starting, which each of these launches brings about.
+    let ended = || {
+        for _ in 0..600 {
+            let now = row();
+            if now.0 != "starting" {
+                return now;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the box said starting for ever");
+    };
+    let create = |body: &[u8]| http_post(&addr, "/api/boxes/notes-first/create", json, body);
+    // Sent again once the last command is over: its act refuses a second one until then.
+    let again = || {
+        for _ in 0..200 {
+            let (code, said) = create(br#"{"again":true}"#);
+            if code == 202 {
+                return;
+            }
+            assert!(code == 409 && said.contains("already running"), "{said}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the last create never ended");
+    };
+
+    let (code, said) = create(br#"{"repo":"notes"}"#);
+    assert_eq!(code, 202, "{said}");
+    assert_eq!(ended(), ("failed".into(), "the first reason".into()));
+
+    again();
+    assert_eq!(row(), ("starting".into(), String::new()), "sent again");
+    let (code, said) = create(br#"{"again":true}"#);
+    assert!(
+        code == 409 && said.contains("notes-first is already starting."),
+        "{code} {said}"
+    );
+    std::fs::write(at.join("go"), "").unwrap();
+    assert_eq!(ended(), ("failed".into(), "the second reason".into()));
+
+    again();
+    let (state, why) = ended();
+    assert!(
+        state == "failed" && why.starts_with("Its last start stopped before it finished"),
+        "{state}: {why}"
+    );
+}
