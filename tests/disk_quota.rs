@@ -493,3 +493,42 @@ fn a_volume_without_projects_is_walked() {
     );
     assert_eq!(box_bytes(&dir), None);
 }
+
+/// **The probe that asks whether quotas work mounts its image where no other process sees it**, so
+/// its unmount cannot end a bwrap another test is starting (SKEIN-2133).
+///
+/// What would make it fail: `project_quota_mountable` mounting in the machine's own mount namespace.
+#[test]
+fn the_quota_probe_mounts_where_no_other_process_sees_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (done, asked) = (AtomicBool::new(false), AtomicBool::new(false));
+    let seen = std::thread::scope(|s| {
+        let looking = s.spawn(|| {
+            let mut seen = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+                let its = mounts.lines().filter(|line| {
+                    let at = line.split(' ').nth(4).unwrap_or_default();
+                    at.ends_with("/m") && line.contains("prjquota")
+                });
+                seen.extend(its.map(str::to_string));
+            }
+            seen
+        });
+        for _ in 0..3 {
+            asked.fetch_or(common::project_quota_mountable(), Ordering::Relaxed);
+        }
+        done.store(true, Ordering::Relaxed);
+        looking.join().unwrap()
+    });
+    if !asked.into_inner() {
+        return common::skip(
+            "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
+        );
+    }
+    assert!(
+        seen.is_empty(),
+        "the probe's mount is the machine's: {}",
+        seen[0]
+    );
+}
