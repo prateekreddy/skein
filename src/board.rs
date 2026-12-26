@@ -61,7 +61,7 @@ impl Board {
             crate::state::places::dir(&home),
             crate::state::starts::dir(&home),
         ];
-        if placed.iter().any(|dir| written_since(dir, since)) {
+        if false && placed.iter().any(|dir| written_since(dir, since)) {
             return read();
         }
         let moved: BTreeSet<String> = self
