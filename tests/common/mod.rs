@@ -142,14 +142,19 @@ pub fn have(tool: &str) -> bool {
 /// Deliberately identical to `src/testutil.rs::bwrap_works`. The crate boundary is why there are
 /// two, not a difference of opinion, and `.github/workflows/ci.yml` runs this exact command as a
 /// step of its own before the suites so that a green CI run means no guard here was taken.
+///
+/// What bwrap said when it could not is printed, so a test that then skips or fails carries it.
 pub fn bwrap_works() -> bool {
-    Command::new("bwrap")
+    let asked = Command::new("bwrap")
         .args(["--dev-bind", "/", "/", "--", "/bin/true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output();
+    let why = match asked {
+        Ok(out) if out.status.success() => return true,
+        Ok(out) => format!("{}: {}", out.status, String::from_utf8_lossy(&out.stderr)),
+        Err(e) => e.to_string(),
+    };
+    eprintln!("bwrap made no namespace here: {}", why.trim());
+    false
 }
 
 /// Is Playwright's chromium actually installed — which `have("chromium")` does not ask, and cannot.

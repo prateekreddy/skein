@@ -641,14 +641,19 @@ pub(crate) fn placed_with_tree(name: &str, tree: &str) {
 ///
 /// **A skip here is not free**, and `ci.yml` treats it as a failure: a guard that quietly turns the
 /// isolation cover into a no-op is the outcome the bubblewrap install exists to prevent.
+///
+/// What bwrap said when it could not is printed, so a test that then skips or fails carries it.
 pub(crate) fn bwrap_works() -> bool {
-    std::process::Command::new("bwrap")
+    let asked = std::process::Command::new("bwrap")
         .args(["--dev-bind", "/", "/", "--", "/bin/true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output();
+    let why = match asked {
+        Ok(out) if out.status.success() => return true,
+        Ok(out) => format!("{}: {}", out.status, String::from_utf8_lossy(&out.stderr)),
+        Err(e) => e.to_string(),
+    };
+    eprintln!("bwrap made no namespace here: {}", why.trim());
+    false
 }
 
 /// Do mode bits bind this user — is a directory made `0o000` refused to it?
