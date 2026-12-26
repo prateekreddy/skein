@@ -786,7 +786,7 @@ a `try/**` branch, and reports "N of M passed" with each failing run's output in
 (SKEIN-1904). Commit a `.ci-try.toml` at the root of a throwaway branch:
 
 ```toml
-binary  = "lib"                    # or a tests/ binary by name, e.g. "cli_add_local"
+binary  = "lib"                    # or "skein-server", or a tests/ binary by name, e.g. "cli_add_local"
 filter  = "cockpit::tests::the_cockpit_bundle_is_not_stale" # given after `--`
 exact   = true                     # optional: the filter is one test's full name
 repeats = 50                       # 1 to 200

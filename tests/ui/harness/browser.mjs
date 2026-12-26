@@ -33,8 +33,11 @@ const CHECK_DEADLINE_MS = 300_000;
 /** A run's checks, and the report that names the ones that failed.
  *
  * `whole` prints a failure's entire message rather than its first line — what a suite about what a
- * first run SAYS wants, since the evidence is usually the part after the colon. */
-export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS } = {}) {
+ * first run SAYS wants, since the evidence is usually the part after the colon.
+ *
+ * `putBack` is run after a check that failed, for a suite whose checks each leave the page as the next
+ * wants it: what the failed one opened is closed there, so one failure is not twenty (SKEIN-2130). */
+export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS, putBack = async () => {} } = {}) {
   const results = [];
   const say = e => {
     const text = String((e && e.message) || e);
@@ -55,7 +58,12 @@ export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS } = {}) {
           deadline);
       });
       try { await Promise.race([fn(), overdue]); results.push([true, name]); console.log(`  ok    ${name}`); }
-      catch (e) { const why = say(e); results.push([false, name, why]); console.log(`  FAIL  ${name}\n${why}`); }
+      catch (e) {
+        const why = say(e);
+        results.push([false, name, why]);
+        console.log(`  FAIL  ${name}\n${why}`);
+        await putBack().catch(err => console.log(`        and the page could not be put back:\n${say(err)}`));
+      }
       finally { clearTimeout(timer); }
     },
     /** The value form: what was got, what was wanted, compared as JSON. */

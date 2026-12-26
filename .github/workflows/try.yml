@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       binary:
-        description: '"lib", or a tests/ binary by name, e.g. "cli_add_local"'
+        description: '"lib", "skein-server" (its own unit tests), or a tests/ binary by name, e.g. "cli_add_local"'
         required: true
       filter:
         description: "The test filter given to the binary after `--`"

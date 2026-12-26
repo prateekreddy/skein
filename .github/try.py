@@ -12,7 +12,8 @@ judged on, rather than on the owner's (SKEIN-1904).
 The request is `.ci-try.toml` at the root of the pushed branch, or, for a `workflow_dispatch`, the
 inputs (`TRY_BINARY`, `TRY_FILTER`, `TRY_EXACT`, `TRY_REPEATS`, `TRY_EXPECT` in the environment):
 
-    binary  = "lib"                     # or a tests/ binary by name: "cli_add_local"
+    binary  = "lib"                     # or "skein-server", its own unit tests, or a tests/ binary by
+                                        # name: "cli_add_local"
     filter  = "cockpit::tests::the_cockpit_bundle_is_not_stale"  # given after `--`
     exact   = true                      # optional: pass `--exact`, so the filter is one full name
     repeats = 3                         # 1 to 200
@@ -182,12 +183,14 @@ def check(source, req):
     elif binary in ("lib", "--lib"):
         cargo = ["--lib"]
         binary = "lib"
+    elif binary == "skein-server":
+        cargo = ["--bin", binary]
     elif re.fullmatch(r"[a-z0-9_]+", binary):
         if not (os.path.isfile(f"tests/{binary}.rs") or os.path.isfile(f"tests/{binary}/main.rs")):
             die(f"binary = {binary!r}: there is no tests/{binary}.rs or tests/{binary}/main.rs")
         cargo = ["--test", binary]
     else:
-        die(f"binary = {binary!r}: give \"lib\", or a tests/ binary's name such as \"cli_add_local\"")
+        die(f"binary = {binary!r}: give \"lib\", \"skein-server\" for that program's own unit tests, or a tests/ binary's name such as \"cli_add_local\"")
     flt = str(req.get("filter", "")).strip()
     if (node or plugin) and not flt:
         pass  # the whole file, as the gate runs it

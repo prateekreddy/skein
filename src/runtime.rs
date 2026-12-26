@@ -65,6 +65,10 @@ pub(crate) struct RuntimeAdapter {
     /// The first interactive start of a new box given a first task (SKEIN-1675): a fresh
     /// conversation that opens on that task. `{prompt}` is replaced with a shell-quoted value.
     pub(crate) interactive_first_task: &'static str,
+    /// The same for a box an earlier start gave the task to, which never said it took it: the task
+    /// is put to that start's conversation, if there is one. Alone, since a box with none is started
+    /// by [`Self::interactive_first_task`] once this has failed (`sandbox::first_task_command`).
+    pub(crate) interactive_first_task_again: &'static str,
 }
 
 pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
@@ -131,9 +135,12 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
     // Claude Code's one positional argument is the prompt its interactive session opens on.
     // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
     // 2.1.332, `claude --bogus` is refused as an unknown option and `claude -- --bogus` is not.
-    // No `--continue`: a box given a first task is new, so there is nothing to continue, and a
-    // `|| claude` fallback would have to carry the task twice.
+    // No `--continue`: a box given its first task for the first time has nothing to continue.
     interactive_first_task: "claude --name '{box}' --plugin-dir {plugin} -- {prompt}",
+    // Measured on 2.1.358: the task is the continued conversation's next prompt, and with nothing to
+    // continue it exits at once, as `interactive_resume` says.
+    interactive_first_task_again:
+        "claude --name '{box}' --plugin-dir {plugin} --continue -- {prompt}",
 }];
 
 /// Make tmux a persistence layer rather than visible UI. These are server-global because the box has
@@ -565,7 +572,7 @@ mod tests {
     /// **Every `claude` the adapter can start carries skein's plugin**, both halves of every `||`,
     /// and the placeholder resolves to the read-only build's copy under the fleet root.
     ///
-    /// What would make it fail: dropping `--plugin-dir {plugin}` from any of the three strings, or
+    /// What would make it fail: dropping `--plugin-dir {plugin}` from any of the four strings, or
     /// from the fallback half of one (a box whose `--continue` finds nothing would then start
     /// without the plugin); or `for_box_with` leaving `{plugin}` unresolved.
     #[test]
@@ -575,6 +582,10 @@ mod tests {
             ("interactive_start", claude.interactive_start),
             ("interactive_resume", claude.interactive_resume),
             ("interactive_first_task", claude.interactive_first_task),
+            (
+                "interactive_first_task_again",
+                claude.interactive_first_task_again,
+            ),
         ] {
             // Each half starts one claude, the fallback after the line it prints first.
             let starts: Vec<&str> = command.split("||").map(str::trim).collect();
