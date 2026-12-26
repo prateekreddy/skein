@@ -473,7 +473,6 @@ if (failed.length) {
   for (const [i, p] of pages.entries()) await p.screenshot({ path: path.join(root, `stream-failure-${i}.png`) }).catch(() => {});
   console.log(`fixture kept for inspection: ${root}`);
 }
-for (const p of pages) await p.unrouteAll({ behavior: "ignoreErrors" });
 await closeBrowser(browser);
 for (const c of stream.conns) c.end();
 front.closeAllConnections();

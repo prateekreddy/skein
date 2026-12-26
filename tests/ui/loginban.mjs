@@ -213,7 +213,6 @@ if (failed.length) {
   await page.screenshot({ path: shot }).catch(() => {});
   console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
 }
-await page.unrouteAll({ behavior: "ignoreErrors" });
 await closeBrowser(browser);
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

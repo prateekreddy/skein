@@ -16,6 +16,8 @@
 // ends with a bounded block carrying the count and the first few failures WITH their reasons, and
 // the tail is guaranteed to hold it however many checks failed.
 
+import { quiesceOnExit } from "./leaks.mjs";
+
 /** **How long one check may wait before it is a failure** (SKEIN-516's row.mjs hang, 2026-09-25).
  *
  *  A check is an `await`, and an `await` on something that never settles — a route held open, a
@@ -40,6 +42,9 @@ export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS } = {}) {
     const text = String((e && e.message) || e);
     return whole ? text.split("\n").map(l => "        " + l).join("\n") : "        " + text.split("\n")[0];
   };
+  // Every suite with a ledger has the handlers that tell a late fake reply from a failure, one that
+  // starts no server included.
+  quiesceOnExit([]);
   return {
     results,
     /** Run one check. A throw is a failure with a name, never a crashed suite.
@@ -278,27 +283,10 @@ export function erring(page, { say = (kind, text) => `[${kind}] ${text}`, expect
   };
 }
 
-/** Close `browser` with no route handler left to fail. The suite's checks have all reported by now, so
- * what a fake reply still under way comes to says nothing about the page, and must not exit the suite
- * 1 after every check passed. Two kinds are under way:
- *
- * - A handler still waiting on the real server (`await route.fetch()`), whose answer is disposed under
- *   it (CI run 50989282496, next-fleet's `/api/boxes` handler). `unrouteAll` with `ignoreErrors` takes
- *   every handler away first and lets one still running fail quietly.
- * - A handler that calls `route.fulfill` without waiting for it, whose failure is nobody's: the process
- *   ends on "Route is already handled!" (next-inbox's `/api/boxes` handler). The listener below takes
- *   those, by the words Playwright gives a reply that has nowhere to go. Anything else goes on to the
- *   listeners that were there (`leaks.mjs`'s `quiesceOnExit`, which ends what the suite started). */
-const REPLY_TOO_LATE = /^(route|apiResponse|apiRequestContext)\.[\w]+: (Route is already handled!|Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
+/** Close `browser` with its route handlers taken away first, so one still waiting on the real server
+ * (`await route.fetch()`) is not answered by the close. A reply that comes after is no failure
+ * (`REPLY_TOO_LATE`, leaks.mjs). */
 export async function closeBrowser(browser) {
-  const theirs = process.rawListeners("unhandledRejection");
-  process.removeAllListeners("unhandledRejection");
-  process.on("unhandledRejection", (e, p) => {
-    if (REPLY_TOO_LATE.test(String((e && e.message) || e))) return;
-    for (const l of theirs) l(e, p);
-    console.error(e);
-    process.exit(1);
-  });
   for (const context of browser.contexts()) {
     for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
     await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
