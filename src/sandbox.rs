@@ -5496,13 +5496,16 @@ mod tests {
         }
 
         /// A start whose session is killed, as no shell can act on, once its agent has made `up`.
+        /// Its agent outlives it, and would hold this test's output open.
         fn killed(&self, agent: &str, after: &str) {
             for file in ["up", "over", "waited"] {
                 let _ = fs::remove_file(self.dir.join(file));
             }
             let mut session = self
                 .session(&format!("{agent}; : >up; exec /bin/sleep 3"))
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
             self.until("up");
