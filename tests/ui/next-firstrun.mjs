@@ -216,8 +216,9 @@ const backToSteps = async () => { await page.locator("#nav-setup").click(); if (
 await check("Add a token opens the identity with the token's form", async () => {
   const id = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities[0].id;
   await page.locator('#setup [data-fr="token"]').click();
-  if (!(await until(async () => (await formAt()) === `settings/identities ${id} idslabel`))) throw new Error(`it opened ${await formAt()}`);
-  await backToSteps();
+  try {
+    if (!(await until(async () => (await formAt()) === `settings/identities ${id} idslabel`))) throw new Error(`it opened ${await formAt()}`);
+  } finally { await backToSteps(); }
 });
 await check("Set up a GitHub App opens the identity with the App's form", async () => {
   const id = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities[0].id;
@@ -227,8 +228,10 @@ await check("Set up a GitHub App opens the identity with the App's form", async 
     await page.evaluate(() => loadFirstRun());
     await page.locator('#setup [data-fr="appsetup"]').click();
     if (!(await until(async () => (await formAt()) === `settings/identities ${id} idsappid`))) throw new Error(`it opened ${await formAt()}`);
-  } finally { await page.unroute("**/api/fleet/git-grants", none); }
-  await backToSteps();
+  } finally {
+    await page.unroute("**/api/fleet/git-grants", none);
+    await backToSteps();
+  }
 });
 
 await check("the App this machine has is offered, and put under the identity", async () => {

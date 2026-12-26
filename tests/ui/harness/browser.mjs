@@ -212,8 +212,10 @@ export function hintsCut(page) {
     return [...document.querySelectorAll("input[placeholder]")].filter(e => e.offsetWidth && e.placeholder).map(e => {
       const how = getComputedStyle(e);
       pen.font = how.font;
+      // Not from `clientWidth`, which leaves a field's padding out in some Chromiums and not in others.
+      const edges = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(how[k]), 0);
       return { hint: e.placeholder, wide: Math.round(pen.measureText(e.placeholder).width),
-        room: Math.round(e.clientWidth - parseFloat(how.paddingLeft) - parseFloat(how.paddingRight)) };
+        room: Math.round(e.getBoundingClientRect().width - edges) };
     }).filter(h => h.wide > h.room);
   });
 }
