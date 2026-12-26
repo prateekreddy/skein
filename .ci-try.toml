@@ -1,0 +1,5 @@
+binary = "lib"
+filter = "health::report::tests::a_look_goes_by_the_board_that_woke_it_unless_something_was_done_since"
+exact = true
+repeats = 20
+expect = "pass"
