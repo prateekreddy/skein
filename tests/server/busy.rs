@@ -16,8 +16,9 @@ const EACH: Duration = Duration::from_secs(3);
 const WARM: Duration = Duration::from_secs(20);
 const WINDOW: Duration = Duration::from_secs(60);
 
-/// Reads a minute.
-const READS: f64 = 34_000.0;
+/// Reads a minute. It makes about 23,500; a look at the boxes that reads the fleet for itself on
+/// every changed row makes it 38,000.
+const READS: f64 = 30_000.0;
 
 /// Programs started a minute.
 const FORKS: f64 = 15.0;
