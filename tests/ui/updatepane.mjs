@@ -203,6 +203,19 @@ await page.click('.setnav [data-setting="update"]');
   check("and says nothing of the kind when the token was not refused", without, false);
 }
 
+// --- a reading that fails after one that worked is said, over what the last one drew ---------------
+{
+  const refuse = r => r.fulfill({ status: 500, contentType: "text/plain", body: "the disk is full" });
+  await page.route("**/api/update", refuse);
+  await page.evaluate(() => loadUpdate(true));
+  check("a failed reading says so, with the server's reason", await textOf("#updunread"),
+    "Could not read the update state again: the disk is full. What is below is as it was last read.");
+  check("and what was read before stays under it", !!(await textOf("#updverdict")), true);
+  await page.unroute("**/api/update", refuse);
+  await page.evaluate(() => loadUpdate(true));
+  check("and it goes once the state is read", await page.locator("#updunread").count(), 0);
+}
+
 // --- a revision is abbreviated by cutting the SHA, never the string --------------------------------
 //
 // `git describe --always --dirty` appends a marker, and a blind twelve characters rendered

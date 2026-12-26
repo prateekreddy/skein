@@ -1547,7 +1547,9 @@ mod tests {
     /// first on `PATH` here does exactly that, so the rescue passes only if it reads the notes.
     ///
     /// What would make it fail: the rescue going back to `cp` (the note arrives as NULs), or
-    /// dropping the copy altogether (the note is not in the store).
+    /// dropping the copy altogether (the note is not in the store). And a file the store already
+    /// has stays the store's: the rescue without `--skip-old-files` puts one box's `MEMORY.md` over
+    /// the index every box of the repo reads.
     #[test]
     fn a_box_local_memory_note_is_rescued_into_the_store_by_reading_it() {
         let _lock = env_lock();
@@ -1567,6 +1569,11 @@ mod tests {
         fs::create_dir_all(&mem_link).unwrap();
         let note: Vec<u8> = (0..66_000u32).map(|i| b'a' + (i % 26) as u8).collect();
         fs::write(mem_link.join("box-note.md"), &note).unwrap();
+        // The repo's index, and this box's older one of the same name.
+        let shared = kit.store.join("memory/MEMORY.md");
+        fs::create_dir_all(kit.store.join("memory")).unwrap();
+        fs::write(&shared, "- [What every box knows](shared.md)\n").unwrap();
+        fs::write(mem_link.join("MEMORY.md"), "- [Old](old.md)\n").unwrap();
 
         let real_cp = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|dir| dir.join("cp"))
@@ -1619,6 +1626,17 @@ mod tests {
             "the rescued note is not the box's ({} of {} bytes NUL): the rescue copied with cp",
             rescued.iter().filter(|b| **b == 0).count(),
             rescued.len()
+        );
+        assert_eq!(
+            fs::read_to_string(&shared).unwrap(),
+            "- [What every box knows](shared.md)\n",
+            "the rescue replaced the repo's memory index with one box's"
+        );
+        let aside = mem_link.with_file_name("memory.pre-skein.web-main");
+        assert_eq!(
+            fs::read_to_string(aside.join("MEMORY.md")).ok().as_deref(),
+            Some("- [Old](old.md)\n"),
+            "the box's own index is not kept beside the bridge"
         );
     }
 

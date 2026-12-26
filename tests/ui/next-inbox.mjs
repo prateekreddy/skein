@@ -343,6 +343,19 @@ await check("leading up to this is the box's last steps before it asked, and not
     throw new Error(`steps: ${JSON.stringify(steps)}`);
   }
 });
+// What would make this fail: a failed read kept as the answer, so the item says it for ever.
+await check("steps that could not be read are read again by themselves", async () => {
+  let fail = true;
+  const down = r => fail ? r.fulfill({ status: 500, contentType: "text/plain", body: "no" }) : r.fallback();
+  await page.route(`**/api/boxes/${BOX}/transcript?*`, down);
+  try {
+    await page.evaluate(() => { IB.steps.delete(IB.sel); renderInbox(); });
+    const says = () => detail.locator(".idsteps").innerText();
+    if (!(await until(async () => (await says()).startsWith("Could not read the box's conversation.")))) throw new Error(`it says ${await says()}`);
+    fail = false;
+    if (!(await until(async () => (await detail.locator(".idstep .x").count()) === 3, 12000))) throw new Error(`it still says ${await says()}`);
+  } finally { await page.unroute(`**/api/boxes/${BOX}/transcript?*`, down); }
+});
 // What would make this fail: Answered today not read from the decided questions, or a decision
 // placed by when it was asked rather than when it was answered.
 await check("answered today lists the question answered earlier today", async () => {

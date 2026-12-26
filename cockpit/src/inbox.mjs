@@ -449,6 +449,12 @@ export function inboxRecord(item, lists) {
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
 }
 
+// Whether the list an item's record is in has not been read, so that no record of it says nothing.
+export function inboxRecordUnread(item, lists) {
+  const list = item && item.source === "identity" ? "identities" : (INBOX_KINDS[item && item.source] || {}).record;
+  return !!list && !Array.isArray((lists || {})[list]);
+}
+
 // A question's recommendation and tracker item, as the page may use them: the recommendation
 // only when it is one of the options word for word, and the item only in a tracker id's shape
 // (`asks::tracker_item`), so the page never marks or names what the server would not act on.

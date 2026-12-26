@@ -382,7 +382,7 @@ function renderInboxDetail(item, groups) {
   } else if (answers.words) {
     act += ibWordsHtml(item, answers, busy);
   } else if (item.id && !record && item.source !== "disk" && item.source !== "rule") {
-    act += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
+    act += `<div class="dim">${inboxRecordUnread(item, IB.lists) ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
   }
   if (IB.sending === item.key) act += `<div class="dim">Sending…</div>`;
   act += ibRestartHtml(item);
@@ -499,17 +499,19 @@ const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</spa
 function ibStepsHtml(item) {
   const got = IB.steps.get(item.key);
   // A box that has gone on since is read again, with what was read before up until it is.
-  if (!got || got.stamp !== item.stamp) loadInboxSteps(item);
+  if (!got || got.stamp !== item.stamp || (got.failed && Date.now() - got.failed >= IB_STEPS_AGAIN_MS)) loadInboxSteps(item);
   let inner;
   if (!got || got.reading) inner = `<div class="dim idstep">Reading the box's conversation…</div>`;
   else if (!got.steps.length) inner = `<div class="dim idstep">${esc(got.note || (item.asked ? "Nothing in the box's conversation before it asked." : "Nothing in the box's conversation yet."))}</div>`;
   else inner = got.steps.map(s => `<div class="idstep"><span class="t">${esc(s.time)}</span><span class="w">${esc(s.who)}</span><span class="x">${esc(s.text)}</span></div>`).join("");
   return `<div class="idlead"><span class="lab">Leading up to this</span><div class="idsteps">${inner}</div></div>`;
 }
+// How long after a read that failed the open item's steps are asked for again.
+const IB_STEPS_AGAIN_MS = 5000;
 async function loadInboxSteps(item) {
   const was = IB.steps.get(item.key);
   IB.steps.set(item.key, was && !was.reading ? { ...was, stamp: item.stamp } : { stamp: item.stamp, reading: true });
-  let got = { steps: [], note: "Could not read the box's conversation." };
+  let got = { steps: [], note: "Could not read the box's conversation. It is read again in a few seconds.", failed: Date.now() };
   try {
     const before = item.asked || new Date().toISOString();
     const view = await ask(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(before)}&steps=5`);
@@ -517,6 +519,7 @@ async function loadInboxSteps(item) {
   } catch { /* the note above says so */ }
   if (IB.steps.get(item.key)?.stamp !== item.stamp) return;   // read again since, for what it said next
   IB.steps.set(item.key, { ...got, stamp: item.stamp });
+  if (got.failed) setTimeout(() => { if (IB.sel === item.key) renderInbox(); }, IB_STEPS_AGAIN_MS + 50);
   if (IB.sel === item.key) renderInbox();
 }
 

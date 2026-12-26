@@ -2,7 +2,7 @@
 //
 // It reads `/api/boxes/<name>/transcript?bytes=`: the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
-// doubles the window.
+// reads four times as far back, and leaves the messages on screen where they were.
 //
 // Its search (SKEIN-1722) is the server's (`/transcript/search`), over the whole session or every
 // session; what the answer says is cockpit/src/txfind.mjs. A result opens the record at that
@@ -32,7 +32,18 @@ function txCannot(name, words) {
   txPane.innerHTML = `<div class="note" id="txnote">${esc(words)}</div>`;
 }
 
-async function showTranscript(name, want) {
+// The first message on screen and how far down the pane it is, so older ones can be put above it.
+function txPlace() {
+  const conv = txPane.querySelector("#txconv");
+  if (!conv) return null;
+  const top = conv.getBoundingClientRect().top;
+  const all = [...conv.querySelectorAll(".txmsg")];
+  const el = all.find(m => m.getBoundingClientRect().bottom > top);
+  return el ? { at: el.dataset.at, down: el.getBoundingClientRect().top - top, first: all[0].dataset.at } : null;
+}
+
+// `place` is where the reader was when they asked for older messages (`txPlace`).
+async function showTranscript(name, want, place = null) {
   const w = want || txWant.get(name) || { bytes: TX_FIRST };
   txWant.set(name, w);
   if (txDrawn !== name && !txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
@@ -46,8 +57,12 @@ async function showTranscript(name, want) {
   if (!txShown(name)) return;
   if (d.note && !(d.messages || []).length) { txCannot(name, d.note); return; }
   const kb = n => n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  // Nothing older came, or the window is as large as the server reads: asking again shows the same.
+  const first = (d.messages || [])[0];
+  if (w.bytes >= TX_MOST || (place && first && String(first.at) === place.first)) w.end = true;
   const older = d.complete
     ? `<div class="txend dim">the beginning of this record</div>`
+    : w.end ? `<div class="txend dim">Nothing older is shown here. Search finds the messages before this, and opens the record at one.</div>`
     : `<button type="button" class="btn quiet" id="txolder">Load older (${kb(d.scanned)} of ${kb(d.size)} read)</button>`;
   const body = (d.messages || []).map(m => {
     const text = m.text ? `<div class="txtext">${m.role === "assistant" ? marked.parse(m.text) : esc(m.text)}</div>` : "";
@@ -73,11 +88,13 @@ async function showTranscript(name, want) {
   else if (typing !== null) { q.focus(); try { q.setSelectionRange(typing, typing); } catch { /* the caret is a convenience */ } }
   const conv = txPane.querySelector("#txconv");
   const found = w.session && txPane.querySelector(`.txmsg[data-at="${Number(w.at) || 0}"]`);
+  const kept = place && conv.querySelector(`.txmsg[data-at="${CSS.escape(place.at)}"]`);
+  if (kept) conv.scrollTop += kept.getBoundingClientRect().top - conv.getBoundingClientRect().top - place.down;
   if (found) {
     found.classList.add("txfound");
     txMark(found, txFindOf(name).q);
-    found.scrollIntoView({ block: "center" });
-  } else {
+    if (!kept) found.scrollIntoView({ block: "center" });
+  } else if (!kept) {
     conv.scrollTop = conv.scrollHeight;   // newest last, like the terminal it stands beside
   }
   if (txFindOf(name).open) txShowResults(name);
@@ -182,7 +199,7 @@ function openTxSearch(name) {
 
 txPane.addEventListener("click", e => {
   const name = NX.box;
-  if (e.target.closest("#txolder")) { const w = txWant.get(name) || { bytes: TX_FIRST }; showTranscript(name, { ...w, bytes: Math.min(w.bytes * 4, TX_MOST) }); return; }
+  if (e.target.closest("#txolder")) { const w = txWant.get(name) || { bytes: TX_FIRST }; showTranscript(name, { ...w, bytes: Math.min(w.bytes * 4, TX_MOST) }, txPlace()); return; }
   if (e.target.closest("#txagain")) { showTranscript(name); return; }
   if (e.target.closest("#txback")) { showTranscript(name, { bytes: TX_FIRST }); return; }
   if (e.target.closest("#txclear")) { txClear(name); return; }

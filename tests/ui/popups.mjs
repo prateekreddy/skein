@@ -21,7 +21,8 @@
 // # A click outside
 //
 // /next's popups are the palette (`#pal`), Add a repo (`#addrepo`), the mailbox reader
-// (`#mailbox`), a repo's Remove (`#rprmbox`) and the agent's sign-in (`#loginterm`). Each but the
+// (`#mailbox`), a repo's Remove (`#rprmbox`), Delete the copy here once it has moved (`#rpmvbox`) and
+// the agent's sign-in (`#loginterm`). Each but the
 // sign-in closes on a click on its backdrop. The sign-in is left out on purpose: a stray click
 // would end a login in progress.
 //
@@ -64,6 +65,7 @@
 //   redraw"), the opener's focus record dropped at open (the same check, on #rprmbox), no Tab
 //   handling ("Tab and Shift+Tab stay inside it"), no focus return ("the focus comes back"), and no
 //   aria-modal ("a named modal dialog").
+// - dialog.js without its `rpmvbox` row: every check of #rpmvbox but Escape's and the first click's.
 // - inbox.js redrawing the item under a reply being written (the `writing` return removed): "a
 //   typed answer survives a refresh of the Inbox that brings a new question".
 // - the stub of the repo page's kinds read removed (SKEIN-1855): "nothing the popups asked for made
@@ -98,6 +100,10 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
     { id: "acme", source: "https://github.com/acme/thing.git", source_tree: path.join(root, "work"), read_prs: false,
       store: path.join(root, "store"), agent: "claude", plane_project: "", sync_connection: "" },
+    // One that has moved to another machine, for its page's Delete the copy here.
+    { id: "gone", source: "https://github.com/acme/gone.git", source_tree: path.join(root, "work-gone"), read_prs: false,
+      store: path.join(root, "store-gone"), agent: "claude", plane_project: "", sync_connection: "", archived: true,
+      moving: { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z", bundle: "0123456789abcdef".repeat(4), arrived: true } },
   ]));
   // The stand-in for sbx, so nothing the page asks reaches whatever `sbx` this machine has.
   const bin = path.join(root, "bin");
@@ -157,7 +163,7 @@ await page.route(/\/api\/(fleet|queue)\//, r => r.request().method() === "GET" ?
 // repo page, so the server cloned github.com once per open, while the suite waited on the answer,
 // and the last one could still be running when the teardown looked for leftovers (CI run
 // 49360132727, red on exactly that and green on its rerun). Nothing here is about the kinds.
-await page.route("**/api/repos/acme/kinds", r => r.fulfill({ json: { chosen: null, detected: [], unread: null, known: [] } }));
+await page.route("**/api/repos/*/kinds", r => r.fulfill({ json: { chosen: null, detected: [], unread: null, known: [] } }));
 
 await page.goto(`${origin}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 // The fleet has no box, so first run opens its walk once the boxes are read (firstrun.js); the box
@@ -179,6 +185,7 @@ const closeEverything = () => page.evaluate(() => {
   if (AR.open) closeAddRepo();
   if (MB.open) closeMailboxReader();
   if (RP.rm.open) closeRepoRemove();
+  if (repoMv.open) closeRepoMoveBox();
   if (LG.open) closeLogin();
 });
 
@@ -300,6 +307,13 @@ const POPUPS = [
     await new Promise(r => setTimeout(r, 800));
     document.getElementById("rprm").click();
   }],
+  // The same way, from the page of a repo that has moved.
+  ["rpmvbox", async () => {
+    openRepo("gone");
+    for (let i = 0; i < 50 && !document.getElementById("rpmvdel"); i++) await new Promise(r => setTimeout(r, 100));
+    await new Promise(r => setTimeout(r, 800));
+    document.getElementById("rpmvdel").click();
+  }],
 ];
 const BACKDROP = { x: 6, y: 6 };
 // Each popup's own redraw, which replaces its card with `innerHTML`. The palette redraws only its
@@ -308,6 +322,7 @@ const REDRAW = {
   addrepo: "renderAddRepo()",
   mailbox: "renderMailbox()",
   rprmbox: "renderRepo()",
+  rpmvbox: "repoMv.dsaid += '.', renderRepoMoveBox()",
 };
 const isOpen = id => page.evaluate(i => {
   const el = document.getElementById(i);

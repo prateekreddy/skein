@@ -2,7 +2,7 @@ import { refusalOf } from "../src/answer.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
+  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRecordUnread, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxLeftSays, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
@@ -115,6 +115,19 @@ test("a request's record is matched by box and id together", () => {
   ];
   assert.equal(inboxRecord(item, { asks }).question, "this one");
   assert.equal(inboxRecord(item, { asks: [] }), null);
+});
+
+// What would make it fail: only the questions' list being looked at, so a package request whose own
+// list has not been read is said to be gone from it.
+test("a request's list is unread until that list itself has been read", () => {
+  const unread = { asks: [], packages: null, writes: null };
+  const [question, wanted, write] = inboxItems([row("question"), row("package"), row("git-write")]);
+  assert.equal(inboxRecordUnread(question, unread), false);
+  assert.equal(inboxRecordUnread(wanted, unread), true);
+  assert.equal(inboxRecordUnread(wanted, { ...unread, packages: [] }), false);
+  assert.equal(inboxRecordUnread(write, unread), true);
+  assert.equal(inboxRecordUnread({ source: "identity" }, { asks: [], identities: null }), true);
+  assert.equal(inboxRecordUnread({ source: "identity" }, { asks: [], identities: [] }), false);
 });
 
 // What would make it fail: the body built from the row's headline instead of the record, a typed
