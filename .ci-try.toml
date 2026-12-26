@@ -1,0 +1,5 @@
+binary = "server"
+filter = "busy::a_server_with_busy_boxes_reads_the_fleet_once_a_turn"
+exact = true
+repeats = 3
+expect = "pass"
