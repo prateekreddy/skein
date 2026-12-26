@@ -912,6 +912,8 @@ mod tests {
         board_moved(before);
         assert!(dark().is_empty(), "it went by a row its box reported after");
 
+        // Past the box's own report, so that only the placement is news.
+        pause();
         let before = moved();
         pause();
         fs::create_dir_all(crate::state::places::dir(&home)).unwrap();
