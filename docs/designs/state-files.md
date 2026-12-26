@@ -26,28 +26,28 @@ path. A path with no row stays and the move's report names it.
 
 | Path | With its repo | With the whole skein | When its box or repo is deleted | Lock |
 |---|---|---|---|---|
-| `home/declared/<box>` | goes | goes | goes | - |
+| `home/declared/<box>` | goes | goes | goes, but not before a new box of the name: its settings can be set before it is made | - |
 | `home/boxes/<box>/git-tokens` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes | `locks/refresh/<box>.lock` |
 | `home/private/ghbroker/boxes/<box>` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes | `locks/refresh/<box>.lock` |
-| `home/boxes/<box>/rules.jsonl` | goes | goes | goes, and is cleared before a new box of the name | `rules/.lock` |
-| `home/boxes/<box>/permission` | goes | goes | goes, and is cleared before a new box of the name | - |
-| `home/boxes/<box>/tracking` | told | goes | goes, and is cleared before a new box of the name | - |
-| `home/boxes/<box>/inbox` | stays: skein fills it again from the answers that go | stays: skein fills it again from the answers that go | goes, and is cleared before a new box of the name | `locks/inbox/<box>.lock` |
-| `home/gitgate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes, and is cleared before a new box of the name | - |
-| `home/substrate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes, and is cleared before a new box of the name | - |
-| `home/asks/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes, and is cleared before a new box of the name | - |
+| `home/boxes/<box>/rules.jsonl` | goes | goes | goes | `rules/.lock` |
+| `home/boxes/<box>/permission` | goes | goes | goes | - |
+| `home/boxes/<box>/tracking` | told | goes | goes | - |
+| `home/boxes/<box>/inbox` | stays: skein fills it again from the answers that go | stays: skein fills it again from the answers that go | goes | `locks/inbox/<box>.lock` |
+| `home/gitgate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
+| `home/substrate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
+| `home/asks/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
 | `home/outbox/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | `locks/outbox/<box>.lock` |
 | `fleet/.skein/outbox/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
 | `fleet/.skein/substrate/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
 | `fleet/.skein/gitgate/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
-| `fleet/.skein/asks/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes by the server's start, once the box is gone | - |
+| `fleet/.skein/asks/requests/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
 | `fleet/.skein/jobs/requests/<box>` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
 | `fleet/.skein/ports/requests/<box>` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
 | `fleet/.skein/claims/requests/<box>` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
 | `fleet/.skein/reports/<box>` | goes | goes | goes | - |
 | `fleet/<box>` | goes | goes | goes by the teardown, first | - |
-| `home/launch/<box>.json` | told | goes | goes by the delisting | - |
-| `home/first-tasks/<box>` | told | goes | goes by the delisting | - |
+| `home/launch/<box>.json` | told | goes | goes, but not before a new box of the name: the branch and agent it was asked for with | - |
+| `home/first-tasks/<box>` | told | goes | goes | - |
 | `home/places/<box>.json` | stays: how it runs on this machine: its next start writes it | goes | goes by the teardown | - |
 | `home/starts/<box>.starting` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
 | `home/starts/<box>.step` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
@@ -64,7 +64,6 @@ path. A path with no row stays and the move's report names it.
 | `home/memory-history/<repo>` | goes | goes | kept: removing a repo takes its registration and leaves its files | `memory-history/.lock` |
 | `home/rules/.person.jsonl` | - | goes | - | `rules/.lock` |
 | `home/locks` | - | stays | - | - |
-| `home/.skein-import` | - | stays | - | - |
 | `home/fleet-owner` | - | stays | - | - |
 | `home/fleet-owner.d` | - | stays | - | - |
 | `home/fleet-owner.seen` | - | stays | - | - |
@@ -95,6 +94,7 @@ path. A path with no row stays and the move's report names it.
 | `home/moves` | - | stays | - | - |
 | `home/.skein-unsealed` | - | stays | - | - |
 | `home/.skein-import-files` | - | stays | - | - |
+| `home/.skein-import` | - | stays | - | - |
 | `home/private` | - | stays: tokens, logins and pairings, which never travel | - | - |
 | `home/warden` | - | stays | - | - |
 | `home/repo-folders` | - | stays | - | - |

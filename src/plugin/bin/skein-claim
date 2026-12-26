@@ -12,7 +12,7 @@
 # <key>` (`src/claims.rs`), the shape `skein-port` uses for ports. The launcher binds that directory
 # read-write into this box alone and every other box sees it read-only, so the holder named is the
 # directory the claim is in, which no box can write in another's name. A destroy removes the box's
-# claims with it (`fleet::disk`'s `box_side_state`). `~/shared` itself would not do: every box can
+# claims with it (`fleet::disk`'s `forget_gone_box`). `~/shared` itself would not do: every box can
 # write there, so a claim file beside the target could be written, removed or renamed by any box
 # under any name.
 #

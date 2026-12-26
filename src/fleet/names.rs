@@ -129,15 +129,21 @@ pub fn made_in_repo(key: &str) -> Option<String> {
 
 /// Is a box already filed under this key?
 ///
-/// [`live_box_names`]'s answer — a directory under the fleet root or a placement record — and not
-/// a second definition. A create that failed before it cloned left neither, so asking again is
-/// allowed and overwrites what that attempt recorded; one that got further left a tree, and the
-/// box is restarted rather than made again.
+/// [`disk::presence`]'s answer, as one about to make the box asks it. A create that failed before it
+/// cloned left no box, so asking again is allowed and overwrites what that attempt recorded; one that
+/// got further left a tree, and the box is restarted rather than made again.
 ///
-/// `Err` when either register could not be read (SKEIN-360): "no box by that name" is then a guess,
-/// and each caller says what it does instead of guessing.
+/// `Err` when skein cannot tell (SKEIN-360): "no box by that name" is then a guess, and each caller
+/// says what it does instead of guessing.
 pub fn name_taken(key: &str) -> Result<bool, String> {
-    Ok(super::disk::live_box_names()?.contains(key))
+    let Some(name) = Name::new(key) else {
+        return Ok(false);
+    };
+    match disk::presence(&name, disk::Asker::Create) {
+        disk::Presence::Gone => Ok(false),
+        disk::Presence::Here(_) => Ok(true),
+        disk::Presence::CannotTell(why) => Err(why),
+    }
 }
 
 /// Why a new box was not admitted.
@@ -197,6 +203,18 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
     // `repo_for_box` reads the record before it reads the name.
     // Before the name is recorded, so a box refused for an archived repo leaves nothing behind.
     crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
+    // Held until the box is on record as asked for, so neither a delete of an earlier box of the
+    // name nor the server's sweep takes what this writes.
+    let lock = crate::state::locks::box_start(&skein_home(), key);
+    let _one = match crate::state::locks::take_within(&lock, Duration::from_secs(1)) {
+        Ok(None) => {
+            return Err(Refused::Taken(format!(
+                "a box called {key} is being started or deleted now. Pick another name, or ask \
+                 again once that is done."
+            )))
+        }
+        held => held.map_err(Refused::Bad)?,
+    };
     // A census that failed refuses the create: a box made over one skein could not see would share
     // its checkout and its state directory.
     let taken = name_taken(key).map_err(|why| {
@@ -212,7 +230,7 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
         )));
     }
     let made = Name::new(key).ok_or_else(|| format!("unusable box name {key:?}"));
-    made.and_then(|name| super::disk::begin_new_box(&name))
+    made.and_then(|name| disk::begin_new_box(&name))
         .map_err(Refused::Bad)?;
     record_repo(key, &repo.id).map_err(Refused::Bad)?;
     Ok(repo)

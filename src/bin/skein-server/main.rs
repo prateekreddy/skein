@@ -298,21 +298,18 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         Err(e) => eprintln!("skein: the move of records out of the repos' stores stopped: {e}"),
     }
     starting::step("clearing what boxes that are gone left behind");
-    // **Departed boxes' git tokens, swept** (SKEIN-1879): a destroy removes a box's tokens, but
-    // boxes destroyed before it did left theirs behind. Which boxes are departed is the same answer
-    // `skein doctor` lists, and only `git-tokens/` goes; the conversation beside it stays. A no-op
-    // once none is left.
-    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_tokens).await {
+    // What a delete could not remove, or an older skein's did not. A no-op once none is left.
+    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_boxes).await {
         Ok(Ok(said)) => {
             for line in said {
                 eprintln!("skein: {line}");
             }
         }
         Ok(Err(e)) => eprintln!(
-            "skein: departed boxes' git tokens were not swept ({e}); the sweep is tried again at \
-             the next start"
+            "skein: what boxes that are gone left was not removed ({e}); it is tried again at the \
+             next start"
         ),
-        Err(e) => eprintln!("skein: the sweep of departed boxes' git tokens stopped: {e}"),
+        Err(e) => eprintln!("skein: the removal of what gone boxes left stopped: {e}"),
     }
     // Tracker tokens departed boxes left unrevoked, queued for the `revocations` reconciler
     // (SKEIN-1351). A no-op once none is left.
@@ -331,34 +328,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
              again at the next start"
         ),
         Err(e) => eprintln!("skein: the look for departed boxes' tracker tokens stopped: {e}"),
-    }
-    // **Departed boxes' old question drop-boxes, removed** (SKEIN-1513): skein reads none, and a
-    // destroy no longer removes them. A no-op once none is left.
-    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_ask_drop_boxes).await {
-        Ok(Ok(said)) => {
-            for line in said {
-                eprintln!("skein: {line}");
-            }
-        }
-        Ok(Err(e)) => eprintln!(
-            "skein: departed boxes' old question drop-boxes were not removed ({e}); they are \
-             tried again at the next start"
-        ),
-        Err(e) => eprintln!("skein: the removal of old question drop-boxes stopped: {e}"),
-    }
-    // Write grants and answers of boxes destroyed before a destroy removed them. A no-op once none is
-    // left.
-    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_answers).await {
-        Ok(Ok(said)) => {
-            for line in said {
-                eprintln!("skein: {line}");
-            }
-        }
-        Ok(Err(e)) => eprintln!(
-            "skein: the write grants and answers of boxes that are gone were not removed ({e}); \
-             they are tried again at the next start"
-        ),
-        Err(e) => eprintln!("skein: the removal of old write grants stopped: {e}"),
     }
     starting::step("putting old credentials where they belong");
     // Credential files an older skein left at the top of the home, moved under `private/` before

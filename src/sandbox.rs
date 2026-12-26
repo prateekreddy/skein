@@ -397,19 +397,11 @@ fn all_removed(name: &Name, said: &str) -> Result<(), String> {
     ))
 }
 
-/// Delist a box from the cockpit: file what outlives it, its journal and a line
-/// saying it was destroyed, into its repo's directory ([`crate::state::runs`]), and drop the
-/// live per-box files the box will never write again.
-/// Used after `destroy_box` tears the sandbox down, so a removed sandbox doesn't linger as stale.
-/// Touches only skein's own records, never the sandbox and never the repo's store.
-///
-/// **The repo is the box's own** ([`crate::repos::repo_for_box`]).
-///
-/// **The cleanup does not sit behind the filing's error.** The two are independent, and a box that
-/// is gone leaves nothing behind for the next of its name whether or not its record could be kept.
-/// The answer says what could not be: it goes with the box's reports.
-pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
-    let filed = match crate::repos::repo_for_box(name) {
+/// File what outlives a box that is going, its journal and a line saying it was destroyed, into its
+/// repo's directory ([`crate::state::runs`]): **the box's own repo** ([`crate::repos::repo_for_box`]).
+/// Before what skein keeps for the box is removed, since both are read there.
+pub(crate) fn file_last_run(name: &Name) -> Result<(), String> {
+    match crate::repos::repo_for_box(name) {
         // A visiting box's repo is another machine's, and has no directory here to keep a record in.
         Some(repo) if repo.store.is_empty() => Ok(()),
         Some(repo) => {
@@ -420,78 +412,6 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
         None => Err(format!(
             "{name} matches no repo in `skein repos`, so no repo keeps the record of its run"
         )),
-    };
-    forget_box_files(name);
-    // A first task its agent never opened on goes with the box, so a later box of the name is not
-    // given it.
-    let _ = fs::remove_file(first_task_path(name));
-    filed
-}
-
-/// The box's own *live* runtime files, so a destroyed box leaves nothing stale behind: its
-/// turn-state probe output, what its agent's shell said of the agent's
-/// process, its agents list, its launch spec, its hook heartbeat, its boot report, its
-/// narrative signal and its current task.
-///
-/// The last two are live for the same reason the rest are, and a later box of the same name is
-/// who reads them (SKEIN-761). The `hook-log.jsonl` report is read only for whether it exists
-/// (`signals::hook_health`), so a dead box's heartbeat told a new box's row its hooks were wired
-/// before one had fired. The `boot.json` report, which the kit writes at each start, is read
-/// as this box's start (`signals::probe_is_stale`, the health page's boot lines), and a destroyed
-/// box's said how a box that no longer exists was provisioned. Its launch spec, which skein keeps
-/// in its own home (`repos::launch_spec_path`, SKEIN-1954), is this box's branch and runtime.
-///
-/// The `session.json` report, the last thing the agent said (`box-session.sh`), for the same reason
-/// (SKEIN-1856). The row's headline and why the box paused are read from it
-/// (`signals::Reports::session`), and its `box` field names only the box *name*, so a later box of the same
-/// name passes `signal_is_ours` and shows the dead box's last words as its own until its agent
-/// first stops or asks. A restart keeps it (`fleet::start`'s `forget_turn_state`): that is the same box, and
-/// the file is overwritten each turn, so it is no record of a run once the box is gone.
-///
-/// The `task.json` report, the in-progress TodoWrite item (`box-task.sh`), for that reason again
-/// (SKEIN-1862). `signals::Reports::doing` is what the row says the box is doing, and its
-/// `box` field names only the box name too, so a later box of the name showed the dead box's last
-/// task as its own until its agent next wrote a todo list. It was once kept here as history, but
-/// nothing reads it as history: its one other reader, `signals::hook_health`, asks only
-/// whose it is, and each TodoWrite overwrites it (to `""` once nothing is in progress), so it never
-/// held more than the last item of a run.
-///
-/// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
-///
-/// Its `diff.json`, `journal.md` and `registry.json` reports too (SKEIN-1948): each is what the
-/// board shows of this box, its badge, what it says comes next, its branch, and a later box of the
-/// name would show the dead box's.
-///
-/// Its journal goes from its reports here too, once `delist_box` has filed it
-/// in the repo's `state::runs`: a --clone's own working tree (and its .skein/journal.md) dies with
-/// the box, so what is filed is the only durable record of what that box did.
-/// Nor is `skein/handoff-snapshots/<name>/` in the repo's store touched: nothing has written there
-/// since SKEIN-1289 and nothing reads it, so one still on disk is the person's old data to inspect
-/// or delete (`src/store/README.md`), not this box's state.
-fn forget_box_files(name: &str) {
-    let _ = fs::remove_file(crate::repos::launch_spec_path(name));
-    // The box's own reports (SKEIN-1896): its turn state, its engine's word, its agent's launch,
-    // its last words and its task. Their directory goes with the box, in `fleet::disk`'s
-    // `box_side_state`, once the box is gone; the files go here.
-    use crate::reports::*;
-    for file in [
-        TURN,
-        SUBAGENTS,
-        SUBAGENTS_LOCK,
-        PRECOMPACT,
-        ENGINE,
-        LAUNCH,
-        SESSION,
-        TASK,
-        HOOK_LOG,
-        DIFF,
-        JOURNAL,
-        JOURNAL_WHOLE,
-        REGISTRY,
-        REGISTRY_LOCK,
-        BOOT,
-    ] {
-        let _ = fs::remove_file(report(name, file));
     }
 }
 
@@ -735,16 +655,26 @@ fn destroy_box_inner(
         // the repo to keep its record in through `repos::repo_for_box`, which reads that record
         // first. After it, the record of a box `api-x` of repo `web` (key `web-api-x`) would go to
         // repo `web-api` by its name's prefix (SKEIN-1649).
-        if let Err(e) = delist_box(name) {
+        if let Err(e) = file_last_run(name) {
             eprintln!("skein: destroyed {name}, but the record of its run was not all kept: {e}");
         }
         // AFTER `forget_place`, and the ordering is what makes it safe rather than tidy: the
-        // placement record is one of the two registers `fleet::live_box_names` reads, and the sweep
+        // placement record is one of the two registers `fleet::presence` reads, and the sweep
         // refuses a name that still reads as live.
-        forget_what_skein_decided(name);
+        //
+        // Said and not returned: the box itself is gone, so failing here would leave a box on the
+        // board that no longer exists.
+        if let Err(why) = crate::fleet::forget_departed_box(name) {
+            eprintln!(
+                "skein: destroyed {name}, but not all skein kept for it is gone, so a box made \
+                 later under the name could inherit it, `privileged` included, which skips every \
+                 isolation bind. Remove it by hand: {why}"
+            );
+        }
         return Ok((token, None));
     }
-    // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
+    // **A create that failed is removed by forgetting its start record** (SKEIN-1627), and what skein
+    // was told of the box, unless its checkout may be left for the next start to carry on from.
     // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
     // until this a destroy refused the name and the row stayed until a later start of it worked.
     // Nothing in the fleet is touched: with no placement there is no checkout skein can address as
@@ -753,6 +683,12 @@ fn destroy_box_inner(
     let left =
         crate::fleet::last_failed_step(name).is_some_and(crate::fleet::StartStep::checkout_is_left);
     if crate::fleet::forget_failed_start(name)? {
+        let token = crate::tracking::destroyed_token(name);
+        if !left {
+            if let Err(why) = crate::fleet::forget_departed_box(name) {
+                eprintln!("skein: {why}");
+            }
+        }
         let kept = left.then(|| {
             format!(
                 "{name}'s failed start got as far as cloning, so a checkout of it may still be in the \
@@ -760,35 +696,13 @@ fn destroy_box_inner(
                  again carries on from it"
             )
         });
-        return Ok((crate::tracking::destroyed_token(name), kept));
+        return Ok((token, kept));
     }
     // Same as `stop_box`: no placement record means there is no box here to tear down, and the
     // refusal says which of the two reasons it is rather than reporting a teardown that failed.
     // `$SKEIN_DESTROY_CMD` used to be a second way through for such a name — `sbx rm -f <name>` by
     // default, until that default went, and then only a test seam (SKEIN-1200).
     Err(crate::fleet::absent_box_reason(name).unwrap_or_else(|| crate::place::unplaced(name)))
-}
-
-/// The other half of forgetting a box, and the half that is not about disk (SKEIN-736).
-///
-/// [`forget_box_files`] drops the box's live files. This drops what skein *decided*
-/// about it — `privileged`, `disk`, `identity`, its write grants, its answers — and the two request
-/// drop-boxes the launcher makes for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
-/// any of them, so before this every destroyed box left all of those answers on disk under its name, and a box later created with that name read them as its own.
-///
-/// Best-effort and reported, never fatal: the box itself is already gone by the time this runs, so
-/// failing the destroy over a leftover directory would leave a box on the board that no longer
-/// exists. The message says what the leftover *means* rather than which syscall failed, because the
-/// consequence — a later box of this name inheriting `privileged` — is the part a reader has to act
-/// on. [`crate::fleet::forget_departed_box`] decides whether the box is gone at all.
-fn forget_what_skein_decided(name: &str) {
-    if let Err(why) = crate::fleet::forget_departed_box(name) {
-        eprintln!(
-            "skein: destroyed {name}, but what skein had DECIDED about it is still on disk, so a \
-             box later created with this name could inherit it, `privileged` included, which skips \
-             every isolation bind. Remove it by hand: {why}"
-        );
-    }
 }
 
 // ---------- work tracking: wiring a box to the sync gateway ----------
@@ -918,7 +832,8 @@ pub fn give_first_task(name: &str, task: &str) -> Result<(), String> {
 /// shell is built, on the host, and that is not when the agent starts: the shell may find no agent
 /// CLI and drop to bash, or the attach may fail before `new-session`. Taken there, a task was gone
 /// before any agent saw it. So the host keeps it, every shell built carries it, and the box decides
-/// in [`first_task_command`] whether it is still to be given. It goes with the box ([`delist_box`]).
+/// in [`first_task_command`] whether it is still to be given. It goes with the box
+/// ([`crate::fleet::forget_departed_box`]).
 fn pending_first_task(name: &str) -> Option<String> {
     if !valid_name(name) {
         return None;
@@ -2054,9 +1969,9 @@ mod tests {
     /// put in the repo's store, and a record that cannot be kept does not stop the cleanup**
     /// (SKEIN-1083).
     ///
-    /// Made to fail by: the filing left out of `delist_box` (no journal, no counts, no line); the
-    /// filing after `forget_box_files` (the same, since the reports are gone); the repo found any
-    /// way but `repo_for_box`; a name dropped from `forget_box_files`; the cleanup put behind the
+    /// Made to fail by: the filing left out of `file_last_run` (no journal, no counts, no line); the
+    /// filing after `fleet::forget_departed_box` (the same, since the reports are gone); the repo found any
+    /// way but `repo_for_box`; the row of the reports dropped from `state::belongs`; the cleanup put behind the
     /// filing's error (the second box's files stay); a line appended to the store's `history.jsonl`.
     #[test]
     fn a_destroyed_boxs_record_is_kept_in_its_repo_and_its_files_go() {
@@ -2119,7 +2034,9 @@ mod tests {
             "the planted task is not read as the box's task, so its absence below would prove nothing"
         );
 
-        delist_box(&named("demo-task")).expect("the record is kept");
+        placed("web-other");
+        file_last_run(&named("demo-task")).expect("the record is kept");
+        crate::fleet::forget_departed_box(&named("demo-task")).expect("it is gone");
         for f in files("demo-task") {
             assert!(!f.exists(), "a destroyed box left {} behind", f.display());
         }
@@ -2148,7 +2065,8 @@ mod tests {
         fs::write(&elsewhere, "not a journal").unwrap();
         fs::remove_file(report("demo-link", JOURNAL_WHOLE)).unwrap();
         std::os::unix::fs::symlink(&elsewhere, report("demo-link", JOURNAL_WHOLE)).unwrap();
-        let why = delist_box(&named("demo-link")).expect_err("a linked journal was filed");
+        let why = file_last_run(&named("demo-link")).expect_err("a linked journal was filed");
+        crate::fleet::forget_departed_box(&named("demo-link")).expect("it is gone");
         assert!(why.contains("its journal"), "{why}");
         assert!(!runs::journal(&home, "demo", "demo-link").exists());
         assert_eq!(kept(elsewhere), "not a journal");
@@ -2416,6 +2334,40 @@ mod tests {
         let why = destroy_box(&crate::util::Name::new("thing-x").unwrap())
             .expect_err("a name with no record was destroyed");
         assert!(why.contains("box thing-x does not exist"), "{why}");
+    }
+
+    /// **Deleting a create that failed before its clone takes what was chosen for it**, so a later box
+    /// of the name is not `privileged` by it; one that may have left its checkout keeps them, since
+    /// its next start carries on from there.
+    ///
+    /// What would make this fail: the failed create's delete not forgetting the box, or doing it
+    /// whatever step the start got to.
+    #[test]
+    fn deleting_a_create_that_failed_takes_what_was_chosen_for_it_unless_a_checkout_is_left() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        for (step, kept) in [("fleet", false), ("clone", true)] {
+            let (dir, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &dir)
+                .set("SKEIN_FLEET_ROOT", &fleet)
+                .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+            let chosen = crate::state::declared::of_box(&dir, "thing-x").join("privileged");
+            fs::create_dir_all(chosen.parent().unwrap()).unwrap();
+            fs::write(&chosen, "1").unwrap();
+            fs::create_dir_all(crate::state::starts::dir(&dir)).unwrap();
+            fs::write(crate::state::starts::failure(&dir, "thing-x"), "no").unwrap();
+            fs::write(crate::state::starts::step(&dir, "thing-x"), step).unwrap();
+            let left = crate::fleet::last_failed_step("thing-x").unwrap();
+            assert_eq!(
+                left.checkout_is_left(),
+                kept,
+                "{step}: not the step this needs"
+            );
+            destroy_box(&crate::util::Name::new("thing-x").unwrap())
+                .expect("the failed create is removed");
+            assert_eq!(chosen.exists(), kept, "failed at {step}");
+        }
     }
 
     /// **A restart whose start failed says the box was stopped** (SKEIN-1326), because that is
@@ -3700,7 +3652,7 @@ mod tests {
         let dir = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        // And the fleet root, since SKEIN-736: a destroy now asks `fleet::live_box_names` whether
+        // And the fleet root, since SKEIN-736: a destroy now asks `fleet::presence` whether
         // the box is really gone before removing what skein decided about it, and `util::fleet_root`
         // refuses an unpinned test rather than answering with `/boxes` — the owner's live fleet.
         // Pinned through `env_pins` so it goes back on a failing assertion too (SKEIN-696).
@@ -3766,7 +3718,7 @@ mod tests {
     /// finds the repo through `repos::repo_for_box` — so run after the sweep it asks the prefix,
     /// gets `web-api`, and files `web`'s box in another repo's directory.
     ///
-    /// What would make it fail: `delist_box` moved back after `forget_what_skein_decided`.
+    /// What would make it fail: `file_last_run` moved back after `fleet::forget_departed_box`.
     #[test]
     fn a_destroyed_box_is_delisted_from_the_repo_it_was_made_in() {
         let _g = env_lock();
@@ -3832,8 +3784,8 @@ mod tests {
     /// ordinary route came up able to read every other box's credentials because a file four
     /// directories away still said `1`.
     ///
-    /// **What makes this fail**: dropping `box_declared` from `fleet::box_side_state`, or not
-    /// calling `forget_what_skein_decided` from `destroy_box_inner` at all. Both were tried before
+    /// **What makes this fail**: dropping the row of `declared/` from `state::belongs`, or not
+    /// calling `fleet::forget_departed_box` from `destroy_box_inner` at all. Both were tried before
     /// this was believed; the first reports *"a box created with a destroyed box's name came up
     /// PRIVILEGED"* and the second the same.
     ///
@@ -3866,7 +3818,7 @@ mod tests {
         .unwrap();
 
         // A box exists: its tree in the fleet root is one of the two registers
-        // `fleet::live_box_names` reads.
+        // `fleet::presence` reads.
         fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
         // It is the workshop box, and it has asked both queues for something — the drop-boxes the
         // launcher makes outside its namespace at every start (`src/box-session.sh`, the
@@ -3940,7 +3892,7 @@ mod tests {
     /// **A box whose run cannot be filed is destroyed all the same**: its teardown is done by then,
     /// and a failure would leave a box that is gone on the board.
     ///
-    /// What would make it fail: `destroy_box_inner` handing on what `delist_box` could not keep.
+    /// What would make it fail: `destroy_box_inner` handing on what `file_last_run` could not keep.
     #[test]
     fn a_box_no_repo_keeps_a_record_for_is_destroyed_all_the_same() {
         let _g = env_lock();
@@ -3960,7 +3912,7 @@ mod tests {
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let name = crate::util::Name::new("thing-x").unwrap();
         assert!(
-            delist_box(&name).is_err(),
+            file_last_run(&name).is_err(),
             "a repo keeps this box's record, so the destroy below has nothing to fail on"
         );
         placed("thing-x");

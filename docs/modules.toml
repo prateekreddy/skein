@@ -41,7 +41,7 @@ tidy, not a structural change.
 
 `asks` joined with SKEIN-1061, by one edge the other way from its own: `fleet -> asks`, so that
 destroying a box removes its ask drop-box with its package and write drop-boxes (`fleet::disk`'s
-`box_side_state`). It is in for the reason `substrate` and `gitgate` are: a queue a box writes is
+`forget_gone_box`). It is in for the reason `substrate` and `gitgate` are: a queue a box writes is
 removed with the box, and the one spelling of its path is the queue module's.
 
 `transcript` joined with SKEIN-1634, by `asks -> transcript`: an answer says it is late when the
@@ -371,7 +371,7 @@ depends_on = ["util"]
 # came back with SKEIN-1893 for another reason (see the entry below).
 depends_on = [
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
-  # (`disk::box_side_state`, SKEIN-1061).
+  # (`disk::forget_gone_box`, SKEIN-1061).
   "asks",
   # `apiauth` for one read: the command line asks the cockpit's server to make its changes
   # (`client`, SKEIN-1519), and authenticates with the fleet's API token as `curl` would. Read only,
@@ -384,7 +384,7 @@ depends_on = [
   # follow a link the box put there (SKEIN-1253).
   "boxfile",
   # `claims` for one path, as for `ports`: the box's shared-file claim drop-box, removed with the
-  # box (`disk::box_side_state`), and `.skein/claims` known as skein's own (SKEIN-1873).
+  # box (`disk::forget_gone_box`), and `.skein/claims` known as skein's own (SKEIN-1873).
   "claims",
   "config",
   "dockerd",
@@ -392,7 +392,7 @@ depends_on = [
   "fence",
   "gitgate",
   # `jobs` for one path, as for `asks`: the box's job drop-box, removed with the box
-  # (`disk::box_side_state`), and `.skein/jobs` known as skein's own (SKEIN-1388).
+  # (`disk::forget_gone_box`), and `.skein/jobs` known as skein's own (SKEIN-1388).
   "jobs",
   "kit",
   # `mailbox` for a box's restart and measure asks (`self_asks`, SKEIN-1517 slice 7): what skein
@@ -406,12 +406,12 @@ depends_on = [
   # went when starting a box stopped being an Act.
   "operation",
   # `outbox` for two paths: the box's outbox and skein's copies of what it filed there, removed
-  # with the box (`disk::box_side_state`), and `.skein/outbox` known as skein's own (SKEIN-1517).
+  # with the box (`disk::forget_gone_box`), and `.skein/outbox` known as skein's own (SKEIN-1517).
   # `outbox` reaches nothing in the knot, so this edge does not pull it in.
   "outbox",
   "place",
   # `ports` for one path, as for `jobs`: the box's port-claim drop-box, removed with the box
-  # (`disk::box_side_state`), and `.skein/ports` known as skein's own (SKEIN-1880).
+  # (`disk::forget_gone_box`), and `.skein/ports` known as skein's own (SKEIN-1880).
   "ports",
   # `probes` for one call: `install_launcher` writes skein's box plugin, and the plugin's turn-state
   # hooks are the probe's own wiring (SKEIN-1062). `probes::plugin_install` gives the bytes of both

@@ -453,63 +453,176 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Every name that could belong to a box right now, from **two** registers rather than one.
-///
-/// The fleet root's own directories are the first: a box's tree is `<root>/<name>`
-/// ([`box_root`]), and `sandbox::destroy_script` removes it with `rm -rf`, so a directory here is a
-/// box that has not been destroyed. `$SKEIN_HOME/places/` is the second: skein writes a placement
-/// record when it starts a box and `forget_place` removes it when it destroys one.
-///
-/// Both, because the cost of the two failures is not the same. Missing a name means a directory
-/// belonging to a live box is called unattributed and somebody is offered a command that would
-/// delete work; carrying a name that is no longer a box means one stray goes unreported and 4 GB
-/// stays on the disk. The first is the failure worth two reads.
-///
-/// **And `Err` when either register could not be read** (SKEIN-360), since a register that could not
-/// be read is a list of names missing, which is the expensive failure above. Both used to flatten a
-/// listing error to no entries. A placement record that is there and could not be parsed still
-/// names its box, so it counts as one. An absent fleet root or `places` is no names from that half,
-/// which is a fact rather than a failure.
-///
-/// **An empty directory is not a box** (SKEIN-1242), unless a start of that name is running now.
-/// The launcher makes a box's root and its `tree` in one `mkdir -p`, and `destroy_script` removes
-/// the root whole, so an empty `<root>/<name>` is neither a box nor one being made: it is what
-/// something left after the box went. Counted as live, it pinned a departed name for good —
-/// [`forget_departed_box`] refused it at every destroy, a create of the name was turned away as
-/// taken, and the name's build output under `.skein` was credited to a box that was not there. The
-/// start that is running is the one moment an empty root is a box on its way, so it keeps the name.
-/// A root whose contents cannot be listed is counted, which is the cheap direction above.
-pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, String> {
-    let root = fleet_root();
-    let entries = match std::fs::read_dir(&root) {
-        Ok(entries) => entries.collect::<Result<Vec<_>, _>>(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
-    }
-    .map_err(|e| format!("listing {root}: {e}"))?;
-    let mut names: std::collections::BTreeSet<String> = entries
-        .into_iter()
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        // Only a name a box can have (`util::valid_name`): `.skein` is the substrate itself,
-        // and a `/boxes` that is a volume of its own holds ext4's `lost+found`, which is root's
-        // and unlistable, so `holds_a_box` below would call it live. Nothing dropped here can be
-        // a box, and that is load-bearing: `substrate_strays` subtracts this list to decide what
-        // under `.skein` is unattributed, and a live box missing from it gets its own build
-        // output offered to the owner under an `rm -rf`.
-        .filter(|name| crate::util::valid_name(name))
-        .filter(|name| holds_a_box(&std::path::Path::new(&root).join(name), name))
-        .collect();
-    let placed = crate::place::placed_boxes(&fleet_sandbox())?;
-    names.extend(placed.names().map(Name::to_string));
-    Ok(names)
+/// Who asks whether a box is gone. The three know different things of the name, and only [`presence`]
+/// reads the difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asker {
+    /// Somebody going over every name there is, who knows nothing of any of them.
+    Look,
+    /// The delete that has just taken the box down, holding its start lock.
+    Delete,
+    /// Whoever is about to make a box under the name, holding its start lock.
+    Create,
 }
 
-/// Whether a directory under the fleet root holds a box, for [`live_box_names`]: anything in it, or
-/// a start of the name running now. One that cannot be listed holds one.
-fn holds_a_box(dir: &std::path::Path, name: &str) -> bool {
-    let empty = std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none());
-    !empty || start_in_progress(name)
+/// Whether the box a name is of is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Presence {
+    Gone,
+    /// It is here, or on its way: what says so.
+    Here(String),
+    /// Nothing can be said, of this name or of any other: why.
+    CannotTell(String),
+}
+
+/// The two registers of which boxes there are, read together.
+///
+/// The fleet root's own directories are the first: a box's tree is `<root>/<name>` ([`box_root`]).
+/// `$SKEIN_HOME/places/` is the second: skein writes a placement record when it starts a box and
+/// removes it when it destroys one. Both, because the two failures are not the same size: a live box
+/// missed costs somebody their work, and a gone one counted costs some disk.
+struct Registers {
+    /// What is in the fleet root under a name a box can have, and whether anything is in it (one that
+    /// cannot be listed has). `None` when there is no fleet root.
+    ///
+    /// Only such a name: `.skein` is the substrate itself, and a fleet root that is a volume of its
+    /// own holds ext4's `lost+found`.
+    dirs: Option<std::collections::BTreeMap<String, bool>>,
+    /// Every placement record's name, one that does not parse included, and whether it may be in
+    /// this fleet's sandbox.
+    placed: std::collections::BTreeMap<String, bool>,
+}
+
+impl Registers {
+    /// `Err` when either could not be read (SKEIN-360), since every box would then be missing from it.
+    fn read() -> Result<Registers, String> {
+        let root = std::path::PathBuf::from(fleet_root());
+        let filled = |name: &str| {
+            let at = root.join(name);
+            match std::fs::metadata(&at) {
+                Ok(meta) if !meta.is_dir() => false,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                _ => !std::fs::read_dir(at).is_ok_and(|mut all| all.next().is_none()),
+            }
+        };
+        let dirs = match std::fs::read_dir(&root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            listed => Some(
+                listed
+                    .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+                    .map_err(|e| format!("listing {}: {e}", root.display()))?
+                    .into_iter()
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .filter(|name| crate::util::valid_name(name))
+                    .map(|name| (name.clone(), filled(&name)))
+                    .collect(),
+            ),
+        };
+        let ours = fleet_sandbox();
+        let placed = crate::place::place_records()?
+            .into_iter()
+            .map(|(name, record)| (name.to_string(), record.map_or(true, |r| r.sandbox == ours)))
+            .collect();
+        Ok(Registers { dirs, placed })
+    }
+
+    /// Every name with a box in this fleet, or one starting in the directory made for it.
+    fn live(&self) -> std::collections::BTreeSet<String> {
+        let dirs = self.dirs.iter().flatten();
+        dirs.filter(|(name, filled)| **filled || start_in_progress(name))
+            .chain(self.placed.iter().filter(|(_, ours)| **ours))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// [`presence`], of these registers.
+    fn say(&self, name: &Name, asker: Asker) -> Presence {
+        let here = |what: &str| Presence::Here(format!("{name} still reads as a live box: {what}"));
+        let dir = self.dirs.as_ref().and_then(|dirs| dirs.get(name.as_str()));
+        if dir == Some(&true) {
+            return here(&format!("it has a directory in {}", fleet_root()));
+        }
+        if self.placed.contains_key(name.as_str()) {
+            return here("it has a placement record");
+        }
+        let starting = match asker {
+            Asker::Create => super::start::started_elsewhere(name),
+            _ => start_in_progress(name),
+        };
+        if starting {
+            return here("a start of it is running");
+        }
+        if asker != Asker::Look {
+            return Presence::Gone;
+        }
+        if self.dirs.is_none() || self.live().is_empty() {
+            return Presence::CannotTell(
+                "skein can see no boxes at all, so every box would read as gone".into(),
+            );
+        }
+        let asked_for = [
+            box_declared(name),
+            crate::repos::launch_spec_path(name),
+            crate::state::starts::starting(&skein_home(), name),
+            crate::state::starts::step(&skein_home(), name),
+            crate::state::starts::failure(&skein_home(), name),
+        ];
+        if dir.is_some() || !(asked_for.iter()).all(|at| matches!(at.try_exists(), Ok(false))) {
+            return here("something of it is left that a box still to be made has too");
+        }
+        match repos_on_the_move() {
+            Err(why) => Presence::CannotTell(why),
+            Ok(ids) if ids.iter().any(|id| name.starts_with(&format!("{id}-"))) => {
+                here("its repo is moving")
+            }
+            Ok(_) => Presence::Gone,
+        }
+    }
+}
+
+/// The repos whose boxes may be partly here: one moving away or just moved, one that arrived and
+/// waits for its machine's answer, and one still landing, which no list has yet.
+fn repos_on_the_move() -> Result<Vec<String>, String> {
+    let repos = crate::state::repos::read(&skein_home())?;
+    let imports = crate::state::home::imports(&skein_home());
+    let landing = match std::fs::read_dir(&imports) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        listed => listed
+            .and_then(|all| all.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| format!("listing {}: {e}", imports.display()))?,
+    };
+    let landing = (landing.iter())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| !repos.iter().any(|repo| repo.id == *id));
+    let moving = |r: &&Repo| r.moving.is_some() || r.arrival.is_some();
+    let moving = repos.iter().filter(moving).map(|repo| repo.id.clone());
+    Ok(moving.chain(landing).collect())
+}
+
+/// **Whether box `name` is gone**: the one answer every remover asks, and each removes on
+/// [`Presence::Gone`] alone.
+///
+/// A box is here while it has a directory with anything in it, stopped or not, a placement record in
+/// any sandbox, or a start running. **A register that cannot be read is no answer, for every name.**
+///
+/// The rest is what only an [`Asker::Look`] has to ask. An empty directory, a decision of skein's, a
+/// launch spec or a failed start's record is all there is of a box admitted and not yet started, so
+/// for a look the box is here; so is one of a repo on the move ([`repos_on_the_move`]). And with no
+/// box to be seen at all, or no fleet root, it cannot tell. The delete and the create hold the name,
+/// so to them these are an earlier box's leavings. Read as a box, `privileged` left by a delete would
+/// be a later box's (SKEIN-736), an empty directory would hold its name for good (SKEIN-1242), and a
+/// fleet's first box could not be made nor its last one forgotten.
+pub(super) fn presence(name: &Name, asker: Asker) -> Presence {
+    match Registers::read() {
+        Ok(registers) => registers.say(name, asker),
+        Err(why) => Presence::CannotTell(format!("skein could not read which boxes exist ({why})")),
+    }
+}
+
+/// Every name with a box in this fleet, for what is listed or credited by name ([`substrate_strays`],
+/// [`resize_backups`], the cgroups of `unowned`). Whether one box is gone is [`presence`]'s to say.
+pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, String> {
+    Registers::read().map(|registers| registers.live())
 }
 
 /// A directory in the substrate that skein does not install and no box accounts for.
@@ -582,175 +695,106 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
     Ok(strays)
 }
 
-/// What skein keeps about one box **outside the box's own tree**, in the order it must be removed.
-///
-/// `sandbox::destroy_script` runs `rm -rf <fleet root>/<box>` and `sandbox::forget_box_files` drops
-/// the box's live files in the store. Neither reaches any of these, because none of them is
-/// under either path. They are the box's rows of [`crate::state::belongs`] that a delete takes, and
-/// what each is:
-///
-/// * [`box_declared`] — `privileged`, `disk`, `identity`. **First on the list, and the
-///   reason this function exists.** These are not bytes on a disk, they are skein's *decisions*
-///   about a box, and a name is all that binds them to one: a box re-created under a destroyed
-///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped
-///   and the fleet agent's token readable — because a file four directories away still said `1`.
-///   It goes first so a drop-box that will not delete cannot leave it behind.
-/// * the box's **`git-tokens/`** (SKEIN-1242): the credentials the host minted for it, one per
-///   repository. Nothing reads them once the box is gone, and on the owner's fleet seven departed
-///   boxes still held theirs — live tokens for repositories no box served.
-/// * what the box was **told and given as its own** ([`answers_to_box`]).
-/// * the box's **outbox** ([`crate::outbox::box_outbox_dir`]) and skein's copies of what it filed
-///   there ([`crate::outbox::copies_dir`], SKEIN-1517): a box re-created under the name would
-///   otherwise find the old box's waiting questions in front of the owner as its own.
-/// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by `skein box-start` outside
-///   the box's mount namespace at every start (`fleet::binds::make_drop_boxes`) and bound
-///   read-write into that box alone, and the substrate and gitgate drop-boxes a box started before
-///   its outbox was given. The asks drop-box is not here: skein reads none, and the server's start
-///   removes every departed box's ([`sweep_departed_ask_drop_boxes`]).
-/// * the box's **reports** ([`crate::reports::box_reports_dir`], SKEIN-1896), the one other
-///   directory the launcher binds writable into it alone.
-///
-/// **The rest of [`crate::state::boxes::of_box`] is deliberately kept**: it holds the box's
-/// conversation, and `sandbox::forget_box_files`' own doc says that must outlive the box.
-fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
-    kept_of(name, |on_delete| {
-        matches!(on_delete, Deleted::Goes | Deleted::Cleared)
-    })
-}
-
-/// Where skein keeps what a box was told and given, which a later box of the name would take as its
-/// own: what was answered to its requests (to push to a repository, for a package, and its
-/// questions), the inbox those answers were put in, the owner's answers to its permission prompts,
-/// the owner's record of its standing rules, and the connection it was set to claim work through.
-///
-/// A new box has a new home, so it has marked nothing in the inbox as read and would be handed all of
-/// it. The rules for every box of its repo, and for every box, are copied in again as it starts
-/// ([`crate::box_rules::catch_up`]).
-fn answers_to_box(name: &Name) -> Vec<std::path::PathBuf> {
-    kept_of(name, |on_delete| on_delete == Deleted::Cleared)
-}
-
-/// The paths of box `name` whose [`Deleted`] is one `which` takes, in the table's order.
-fn kept_of(name: &Name, which: impl Fn(Deleted) -> bool) -> Vec<std::path::PathBuf> {
+/// The paths that go when box `name` is gone, in the table's order ([`crate::state::belongs`]): what
+/// skein decided about it first, so nothing that will not go can leave `privileged` behind. Before a
+/// create, not what may have been chosen for the box being made ([`Deleted::Chosen`]).
+fn goes_with(name: &Name, asker: Asker) -> impl Iterator<Item = std::path::PathBuf> + '_ {
     let root = std::path::PathBuf::from(fleet_root());
     belongs::of(belongs::Whose::Box)
-        .filter(|part| which(part.on_delete))
-        .map(|part| crate::state::belongs::at(&skein_home(), &root, part, name))
-        .collect()
+        .filter(move |part| match part.on_delete {
+            Deleted::Goes => true,
+            Deleted::Chosen(_) => asker != Asker::Create,
+            _ => false,
+        })
+        .map(move |part| crate::state::belongs::at(&skein_home(), &root, part, name))
 }
 
-/// Remove a file, or a directory and all in it; a link is removed and not followed.
-fn remove_kept(at: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(at)?.is_dir() {
-        true => std::fs::remove_dir_all(at),
-        false => std::fs::remove_file(at),
-    }
+/// What [`forget_gone_box`] did.
+#[derive(Default)]
+struct Forgotten {
+    /// Each thing removed.
+    gone: Vec<String>,
+    /// Each path of the table that could not be, and why.
+    stuck: Vec<String>,
+    /// What else could not be.
+    trouble: Vec<String>,
 }
 
-/// A box is being made under `name`, which no box has now: it begins with nothing an earlier box of
-/// the name was told or given ([`answers_to_box`]), and with a making of its own, so no earlier grant
-/// is its ([`crate::state::access::is_for_this_box`]). Whatever the destroy of the earlier one left.
-/// The earlier one's conversation stays, which is kept past its box on purpose ([`box_side_state`]).
-pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
-    for dir in answers_to_box(name) {
-        match remove_kept(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "an earlier box called {name} left {}, which could not be removed ({e}), so \
-                     skein made no box. Remove it, or pick another name",
-                    dir.display()
-                ))
-            }
-            _ => {}
-        }
-    }
-    // Nor put aside in the Inbox before it has finished once. One that cannot be forgotten hides at
-    // most one finish, which is no reason to make no box.
-    let _ = crate::seen::forget(name);
-    crate::state::declared::mark_made(&skein_home(), name)
-}
-
-/// Forget what skein decided about a box that is gone, and the drop-boxes the launcher made for it.
+/// **Remove what a gone box left**, which a later box of its name would take as its own: its rows of
+/// the table, its write grants, and that its owner put its finish aside in the Inbox (SKEIN-2103).
+/// Its conversation is kept, as its row says. The one act for every way a box goes: its delete, the
+/// making of another under its name, and the server's start. `Err`, and nothing removed, unless
+/// [`presence`] says it is gone.
 ///
-/// Called by `sandbox::destroy_box_inner` once a teardown has succeeded. What it removes is
-/// [`box_side_state`]; what it is *for* is the first entry of that list, and the property is worth
-/// stating as the thing that can be checked: **a box created with a destroyed box's name inherits
-/// none of the destroyed box's answers.** Removing the directories is only how that is achieved.
+/// **The caller holds the box's start lock** (`state::locks::box_start`), as every start, delete and
+/// create of the name does, so what is found gone here cannot be on its way before this is done.
 ///
-/// **Whether the box is gone is [`live_box_names`]'s answer, and not a second one written here.**
-/// That function is the one [`substrate_strays`] already subtracts to decide what under `.skein`
-/// belongs to nobody, it reads two registers rather than one, and it errs towards calling a box
-/// live — which is the direction that matters here for the same reason it matters there. The two
-/// failures are not the same size: refusing to sweep a box that is really gone leaves a stale
-/// `privileged` for a name nothing is using yet, and sweeping a box that is really live silently
-/// takes away its git scope, its disk allowance and who it commits as, in the middle of its work.
-/// So a name the definition still accounts for is refused, said out loud, and left alone.
-///
-/// Every directory is attempted even when an earlier one fails, because they are independent and
-/// the first is the one with teeth.
-///
-/// **The box's start records go too** (SKEIN-760): `starts/<box>.err`, `.step`, and a `.starting`
-/// whose process is gone, through [`forget_failed_start`]. Only a start that worked cleared them
-/// before this, so a box destroyed after a failed start handed that failure — its reason, its step
-/// and its row on the board — to the next box created with its name. A start of the name running
-/// now is a new box on its way, and its records are its own, so they are left alone.
-///
-/// **And its write grants**, out of the one file every box's are in. A file that cannot be read is
-/// said with the rest and left as it is. **And that its owner put its finish aside in the Inbox**
-/// (SKEIN-2103), which would hide a later box of the name that finished without a message.
-pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
-    let Some(checked) = Name::new(name) else {
-        return Err(format!("unusable box name {name:?}"));
+/// Each is tried though another failed. A link is removed and not followed.
+fn forget_gone_box(name: &Name, asker: Asker) -> Result<Forgotten, String> {
+    let kept = match presence(name, asker) {
+        Presence::Gone => None,
+        Presence::Here(why) | Presence::CannotTell(why) => Some(why),
     };
-    let live = live_box_names().map_err(|why| {
-        format!(
-            "skein could not read which boxes exist ({why}), so it cannot tell whether {name} is \
-             gone. What it decided about {name} is left alone until it can."
-        )
-    })?;
-    if live.contains(name) {
-        return Err(format!(
-            "{name} still reads as a live box — a directory under {root}, or a placement record in \
-             {places} — so what skein has decided about it is left alone. A name that can still \
-             come back has to keep its answers; one that cannot must not.",
-            root = fleet_root(),
-            places = crate::state::places::dir(&skein_home()).display(),
-        ));
+    if let Some(why) = kept {
+        return Err(format!("{why}. What skein keeps for {name} is left alone"));
     }
-    let mut gone = Vec::new();
-    let mut trouble = Vec::new();
-    for dir in box_side_state(&checked) {
-        match remove_kept(&dir) {
-            Ok(()) => gone.push(dir.display().to_string()),
-            // Never made, or already swept. Both are the state this is trying to reach.
+    let mut done = Forgotten::default();
+    for at in goes_with(name, asker) {
+        let removed = std::fs::symlink_metadata(&at).and_then(|meta| match meta.is_dir() {
+            true => std::fs::remove_dir_all(&at),
+            false => std::fs::remove_file(&at),
+        });
+        match removed {
+            Ok(()) => done.gone.push(at.display().to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => trouble.push(format!("{} could not be removed: {e}", dir.display())),
+            Err(e) => (done.stuck).push(format!("{} could not be removed: {e}", at.display())),
         }
     }
     let grants = crate::state::access::grants_path(&skein_home());
-    match crate::state::access::remove_grants(&grants, |given_to| given_to == name) {
+    match crate::state::access::remove_grants(&grants, |given_to| given_to == name.as_str()) {
         Ok(0) => {}
-        Ok(n) => gone.push(format!("{n} write grant(s) in {}", grants.display())),
-        Err(why) => trouble.push(format!(
+        Ok(n) => (done.gone).push(format!("{n} write grant(s) in {}", grants.display())),
+        Err(why) => done.trouble.push(format!(
             "its write grants in {} could not be removed: {why}",
             grants.display()
         )),
     }
     match crate::seen::forget(name) {
         Ok(false) => {}
-        Ok(true) => gone.push("its place among the finished boxes put aside".into()),
-        Err(why) => trouble.push(format!(
+        Ok(true) => (done.gone).push("its place among the finished boxes put aside".into()),
+        Err(why) => done.trouble.push(format!(
             "that it was put aside in the Inbox could not be forgotten: {why}"
         )),
     }
-    if !start_in_progress(name) {
-        if let Err(why) = forget_failed_start(name) {
-            trouble.push(why);
-        }
+    Ok(done)
+}
+
+/// A box is being made under `name`: it begins with nothing an earlier box of the name was told or
+/// given ([`forget_gone_box`]), whatever that one's delete left, and with a making of its own, so no
+/// earlier grant is its ([`crate::state::access::is_for_this_box`]).
+///
+/// Refused when a path of an earlier one stays. That one is still put aside in the Inbox, or has
+/// grants in a file that cannot be read, is no reason to make no box.
+pub(super) fn begin_new_box(name: &Name) -> Result<(), String> {
+    let done = forget_gone_box(name, Asker::Create)?;
+    if let Some(stuck) = done.stuck.first() {
+        return Err(format!(
+            "an earlier box called {name} left something: {stuck}. So skein made no box. Remove it, \
+             or pick another name"
+        ));
     }
-    match trouble.is_empty() {
-        true => Ok(gone),
-        false => Err(trouble.join("; ")),
+    crate::state::declared::mark_made(&skein_home(), name)
+}
+
+/// Forget a box its delete has just taken down ([`forget_gone_box`]), and the records of its starts
+/// (SKEIN-760), which would be the next box's of its name. Answers what was removed.
+pub fn forget_departed_box(name: &Name) -> Result<Vec<String>, String> {
+    let mut done = forget_gone_box(name, Asker::Delete)?;
+    done.trouble.extend(forget_failed_start(name).err());
+    done.stuck.append(&mut done.trouble);
+    match done.stuck.is_empty() {
+        true => Ok(done.gone),
+        false => Err(done.stuck.join("; ")),
     }
 }
 
@@ -1314,8 +1358,8 @@ fn parse_disk_usage(out: &str) -> std::collections::HashMap<String, u64> {
 // there — so nothing removes it, and nothing said how much of it there was: measured on the owner's
 // fleet at 2.3 GB of records for eight boxes long gone, and 16.2 GB of copies a resize took and
 // never let go of. These say what is there and spell out the commands. None of them removes
-// anything: what to keep of a box's past is the person's call. The one exception is
-// [`sweep_departed_tokens`], and it takes only `git-tokens/`, which is no part of a box's past.
+// anything: what to keep of a box's past is the person's call. What is no part of it, its tokens and
+// what it was given, goes at the server's start ([`sweep_departed_boxes`]).
 
 /// What skein still keeps under [`crate::state::boxes::root`] for a box that is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1351,34 +1395,27 @@ pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
     Ok(departed)
 }
 
-/// **The one test of which records are departed**, by name and directory, for
-/// [`departed_box_records`] (what `skein doctor` lists) and [`sweep_departed_tokens`] (what
-/// skein-server removes at start), so the two can never disagree about a box (SKEIN-1879).
-/// [`departed_box_records`]' doc says why each refusal is there.
+/// The record of every box a look finds gone ([`presence`]), by name and directory.
 fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
-    let state = crate::state::boxes::root(&crate::config::skein_home())
-        .display()
-        .to_string();
+    let state = crate::state::boxes::root(&crate::config::skein_home());
     let entries = match std::fs::read_dir(&state) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{state} could not be listed: {e}")),
+        Err(e) => return Err(format!("{} could not be listed: {e}", state.display())),
     };
-    let live = live_box_names()
-        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
-    if live.is_empty() {
-        return Err(format!(
-            "skein can see no boxes at all, so every record in {state} would read as departed"
-        ));
-    }
-    Ok(entries
+    let names = entries
         .flatten()
         .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_string();
-            (!name.starts_with('.') && !live.contains(&name)).then(|| (name, entry.path()))
-        })
-        .collect())
+        .filter_map(|entry| Name::new(entry.file_name().to_str()?));
+    let mut departed = Vec::new();
+    for name in names {
+        match presence(&name, Asker::Look) {
+            Presence::Gone => departed.push((name.to_string(), state.join(name.as_str()))),
+            Presence::Here(_) => {}
+            Presence::CannotTell(why) => return Err(why),
+        }
+    }
+    Ok(departed)
 }
 
 /// The name of every box that is gone and still has a record, as [`departed_record_dirs`] decides it,
@@ -1392,179 +1429,68 @@ pub fn departed_box_names() -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// **Remove `git-tokens/` from every departed box's record, and nothing else in it** (SKEIN-1879).
-///
-/// skein-server runs this once as it starts. A destroy has removed a box's tokens since SKEIN-1242
-/// ([`box_side_state`]); boxes destroyed before that left theirs behind, live credentials for
-/// repositories no box serves. Which records are departed is [`departed_record_dirs`]' answer, the
-/// same one `skein doctor` lists, and its refusals hold here too: a live set that cannot be read,
-/// or reads as empty, is an `Err` and nothing is removed. The rest of the record is the box's
-/// conversation, which outlives the box on purpose.
-///
-/// One line per box, for the server's log: what was removed, or why it could not be. A failure is
-/// a line and the sweep goes on to the next box.
-pub fn sweep_departed_tokens() -> Result<Vec<String>, String> {
-    let mut said = Vec::new();
-    for (name, dir) in departed_record_dirs()? {
-        let tokens = crate::state::access::tokens_dir(&dir);
-        // Not followed: a `git-tokens` that is a link is removed as the link.
-        let removed = match std::fs::symlink_metadata(&tokens) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => Err(e),
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&tokens),
-            Ok(_) => std::fs::remove_file(&tokens),
-        };
-        said.push(match removed {
-            Ok(()) => format!("removed the git tokens of departed box {name}"),
-            Err(e) => format!(
-                "the git tokens of departed box {name} could not be removed ({}: {e}); they are \
-                 tried again at the next start",
-                tokens.display()
-            ),
-        });
-    }
-    Ok(said)
-}
-
-/// **Remove every departed box's old question drop-box, `asks/requests/<box>/`** (SKEIN-1513).
-///
-/// skein-server runs this as it starts. skein reads none of these: a box's questions, permission
-/// prompts and rule asks go into its outbox (SKEIN-1517), and only a box plugin from before that
-/// still makes `rule/` and `permission/` here, at each session start. So a departed box's directory
-/// is nothing but residue, and a live box's is left for the start after the box is gone, which is
-/// why a destroy no longer removes it ([`box_side_state`]). Which boxes are live is
-/// [`live_box_names`]' answer, with [`departed_record_dirs`]' refusals: a live set that cannot be
-/// read, or reads as empty, is an `Err` and nothing is removed.
-///
-/// One line per directory, for the server's log: what was removed, or why it could not be.
-pub fn sweep_departed_ask_drop_boxes() -> Result<Vec<String>, String> {
-    let requests = std::path::PathBuf::from(crate::asks::requests_dir());
-    let entries = match std::fs::read_dir(&requests) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("listing {}: {e}", requests.display())),
-        Ok(entries) => entries,
-    };
-    let live = live_box_names()
-        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
-    if live.is_empty() {
-        return Err(format!(
-            "skein can see no boxes at all, so every drop-box in {} would read as departed",
-            requests.display()
-        ));
-    }
-    let mut said = Vec::new();
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
-        if name.starts_with('.') || live.contains(&name) {
-            continue;
-        }
-        let path = entry.path();
-        // Not followed: a name that is a link is removed as the link.
-        let removed = match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
-            Ok(_) => std::fs::remove_file(&path),
-            Err(e) => Err(e),
-        };
-        said.push(match removed {
-            Ok(()) => format!("removed the old question drop-box of departed box {name}"),
-            Err(e) => format!(
-                "the old question drop-box of departed box {name} could not be removed ({}: {e}); \
-                 it is tried again at the next start",
-                path.display()
-            ),
-        });
-    }
-    said.sort();
-    Ok(said)
-}
-
-/// **Remove the write grants and the answers of boxes that are gone.**
-///
-/// skein-server runs this as it starts, for the boxes destroyed before a destroy removed them;
-/// after that there is nothing for it to find. What a box was given cannot be put back without
-/// asking the person again, so gone is read more strictly here than [`live_box_names`] reads it: a
-/// name is kept when anything of a box is left under it, being a directory under the fleet root even
-/// if empty, a placement in any sandbox even if it cannot be read, skein's decisions about it, a
-/// launch record, or a start running now. If either register cannot be read, or no box can be seen
-/// at all, nothing is removed.
-///
-/// One line per box or file, for the server's log.
-pub fn sweep_departed_answers() -> Result<Vec<String>, String> {
-    use crate::state::access;
-    let mut said = Vec::new();
-    let mut names = std::collections::BTreeSet::new();
+/// Every name with something in a path that goes with its box, or a write grant, and what of that
+/// could not be read.
+fn names_with_something_left() -> (std::collections::BTreeSet<Name>, Vec<String>) {
+    let root = std::path::PathBuf::from(fleet_root());
+    let (mut names, mut said) = (std::collections::BTreeSet::new(), Vec::new());
     let grants = crate::state::access::grants_path(&skein_home());
-    match access::read_grants(&grants) {
-        Ok(all) => names.extend(all.into_iter().map(|g| g.box_name)),
+    match crate::state::access::read_grants(&grants) {
+        Ok(all) => names.extend(all.iter().filter_map(|g| Name::new(&g.box_name))),
         Err(why) => said.push(format!(
-            "the write grants of boxes that are gone could not be looked for ({why}); they are \
-             looked for again at the next start"
+            "the write grants could not be looked through: {why}"
         )),
     }
-    for kind in ["gitgate", "substrate", "asks"] {
-        let dir = crate::state::home::decisions_of(&skein_home(), kind, "");
-        match std::fs::read_dir(&dir) {
+    for part in belongs::of(belongs::Whose::Box).filter(|part| part.on_delete == Deleted::Goes) {
+        let at = |name: &str| crate::state::belongs::at(&skein_home(), &root, part, name);
+        let (above, after) = part.path.split_once("{}").unwrap_or_default();
+        let above = crate::state::belongs::under(&skein_home(), &root, above);
+        let suffix = if after.starts_with('/') { "" } else { after };
+        match std::fs::read_dir(&above) {
             Ok(entries) => names.extend(
-                entries
-                    .flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .filter_map(|e| e.file_name().into_string().ok()),
+                (entries.flatten())
+                    .filter_map(|e| Name::new(e.file_name().to_str()?.strip_suffix(suffix)?))
+                    .filter(|name| std::fs::symlink_metadata(at(name)).is_ok()),
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => said.push(format!("{} could not be listed: {e}", dir.display())),
+            Err(e) => said.push(format!("{} could not be listed: {e}", above.display())),
         }
     }
-    if names.is_empty() {
-        return Ok(said);
-    }
-    let mut kept = live_box_names()
-        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
-    if kept.is_empty() {
-        return Err("skein can see no boxes at all, so every box would read as gone".into());
-    }
-    kept.extend(
-        crate::place::place_records()?
-            .into_iter()
-            .map(|(name, _)| name.to_string()),
-    );
-    let root = std::path::PathBuf::from(fleet_root());
-    let gone: Vec<Name> = names
-        .iter()
-        .filter(|name| !kept.contains(*name))
-        .filter_map(|name| Name::new(name))
-        .filter(|name| {
-            [
-                root.join(name.as_str()),
-                box_declared(name),
-                crate::repos::launch_spec_path(name),
-            ]
-            .iter()
-            .all(|left| matches!(left.try_exists(), Ok(false)))
-                && !start_in_progress(name)
-        })
-        .collect();
-    for name in &gone {
-        for dir in answers_to_box(name) {
-            match remove_kept(&dir) {
-                Ok(()) => said.push(format!("removed {}: {name} is gone", dir.display())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => said.push(format!(
-                    "{} could not be removed ({e}), and {name} is gone; it is tried again at the \
-                     next start",
-                    dir.display()
-                )),
+    (names, said)
+}
+
+/// **Remove what every gone box left** ([`forget_gone_box`]). skein-server runs this once, as it
+/// starts, for what a delete could not remove or an older skein's did not.
+///
+/// Each name is held by its start lock while it is asked about and removed, and passed over when
+/// somebody has it: a start or a create in a terminal is then not in the middle of making the box,
+/// and once it lets go the box is here. `Err`, and nothing more removed, when skein cannot tell which
+/// boxes are gone.
+///
+/// One line per thing, for the server's log.
+pub fn sweep_departed_boxes() -> Result<Vec<String>, String> {
+    let (names, mut said) = names_with_something_left();
+    for name in names {
+        match presence(&name, Asker::Look) {
+            Presence::Gone => {}
+            Presence::Here(_) => continue,
+            Presence::CannotTell(why) => return Err(why),
+        }
+        let lock = crate::state::locks::box_start(&skein_home(), &name);
+        let done = match crate::state::locks::take_within(&lock, Duration::ZERO) {
+            Ok(None) => continue,
+            Err(why) => Err(why),
+            Ok(Some(_held)) => forget_gone_box(&name, Asker::Look),
+        };
+        match done {
+            Ok(done) => {
+                said.extend((done.gone.iter()).map(|it| format!("{name} is gone: removed {it}")));
+                said.extend((done.stuck.iter().chain(&done.trouble)).map(|why| {
+                    format!("{name} is gone, and {why}; it is tried again at the next start")
+                }));
             }
+            Err(why) => said.push(why),
         }
-    }
-    let is_gone = |given_to: &str| gone.iter().any(|name| name.as_str() == given_to);
-    match access::remove_grants(&grants, is_gone) {
-        Ok(0) => {}
-        Ok(n) => said.push(format!("removed {n} write grant(s) of boxes that are gone")),
-        // Unreadable is said above.
-        Err(why) if !said.iter().any(|line| line.contains(&why)) => said.push(why),
-        Err(_) => {}
     }
     Ok(said)
 }
@@ -2018,6 +1944,10 @@ mod tests {
         std::path::PathBuf::from(format!("{}/.skein/{queue}/requests/{name}", fleet_root()))
     }
 
+    fn named(name: &str) -> Name {
+        Name::new(name).unwrap()
+    }
+
     /// Pin both variables at one fixture, and hand back the root.
     ///
     /// `$SKEIN_FLEET_ROOT` because `fleet_root()` refuses an unpinned test rather than answering
@@ -2234,7 +2164,7 @@ mod tests {
         );
     }
 
-    /// **The sweep asks [`live_box_names`] whether the box is gone, and that is the only place the
+    /// **The sweep asks [`presence`] whether the box is gone, and that is the only place the
     /// question is answered** (SKEIN-736).
     ///
     /// Both directions in one test, because either alone is worth little. A sweep that removed
@@ -2244,8 +2174,8 @@ mod tests {
     /// yet; sweeping a box that is really live takes its git scope, its disk allowance and who it
     /// commits as away in the middle of its work.
     ///
-    /// **What would make this fail**: deleting the `live.contains(name)` guard from
-    /// [`forget_departed_box`]. Watched, by making that condition unreachable — the call came back
+    /// **What would make this fail**: deleting the [`presence`] guard from
+    /// [`forget_gone_box`]. Watched, by making that condition unreachable — the call came back
     /// `Ok` naming both of a live box's directories — *"a box with a tree in the fleet root was
     /// swept as departed"*, followed by its `declared/web-main` and its
     /// `.skein/substrate/requests/web-main`.
@@ -2258,7 +2188,7 @@ mod tests {
         set_box_privileged(&crate::util::Name::new("web-main").unwrap(), true).unwrap();
         std::fs::create_dir_all(drop_box("substrate", "web-main")).unwrap();
 
-        let why = forget_departed_box("web-main")
+        let why = forget_departed_box(&named("web-main"))
             .expect_err("a box with a tree in the fleet root was swept as departed");
         assert!(
             why.contains("still reads as a live box"),
@@ -2273,7 +2203,8 @@ mod tests {
         // The box goes, exactly as `sandbox::destroy_script`'s `rm -rf <box root>` takes it.
         // Nothing else changes, so what follows is about its absence and nothing else.
         std::fs::remove_dir_all(root.join("web-main")).unwrap();
-        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        let gone =
+            forget_departed_box(&named("web-main")).expect("a box that is gone is answerable");
         assert!(
             !box_is_privileged(&crate::util::Name::new("web-main").unwrap()),
             "the same call that refused a live box also refuses one that is gone, so the refusal \
@@ -2299,9 +2230,8 @@ mod tests {
     /// start half is the other direction: the one moment an empty root is a box, on its way, and
     /// a sweep then would take a starting box's answers away.
     ///
-    /// **What would make this fail**: dropping the `holds_a_box` filter from [`live_box_names`] —
-    /// *"an empty directory still pins a departed name"*. Or dropping its `start_in_progress`
-    /// half — *"a box whose start is running was swept"*.
+    /// **What would make this fail**: [`Registers`] counting an empty directory as filled —
+    /// *"an empty directory still pins a departed name"*. Or dropping [`Registers::say`]'s question of a start — *"a box whose start is running was swept"*.
     #[test]
     fn an_empty_directory_does_not_keep_a_departed_name_live_but_a_running_start_does() {
         let _lock = env_lock();
@@ -2322,7 +2252,7 @@ mod tests {
             "the fixture start does not read as running"
         );
         assert!(
-            forget_departed_box("web-main").is_err() && box_is_privileged(&name),
+            forget_departed_box(&named("web-main")).is_err() && box_is_privileged(&name),
             "a box whose start is running was swept, because its root is still empty"
         );
 
@@ -2331,7 +2261,7 @@ mod tests {
             !super::super::name_taken("web-main").unwrap(),
             "an empty directory still pins a departed name: a create of it is turned away as taken"
         );
-        forget_departed_box("web-main")
+        forget_departed_box(&named("web-main"))
             .expect("an empty directory still pins a departed name, so the sweep refused it");
         assert!(
             !box_is_privileged(&name),
@@ -2348,7 +2278,7 @@ mod tests {
     /// The tokens are planted and asserted present first, since an absence that was never a
     /// presence proves nothing; the transcript beside them is the half that must survive.
     ///
-    /// **What would make this fail**: `git-tokens/` missing from [`box_side_state`] — *"a departed
+    /// **What would make this fail**: `git-tokens/` missing from `state::belongs` — *"a departed
     /// box's git tokens outlived it"*. Or the whole of [`crate::state::boxes::of_box`] in that list — *"the departed
     /// box's conversation went with its tokens"*.
     #[test]
@@ -2368,7 +2298,8 @@ mod tests {
             "the fixture token was never planted"
         );
 
-        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        let gone =
+            forget_departed_box(&named("web-main")).expect("a box that is gone is answerable");
         assert!(
             !tokens.exists(),
             "a departed box's git tokens outlived it: {gone:?}"
@@ -2377,6 +2308,16 @@ mod tests {
             state.join("projects").join("talk.jsonl").exists(),
             "the departed box's conversation went with its tokens"
         );
+    }
+
+    /// Where skein keeps what box `name` was told and given, spelled here and not read off the table.
+    fn told(name: &str) -> Vec<std::path::PathBuf> {
+        let own = |what: &str| crate::state::boxes::of_box(&skein_home(), name).join(what);
+        ["gitgate", "substrate", "asks"]
+            .map(|kind| crate::state::home::decisions_of(&skein_home(), kind, name))
+            .into_iter()
+            .chain(["rules.jsonl", "permission", "tracking", "inbox"].map(own))
+            .collect()
     }
 
     /// Grants for `boxes`, and an answer of each kind to each, as skein keeps them.
@@ -2392,7 +2333,7 @@ mod tests {
         })
         .unwrap();
         for name in boxes {
-            for dir in answers_to_box(&Name::new(name).unwrap()) {
+            for dir in told(name) {
                 match dir.extension().is_some() || dir.ends_with("tracking") {
                     true => {
                         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
@@ -2411,7 +2352,7 @@ mod tests {
     fn holds(boxes: &[&str]) -> (Vec<String>, Vec<String>) {
         let grants = crate::gitgate::grants();
         let answered = |name: &&&str| {
-            let dirs = answers_to_box(&Name::new(name).unwrap());
+            let dirs = told(name);
             let there = dirs.iter().filter(|d| d.exists()).count();
             assert!(
                 there == 0 || there == dirs.len(),
@@ -2431,8 +2372,8 @@ mod tests {
 
     /// **A destroyed box's write grants and answers go with it, and no other box's do.**
     ///
-    /// What would make it fail: the grants or an [`answers_to_box`] directory left out of
-    /// [`forget_departed_box`], or the grants of every box taken with one's.
+    /// What would make it fail: the grants or a path of [`told`] left out of
+    /// [`forget_gone_box`], or the grants of every box taken with one's.
     #[test]
     fn a_departed_boxs_grants_and_answers_are_removed() {
         let _lock = env_lock();
@@ -2443,7 +2384,7 @@ mod tests {
         given(&both);
         assert_eq!(holds(&both).0.len(), 2, "the fixture grants do not read");
 
-        forget_departed_box("web-main").expect("a box that is gone is answerable");
+        forget_departed_box(&named("web-main")).expect("a box that is gone is answerable");
         let other = vec!["web-other".to_string()];
         assert_eq!(holds(&both), (other.clone(), other));
     }
@@ -2451,7 +2392,7 @@ mod tests {
     /// **A box put aside in the Inbox is forgotten when it goes, and when one is made under its
     /// name**, and no other box is (SKEIN-2103).
     ///
-    /// What would make it fail: [`forget_departed_box`] or [`begin_new_box`] leaving it, so that a
+    /// What would make it fail: [`forget_gone_box`] leaving it, so that a
     /// new box of the name whose first turn ends without a message is hidden; or every box's taken.
     #[test]
     fn a_departed_box_is_no_longer_put_aside_in_the_inbox() {
@@ -2472,7 +2413,7 @@ mod tests {
             hidden
         };
         for forget in [
-            (|| forget_departed_box("web-main").map(|_| ())) as fn() -> Result<(), String>,
+            (|| forget_departed_box(&named("web-main")).map(|_| ())) as fn() -> Result<(), String>,
             || begin_new_box(&Name::new("web-main").unwrap()),
         ] {
             for name in ["web-main", "web-other"] {
@@ -2498,7 +2439,8 @@ mod tests {
         let grants = crate::state::access::grants_path(&crate::config::skein_home());
         std::fs::write(&grants, "[{").unwrap();
 
-        let why = forget_departed_box("web-main").expect_err("an unreadable file was passed over");
+        let why = forget_departed_box(&named("web-main"))
+            .expect_err("an unreadable file was passed over");
         assert!(why.contains("git-grants.json"), "{why}");
         assert_eq!(std::fs::read_to_string(&grants).unwrap(), "[{");
         assert!(holds(&["web-main"]).1.is_empty(), "its answers stayed");
@@ -2537,7 +2479,7 @@ mod tests {
     /// earlier one cleared anything.
     ///
     /// What would make it fail: the inbox, the permission answers, the owner's record of its rules or
-    /// its tracking choice left out of [`answers_to_box`]; or the whole state directory put in it.
+    /// its tracking choice left out of [`goes_with`]; or the whole state directory put in it.
     #[test]
     fn a_new_box_is_told_nothing_an_earlier_one_of_its_name_was() {
         let _lock = env_lock();
@@ -2611,7 +2553,7 @@ mod tests {
         let all = ["web-a", "web-b", "web-c", "web-d", "web-e", "web-gone"];
         given(&all);
 
-        let why = sweep_departed_answers().expect_err("no box at all was read as every box gone");
+        let why = sweep_departed_boxes().expect_err("no box at all was read as every box gone");
         assert!(why.contains("no boxes at all"), "{why}");
         assert_eq!(holds(&all).0.len(), all.len());
 
@@ -2630,12 +2572,12 @@ mod tests {
         set_box_privileged(&Name::new("web-e").unwrap(), false).unwrap();
         std::fs::create_dir_all(box_declared(&Name::new("web-e").unwrap())).unwrap();
 
-        let said = sweep_departed_answers().expect("both registers read");
-        let removed = answers_to_box(&Name::new("web-gone").unwrap()).len();
+        let said = sweep_departed_boxes().expect("both registers read");
+        let removed = told("web-gone").len();
         assert_eq!(said.len(), removed + 1, "{said:?}");
         let kept: Vec<String> = kept.iter().map(|n| n.to_string()).collect();
         assert_eq!(holds(&all), (kept.clone(), kept));
-        assert_eq!(sweep_departed_answers(), Ok(Vec::new()), "a second pass");
+        assert_eq!(sweep_departed_boxes(), Ok(Vec::new()), "a second pass");
     }
 
     /// **At server start, only a departed box's `git-tokens/` goes** (SKEIN-1879).
@@ -2644,8 +2586,8 @@ mod tests {
     /// tokens are asserted present first, since an absence that was never a presence proves
     /// nothing.
     ///
-    /// **What would make this fail**: [`departed_record_dirs`] not subtracting [`live_box_names`] —
-    /// *"a live box's git tokens were swept"*; [`sweep_departed_tokens`] removing the record rather
+    /// **What would make this fail**: [`presence`] calling it gone —
+    /// *"a live box's git tokens were swept"*; [`sweep_departed_boxes`] removing the record rather
     /// than its `git-tokens/` — *"the departed box's conversation went with its tokens"*.
     #[test]
     fn at_start_only_a_departed_boxs_git_tokens_are_swept() {
@@ -2672,10 +2614,13 @@ mod tests {
             "the fixture tokens were never planted"
         );
 
-        let said = sweep_departed_tokens().expect("the live set is readable");
+        let said = sweep_departed_boxes().expect("the live set is readable");
         assert_eq!(
             said,
-            ["removed the git tokens of departed box web-gone"],
+            [format!(
+                "web-gone is gone: removed {}",
+                state.join("web-gone/git-tokens").display()
+            )],
             "the log is not one line for the one departed box that held tokens"
         );
         assert!(
@@ -2707,8 +2652,7 @@ mod tests {
     /// **At server start, a departed box's old question drop-box goes and a live box's stays, and a
     /// second start removes nothing** (SKEIN-1513).
     ///
-    /// **What would make this fail**: [`sweep_departed_ask_drop_boxes`] not subtracting
-    /// [`live_box_names`] — *"a live box's drop-box was removed"*; or not removing at all —
+    /// **What would make this fail**: [`presence`] calling it gone — *"a live box's drop-box was removed"*; or not removing at all —
     /// *"a departed box's drop-box outlived the start"*.
     #[test]
     fn at_start_only_a_departed_boxs_old_question_drop_box_is_removed() {
@@ -2716,7 +2660,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
-        let requests = std::path::PathBuf::from(crate::asks::requests_dir());
+        let requests = std::path::Path::new(&crate::asks::asks_dir()).join("requests");
         for name in ["web-main", "web-gone"] {
             for kind in ["rule", "permission"] {
                 std::fs::create_dir_all(requests.join(name).join(kind)).unwrap();
@@ -2724,10 +2668,13 @@ mod tests {
             std::fs::write(requests.join(name).join("rule/r-1.json"), "{}").unwrap();
         }
 
-        let said = sweep_departed_ask_drop_boxes().expect("the live set is readable");
+        let said = sweep_departed_boxes().expect("the live set is readable");
         assert_eq!(
             said,
-            ["removed the old question drop-box of departed box web-gone"],
+            [format!(
+                "web-gone is gone: removed {}",
+                requests.join("web-gone").display()
+            )],
             "the log is not one line for the one departed box"
         );
         assert!(
@@ -2740,7 +2687,7 @@ mod tests {
             "a live box's drop-box was removed"
         );
         assert_eq!(
-            sweep_departed_ask_drop_boxes().expect("the live set is readable"),
+            sweep_departed_boxes().expect("the live set is readable"),
             Vec::<String>::new(),
             "a second start removed something"
         );
@@ -2772,7 +2719,8 @@ mod tests {
             gone_claims.display()
         );
 
-        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        let gone =
+            forget_departed_box(&named("web-main")).expect("a box that is gone is answerable");
         assert!(
             !gone_claims.exists(),
             "a destroyed box's port claims outlived it: {gone:?}"
@@ -2835,7 +2783,8 @@ mod tests {
             gone_claims.display()
         );
 
-        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        let gone =
+            forget_departed_box(&named("web-main")).expect("a box that is gone is answerable");
         assert!(
             !gone_claims.exists(),
             "a destroyed box's file claims outlived it: {gone:?}"
@@ -2877,7 +2826,7 @@ mod tests {
     /// The fixture is the owner's fleet in small: a live box with a record and a resize copy, a
     /// departed box with a record and git tokens, and a `save-` copy that somebody asked for.
     ///
-    /// **What would make this fail**: [`departed_box_records`] not subtracting [`live_box_names`] —
+    /// **What would make this fail**: [`departed_box_records`] not asking [`presence`] —
     /// *"a live box's record is offered as departed"*; [`resize_backups`] taking a `save-` copy —
     /// *"a save somebody asked for is offered as a resize copy"*; the report removing what it
     /// names — *"the report removed"*.
@@ -2982,8 +2931,8 @@ mod tests {
     /// **No live box at all is a refusal, not an offer of every record** (SKEIN-1242), and a
     /// reading that could not be taken is said rather than read as nothing to reclaim.
     ///
-    /// **What would make this fail**: dropping the `live.is_empty()` refusal from
-    /// [`departed_box_records`] — *"with no box visible, a record was offered"*; or
+    /// **What would make this fail**: dropping the `live().is_empty()` refusal from
+    /// [`Registers::say`] — *"with no box visible, a record was offered"*; or
     /// [`reclaimable_report`] dropping an `Err` — *"an unread reading reads as nothing"*.
     #[test]
     fn with_no_box_visible_no_record_is_offered_and_the_line_says_why() {
@@ -3039,7 +2988,7 @@ mod tests {
         assert_eq!(last_failed_step("web-main").map(|s| s.key), Some("clone"));
 
         std::fs::remove_dir_all(root.join("web-main")).unwrap();
-        forget_departed_box("web-main").expect("a box that is gone is answerable");
+        forget_departed_box(&named("web-main")).expect("a box that is gone is answerable");
         plant_fleet(&root, &["web-main"], &[]);
 
         assert_eq!(

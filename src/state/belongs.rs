@@ -39,10 +39,11 @@ pub enum Moves {
 /// What a delete of the box or the repo does with a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deleted {
+    /// Goes when its box is gone, whichever way skein finds that out.
     Goes,
-    /// Goes, and is cleared again before a box is made under the name: what the earlier box of it
-    /// was told and given, which the new one would take as its own.
-    Cleared,
+    /// Goes with the box, and is left when a box is about to be made under the name: it may have
+    /// been chosen for that one, and what it is.
+    Chosen(&'static str),
     /// Another step of the delete removes it: which.
     By(&'static str),
     /// Kept, and why.
@@ -62,7 +63,7 @@ pub struct Part {
     pub lock: Option<&'static str>,
 }
 
-use Deleted::{By, Cleared, Kept};
+use Deleted::{By, Chosen, Kept};
 use Moves::{Goes, Here, Stays, Told};
 
 const TOKENS: Moves = Stays("tokens and where they came from: they never travel");
@@ -104,7 +105,12 @@ const REPO_STAYS: Deleted = Kept("removing a repo takes its registration and lea
 /// Every row. A delete goes in this order, and what skein decided about the box is first: a box
 /// made later under the name would read `privileged` there as its own.
 pub const PARTS: &[Part] = &[
-    of_box("home/declared/{}", Goes, Goes, Deleted::Goes),
+    of_box(
+        "home/declared/{}",
+        Goes,
+        Goes,
+        Chosen("its settings can be set before it is made"),
+    ),
     of_box("home/boxes/{}/git-tokens", TOKENS, TOKENS, Deleted::Goes)
         .locked("locks/refresh/{}.lock"),
     // The GitHub broker's half of those: the tokens behind their placeholders, and the box's key.
@@ -115,14 +121,14 @@ pub const PARTS: &[Part] = &[
         Deleted::Goes,
     )
     .locked("locks/refresh/{}.lock"),
-    of_box("home/boxes/{}/rules.jsonl", Goes, Goes, Cleared).locked("rules/.lock"),
-    of_box("home/boxes/{}/permission", Goes, Goes, Cleared),
+    of_box("home/boxes/{}/rules.jsonl", Goes, Goes, Deleted::Goes).locked("rules/.lock"),
+    of_box("home/boxes/{}/permission", Goes, Goes, Deleted::Goes),
     // The id of a connection, which is each machine's own: the gateway it is for is told.
-    of_box("home/boxes/{}/tracking", Told, Goes, Cleared),
-    of_box("home/boxes/{}/inbox", REBUILT, REBUILT, Cleared).locked("locks/inbox/{}.lock"),
-    of_box("home/gitgate/{}", ASKED, Goes, Cleared),
-    of_box("home/substrate/{}", ASKED, Goes, Cleared),
-    of_box("home/asks/{}", ASKED, Goes, Cleared),
+    of_box("home/boxes/{}/tracking", Told, Goes, Deleted::Goes),
+    of_box("home/boxes/{}/inbox", REBUILT, REBUILT, Deleted::Goes).locked("locks/inbox/{}.lock"),
+    of_box("home/gitgate/{}", ASKED, Goes, Deleted::Goes),
+    of_box("home/substrate/{}", ASKED, Goes, Deleted::Goes),
+    of_box("home/asks/{}", ASKED, Goes, Deleted::Goes),
     of_box("home/outbox/{}", ASKED, Goes, Deleted::Goes).locked("locks/outbox/{}.lock"),
     of_box("fleet/.skein/outbox/{}", ASKED, Goes, Deleted::Goes),
     // Where boxes put their requests before the outbox.
@@ -138,12 +144,7 @@ pub const PARTS: &[Part] = &[
         Goes,
         Deleted::Goes,
     ),
-    of_box(
-        "fleet/.skein/asks/requests/{}",
-        ASKED,
-        Goes,
-        By("the server's start, once the box is gone"),
-    ),
+    of_box("fleet/.skein/asks/requests/{}", ASKED, Goes, Deleted::Goes),
     of_box(
         "fleet/.skein/jobs/requests/{}",
         RUNNING,
@@ -165,8 +166,13 @@ pub const PARTS: &[Part] = &[
     // Of these, what `reports::travels` answers for.
     of_box("fleet/.skein/reports/{}", Goes, Goes, Deleted::Goes),
     of_box("fleet/{}", Goes, Goes, By("the teardown, first")),
-    of_box("home/launch/{}.json", Told, Goes, By("the delisting")),
-    of_box("home/first-tasks/{}", Told, Goes, By("the delisting")),
+    of_box(
+        "home/launch/{}.json",
+        Told,
+        Goes,
+        Chosen("the branch and agent it was asked for with"),
+    ),
+    of_box("home/first-tasks/{}", Told, Goes, Deleted::Goes),
     of_box("home/places/{}.json", RUNNING, Goes, By("the teardown")),
     of_box(
         "home/starts/{}.starting",
@@ -228,8 +234,6 @@ pub const PARTS: &[Part] = &[
     // The owner's rules for every box of every repo.
     of_home("home/rules/.person.jsonl", Goes, &["rules/.lock"]),
     of_home("home/locks", Here, &[]),
-    // A repo's import while it lands (`volume::repo`).
-    of_home("home/.skein-import", Here, &[]),
     // Which fleet the volume is, and was (`fence`): the fleet that takes a move over says its own.
     of_home("home/fleet-owner", Here, &[]),
     of_home("home/fleet-owner.d", Here, &[]),
@@ -269,7 +273,11 @@ impl Part {
 
 /// Where row `part` of box or repo `name` is on this machine. The caller has checked the name.
 pub fn at(home: &Path, fleet: &Path, part: &Part, name: &str) -> PathBuf {
-    let tar = part.tar(name);
+    under(home, fleet, &part.tar(name))
+}
+
+/// Where a bundle's path `tar` is on this machine.
+pub fn under(home: &Path, fleet: &Path, tar: &str) -> PathBuf {
     match tar.split_once('/') {
         Some(("home", rest)) => home.join(rest),
         Some((_, rest)) => fleet.join(rest),
@@ -470,7 +478,7 @@ mod tests {
             };
             let deleted = match part.on_delete {
                 Deleted::Goes => "goes".to_string(),
-                Cleared => "goes, and is cleared before a new box of the name".into(),
+                Chosen(what) => format!("goes, but not before a new box of the name: {what}"),
                 By(step) => format!("goes by {step}"),
                 Kept(why) => format!("kept: {why}"),
             };

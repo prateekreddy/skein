@@ -3770,7 +3770,7 @@ exit 0
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        // And the fleet root, since SKEIN-736: `destroy_box` now asks `fleet::live_box_names`
+        // And the fleet root, since SKEIN-736: `destroy_box` now asks `fleet::presence`
         // whether the box is really gone before removing what skein decided about it, and
         // `util::fleet_root` refuses an unpinned test rather than falling back to `/boxes` — a live
         // fleet on any machine running skein. Through `env_pins`, so it goes back on a failing

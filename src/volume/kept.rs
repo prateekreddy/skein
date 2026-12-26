@@ -75,8 +75,8 @@ home/gitgate/web-one/r1.json goes named gone gone
 home/substrate/web-one/p1.json goes named gone gone
 home/asks/web-one/q1.json goes named gone gone
 home/outbox/web-one/q1.json goes named gone gone
-home/launch/web-one.json goes - - gone
-home/first-tasks/web-one goes - - gone
+home/launch/web-one.json goes - gone gone
+home/first-tasks/web-one goes - gone gone
 home/places/web-one.json goes named teardown gone
 home/starts/web-one.starting - named gone gone
 home/starts/web-one.step - - gone gone
@@ -96,7 +96,7 @@ home/memory-history/web/HEAD goes goes - gone
 fleet/.skein/outbox/web-one/q1.json goes named gone gone
 fleet/.skein/substrate/requests/web-one/p1.json goes - gone gone
 fleet/.skein/gitgate/requests/web-one/r1.json goes - gone gone
-fleet/.skein/asks/requests/web-one/q1.json goes - - gone
+fleet/.skein/asks/requests/web-one/q1.json goes - gone gone
 fleet/.skein/jobs/requests/web-one/j1.json - named gone gone
 fleet/.skein/ports/requests/web-one/4173 - named gone gone
 fleet/.skein/claims/requests/web-one/c1 - named gone gone
@@ -207,7 +207,7 @@ impl Fixture {
     fn delete_box(&self) {
         fs::remove_dir_all(self.dir.join("fleet/web-one")).unwrap();
         let _ = fs::remove_file(self.dir.join("home/places/web-one.json"));
-        crate::fleet::forget_departed_box("web-one").unwrap();
+        crate::fleet::forget_departed_box(&crate::util::Name::new("web-one").unwrap()).unwrap();
     }
 
     /// The paths deleting the copy of `web` left here would remove.
