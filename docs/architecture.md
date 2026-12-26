@@ -177,7 +177,7 @@ the pass ends.
 | `paired-machines` (`machine::look::look_once`) | the machine port as its switch says, each paired machine told this one's status, and its own heard |
 | `fleet-disk` (`announce::watch_fleet_disk`), `box-resources` | the fleet's disk and each box's resource file |
 | `git-check` to `repairs-check` (`health::LOOKS`), each on its own period | the last result of each health check, which the report, `/api/health` and the Inbox read |
-| `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
+| `unowned` (`fleet::reconcile_unowned`) | what still runs and belongs to no box reported, the empty cgroups of deleted boxes removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage and each box's own spend |
 | `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |

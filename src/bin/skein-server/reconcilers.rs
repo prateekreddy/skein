@@ -285,7 +285,7 @@ impl Reconciler for TidyFacts {
     }
 }
 
-/// Containers and cgroups no box owns: report the containers, remove the empty cgroups.
+/// What no box owns: report the containers and the processes, and remove the cgroups left empty.
 struct Unowned;
 
 impl Reconciler for Unowned {
@@ -293,7 +293,7 @@ impl Reconciler for Unowned {
         "unowned"
     }
     fn keeps(&self) -> &'static str {
-        "containers no box owns reported, empty cgroups removed"
+        "what still runs and belongs to no box, reported on this page"
     }
     fn every(&self) -> Duration {
         skein::fleet::RECONCILE_EVERY
