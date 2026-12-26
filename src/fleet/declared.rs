@@ -125,7 +125,7 @@ fn own_disk_limit(name: &Name) -> Result<Option<Option<u64>>, String> {
         None => Ok(None),
         // An empty override is a decision — this box is allowed to use the whole disk.
         Some("") => Ok(Some(None)),
-        Some(v) => match parse_mib(v) {
+        Some(v) => match parse_mib(v).filter(|mib| *mib > 0) {
             Some(mib) => Ok(Some(Some(mib))),
             None => Err(format!("is {v:?}, which is not a size")),
         },
@@ -152,12 +152,32 @@ pub fn set_box_disk_limit(name: &Name, limit: Option<&str>) -> Result<(), String
         true => "",
         false => limit.trim(),
     };
-    if !limit.is_empty() && parse_mib(limit).is_none() {
+    // Nor is 0 a size: it would be an allowance every box is over.
+    if !limit.is_empty() && parse_mib(limit).is_none_or(|mib| mib == 0) {
         return Err(format!(
             "{limit:?} is not a size — try 10g, 512m, or `none` for unlimited"
         ));
     }
     declared_write(name, "disk", limit.as_bytes())
+}
+
+/// Each box's own disk share of 0 made `none` (SKEIN-2131), at the server's start: a box's settings
+/// took one and showed it as "unlimited", so that is what whoever typed it was told. The lines to
+/// log; none once no share is 0.
+pub fn zero_disk_shares_are_none() -> Vec<String> {
+    let names = crate::state::declared::boxes(&skein_home());
+    let zero = |name: &Name| {
+        declared_read(name, "disk").is_some_and(|v| parse_mib(&v).is_some_and(|mib| mib == 0))
+    };
+    names
+        .iter()
+        .filter_map(|name| Name::new(name))
+        .filter(zero)
+        .map(|name| match set_box_disk_limit(&name, Some("none")) {
+            Ok(()) => format!("{name}'s disk share was 0 and is now none, for unlimited"),
+            Err(e) => format!("{name}'s disk share of 0 could not be made none: {e}"),
+        })
+        .collect()
 }
 
 /// Who a box commits as: its own choice, else its repository's GitHub identity's committer, else
@@ -906,6 +926,7 @@ mod tests {
         for (stored, why) in [
             (&b"plenty"[..], "is \"plenty\", which is not a size"),
             (&b"\xff\xfe"[..], "cannot be read"),
+            (&b"0"[..], "is \"0\", which is not a size"),
         ] {
             std::fs::write(box_declared(&name).join("disk"), stored).unwrap();
             assert_eq!(box_disk_limit(&name), Some(10 * 1024), "{why}");
@@ -918,6 +939,38 @@ mod tests {
         }
         set_box_disk_limit(&name, None).unwrap();
         assert_eq!(box_disk_problem(&name), None);
+    }
+
+    /// **A disk share of 0 is refused, and one stored before is `none`** (SKEIN-2131), which is what
+    /// the box's settings called it, while every box with a file in it read as over it.
+    ///
+    /// What would make it fail: 0 stored as a size, one left for the fleet's share to stand in for, or
+    /// another box's share changed with it.
+    #[test]
+    fn a_disk_share_of_0_is_refused_and_one_stored_before_is_none() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        save_config(&Config::default()).unwrap();
+        let web = Name::new("web-main").unwrap();
+        let api = Name::new("api-main").unwrap();
+        set_box_disk_limit(&api, Some("4g")).unwrap();
+        for typed in ["0", "0g", " 0m ", "512k"] {
+            let why = set_box_disk_limit(&web, Some(typed)).unwrap_err();
+            assert!(why.contains("`none` for unlimited"), "{typed}: {why}");
+            assert_eq!(declared_read(&web, "disk"), None, "{typed}");
+
+            declared_write(&web, "disk", typed.as_bytes()).unwrap();
+            let said = zero_disk_shares_are_none();
+            assert_eq!(said.len(), 1, "{typed}: {said:?}");
+            assert_eq!(box_disk_limit(&web), None, "{typed}");
+            assert_eq!(box_disk_problem(&web), None, "{typed}");
+            assert_eq!(zero_disk_shares_are_none(), Vec::<String>::new());
+            set_box_disk_limit(&web, None).unwrap();
+        }
+        assert_eq!(box_disk_limit(&api), Some(4 * 1024));
     }
 
     /// Memory has a kernel ceiling per box; disk has one filesystem and no ceiling at all. So the

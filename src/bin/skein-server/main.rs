@@ -297,6 +297,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         }
         Err(e) => eprintln!("skein: the move of records out of the repos' stores stopped: {e}"),
     }
+    // A no-op once no box's own disk share is 0.
+    for line in skein::fleet::zero_disk_shares_are_none() {
+        eprintln!("skein: {line}");
+    }
     starting::step("clearing what boxes that are gone left behind");
     // What a delete could not remove, or an older skein's did not. A no-op once none is left.
     match tokio::task::spawn_blocking(skein::fleet::sweep_departed_boxes).await {

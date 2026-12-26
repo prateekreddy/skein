@@ -4,8 +4,9 @@
 //! A start repairs before it serves (`serve`, in `main.rs`), which takes tens of seconds on a fleet
 //! that just woke. Its port answers from the first of those steps on, with the page and, for
 //! everything else, a 503 in the one form a refusal has (`answer.rs`). No request reads or changes
-//! anything meanwhile, and none is looked at for the fleet's token: reading that can make one, and
-//! one made before the old one was put in its place signs every browser out.
+//! anything meanwhile. Whoever asks is told the step; what is the owner's to know, the command that
+//! starts skein again and where its log is, goes only to a request with the fleet's token
+//! (`apiauth::authorised_so_far`), and never to another machine.
 //!
 //! **An answer from here is not a server that works**, and [`HEADER`] is on every one so that what
 //! waits for a build to work goes on waiting: the doorway, which rolls back a new build that never
@@ -36,21 +37,24 @@ pub(super) fn step(doing: &'static str) {
     *now() = Some((doing, Instant::now()));
 }
 
-/// The refusal every request gets now, or `None` once the start is over.
-fn refusal() -> Option<Refused> {
+/// The refusal a request gets now, or `None` once the start is over. `owner` is whether it is the
+/// owner's.
+fn refusal(owner: bool) -> Option<Refused> {
     let (doing, since) = (*now())?;
-    Some(said(doing, since.elapsed()))
+    Some(said(doing, since.elapsed(), owner))
 }
 
 /// The refusal of a start that has been `doing` one thing for `so_far`: `slow` when that is too
-/// long, and `command` what then starts it again. The page is given it from the first, for a server
-/// that never stays up long enough to be slow.
-fn said(doing: &str, so_far: Duration) -> Refused {
+/// long, and for the `owner` `command`, what then starts it again. Their page is given it from the
+/// first, for a server that never stays up long enough to be slow.
+fn said(doing: &str, so_far: Duration, owner: bool) -> Refused {
     let why = format!("skein is starting. It is {doing}.");
     let refused = |why: String| {
-        Refused::new(StatusCode::SERVICE_UNAVAILABLE, why)
-            .with("starting", true)
-            .with("command", start_again())
+        let refused = Refused::new(StatusCode::SERVICE_UNAVAILABLE, why).with("starting", true);
+        match owner {
+            true => refused.with("command", start_again()),
+            false => refused,
+        }
     };
     if so_far < LONG {
         return refused(why);
@@ -59,10 +63,13 @@ fn said(doing: &str, so_far: Duration) -> Refused {
         1 => "a minute".to_string(),
         n => format!("{n} minutes"),
     };
+    let log = match owner {
+        true => format!(" {} says what it met.", skein::fleet::server_log_path()),
+        false => String::new(),
+    };
     refused(format!(
         "{why} It has been doing that for {minutes}, which is longer than it should take. Your \
-         boxes go on running. {} says what it met.",
-        skein::fleet::server_log_path()
+         boxes go on running.{log}"
     ))
     .with("slow", true)
 }
@@ -97,7 +104,9 @@ async fn marked(mut answer: Response) -> Response {
 /// so. Everything else gets the 503.
 async fn refuse_meanwhile(request: Request) -> Response {
     // The start can end between the choice of this router and here: then asking again is right.
-    let refused = refusal().unwrap_or_else(|| said("nearly ready", Duration::ZERO));
+    let owner =
+        skein::apiauth::authorised_so_far(request.method(), request.uri(), request.headers());
+    let refused = refusal(owner).unwrap_or_else(|| said("nearly ready", Duration::ZERO, owner));
     let (mut parts, _) = request.into_parts();
     let Ok(socket) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
         return refused.into_response();
@@ -115,7 +124,7 @@ async fn refuse_meanwhile(request: Request) -> Response {
 /// In front of the machine port's routes: while this server starts, a paired machine is told so and
 /// nothing it asks is done.
 pub(super) async fn hold(request: Request, next: axum::middleware::Next) -> Response {
-    match refusal() {
+    match refusal(false) {
         Some(refused) => marked(refused.into_response()).await,
         None => next.run(request).await,
     }
@@ -161,18 +170,18 @@ mod tests {
         let home = scratch_dir("starting-slow");
         pins.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &home);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let said = |secs| {
-            let refused = said("mending the fleet", Duration::from_secs(secs));
+        let said = |secs, owner| {
+            let refused = said("mending the fleet", Duration::from_secs(secs), owner);
             rt.block_on(body(refused.into_response()))
         };
         assert_eq!(
-            said(5),
+            said(5, true),
             serde_json::json!({
                 "error": "skein is starting. It is mending the fleet.", "starting": true,
                 "command": start_again(),
             })
         );
-        let slow = said(150);
+        let slow = said(150, true);
         let why = slow["error"].as_str().unwrap();
         assert!(
             why.contains("for 2 minutes") && why.contains("server.log"),
@@ -180,6 +189,14 @@ mod tests {
         );
         assert_eq!(slow["slow"], true);
         assert!(start_again().contains("start-door.sh"), "{}", start_again());
+        assert_eq!(
+            said(150, false),
+            serde_json::json!({
+                "error": "skein is starting. It is mending the fleet. It has been doing that for 2 \
+                          minutes, which is longer than it should take. Your boxes go on running.",
+                "starting": true, "slow": true,
+            })
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -349,20 +349,39 @@ fn key_in_url(method: &axum::http::Method, uri: &axum::http::Uri) -> Option<Stri
 /// Does this request carry the fleet's token as `Authorization: Bearer`, or a browser's cookie and
 /// page key together?
 pub fn authorised(method: &axum::http::Method, uri: &axum::http::Uri, headers: &HeaderMap) -> bool {
-    if disabled() {
-        return true;
-    }
-    let Ok(want) = minted() else {
-        // No token could be read *or* minted. Refusing is the only safe answer: the alternative is
-        // that an unreadable `~/.skein` silently reopens every route this exists to close.
-        return false;
+    // No token could be read *or* minted: refusing is the only safe answer. The alternative is that
+    // an unreadable `~/.skein` silently reopens every route this exists to close.
+    disabled() || minted().is_ok_and(|want| carries(&want, method, uri, headers))
+}
+
+/// [`authorised`] for a server that is still starting: a token is read and never made, since one made
+/// before the old one is in its place would sign every browser out. A cookie that holds the token
+/// itself is enough, as it is for the page ([`exchange`]).
+pub fn authorised_so_far(
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> bool {
+    let holds = |want: crate::secret::Secret| {
+        carries(&want, method, uri, headers)
+            || cookie_token(headers).is_some_and(|got| want.same(&got))
     };
+    let token = crate::secret::read(&token_path()).ok().flatten();
+    disabled() || token.is_some_and(holds)
+}
+
+fn carries(
+    want: &crate::secret::Secret,
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> bool {
     let key = match headers.get(PAGE_HEADER) {
         Some(key) => key.to_str().ok().map(str::to_string),
         None => key_in_url(method, uri),
     };
     if let (Some(cookie), Some(key)) = (cookie_token(headers), key) {
-        if session_cookie(&want).same(&cookie) & page_key(&want).same(&key) {
+        if session_cookie(want).same(&cookie) & page_key(want).same(&key) {
             return true;
         }
     }

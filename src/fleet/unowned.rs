@@ -340,22 +340,26 @@ fn word(name: &str) -> String {
     }
 }
 
-/// The command that lists the processes in a gone box's cgroup **and every cgroup under it**,
-/// which is what the count beside it counts ([`procs_in`]).
+/// The command that shows the processes in a gone box's cgroup **and every cgroup under it**,
+/// which is what the count beside it counts ([`procs_in`]): each one's number and command line.
 ///
 /// The cgroup's own `cgroup.procs` is not enough: the launcher puts a box's processes in the leaf
 /// `<box>/box` and a granted job's in `<box>/job-<id>` (SKEIN-1419), so the box's own file is empty
-/// and printing it showed none of the processes the sentence above it counts (SKEIN-1427). A glob
-/// one level down would cover those two, but not `skein/containers/<box>`, where docker makes a
-/// cgroup per container and a container can make its own beneath that, so the depth is not skein's
-/// to know. `find` reads every `cgroup.procs` at any depth, and `-exec cat {} +` is POSIX, so it
-/// needs no shell of its own on the far side of the way in from the host ([`Way::exec`]). The path is one word for the person's
-/// shell ([`path_word`]).
+/// (SKEIN-1427), and under `skein/containers/<box>` docker and the containers make their own, so the
+/// depth is not skein's to know and `find` reads every one. When the last has ended by itself, `ps`
+/// is given no number and says so.
+///
+/// **A command line is written by whoever ran it**, a box included, so it is shown only here, in the
+/// person's own terminal, by a `ps` that passes no control character on. skein never reads one
+/// for the page or for doctor.
+///
+/// Quoted as [`end_procs`] is, for the same two shells.
 fn see_procs(path: &str) -> String {
-    format!(
-        "find {} -name cgroup.procs -exec cat {{}} +",
+    let script = format!(
+        "ps -o pid,args -p $(find {} -name cgroup.procs -exec cat {{}} +)",
         path_word(path)
-    )
+    );
+    format!("sh -c {}", sh_quote(&script))
 }
 
 /// The command that ends every process the count beside it counts: `1` written to the gone box's
@@ -903,13 +907,34 @@ mod tests {
     fn the_command_to_see_a_gone_boxs_processes_lists_every_cgroup_under_it() {
         let dir = tempdir();
         let root = dir.join("cg root's");
+        // Four that run, each told apart by its command line.
+        struct Sleeps(Vec<std::process::Child>);
+        impl Drop for Sleeps {
+            fn drop(&mut self) {
+                for child in &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        let mut sleeps = Sleeps(Vec::new());
+        for secs in ["3101", "3102", "3201", "3301"] {
+            let mut sleep = std::process::Command::new("sleep");
+            sleeps.0.push(sleep.arg(secs).spawn().unwrap());
+        }
+        let pid = |n: usize| sleeps.0[n].id();
         cgroup(&root, "skein/box-new", "");
-        cgroup(&root, "skein/box-new/box", "101\n102\n");
-        cgroup(&root, "skein/box-new/job-7", "201\n");
+        let two = format!("{}\n{}\n", pid(0), pid(1));
+        cgroup(&root, "skein/box-new/box", &two);
+        cgroup(&root, "skein/box-new/job-7", &format!("{}\n", pid(2)));
         cgroup(&root, "skein/containers/box-new", "");
         let ctr = format!("skein/containers/box-new/{}", "5".repeat(64));
         cgroup(&root, &ctr, "");
-        cgroup(&root, &format!("{ctr}/init.scope"), "301\n");
+        cgroup(
+            &root,
+            &format!("{ctr}/init.scope"),
+            &format!("{}\n", pid(3)),
+        );
 
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -958,17 +983,24 @@ mod tests {
                 .env("PATH", &path)
                 .output()
                 .unwrap();
-            let mut pids: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .map(str::to_string)
+            // Under a heading, each line a number and a command line.
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut shown: Vec<String> = text
+                .lines()
+                .skip(1)
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
                 .collect();
-            pids.sort();
-            let want: Vec<&str> = match rel {
-                "skein/box-new" => vec!["101", "102", "201"],
-                _ => vec!["301"],
-            };
+            let mut want: Vec<String> = match rel {
+                "skein/box-new" => vec![(0, "3101"), (1, "3102"), (2, "3201")],
+                _ => vec![(3, "3301")],
+            }
+            .into_iter()
+            .map(|(n, secs)| format!("{} sleep {secs}", pid(n)))
+            .collect();
+            shown.sort();
+            want.sort();
             assert_eq!(
-                pids,
+                shown,
                 want,
                 "the command showed none of the processes it counts, or not all of them, for {}: \
                  `{}` (status {}, stderr {})",
@@ -978,7 +1010,7 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
             assert_eq!(
-                pids.len(),
+                shown.len(),
                 stale.procs,
                 "shown and counted differ: {}",
                 stale.path
@@ -1201,8 +1233,8 @@ mod tests {
                     offers: vec![
                         offer(
                             "see them:",
-                            "sbx exec example find /sys/fs/cgroup/skein/box-old -name \
-                                 cgroup.procs -exec cat {} +",
+                            "sbx exec example sh -c 'ps -o pid,args -p $(find \
+                                 /sys/fs/cgroup/skein/box-old -name cgroup.procs -exec cat {} +)'",
                             false
                         ),
                         offer(
@@ -1260,7 +1292,7 @@ mod tests {
     }
 
     /// **On an Incus fleet each command reaches the program it names, whole** (SKEIN-2126): run here
-    /// through stand-ins for `incus`, `docker`, `sudo` and `find` that say what they were given.
+    /// through stand-ins for `incus`, `docker`, `sudo`, `find` and `ps` that say what they were given.
     ///
     /// What would make it fail: a command put after what [`Way::exec`] returns rather than into it.
     /// `su -c` takes one word, so `docker` ran alone, and nothing was stopped.
@@ -1274,7 +1306,7 @@ mod tests {
             bin.join("incus"),
             "#!/bin/sh\nshift 7\nexec sh -c \"$@\"\n",
         );
-        for program in ["docker", "sudo", "find"] {
+        for program in ["docker", "sudo", "find", "ps"] {
             let says = format!("#!/bin/sh\necho {program} \"$@\"\n");
             crate::testutil::write_executable(bin.join(program), &says);
         }
@@ -1311,7 +1343,7 @@ mod tests {
             [
                 "docker stop pg-scratch a3f9c01e",
                 "docker rm -f pg-scratch a3f9c01e",
-                "find /sys/fs/cgroup/skein/box-old -name cgroup.procs -exec cat {} +",
+                "ps -o pid,args -p find /sys/fs/cgroup/skein/box-old -name cgroup.procs -exec cat {} +",
                 "sudo sh -c echo 1 > /sys/fs/cgroup/skein/box-old/cgroup.kill",
             ],
             "{offers:?}"
