@@ -519,7 +519,9 @@ export function fleetBoxJobs(view) {
   for (const j of jobs.filter(j => j.state === "sent")) {
     add(j, "sent", [
       `running on ${j.on || "another machine"}`,
-      flNum(j.quiet_secs) ? `no answer from it for ${fleetSpan(j.quiet_secs)}` : "",
+      !flNum(j.quiet_secs) ? ""
+        : j.refused ? `it has refused to say how the job is for ${fleetSpan(j.quiet_secs)}: ${j.refused}`
+        : `no answer from it for ${fleetSpan(j.quiet_secs)}`,
       fleetSpan(j.secs),
     ]);
   }

@@ -80,18 +80,22 @@ pub fn disk_health() -> HealthCheck {
         super::volume::volume_disk(),
         &over,
     );
-    with_setting_said(check, crate::fleet::default_box_disk_problem())
+    let of_a_box = crate::state::declared::boxes(&crate::config::skein_home())
+        .into_iter()
+        .filter_map(|name| crate::fleet::box_disk_problem(&crate::util::Name::new(&name)?));
+    crate::fleet::default_box_disk_problem()
+        .into_iter()
+        .chain(of_a_box)
+        .fold(check, with_setting_said)
 }
 
-/// `check` with a stored per-box disk share that is not a size said in its detail. Not a fault:
+/// `check` with a stored disk share that is not a size, the fleet's or a box's, said in its detail. Not a fault:
 /// the disk is no fuller for it, and a disk fault is announced to the boxes ([`crate::announce`]).
-fn with_setting_said(mut check: HealthCheck, wrong: Option<String>) -> HealthCheck {
-    if let Some(why) = wrong {
-        if check.is_fault() && check.problem.is_empty() {
-            check.problem = check.detail.clone();
-        }
-        check.detail = format!("{}; {why}", check.detail);
+fn with_setting_said(mut check: HealthCheck, why: String) -> HealthCheck {
+    if check.is_fault() && check.problem.is_empty() {
+        check.problem = check.detail.clone();
     }
+    check.detail = format!("{}; {why}", check.detail);
     check
 }
 
@@ -727,6 +731,18 @@ mod tests {
         );
         assert!(!row.is_fault(), "a setting made the disk a fault: {row:?}");
         assert!(!said_with("10g").detail.contains("is not a size"));
+
+        // A box's own, the same (SKEIN-2129).
+        let own = crate::state::declared::write(&home, "web-main", "disk", b"plenty");
+        own.unwrap();
+        let row = said_with("10g");
+        assert!(
+            row.detail
+                .contains("web-main's own disk share is \"plenty\", which is not a size"),
+            "{}",
+            row.detail
+        );
+        assert!(!row.is_fault(), "a box's setting made the disk a fault");
     }
 
     /// **A reading that carried no total says how to ask by hand, stale or not** (SKEIN-752).

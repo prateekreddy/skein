@@ -1511,6 +1511,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
     report(box_name, &granted, &withdrawn);
+    // A token kept while GitHub is out of reach was not written above, and may be in the kind the
+    // box's last route took.
+    problems.extend(fit_held(&home, name, &dir, brokered));
     // The broker's copies of tokens whose files are gone or hold a token again, removed so none
     // outlives the file it stood behind.
     problems.extend(crate::ghbroker::book::sweep(&home, name));
@@ -1542,11 +1545,24 @@ pub fn fit_tokens_to_route(box_name: &str) -> Vec<String> {
         Ok(None) => return Vec::new(),
         Err(e) => return vec![format!("could not look at the tokens this box holds: {e}")],
     };
-    let (_, mut problems) = withdraw_unheld(box_name, &dir);
     let brokered = crate::ghbroker::places_placeholders(&home, name.as_str());
-    for rel in crate::ghbroker::book::files_under(&dir) {
+    let mut problems = fit_held(&home, name, &dir, brokered);
+    problems.extend(crate::ghbroker::book::sweep(&home, name));
+    problems
+}
+
+/// Put each token in box `name`'s token directory `dir` in the kind it takes now, a placeholder when
+/// `brokered`: [`fit_tokens_to_route`], with the box's tokens already locked.
+fn fit_held(
+    home: &std::path::Path,
+    name: &crate::util::Name,
+    dir: &std::path::Path,
+    brokered: bool,
+) -> Vec<String> {
+    let (_, mut problems) = withdraw_unheld(name, dir);
+    for rel in crate::ghbroker::book::files_under(dir) {
         let path = dir.join(&rel);
-        if path == crate::state::access::no_identity_path(&dir) {
+        if path == crate::state::access::no_identity_path(dir) {
             continue;
         }
         let Ok(held) = std::fs::read_to_string(&path) else {
@@ -1555,15 +1571,15 @@ pub fn fit_tokens_to_route(box_name: &str) -> Vec<String> {
         if crate::ghbroker::book::is_placeholder(held.trim()) == brokered {
             continue;
         }
-        let Some(token) = crate::ghbroker::book::token_behind(&home, name, &path) else {
+        let Some(token) = crate::ghbroker::book::token_behind(home, name, &path) else {
             continue;
         };
-        if !brokered && !gives_now(&home, name, &dir, &rel, &token) {
+        if !brokered && !gives_now(home, name, dir, &rel, &token) {
             continue;
         }
         let since = modified(&path);
         let done = match brokered {
-            true => crate::ghbroker::book::place(&home, name, &path, &token),
+            true => crate::ghbroker::book::place(home, name, &path, &token),
             false => crate::secret::write_for_box(&path, &token),
         }
         .and_then(|()| since.map_or(Ok(()), |at| set_modified(&path, at)));
@@ -1571,7 +1587,6 @@ pub fn fit_tokens_to_route(box_name: &str) -> Vec<String> {
             problems.push(format!("{}: {e}", rel.display()));
         }
     }
-    problems.extend(crate::ghbroker::book::sweep(&home, name));
     problems
 }
 
@@ -3382,6 +3397,78 @@ mod tests {
                 assert_eq!(opened.len(), files, "{case}: {opened:?}");
             }
         }
+    }
+
+    /// **What a box keeps while GitHub is out of reach is in the kind its route takes, and a box whose
+    /// identity has no App now has that identity's token at once** (SKEIN-2129).
+    ///
+    /// What would make it fail: [`refresh_tokens`] not fitting what it kept (a token in a box behind
+    /// the broker, or a placeholder in one GitHub answers directly); a placeholder made a token that
+    /// is past its hour; or the App's token kept for an identity that has no App.
+    #[test]
+    fn a_token_kept_while_github_is_out_of_reach_is_in_the_kind_the_route_takes() {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        let owned = |by: &str| {
+            identities_and_repos(
+                &[
+                    ("me", "Personal", &[], true),
+                    ("work", "Work", &[("work-tok", &["a/one"])], false),
+                ],
+                &[("a/one", by)],
+            )
+        };
+        owned("me");
+        let name = crate::util::Name::new("a-one-main").unwrap();
+        let dir = box_tokens_dir(&name);
+        // Each file, whether it holds a placeholder, and whether it stands for what it did at first.
+        let behind = || {
+            let files = crate::ghbroker::book::files_under(&dir).into_iter();
+            let mut all: Vec<_> = files
+                .map(|rel| {
+                    let at = dir.join(&rel);
+                    let text = std::fs::read_to_string(&at).unwrap();
+                    let token = crate::ghbroker::book::token_behind(&home, &name, &at).unwrap();
+                    let kind = crate::ghbroker::book::is_placeholder(text.trim());
+                    (rel, kind, token.expose().to_string())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        on(&home, &name, false);
+        refresh_tokens(&name);
+        let first = behind();
+        assert!(
+            first.len() == 2 && first.iter().all(|(_, placeholder, _)| !placeholder),
+            "no write and read token of the App's"
+        );
+
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        for brokered in [true, false, true] {
+            on(&home, &name, brokered);
+            refresh_tokens(&name);
+            let mut want = first.clone();
+            want.iter_mut().for_each(|file| file.1 = brokered);
+            assert!(behind() == want, "behind the broker: {brokered}");
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(61 * 60);
+        for (rel, ..) in &first {
+            set_modified(&dir.join(rel), old).unwrap();
+        }
+        on(&home, &name, false);
+        refresh_tokens(&name);
+        assert!(
+            behind().iter().all(|(_, placeholder, _)| *placeholder),
+            "a token past its hour was put in the box"
+        );
+
+        owned("work");
+        refresh_tokens(&name);
+        let now = behind();
+        assert_eq!(now.len(), 1, "another identity's token stayed");
+        assert!(!now[0].1 && now[0].2 != first[0].2, "not its own token");
     }
 
     /// Box `name` on the broker's route with its switch on, or on the direct one with it off.

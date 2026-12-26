@@ -71,12 +71,17 @@ static SETTINGS: &[Setting] = &[
                 Some(mb) if mb < 1024 => format!("{mb} MB"),
                 Some(mb) => format!("{} GB", (mb as f64 / 102.4).round() / 10.0),
             };
+            let hint = "A size such as 10g or 512m; none for unlimited; blank for the fleet \
+                        default. Measured, not enforced.";
+            let hint = match skein::fleet::box_disk_problem(name) {
+                Some(why) => format!("{why} {hint}"),
+                None => hint.to_string(),
+            };
             Some(json!({
                 "kind": "text",
                 "value": skein::fleet::declared_read(name, "disk").unwrap_or_default().trim(),
                 "placeholder": now,
-                "hint": "A size such as 10g or 512m; none for unlimited; blank for the fleet \
-                         default. Measured, not enforced.",
+                "hint": hint,
             }))
         },
         write: Some(|name, value| {
@@ -634,6 +639,20 @@ mod tests {
             sets("web-main", "disk", json!(size));
             assert_eq!(rows("web-main")["disk"]["placeholder"], shown);
         }
+        // One that is not a size is shown, with what is used instead.
+        let web_main = skein::util::Name::new("web-main").unwrap();
+        let stored = skein::fleet::box_declared(&web_main).join("disk");
+        std::fs::write(stored, "plenty").unwrap();
+        let disk = rows("web-main")["disk"].clone();
+        assert_eq!(
+            (&disk["value"], &disk["placeholder"]),
+            (&json!("plenty"), &json!("10 GB"))
+        );
+        let hint = disk["hint"].as_str().unwrap();
+        assert!(
+            hint.starts_with("web-main's own disk share is \"plenty\""),
+            "{hint}"
+        );
         sets("web-main", "tracking", json!("none"));
         assert_eq!(rows("web-main")["tracking"]["value"], "none");
 

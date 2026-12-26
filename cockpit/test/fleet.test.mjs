@@ -421,6 +421,10 @@ test("each box's row carries its own jobs: running with cores and time, waiting 
   // Its machine silent: the row says so and for how long, and no longer once it answers.
   const quiet = fleetBoxJobs({ jobs: [{ box: "b", id: "j", state: "sent", on: "mini-01", secs: 250, quiet_secs: 40 }] });
   assert.equal(quiet.b[0].text, "running on mini-01 · no answer from it for 40s · 4 min");
+  // Answering, and refusing: why, which is what says what to do.
+  const why = "mini-01 runs a different skein, so no job goes between them until both are updated";
+  const refuses = fleetBoxJobs({ jobs: [{ box: "b", id: "j", state: "sent", on: "mini-01", secs: 250, quiet_secs: 40, refused: why }] });
+  assert.equal(refuses.b[0].text, `running on mini-01 · it has refused to say how the job is for 40s: ${why} · 4 min`);
   const visiting = fleetQueue({ jobs: [{ box: "visiting-f1-amber", id: "v", state: "waiting", from: "from m3-max · synapse/amber", cores: 1, secs: 5 }] });
   assert.match(visiting.lines[0].head, /^from m3-max · synapse\/amber · /);
 });

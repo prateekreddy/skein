@@ -46,9 +46,12 @@ pub struct Sent {
     /// Whether it arrived there at all is not known, so none of the rest is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsure: bool,
-    /// Since when that machine has not answered ([`note_quiet`]); empty while it does.
+    /// Since when that machine has not said how the job is ([`note_quiet`]); empty while it does.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub quiet_since: String,
+    /// What it refused with, when that is why; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refused: String,
 }
 
 /// How a send ended: sent, or to run here for the reason given.
@@ -64,21 +67,57 @@ pub enum Outcome {
 pub const UNSURE: &str = ".unsure";
 
 /// The ending of the note a follower leaves beside a job's output, `<id>.quiet`, for as long as its
-/// machine does not answer: since when, RFC 3339.
+/// machine does not say how it is: a [`Quiet`].
 pub const QUIET: &str = ".quiet";
 
-/// Say of each `sent` job whether its machine answers, as its follower notes it.
+/// Since when a job's machine has not said how it is, and why not when it refused to. Kept as the
+/// time on the first line and the reason on the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quiet {
+    /// RFC 3339.
+    pub since: String,
+    /// What it refused with, on one line; empty when it does not answer.
+    pub why: String,
+}
+
+impl Quiet {
+    pub fn text(&self) -> String {
+        match self.why.is_empty() {
+            true => self.since.clone(),
+            false => format!("{}\n{}", self.since, self.why),
+        }
+    }
+
+    /// The note at `path`, `None` when there is none that can be read.
+    pub fn read(path: &Path) -> Option<Quiet> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let (since, why) = text.split_once('\n').unwrap_or((&text, ""));
+        parse_stamp(since)?;
+        Some(Quiet {
+            since: since.into(),
+            why: why.into(),
+        })
+    }
+}
+
+/// Say of each `sent` job whether its machine says how it is, as its follower notes it.
 pub fn note_quiet(queue: &mut Queue, places: &Places) {
     for job in queue.jobs.iter_mut().filter(|j| j.state == "sent") {
         let note = remote_dir(places, &job.box_name).join(format!("{}{QUIET}", job.id));
-        let since = std::fs::read_to_string(note)
-            .ok()
-            .filter(|t| parse_stamp(t).is_some());
+        let (since, why) = Quiet::read(&note).map(|q| (q.since, q.why)).unzip();
         let Some(sent) = job.sent.as_mut() else {
             continue;
         };
         sent.quiet_since = since.unwrap_or_default();
+        sent.refused = why.unwrap_or_default();
         job.reason = match parse_stamp(&sent.quiet_since) {
+            Some(at) if !sent.refused.is_empty() => format!(
+                "{} has refused to say how this job is since {} UTC: {}. The job may still be \
+                 running there",
+                sent.machine,
+                at.format("%H:%M:%S"),
+                sent.refused
+            ),
             Some(at) => format!(
                 "no answer from {} since {} UTC; the job may still be running there",
                 sent.machine,

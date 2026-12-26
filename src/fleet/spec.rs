@@ -90,6 +90,9 @@ impl BoxSpec {
         if let Some(why) = super::limits::default_box_disk_problem() {
             tell(&why);
         }
+        if let Some(why) = super::declared::box_disk_problem(name) {
+            tell(&why);
+        }
         BoxSpec {
             limits: box_limits(),
             fleet_limits: fleet_limits(),

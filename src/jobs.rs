@@ -2950,9 +2950,13 @@ pub struct FleetJob {
     /// The machine a `sent` job runs on, as it paired (SKEIN-1744): the row reads "on mini-01".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub on: String,
-    /// Of a `sent` job whose machine does not answer: for how many seconds ([`remote::note_quiet`]).
+    /// Of a `sent` job whose machine does not say how it is: for how many seconds
+    /// ([`remote::note_quiet`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_secs: Option<i64>,
+    /// What that machine refuses with, when it answers; empty when it does not.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refused: String,
     /// Whose a visiting box's job is: "from m3-max · synapse/amber-fox", from skein's own record of
     /// the visiting box (`repos::visiting`), never from anything the box wrote. Empty for this
     /// machine's own jobs.
@@ -3038,6 +3042,10 @@ pub fn fleet_view(
                 .then(|| parse_stamp(&job.sent.as_ref()?.quiet_since))
                 .flatten()
                 .map(|since| (now - since).num_seconds().max(0)),
+            refused: match (job.state.as_str(), &job.sent) {
+                ("sent", Some(sent)) => sent.refused.clone(),
+                _ => String::new(),
+            },
             from: match job.visiting() {
                 true => crate::repos::visiting::for_box(&job.box_name)
                     .map(|v| format!("from {} · {}/{}", v.from_machine, v.from_repo, v.from_box))
