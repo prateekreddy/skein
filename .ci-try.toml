@@ -1,0 +1,4 @@
+node = "cockpit/test/inbox.test.mjs"
+filter = "a request's list is unread until that list itself has been read"
+repeats = 1
+expect = "fail"

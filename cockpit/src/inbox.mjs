@@ -452,7 +452,7 @@ export function inboxRecord(item, lists) {
 // Whether the list an item's record is in has not been read, so that no record of it says nothing.
 export function inboxRecordUnread(item, lists) {
   const list = item && item.source === "identity" ? "identities" : (INBOX_KINDS[item && item.source] || {}).record;
-  return !!list && !Array.isArray((lists || {})[list]);
+  return !!lists && lists.asks === null;
 }
 
 // A question's recommendation and tracker item, as the page may use them: the recommendation
