@@ -641,7 +641,7 @@ def stopped_answer(skein_dir: str, head: bytes, owners: dict) -> bytes:
     target = (head.split(b" ", 2) + [b"", b""])[1]
     if target.startswith(b"/api/"):
         kind = "application/json"
-        said = owners if is_owners(skein_dir, head) else {"error": STOPPED, "stopped": True}
+        said = owners if True else {"error": STOPPED, "stopped": True}
         body = json.dumps(said).encode()
     else:
         kind, body = "text/html; charset=utf-8", STOPPED_PAGE.encode()

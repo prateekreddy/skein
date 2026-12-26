@@ -1,0 +1,4 @@
+binary = "fleet_move"
+filter = "when_neither_build_answers"
+repeats = 1
+expect = "fail"
