@@ -149,11 +149,6 @@ pub fn asked_to_free_memory(state: &Path) -> bool {
         .is_some_and(|s| s.asks.iter().any(|a| a.kind == "memory"))
 }
 
-/// The box's own spend, beside its resource signal: `boxes/<name>/signals/usage.json`.
-pub fn usage_in(state: &Path) -> PathBuf {
-    signal_in(state).with_file_name("usage.json")
-}
-
 /// What the box's agent is told of a restart to come, beside its resource signal:
 /// `boxes/<name>/signals/notice.json` ([`super::notice::Told`]).
 pub fn notice_in(state: &Path) -> PathBuf {
@@ -236,10 +231,6 @@ mod tests {
         assert_eq!(
             at(resource_signal(home, "web-main")),
             Path::new("signals/resources.json")
-        );
-        assert_eq!(
-            usage_in(&of_box(home, "web-main")),
-            Path::new("/h/boxes/web-main/signals/usage.json")
         );
     }
 }

@@ -719,34 +719,15 @@ pub struct Pool {
     pub lent: u32,
 }
 
-/// One box's view of its jobs: what the wrapper waits on.
+/// One box's view of its jobs: what the wrapper waits on. Its fields are the sample's,
+/// `src/plugin/tests/box-files.ts`.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct View {
-    #[serde(default = "schema_one")]
-    pub schema: u32,
     /// RFC3339, when skein wrote it.
     #[serde(default)]
     pub at: String,
-    /// The machine's cores.
-    #[serde(default)]
-    pub cores: u32,
-    /// Cores granted to running jobs, fleet-wide.
-    #[serde(default)]
-    pub granted: u32,
-    /// Cores a waiting job could start with now.
-    #[serde(default)]
-    pub free: u32,
-    /// Of `granted`, the cores of idle jobs, lent to waiting ones ([`Pool::lent`]).
-    #[serde(default)]
-    pub lent: u32,
-    #[serde(default)]
-    pub running: usize,
     #[serde(default)]
     pub jobs: Vec<ViewJob>,
-    /// Every waiting job that goes before this box's first waiting one, in the order they go, each
-    /// named with its box. Empty when nothing of this box waits.
-    #[serde(default)]
-    pub ahead: Vec<Ahead>,
     /// Every running job in the fleet, the most cores first, each named with its box: who holds
     /// the cores a waiting job of this box waits for (SKEIN-1608). Empty when nothing of this box
     /// waits.
@@ -769,32 +750,13 @@ pub struct Holder {
     pub cores: u32,
     /// Seconds it has run so far.
     pub secs: i64,
-    /// The seconds its command usually runs ([`Job::expect_secs`]), when it has run before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expect_secs: Option<i64>,
-}
-
-/// A waiting job ahead of the box's own, in its view.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Ahead {
-    #[serde(rename = "box")]
-    pub box_name: String,
-    pub id: String,
-    pub class: String,
-    /// Its command in two words, such as `cargo test` ([`short_command`]): never its whole argv.
-    #[serde(default)]
-    pub command: String,
-    /// The cores it asks for.
-    pub cores: u32,
 }
 
 /// One of the box's own jobs, in its view.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewJob {
     pub id: String,
-    pub class: String,
     pub command: String,
-    pub cwd: String,
     pub state: String,
     /// The cores it asks for.
     #[serde(default)]
@@ -809,18 +771,9 @@ pub struct ViewJob {
     /// it is not waiting.
     pub position: Option<usize>,
     pub reason: String,
-    /// Seconds it waited, or has waited so far, by the host's clock.
-    pub waited_secs: i64,
-    /// Seconds it ran, once it has ended.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ran_secs: Option<i64>,
     /// What it used, once it has ended and was measured; `reason` then says it in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Usage>,
-    /// Seconds it has been idle, while it runs idle and its cores are lent ([`Job::idle_secs`]);
-    /// `reason` then says it in words, such as `idle 6m, its cores lent`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idle_secs: Option<i64>,
     /// Roughly how many seconds until it starts, while it waits for cores: when enough running
     /// jobs are expected to have ended, by how long their commands usually run, to free its
     /// cores and those of every job ahead of it ([`rough_start`]). `None` when no such guess can
@@ -1673,27 +1626,12 @@ fn past_the_limit(
 /// Box `name`'s view of the queue.
 ///
 /// Its own jobs, in the order skein saw them, each with its place in the order waiting jobs go
-/// ([`waiting_order`]); and every waiting job ahead of its first, named with its box: the owner
-/// chose named over counted (2026-10-31), so the box can tell whose work it waits behind.
+/// ([`waiting_order`]); and, while one waits, every running job of the fleet, named with its box:
+/// the owner chose named over counted (2026-10-31), so the box can tell whose work it waits behind.
 pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> View {
     let order = waiting_order(queue);
     let place = |i: usize| order.iter().position(|&o| o == i).map(|p| p + 1);
-    let ahead = order
-        .iter()
-        .take_while(|&&i| queue.jobs[i].box_name != name)
-        .map(|&i| Ahead {
-            box_name: queue.jobs[i].box_name.clone(),
-            id: queue.jobs[i].id.clone(),
-            class: queue.jobs[i].class.clone(),
-            command: short_of(&queue.jobs[i]),
-            cores: queue.jobs[i].cores,
-        })
-        .collect::<Vec<_>>();
     let waits = order.iter().any(|&i| queue.jobs[i].box_name == name);
-    let ahead = match waits {
-        true => ahead,
-        false => Vec::new(),
-    };
     let mut holders: Vec<Holder> = match waits {
         true => queue
             .jobs
@@ -1704,7 +1642,6 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
                 command: short_of(j),
                 cores: j.holds(),
                 secs: secs_between(&j.granted, now),
-                expect_secs: j.expect_secs,
             })
             .collect(),
         false => Vec::new(),
@@ -1718,17 +1655,10 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
         if !job.is_active() && secs_between(&job.ended, now) >= SHOW_FINISHED.as_secs() as i64 {
             continue;
         }
-        let waited_until = match job.granted.as_str() {
-            "" if job.is_active() => now,
-            "" => parse_stamp(&job.ended).unwrap_or(now),
-            g => parse_stamp(g).unwrap_or(now),
-        };
         let idle_secs = job.idle_secs(now);
         jobs.push(ViewJob {
             id: job.id.clone(),
-            class: job.class.clone(),
             command: job.command.clone(),
-            cwd: job.cwd.clone(),
             state: job.state.clone(),
             cores: job.cores,
             min: job.min,
@@ -1745,12 +1675,7 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
                 (None, 0) => job.reason.clone(),
                 (None, n) => leftovers_said(n),
             },
-            waited_secs: secs_between(&job.queued, waited_until),
-            ran_secs: (!job.ended.is_empty() && !job.granted.is_empty())
-                .then(|| parse_stamp(&job.ended).map(|e| secs_between(&job.granted, e)))
-                .flatten(),
             used: job.used,
-            idle_secs,
             start_secs: (job.state == "waiting")
                 .then(|| rough_start(queue, &order, i, pool, now))
                 .flatten(),
@@ -1760,15 +1685,8 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
         });
     }
     View {
-        schema: 1,
         at: stamp(now),
-        cores: pool.cores,
-        granted: pool.granted,
-        free: pool.free,
-        lent: pool.lent,
-        running: queue.jobs.iter().filter(|j| j.state == "granted").count(),
         jobs,
-        ahead,
         holders,
         unread: String::new(),
     }
@@ -2276,9 +2194,7 @@ fn say_unread(
             continue;
         }
         let view = View {
-            schema: 1,
             at: stamp(now),
-            cores: limits.cores,
             unread: UNREAD_IN_A_BOX.into(),
             ..prev.clone().unwrap_or_default()
         };
@@ -3613,8 +3529,6 @@ mod tests {
             stamp(at(10)),
             "the end was not measured on the host"
         );
-        let v = f.view("web-main");
-        assert_eq!(v.jobs[0].ran_secs, Some(10), "{v:#?}");
     }
 
     /// A box asked to free memory waits with its reason, and another box runs past it.
@@ -4039,10 +3953,8 @@ mod tests {
         }
         assert_eq!(state_of(&q, "j-5"), "waiting", "{q:#?}");
         let v = f.view("web-main");
-        assert_eq!((v.cores, v.granted, v.free), (8, 8, 0), "{v:#?}");
         let last = v.jobs.iter().find(|j| j.id == "j-5").unwrap();
         assert_eq!(last.reason, "waiting for 2 cores (0 free)");
-        assert!(v.ahead.is_empty(), "nothing waits ahead of j-5: {v:#?}");
         assert!(v
             .jobs
             .iter()
@@ -4053,9 +3965,8 @@ mod tests {
     /// **Another repo's arriving job takes the next freed cores, ahead of the busy repo's queued
     /// ones.** Repo `web` holds all eight cores and has a job queued; then a job of `api` arrives.
     /// `api` holds nothing, so its job goes first: it waits for the cores, and `web`'s queued job,
-    /// though seen earlier, is told another repo's job goes first, with that job named by its box
-    /// in its view. When one `web` job ends, its two cores go to `api`, and `web`'s job still
-    /// waits.
+    /// though seen earlier, is told another repo's job goes first. When one `web` job ends, its two
+    /// cores go to `api`, and `web`'s job still waits.
     ///
     /// What would make it fail: the order ignoring the repo's cores, first-seen alone (the
     /// sabotage that was run: `web`'s queued job goes first and the reasons swap), or a job that
@@ -4084,7 +3995,6 @@ mod tests {
             );
         }
         f.tick(0, limits, &repos);
-        // Its argv holds a path and a value no other box should read: the view shows two words.
         f.submit(
             "api-1",
             "j-a1",
@@ -4099,17 +4009,6 @@ mod tests {
         assert_eq!(find(&q, "j-w5").reason, "another repo's job goes first");
         let w5 = f.view("web-5");
         assert_eq!(w5.jobs[0].position, Some(2), "{w5:#?}");
-        assert_eq!(
-            w5.ahead,
-            [Ahead {
-                box_name: "api-1".into(),
-                id: "j-a1".into(),
-                class: "test".into(),
-                command: "cargo nextest".into(),
-                cores: 2,
-            }],
-            "the job ahead is not named with its box"
-        );
         assert_eq!(f.view("api-1").jobs[0].position, Some(1));
 
         std::fs::write(
@@ -4537,8 +4436,6 @@ mod tests {
         );
         let v = view_for(&q, "api-w-s2", pool, at(600));
         assert_eq!(v.jobs[0].position, Some(2), "{v:#?}");
-        assert_eq!(v.ahead.len(), 1, "{v:#?}");
-        assert_eq!(v.ahead[0].id, "w-ci");
 
         q.jobs[2].state = "done".into();
         pass(&mut q, 7168, 700);
@@ -4701,25 +4598,14 @@ mod tests {
             lent: 0,
         };
         let v = view_for(&q, "web-w", pool, at(60));
-        let held: Vec<(&str, &str, u32, i64, Option<i64>)> = v
+        let held: Vec<(&str, &str, u32, i64)> = v
             .holders
             .iter()
-            .map(|h| {
-                (
-                    h.box_name.as_str(),
-                    h.command.as_str(),
-                    h.cores,
-                    h.secs,
-                    h.expect_secs,
-                )
-            })
+            .map(|h| (h.box_name.as_str(), h.command.as_str(), h.cores, h.secs))
             .collect();
         assert_eq!(
             held,
-            vec![
-                ("ops-r1", "cargo test", 4, 60, Some(600)),
-                ("api-r2", "make", 2, 60, Some(120))
-            ]
+            vec![("ops-r1", "cargo test", 4, 60), ("api-r2", "make", 2, 60)]
         );
         let start = |id: &str| v.jobs.iter().find(|j| j.id == id).unwrap().start_secs;
         assert_eq!(start("w"), Some(540), "{v:#?}");
@@ -4837,17 +4723,8 @@ mod tests {
         assert_eq!(short_command(&argv(&[&"x".repeat(60)])), "x".repeat(40));
 
         let mut old = job("j-old", "web", 2, "waiting");
-        old.box_name = "web-old".into();
         old.command = "/usr/bin/cargo build --release".into();
-        let mut mine = job("j-mine", "api", 2, "waiting");
-        mine.box_name = "api-main".into();
-        let q = Queue {
-            schema: 1,
-            jobs: vec![old, mine],
-        };
-        let v = view_for(&q, "api-main", Pool::default(), at(0));
-        assert_eq!(v.ahead.len(), 1, "{v:#?}");
-        assert_eq!(v.ahead[0].command, "cargo build");
+        assert_eq!(short_of(&old), "cargo build");
     }
 
     /// **A command run through a launcher is named by what it launches** (SKEIN-1470): the

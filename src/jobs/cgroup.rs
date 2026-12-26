@@ -1872,15 +1872,14 @@ mod tests {
         assert_eq!(job(&q, "j-idle").state, "granted", "{q:#?}");
         assert_eq!(job(&q, "j-idle").granted_cores, 4, "{q:#?}");
         let view = crate::jobs::read_view(&places.states.join("web-main")).expect("no view");
-        assert_eq!((view.granted, view.lent), (8, 4), "{view:#?}");
         let idle = view.jobs.iter().find(|j| j.id == "j-idle").unwrap();
         assert_eq!(idle.reason, "idle 3m, its cores lent", "{view:#?}");
-        assert_eq!(idle.idle_secs, Some(180), "{view:#?}");
-        let fleet: crate::jobs::FleetView = serde_json::from_str(
-            &std::fs::read_to_string(crate::jobs::fleet_view_path(&places)).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(fleet.lent, 4, "{fleet:#?}");
+        let listed = || -> crate::jobs::FleetView {
+            let list = std::fs::read_to_string(crate::jobs::fleet_view_path(&places)).unwrap();
+            serde_json::from_str(&list).unwrap()
+        };
+        let fleet = listed();
+        assert_eq!((fleet.granted, fleet.lent), (8, 4), "{fleet:#?}");
         let rows: Vec<(&str, Option<i64>)> = fleet
             .jobs
             .iter()
@@ -1914,12 +1913,14 @@ mod tests {
         );
         assert_eq!(job(&q, "j-one").reason, "waiting for 1 core (0 free)");
         let view = crate::jobs::read_view(&places.states.join("web-main")).expect("no view");
-        assert_eq!((view.granted, view.lent, view.free), (8, 0, 0), "{view:#?}");
         let busy = view.jobs.iter().find(|j| j.id == "j-idle").unwrap();
-        assert_eq!(
-            (busy.reason.as_str(), busy.idle_secs),
-            ("", None),
-            "{view:#?}"
+        assert_eq!(busy.reason, "", "{view:#?}");
+        let fleet = listed();
+        let pool = (fleet.granted, fleet.lent, fleet.free);
+        assert_eq!(pool, (8, 0, 0), "{fleet:#?}");
+        assert!(
+            fleet.jobs.iter().all(|j| j.idle_secs.is_none()),
+            "{fleet:#?}"
         );
     }
 }

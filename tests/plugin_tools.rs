@@ -1220,7 +1220,7 @@ runpy.run_path({shipped:?}, run_name="__main__")
     let signals = fs::read_to_string(b.at("state/signals/resources.json")).unwrap();
     let mut signals: Value = serde_json::from_str(&signals).unwrap();
     signals["updates"] = json!([{"component": "claude-code", "have": "2.1.300",
-        "new": "2.1.320", "applies": "restart", "restart_requested": false}]);
+        "new": "2.1.320", "restart_requested": false}]);
     b.put("state/signals/resources.json", &signals.to_string());
     b.file(
         "web-main",
@@ -3887,8 +3887,8 @@ fn tools_listed(b: &Box_, c: &Cleanable, checked_ago: i64) -> std::path::PathBuf
         fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
     }
     let v = |rel: &str, shown: &str, open: bool| {
-        json!({"path": area.join(rel).display().to_string(), "rel": rel, "installer": "x",
-               "shown": shown, "bytes": 4096, "unused_days": 41, "open": open})
+        json!({"rel": rel,
+               "shown": shown, "bytes": 4096, "open": open})
     };
     let file = json!({
         "at": stamp_ago(5),
@@ -4721,7 +4721,7 @@ fn a_restart_ask_is_an_envelope_cancel_withdraws_it_and_a_restart_answers_it() {
     b.put(
         "home/boxes/example/signals/resources.json",
         &json!({"at": "2026-10-31T10:00:00Z", "asks": [], "updates": [{"component": "claude-code",
-                "have": "2.1.300", "new": "2.1.320", "applies": "restart",
+                "have": "2.1.300", "new": "2.1.320",
                 "restart_requested": false}]})
         .to_string(),
     );

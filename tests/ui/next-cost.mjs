@@ -91,7 +91,7 @@ function answer(from, to) {
   const daily = {};
   const boxes = {};
   for (const c of cells) {
-    const d = daily[c.day] ||= { day: c.day, cost: 0, by_box: {}, box_tokens: {} };
+    const d = daily[c.day] ||= { day: c.day, cost: 0, by_box: {} };
     d.cost += c.cost;
     d.by_box[c.box] = (d.by_box[c.box] || 0) + c.cost;
     const b = boxes[c.box] ||= { box: c.box, cost: 0, tokens: 0, days: new Set(), models: {} };

@@ -32,7 +32,7 @@ pub(super) async fn api_health() -> Result<Json<skein::health::HealthReport>, Di
 /// two are free to differ and neither is a copy of the other.
 ///
 /// It is also the period of [`Usage`], the reconciler that reads the fleet once an hour with nobody
-/// asking, so each box's own spend is never older than this (SKEIN-1384).
+/// asking.
 const USAGE_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// One fleet scan at a time, across every caller.
@@ -57,22 +57,8 @@ static USAGE_SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// How recent a reading has to be for the background tick to leave it alone.
 const USAGE_JUST_READ: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A reading of the fleet's usage, written into every box as that box's own spend before it is
-/// handed on (SKEIN-1384). A box whose file could not be written is said on stderr and does not
-/// cost the caller its reading.
-fn told(
-    taken: Result<skein::usage::UsageReport, String>,
-) -> Result<skein::usage::UsageReport, String> {
-    if let Ok(report) = &taken {
-        if let Err(e) = skein::resource_signal::write_box_spend(report) {
-            eprintln!("skein: box spend: {e}");
-        }
-    }
-    taken
-}
-
 /// The fleet's usage, read once every [`USAGE_MAX_AGE`] behind [`USAGE_SCAN`]: the owner's "once in
-/// a while", so each box's own spend is at most that old with nobody watching (SKEIN-1384). A
+/// a while", so a page opened with nobody watching before it is answered at once, from the last hour. A
 /// reconciler on the server's registry (SKEIN-1516), whose first pass runs at start. A reading under
 /// [`USAGE_JUST_READ`] old is kept: a scan queued behind a request that just read the fleet would
 /// only repeat it, then overwrite whatever has been stored since it began.
@@ -83,7 +69,7 @@ impl skein::reconcile::Reconciler for Usage {
         "usage"
     }
     fn keeps(&self) -> &'static str {
-        "the fleet's usage, and each box's own spend, read within the hour"
+        "the fleet's usage, read within the hour"
     }
     fn every(&self) -> Duration {
         USAGE_MAX_AGE
@@ -95,7 +81,7 @@ impl skein::reconcile::Reconciler for Usage {
         // On the blocking pool, so the async lock is taken by blocking: a route's read on the
         // runtime and this pass still wait for each other.
         let _one_at_a_time = USAGE_SCAN.blocking_lock();
-        told(skein::usage::report(USAGE_JUST_READ)).map(|_| Vec::new())
+        skein::usage::report(USAGE_JUST_READ).map(|_| Vec::new())
     }
 }
 
@@ -167,8 +153,8 @@ pub(super) async fn api_usage(
     // process.
     answered(failed, move || {
         let taken = match asked {
-            true => told(skein::usage::refresh()),
-            false => told(skein::usage::report(USAGE_MAX_AGE)),
+            true => skein::usage::refresh(),
+            false => skein::usage::report(USAGE_MAX_AGE),
         };
         taken
             .or_else(|why| skein::usage::cached().ok_or(why))
