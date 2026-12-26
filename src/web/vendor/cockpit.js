@@ -4342,7 +4342,7 @@ function leftRunning(unowned, every) {
   const note = [
     said.some(s => s.offers.length)
       && "Skein stops and deletes none of this. Run a command below on the host, unless it says to run it elsewhere.",
-    mins > 0 && `Skein looks every ${mins === 1 ? "minute" : `${mins} minutes`}, so this can be that much out of date.`,
+    mins > 0 && `What has ended goes from here by itself. Skein looks for more every ${mins === 1 ? "minute" : `${mins} minutes`}.`,
   ].filter(Boolean).join(" ");
   return { note, said };
 }
@@ -6406,8 +6406,10 @@ function lostLine(since, held, now, localStamp) {
 
 // The same across the top when the server answers that it is still starting: `said` is that refusal's
 // answer (`starting`, src/bin/skein-server/starting.rs), whose words say which step it is on, and
-// what to run when that step has taken too long. Null when it is no such answer.
+// what to run when that step has taken too long. Or that it is stopped, with what starts it
+// (`stopped_for_owner`, src/server-doorway.py). Null when it is no such answer.
 function startingLine(said, held) {
+  if (said?.stopped === true) return said.command ? `${said.error} To start skein again, run this on your host: ${said.command}` : said.error;
   if (!said || said.starting !== true) return null;
   return `${said.error} ${held ? "What is shown is from before that. " : ""}`
     + (said.slow && said.command ? `To start skein again, run this on your host: ${said.command}` : "This page goes on by itself when it is ready.");

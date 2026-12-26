@@ -218,7 +218,7 @@ let nxStreamLost = false;
 // Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
 // say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
 let nxLostAt = 0;
-// What the server last said while it is still starting, or null: then the line says that, and at once.
+// What was last said while the server is still starting, or is stopped, or null: then the line says that, and at once.
 let nxStarting = null;
 function sayLost() {
   const el = document.getElementById("lost");
@@ -233,10 +233,10 @@ function sayLost() {
 // that is starting is asked again every second, so its step stays true and the page is back as soon
 // as it is ready.
 async function whyLost() {
-  try { await ask("/api/fleet/owner", { signal: AbortSignal.timeout(5000) }); nxStarting = null; } catch (e) { nxStarting = e.answer?.starting ? e.answer : null; }
+  try { await ask("/api/fleet/owner", { signal: AbortSignal.timeout(5000) }); nxStarting = null; } catch (e) { nxStarting = e.answer?.starting || e.answer?.stopped ? e.answer : null; }
   sayLost();
-  if (nxStarting) nxFollowTries = 0;
-  setTimeout(follow, nxStarting ? 1000 : streamRetryIn(nxFollowTries++));
+  if (nxStarting?.starting) nxFollowTries = 0;
+  setTimeout(follow, nxStarting?.starting ? 1000 : streamRetryIn(nxFollowTries++));
 }
 function follow() {
   const live = document.getElementById("live");

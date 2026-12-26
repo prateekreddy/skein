@@ -354,7 +354,7 @@ pub fn authorised(method: &axum::http::Method, uri: &axum::http::Uri, headers: &
     disabled() || minted().is_ok_and(|want| carries(&want, method, uri, headers))
 }
 
-/// [`authorised`] for a server that is still starting: a token is read and never made, since one made
+/// [`authorised`] for a server that is still starting, or that is not there: a token is read and never made, since one made
 /// before the old one is in its place would sign every browser out. A cookie that holds the token
 /// itself is enough, as it is for the page ([`exchange`]).
 pub fn authorised_so_far(
@@ -368,6 +368,43 @@ pub fn authorised_so_far(
     };
     let token = crate::secret::read(&token_path()).ok().flatten();
     disabled() || token.is_some_and(holds)
+}
+
+/// The verb the doorway runs `skein` with to ask [`asked_by_owner`] while no server does.
+pub const VERB: &str = "asked-by-owner";
+
+/// Whether a request is the owner's, by its first line and headers as they came: [`authorised_so_far`],
+/// for the doorway, which answers in the server's place when no build starts
+/// (`src/server-doorway.py`) and has no rules of its own.
+pub fn asked_by_owner(head: &str) -> bool {
+    let mut lines = head.lines();
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let (Some(method), Some(uri)) = (
+        first.next().and_then(|m| m.parse().ok()),
+        first.next().and_then(|u| u.parse().ok()),
+    ) else {
+        return false;
+    };
+    let mut headers = HeaderMap::new();
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        if let (Ok(name), Ok(value)) = (
+            name.parse::<axum::http::HeaderName>(),
+            value.trim().parse::<axum::http::HeaderValue>(),
+        ) {
+            headers.append(name, value);
+        }
+    }
+    authorised_so_far(&method, &uri, &headers)
+}
+
+/// `skein asked-by-owner`: the request on stdin, `yes` or `no` on stdout. On stdin because a command
+/// line is there for other processes to read.
+pub fn run() -> ! {
+    let mut head = Vec::new();
+    let read = std::io::Read::read_to_end(&mut std::io::stdin(), &mut head);
+    let owner = read.is_ok() && asked_by_owner(&String::from_utf8_lossy(&head));
+    println!("{}", if owner { "yes" } else { "no" });
+    std::process::exit(0);
 }
 
 fn carries(

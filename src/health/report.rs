@@ -117,7 +117,7 @@ pub struct HealthReport {
     ///
     /// Not a `HealthCheck`, for two reasons. It carries commands, while a check that is not a fault
     /// must offer no fix. And nothing it finds is a fault: skein did not start these containers and
-    /// does not remove them. `None` until the server's own pass has run once, because the report is
+    /// does not remove them. What has ended since the server last looked is left out. `None` until the server's own pass has run once, because the report is
     /// polled and must not ask docker itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unowned: Option<Vec<crate::fleet::Said>>,

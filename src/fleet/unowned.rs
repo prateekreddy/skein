@@ -15,8 +15,9 @@
 //! run.
 //!
 //! One pass every [`RECONCILE_EVERY`], on the server's `unowned` reconciler ([`reconcile_unowned`]). The health
-//! report only reads what the last pass found ([`unowned_report`]), because it is polled and a
-//! polled endpoint must not spawn `docker`.
+//! report reads what the last pass found ([`unowned_report`]), because it is polled and a polled
+//! endpoint must not spawn `docker`, and leaves out what has ended since ([`Found::still`]), which
+//! a few reads of `/proc` and the cgroup tree say.
 
 use super::*;
 use crate::place::Way;
@@ -53,6 +54,9 @@ pub struct Unowned {
     /// `memory.current` of its cgroup, or `None` when that could not be read.
     pub memory_bytes: Option<u64>,
     pub disk_bytes: u64,
+    /// Its init process and what `/proc/<pid>/cgroup` said of it, which is how it is later seen to
+    /// have ended; a number used again is in another cgroup. `None` when that could not be read.
+    pub init: Option<(u32, String)>,
 }
 
 /// A gone box's cgroup that still holds processes, so it was left where it is.
@@ -67,6 +71,44 @@ pub struct StaleCgroup {
     /// Its `memory.current`, which counts everything under it, or `None` when that could not be
     /// read.
     pub memory_bytes: Option<u64>,
+}
+
+/// What one pass found and left as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// `Err` when docker did not answer.
+    pub containers: Result<Vec<Unowned>, String>,
+    pub held: Vec<StaleCgroup>,
+}
+
+impl Found {
+    /// What of this still runs, by reading and by nothing else: no question to docker, and nothing
+    /// removed. What began since is for the next pass to find.
+    pub fn still(mut self, cgroup_root: &Path, proc_root: &Path) -> Found {
+        if let Ok(containers) = &mut self.containers {
+            containers.retain(|c| {
+                c.init
+                    .as_ref()
+                    .is_none_or(|(pid, was)| membership(*pid, proc_root).as_ref() == Some(was))
+            });
+        }
+        self.held.retain_mut(|stale| {
+            let rel = stale.path.trim_start_matches("/sys/fs/cgroup/");
+            let dir = cgroup_root.join(rel);
+            if !dir.is_dir() {
+                return false;
+            }
+            stale.procs = procs_in(&dir);
+            stale.memory_bytes = memory_current(&dir);
+            stale.procs > 0
+        });
+        self
+    }
+
+    /// [`unowned_said`] of it.
+    fn said(&self) -> Vec<Said> {
+        unowned_said(&self.containers, &self.held, &fleet_sandbox())
+    }
 }
 
 /// What one pass did to the cgroups of gone boxes.
@@ -156,14 +198,22 @@ fn parse_inspect(text: &str) -> Vec<Container> {
 /// `memory.current` counts it. This works wherever the container's cgroup is, whichever parent it
 /// asked for, which is why the path is not worked out from the container's id.
 pub fn container_memory(pid: u32, proc_root: &Path, cgroup_root: &Path) -> Option<u64> {
-    let membership =
-        std::fs::read_to_string(proc_root.join(pid.to_string()).join("cgroup")).ok()?;
+    let membership = membership(pid, proc_root)?;
     let path = membership
         .lines()
         .find_map(|l| l.strip_prefix("0::"))?
         .trim()
         .trim_start_matches('/');
-    std::fs::read_to_string(cgroup_root.join(path).join("memory.current"))
+    memory_current(&cgroup_root.join(path))
+}
+
+/// `/proc/<pid>/cgroup`, or `None` for a process that is not there.
+fn membership(pid: u32, proc_root: &Path) -> Option<String> {
+    std::fs::read_to_string(proc_root.join(pid.to_string()).join("cgroup")).ok()
+}
+
+fn memory_current(dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(dir.join("memory.current"))
         .ok()?
         .trim()
         .parse()
@@ -176,12 +226,14 @@ pub fn unowned_containers(
     running: Vec<Container>,
     live: &BTreeSet<String>,
     memory: impl Fn(u32) -> Option<u64>,
+    membership: impl Fn(u32) -> Option<String>,
 ) -> Vec<Unowned> {
     running
         .into_iter()
         .filter(|c| !c.label.as_ref().is_some_and(|b| live.contains(b)))
         .map(|c| Unowned {
             memory_bytes: memory(c.pid),
+            init: membership(c.pid).map(|said| (c.pid, said)),
             gone_box: c.label,
             name: c.name,
             disk_bytes: c.disk_bytes,
@@ -284,9 +336,7 @@ pub fn reclaim(cgroup_root: &Path, live: &BTreeSet<String>, rmdir: Rmdir) -> Rec
         let procs = procs_in(&dir);
         if procs > 0 {
             out.held.push(StaleCgroup {
-                memory_bytes: std::fs::read_to_string(dir.join("memory.current"))
-                    .ok()
-                    .and_then(|s| s.trim().parse().ok()),
+                memory_bytes: memory_current(&dir),
                 owner,
                 path: shown,
                 procs,
@@ -597,7 +647,7 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
     }
 }
 
-/// One whole pass against the cgroup tree and `/proc` it is given: remove what is empty, then say
+/// One whole pass against the cgroup tree and `/proc` it is given: remove what is empty, and find
 /// what is left. The set of live boxes is [`live_box_names`], which reads `$SKEIN_FLEET_ROOT` and
 /// `$SKEIN_HOME/places`. A test pins both and hands in a scratch tree, and never reaches the live
 /// `/sys/fs/cgroup/skein`.
@@ -610,7 +660,7 @@ pub fn reconcile_under(
     proc_root: &Path,
     docker: Docker,
     rmdir: Rmdir,
-) -> Option<Vec<Said>> {
+) -> Option<Found> {
     // An absent fleet root is no boxes to `live_box_names`, and here it is a fleet that cannot be
     // seen: every cgroup would read as gone. So it is asked first, as it always was.
     std::fs::read_dir(fleet_root()).ok()?;
@@ -619,20 +669,28 @@ pub fn reconcile_under(
     let live = super::disk::live_box_names().ok()?;
     let reclaimed = reclaim(cgroup_root, &live, rmdir);
     let containers = running_containers(docker).map(|running| {
-        unowned_containers(running, &live, |pid| {
-            container_memory(pid, proc_root, cgroup_root)
-        })
+        unowned_containers(
+            running,
+            &live,
+            |pid| container_memory(pid, proc_root, cgroup_root),
+            |pid| membership(pid, proc_root),
+        )
     });
-    Some(unowned_said(&containers, &reclaimed.held, &fleet_sandbox()))
+    Some(Found {
+        containers,
+        held: reclaimed.held,
+    })
 }
 
 /// What the last pass found, or `None` before the first one.
-static LAST: std::sync::Mutex<Option<Vec<Said>>> = std::sync::Mutex::new(None);
+static LAST: std::sync::Mutex<Option<Found>> = std::sync::Mutex::new(None);
 
-/// What the last pass found, for the health report. **Reads only**: the report is polled, and a
-/// polled endpoint must not spawn `docker`. `None` until a pass has run.
+/// What the last pass found and still runs, for the health report. **Reads only**: the report is
+/// polled, and a polled endpoint must not spawn `docker`. `None` until a pass has run.
 pub fn unowned_report() -> Option<Vec<Said>> {
-    LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let root = PathBuf::from(crate::util::cgroup_root());
+    Some(found.still(&root, Path::new("/proc")).said())
 }
 
 /// The real `docker` ([`docker_program`], which refuses a test that has not named a fake), bounded,
@@ -675,7 +733,7 @@ fn real_rmdir(dir: &Path) -> bool {
 /// that pins nothing is refused before the tree is read.
 ///
 /// `rmdir` is a parameter so a test can watch what would be removed; the server passes the real one.
-fn live_pass(rmdir: Rmdir) -> Option<Vec<Said>> {
+fn live_pass(rmdir: Rmdir) -> Option<Found> {
     let root = PathBuf::from(crate::util::cgroup_root());
     if !root.join(boxes_cgroup_rel()).is_dir() {
         return None;
@@ -688,14 +746,14 @@ fn live_pass(rmdir: Rmdir) -> Option<Vec<Said>> {
 /// `/sys/fs/cgroup/skein` has no boxes' cgroups and no fleet to reconcile, so the pass does nothing
 /// there and the report has nothing.
 pub fn reconcile_unowned() {
-    if let Some(said) = live_pass(&mut real_rmdir) {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
+    if let Some(found) = live_pass(&mut real_rmdir) {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
     }
 }
 
 /// A look that removes nothing, for `skein doctor` with no server to ask.
 pub fn look_for_unowned() -> Option<Vec<Said>> {
-    live_pass(&mut |_| false)
+    live_pass(&mut |_| false).map(|found| found.said())
 }
 
 #[cfg(test)]
@@ -1190,7 +1248,8 @@ mod tests {
             &mut fake_docker(&mut asked),
             &mut fake_rmdir(&mut removed),
         )
-        .expect("a pinned fleet root reads, so the pass runs");
+        .expect("a pinned fleet root reads, so the pass runs")
+        .said();
 
         let offer = |lead: &str, command: &str, destructive: bool| Offer {
             lead: lead.into(),
@@ -1253,6 +1312,57 @@ mod tests {
         );
     }
 
+    /// **What a person ended is not said again, and what still runs is** (SKEIN-2135), before another
+    /// pass and with nothing asked of docker or removed.
+    ///
+    /// What would make it fail: a container whose init is gone, or whose number another process has
+    /// now, still named; a cgroup with nothing in it, or removed, still said; a count from the pass;
+    /// or one that could not be read at the pass taken for ended.
+    #[test]
+    fn what_has_ended_since_the_pass_is_not_said() {
+        let _g = env_lock();
+        let home = tempdir();
+        let _env = pinned_fleet(&home);
+        let (root, proc_root) = (home.join("cgroup"), home.join("proc"));
+        fleet_tree(&root);
+        proc_tree(&proc_root);
+        let (mut asked, mut removed) = (Vec::new(), Vec::new());
+        let mut found = reconcile_under(
+            &root,
+            &proc_root,
+            &mut fake_docker(&mut asked),
+            &mut fake_rmdir(&mut removed),
+        )
+        .unwrap();
+        found.containers.as_mut().unwrap().push(Unowned {
+            name: "unseen".into(),
+            gone_box: None,
+            memory_bytes: None,
+            disk_bytes: 0,
+            init: None,
+        });
+        let names = |found: &Found| -> Vec<String> {
+            let containers = found.containers.as_ref().unwrap().iter();
+            containers.map(|c| c.name.clone()).collect()
+        };
+        let still = || found.clone().still(&root, &proc_root);
+        assert_eq!(still(), found, "nothing ended and something went");
+
+        std::fs::remove_dir_all(proc_root.join("101")).unwrap();
+        write(&root.join("skein/box-old/cgroup.procs"), "12\n");
+        let one = still();
+        assert_eq!(names(&one), ["a3f9c01e", "unseen"]);
+        assert_eq!(one.held[0].procs, 1);
+
+        write(&proc_root.join("102/cgroup"), "0::/user.slice\n");
+        write(&root.join("skein/box-old/cgroup.procs"), "");
+        let none = still();
+        assert_eq!((names(&none), none.held), (vec!["unseen".into()], vec![]));
+        assert!(root.join("skein/box-old").is_dir(), "a look removed it");
+        std::fs::remove_dir_all(root.join("skein/box-old")).unwrap();
+        assert_eq!(still().held, []);
+    }
+
     /// **In skein's VM, where the host has no way in, what no box owns is acted on from a box's
     /// shell or by a restart** (SKEIN-2079). What would make it fail: `sbx exec` offered there; a
     /// container command `docker-shim.sh` refuses; or the restart not marked as ending work.
@@ -1263,6 +1373,7 @@ mod tests {
             gone_box: None,
             memory_bytes: None,
             disk_bytes: 0,
+            init: None,
         }];
         let stale = StaleCgroup {
             owner: "box-old".into(),
@@ -1315,6 +1426,7 @@ mod tests {
             gone_box: None,
             memory_bytes: None,
             disk_bytes: 0,
+            init: None,
         });
         let stale = StaleCgroup {
             owner: "box-old".into(),
@@ -1519,6 +1631,7 @@ mod tests {
             gone_box: None,
             memory_bytes,
             disk_bytes: 0,
+            init: None,
         };
         let partly = unowned_said(
             &Ok(vec![unread("box-a-db", Some(MIB)), unread("thing", None)]),
