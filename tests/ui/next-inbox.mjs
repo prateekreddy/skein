@@ -134,7 +134,11 @@ fs.writeFileSync(path.join(records, "s-1.jsonl"), [
   line("user", now - 4 * min, "now look at the docs", "p-docs"),
 ].join("\n") + "\n");
 
-const { check, report } = ledger();
+// The narrow window a failed check left, and the list as the server has it.
+const { check, report } = ledger({ putBack: async () => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => { go("inbox"); return loadQueue(); });
+} });
 const door = await openDoor();
 const { log } = await startServer({
   door,

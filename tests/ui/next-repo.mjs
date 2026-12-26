@@ -181,7 +181,8 @@ fs.writeFileSync(path.join(fleet, BOX, "home", ".cache", "ci-target", "lib.rlib"
   listeners.push(srv);
 }
 
-const { check, report } = ledger();
+// A dialog a failed check left open covers the page the next one clicks.
+const { check, report } = ledger({ putBack: () => page.evaluate(() => { AR.busy = false; for (const [id, close] of DLG_LIST) if (close && dlgIsOpen(document.getElementById(id))) close(); }) });
 const door = await openDoor();
 const { log } = await startServer({
   door,
