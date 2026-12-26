@@ -67,7 +67,7 @@ static SETTINGS: &[Setting] = &[
         when: "Applies at once.",
         row: |name| {
             let now = match skein::fleet::box_disk_limit(name) {
-                None | Some(0) => "unlimited".to_string(),
+                None => "unlimited".to_string(),
                 Some(mb) if mb < 1024 => format!("{mb} MB"),
                 Some(mb) => format!("{} GB", (mb as f64 / 102.4).round() / 10.0),
             };
@@ -538,6 +538,11 @@ mod tests {
                 "disk",
                 json!("lots"),
                 "\"lots\" is not a size — try 10g, 512m, or `none` for unlimited",
+            ),
+            (
+                "disk",
+                json!("0"),
+                "\"0\" is not a size — try 10g, 512m, or `none` for unlimited",
             ),
             ("disk", json!(10), "this setting's value is text"),
             ("identity", json!("A Dev"), "this setting's value is text"),

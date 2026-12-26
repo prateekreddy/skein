@@ -436,3 +436,19 @@ fn main_clears_the_socket_variables_before_it_builds_a_runtime_or_starts_anythin
         );
     }
 }
+
+/// **A start makes a box's own disk share of 0 `none`** (SKEIN-2131), before any box can be looked at
+/// against it.
+///
+/// What would make it fail: `serve` not calling `fleet::zero_disk_shares_are_none`.
+#[test]
+fn a_start_makes_a_disk_share_of_0_none() {
+    let (home, shims) = fixture("skein-start-zeroshare-it");
+    hold_the_repairs(&home, &shims);
+    let share = home.join("declared/web-main/disk");
+    std::fs::create_dir_all(share.parent().unwrap()).unwrap();
+    std::fs::write(&share, "0").unwrap();
+    let _server = behind_a_doorway(&home, &shims, |_| {});
+    until("the held repair", || home.join("held").exists());
+    assert_eq!(std::fs::read_to_string(&share).unwrap(), "");
+}
