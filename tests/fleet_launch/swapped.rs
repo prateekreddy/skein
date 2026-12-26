@@ -23,6 +23,10 @@ struct Swap {
     name: String,
 }
 
+fn box_session_sh() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh")
+}
+
 impl Swap {
     fn new(dir: Scratch, name: &str) -> Swap {
         let s = Swap {
@@ -99,10 +103,14 @@ impl Swap {
     /// run as `BoxSpec::render` runs it, behind `skein box-start --launch`, which makes, checks
     /// and holds the box's own directories and its tools area first (SKEIN-1518, slice 9).
     fn launcher(&self, pane: &str) -> Command {
-        let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
+        self.launched_by(&box_session_sh(), pane)
+    }
+
+    /// [`Self::launcher`], with `launcher` as the launcher.
+    fn launched_by(&self, launcher: &Path, pane: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_skein"));
         cmd.args([skein::fleet::boxstart::VERB, "--launch"])
-            .arg(&launcher)
+            .arg(launcher)
             .arg(&self.name)
             .arg(self.root())
             .arg(self.dir.join("pid").join(&self.name))
@@ -791,4 +799,108 @@ fn the_login_merge_reads_neither_side_through_a_link() {
             .contains("skein-test-decoy"),
         "the merge wrote through the link"
     );
+}
+
+/// What bwrap says when a mount of the sandbox is unmounted while it copies them.
+const WENT_AWAY: &str = "bwrap: Can't bind mount /oldroot/ on /newroot/: Unable to apply mount \
+                         flags: remount \"/newroot/mnt/x\": Invalid argument";
+
+/// **A mount that goes away while bwrap copies the sandbox's fails no start, and costs no box its
+/// writable `~/.local`** (SKEIN-2139). A start it goes on failing says so in plain words, and one
+/// bwrap refuses for anything else is tried once.
+///
+/// The launcher's PATH is given a stand-in bwrap in front, which fails its first runs of one kind
+/// and is the real bwrap after them.
+///
+/// What makes it fail: bwrap not run again for the start, or for the overlay's probe; the reason
+/// left at bwrap's own words; any other failure tried again.
+#[test]
+fn a_mount_that_goes_away_during_a_start_does_not_fail_it() {
+    if !can_host_a_box() {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux/git, so it cannot host a box",
+        );
+    }
+    let swap = Swap::new(scratch_named("passing"), "passing-main");
+    fs::create_dir_all(swap.sandbox_home().join(".local/bin")).unwrap();
+    let stand_in = swap.dir.join("stand-in");
+    let runs = |kind: &str| swap.dir.join(format!("runs-{kind}"));
+    let path = "export PATH=";
+    let script = fs::read_to_string(box_session_sh()).unwrap();
+    assert_eq!(script.matches(path).count(), 1, "the launcher's PATH moved");
+    let launcher = swap.dir.join("launcher.sh");
+    let real = Command::new("sh")
+        .args(["-c", "command -v bwrap"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    crate::common::write_executable(
+        &launcher,
+        script.replace(path, &format!("{path}{}:", stand_in.display())),
+    );
+    // Start the box with `bwrap` failing its first `fails` runs of `kind` with `words`, and answer
+    // the start and how many runs of that kind there were.
+    let start = |kind: &str, fails: usize, words: &str| {
+        let counted = runs(kind);
+        let _ = fs::remove_file(&counted);
+        fs::create_dir_all(&stand_in).unwrap();
+        crate::common::write_executable(
+            stand_in.join("bwrap"),
+            format!(
+                "#!/bin/bash\nkind=start\n[ \"${{!#}}\" = /bin/true ] && kind=probe\n\
+                 if [ $kind = {kind} ]; then\n  echo run >> '{counted}'\n  \
+                 if [ $(wc -l < '{counted}') -le {fails} ]; then\n    \
+                 cat '{said}' >&2\n    exit 1\n  fi\nfi\nexec '{real}' \"$@\"\n",
+                counted = counted.display(),
+                said = swap.dir.join("said").display(),
+            ),
+        );
+        fs::write(swap.dir.join("said"), format!("{words}\n")).unwrap();
+        let started = swap
+            .launched_by(&launcher, "exec sleep 300")
+            .output()
+            .expect("the start to run");
+        let ran = fs::read_to_string(&counted).map_or(0, |t| t.lines().count());
+        (started, ran)
+    };
+    let stderr = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    let (once, ran) = start("start", 1, WENT_AWAY);
+    assert!(once.status.success(), "said once: {}", stderr(&once));
+    assert_eq!(ran, 2);
+    assert!(swap.running(), "the box is not up");
+    assert_eq!(
+        String::from_utf8_lossy(&once.stdout)
+            .matches("SKEIN_ANCHOR ")
+            .count(),
+        1,
+        "one session was started"
+    );
+    assert!(!stderr(&once).contains("READ-ONLY"), "{}", stderr(&once));
+    swap.stop(&once);
+
+    let (probed, ran) = start("probe", 1, WENT_AWAY);
+    assert!(probed.status.success(), "{}", stderr(&probed));
+    assert_eq!(ran, 2, "the overlay's probe was not asked again");
+    assert!(
+        !stderr(&probed).contains("READ-ONLY"),
+        "{}",
+        stderr(&probed)
+    );
+    swap.stop(&probed);
+
+    let (always, ran) = start("start", usize::MAX >> 1, WENT_AWAY);
+    let why = stderr(&always);
+    assert!(!always.status.success() && !swap.running(), "{why}");
+    assert_eq!(ran, 5);
+    assert!(
+        why.contains(WENT_AWAY) && why.contains("went away while bwrap was copying"),
+        "the start does not say why: {why}"
+    );
+
+    let other = "bwrap: Can't find source path /nosuch: No such file or directory";
+    let (refused, ran) = start("start", usize::MAX >> 1, other);
+    let why = stderr(&refused);
+    assert_eq!((refused.status.code(), ran), (Some(1), 1), "{why}");
+    assert!(why.contains(other) && !why.contains("went away"), "{why}");
 }

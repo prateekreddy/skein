@@ -1320,7 +1320,7 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 
 /// `skein box-start --bwrap <box> <root> <state> <pidfile> <session> -- <pane command…>`, as the
 /// launcher runs it last
-/// (SKEIN-1518, slice 9 step 4): bwrap exec'd with the mount list built here, then `--`, the wall
+/// (SKEIN-1518, slice 9 step 4): bwrap run with the mount list built here, then `--`, the wall
 /// that keeps the box's signals in ([`signal_wall`]), and the session ([`boxsession`]) with the
 /// pane's command after it ([`pane_words`]). First
 /// the notice is said, the box's store recorded ([`record_store`]) and its repo's kinds read
@@ -1333,8 +1333,11 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
 ///
 /// The descriptors are the ones [`run`] held, named in [`HELD_ENV`].
 ///
-/// The same process throughout, so the descriptors are still open and the pid skein started is
-/// bwrap's. Nothing is written to stdout, which is the channel the anchor comes back on.
+/// The same process up to bwrap, so the descriptors are still open, and it waits for bwrap, which
+/// ends once the session is up. All of the above is done once: only bwrap itself is run again, when
+/// a mount went away under it ([`super::bwraprun`]), and it reads the same from each descriptor every
+/// time, each being a directory, a file bound by descriptor, or `/dev/null`.
+/// Nothing is written to stdout, which is the channel the anchor comes back on.
 ///
 /// The PID namespace stays the sandbox's: the pid the session reports has to be the one skein sees
 /// from outside, or `nsenter` has nothing to address.
@@ -1531,44 +1534,59 @@ fn exec_bwrap(args: &[String]) -> ! {
         kinds: &kinds,
         rustup_home: rustup_home.as_deref().unwrap_or_default(),
     };
-    use std::os::unix::process::CommandExt;
-    let mut bwrap = std::process::Command::new("bwrap");
-    bwrap
-        .args([
-            "--dev-bind",
-            "/",
-            "/",
-            "--bind-fd",
-            &tmp.to_string(),
-            "/tmp",
-        ])
-        .args(&words)
-        .args(&sudo)
-        .args(&walls)
-        .args(&shared)
-        .args(&commands)
-        .arg("--")
-        .args(&wall)
-        .args(session.words(&skein))
-        .args(pane_words(pane, &notice))
-        .envs(route);
+    let all = [
+        "--dev-bind",
+        "/",
+        "/",
+        "--bind-fd",
+        &tmp.to_string(),
+        "/tmp",
+    ]
+    .map(str::to_string)
+    .into_iter()
+    .chain(words)
+    .chain(sudo)
+    .chain(walls)
+    .chain(shared)
+    .chain(commands)
+    .chain(["--".to_string()])
+    .chain(wall)
+    .chain(session.words(&skein))
+    .chain(pane_words(pane, &notice))
+    .collect::<Vec<_>>();
     let ours = [
         boxgithub::BROKER_AT,
         boxgithub::BROKER_DIR,
         HELD_ENV,
         EXEC_ENV,
     ];
-    for removed in crate::place::BOX_START_REMOVES.iter().chain(&ours) {
-        bwrap.env_remove(removed);
+    let dress = |bwrap: &mut std::process::Command| {
+        bwrap.envs(route.iter().map(|(name, value)| (name, value)));
+        for removed in crate::place::BOX_START_REMOVES.iter().chain(&ours) {
+            bwrap.env_remove(removed);
+        }
+        if std::env::var("ANTHROPIC_API_KEY").as_deref() == Ok(crate::place::PLACEHOLDER_KEY) {
+            bwrap.env_remove("ANTHROPIC_API_KEY");
+        }
+    };
+    let ended = match super::bwraprun::run(&all, &dress) {
+        Ok(ended) => ended,
+        Err(err) => fail(
+            127,
+            &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
+        ),
+    };
+    eprint!("{}", ended.said);
+    if ended.mount_went_away() {
+        eprintln!(
+            "skein: {box_name} cannot start: each of the {} times skein tried, a mount in the \
+             sandbox went away while bwrap was copying the sandbox's mounts for the box. Nothing \
+             ran in the box. Something in the sandbox is mounting and unmounting; once it has \
+             stopped, start the box again",
+            ended.tries
+        );
     }
-    if std::env::var("ANTHROPIC_API_KEY").as_deref() == Ok(crate::place::PLACEHOLDER_KEY) {
-        bwrap.env_remove("ANTHROPIC_API_KEY");
-    }
-    let err = bwrap.exec();
-    fail(
-        127,
-        &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
-    )
+    std::process::exit(ended.code())
 }
 
 /// **Which store is this box's, recorded in its checkout** (SKEIN-1174): `<tree>/.git/skein-store`,
