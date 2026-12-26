@@ -147,6 +147,7 @@ async function loadMachine() {
 function takeReconcilers(list) {
   if (!Array.isArray(list)) return;
   NX.reconcilers = list;
+  leftRunningLooked(list);
   renderFleet();
 }
 async function loadReconcilers() {

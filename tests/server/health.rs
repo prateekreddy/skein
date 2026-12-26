@@ -140,3 +140,120 @@ fn an_act_that_may_have_cleared_a_fault_has_its_check_run_at_once() {
     let probes = report(&addr)["probes"].clone();
     assert_eq!(probes["level"], "satisfied", "{probes}");
 }
+
+/// **`skein doctor` prints the containers no box owns and a deleted box's processes with the
+/// commands for each, from the server's last look or from its own, and its own removes nothing**
+/// (SKEIN-2126).
+///
+/// What would make it fail: doctor not printing `HealthReport::unowned`, a report without a server
+/// read as nothing found, or that look given the pass's own `rmdir`.
+#[test]
+fn doctor_prints_what_still_runs_and_belongs_to_no_box() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = token_home("health-left");
+    let root = fleet_root_in(&home);
+    std::fs::create_dir_all(&root).unwrap();
+    let cgroup = home.join("cgroup");
+    for (at, procs) in [("skein/box-old", "11\n12\n"), ("skein/box-empty", "")] {
+        std::fs::create_dir_all(cgroup.join(at)).unwrap();
+        std::fs::write(cgroup.join(at).join("cgroup.procs"), procs).unwrap();
+    }
+    std::fs::write(
+        cgroup.join("skein/box-old/memory.current"),
+        (180u64 << 20).to_string(),
+    )
+    .unwrap();
+    let asked = home.join("docker-asked");
+    let docker = home.join("docker");
+    let script = format!(
+        "#!/bin/sh\necho \"$1\" >> '{}'\ncase $1 in\n ps) echo abc ;;\n \
+         inspect) echo '\"/pg-scratch\" \"\" 1 1073741824' ;;\n *) exit 1 ;;\nesac\n",
+        asked.display()
+    );
+    std::fs::write(&docker, script).unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // What a look that removes calls when `rmdir` is refused, as it is on a scratch directory with
+    // a file in it.
+    let bin = home.join("bin");
+    let sudo_asked = home.join("sudo-asked");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n",
+        sudo_asked.display()
+    );
+    std::fs::write(bin.join("sudo"), script).unwrap();
+    std::fs::set_permissions(bin.join("sudo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let doctor = |port: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+            .arg("doctor")
+            .env("PATH", &path)
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &root)
+            .env("SKEIN_SERVER_PORT", port)
+            .env("SKEIN_WARDEN", common::NO_WARDEN)
+            .env("SKEIN_GITHUB_API", common::NO_GITHUB)
+            .env("SKEIN_TEST_DOCKER", &docker)
+            .env("SKEIN_TEST_CGROUP_ROOT", &cgroup)
+            .env_remove("SKEIN_BOX")
+            .current_dir(home.path())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let told = |said: &str| {
+        for want in [
+            "left running  1 container belongs to no box skein can name: pg-scratch",
+            "1.0G on disk",
+            "docker stop pg-scratch",
+            "docker rm -f pg-scratch",
+            "box-old no longer exists, but 2 of its processes still run, using 180M of memory",
+            "destroys something",
+        ] {
+            assert!(said.contains(want), "doctor does not say {want:?}: {said}");
+        }
+    };
+
+    // Nothing serves on port 1, so doctor looks for itself.
+    told(&doctor("1"));
+    let sudo = std::fs::read_to_string(&sudo_asked).unwrap_or_default();
+    assert!(
+        cgroup.join("skein/box-empty").is_dir() && !sudo.contains("rmdir"),
+        "doctor went to remove a cgroup: {sudo}"
+    );
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &root)
+            .env("SKEIN_TEST_DOCKER", &docker)
+            .env("SKEIN_TEST_CGROUP_ROOT", &cgroup)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while report(&addr).get("unowned").is_none() {
+        assert!(Instant::now() < deadline, "the server never looked");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Doctor's own disk line asks `system df`; only the look at containers asks `inspect`.
+    let looks = || {
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        let verbs: Vec<&str> = asked.lines().collect();
+        assert!(
+            verbs
+                .iter()
+                .all(|v| matches!(*v, "ps" | "inspect" | "system")),
+            "docker was asked to do more than answer: {verbs:?}"
+        );
+        verbs.iter().filter(|v| **v == "inspect").count()
+    };
+    let before = looks();
+    told(&doctor(addr.rsplit(':').next().unwrap()));
+    assert_eq!(
+        looks(),
+        before,
+        "doctor asked docker what the server had found"
+    );
+}

@@ -602,6 +602,13 @@
 .mdaddr { color: var(--dim); font-size: 0.9em; overflow-wrap: anywhere; }
 .mdnot { font-style: italic; }
 .mdimg { color: var(--dim); }
+  /* Fleet: what still runs and belongs to no box (leftrunning.js). */
+  .flsaid { display:flex; flex-direction:column; gap:6px; min-width:0; font-size:13px; }
+  .flsaid p { margin:0; overflow-wrap:anywhere; }
+  .flsaid + .flsaid { margin-top:6px; }
+  .floffer { display:flex; flex-direction:column; gap:1px; min-width:0; font-size:12px; }
+  .floffer .rpcmd .mono { min-width:0; }
+  .flwarn { color:var(--attn); }
   /* ---------- Settings → Cost (screen 8, SKEIN-1623): one period drives the page ---------- */
   .setpage { flex:1 1 auto; min-height:0; display:flex; }
   .setnav { flex:0 0 180px; display:flex; flex-direction:column; gap:2px; padding:12px 8px; border-right:1px solid var(--line); }
@@ -3206,6 +3213,45 @@ function closeLogin() {
   if (st) { try { st.ws.close(); } catch { /* closing anyway */ } st.ws.onclose && st.ws.onclose(); }
 }
 document.getElementById("loginterm-close").addEventListener("click", closeLogin);
+// ---------- Fleet: what still runs and belongs to no box (SKEIN-2126) ----------
+//
+// Under Memory on the Fleet page, only when there is something to say (`leftRunning`,
+// cockpit/src/leftrunning.mjs). The server looks on a loop of its own, so `/api/health` is asked when
+// the event stream says that loop ended a pass, and on no clock here.
+const LR = { unowned: null, seen: "", every: 0, asking: "" };
+
+async function leftRunningLooked(list) {
+  const pass = leftRunningPass(list, LR.seen);
+  if (!pass || LR.asking === pass.ended) return;
+  LR.asking = pass.ended;
+  const health = await readJson("/api/health").catch(() => null);
+  if (LR.asking !== pass.ended) return;   // a later pass is being read
+  LR.asking = "";
+  if (!health) return;                    // not seen, so the next event asks again
+  Object.assign(LR, { unowned: health.unowned, seen: pass.ended, every: pass.every });
+  renderFleet();
+}
+
+function leftRunningPart() {
+  const left = leftRunning(LR.unowned, LR.every);
+  if (!left) return "";
+  return `<section class="fheavy fleft" id="fleetleft" aria-label="Left running">`
+    + `<div class="fhtitle"><span class="fjtitle">Left running</span><span class="dim">${esc(left.note)}</span></div>`
+    + left.said.map((s, i) => `<div class="flsaid"><p>${esc(s.text)}</p>`
+      + s.offers.map((o, j) => `<div class="floffer"><span class="dim">${esc(o.lead)}</span>`
+        + repoCommand(`fleetleft-${i}-${j}`, o.command)
+        + (o.warn ? `<span class="flwarn">${esc(o.warn)}</span>` : "") + `</div>`).join("")
+      + `</div>`).join("")
+    + `</section>`;
+}
+// "Copied" only once it is; a page with no clipboard selects the command for the person's own copy.
+document.getElementById("fleetlist").addEventListener("click", e => {
+  const copy = e.target.closest("#fleetleft [data-copy]");
+  if (!copy) return;
+  const select = () => getSelection().selectAllChildren(copy.previousElementSibling);
+  if (!navigator.clipboard?.writeText) { select(); return; }
+  navigator.clipboard.writeText(copy.dataset.copy).then(() => { copy.textContent = "Copied"; }, select);
+});
 // ---------- Fleet (SKEIN-1594) ----------
 //
 // Every box with what it uses now, and the heavy jobs: the machine's cores as one bar across the
@@ -3434,7 +3480,7 @@ function renderFleet() {
     + (FL.finishedOpen ? `<div class="ffinlist">${done.length ? done.map(flFinishedLine).join("") : `<div class="note">Nothing finished in the last hour.</div>`}</div>` : "")
     + `</div>`;
 
-  redraw(list, `<div class="fpage">${pulse}${heavy}${memory}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`);
+  redraw(list, `<div class="fpage">${pulse}${heavy}${memory}${leftRunningPart()}<div class="fscroll">${head}${boxes}${strays}</div>${measuring}${finished}${flReconcilers()}</div>`);
   flFitLabels();
 }
 
@@ -10891,6 +10937,7 @@ async function loadMachine() {
 function takeReconcilers(list) {
   if (!Array.isArray(list)) return;
   NX.reconcilers = list;
+  leftRunningLooked(list);
   renderFleet();
 }
 async function loadReconcilers() {

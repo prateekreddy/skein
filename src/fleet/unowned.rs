@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::place::Way;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +34,8 @@ pub const RECONCILE_EVERY: Duration = Duration::from_secs(10 * 60);
 pub struct Container {
     /// Its name, without docker's leading `/`.
     pub name: String,
-    /// The [`CONTAINER_LABEL`] it carries, or `None` for none (or an empty one).
+    /// The [`CONTAINER_LABEL`] it carries, or `None` for none, or for one no box can be named by:
+    /// whoever starts a container writes its labels, and this one is said to the person.
     pub label: Option<String>,
     /// Its init process, which is how its cgroup, and so its memory, is found.
     pub pid: u32,
@@ -63,8 +64,9 @@ pub struct StaleCgroup {
     pub path: String,
     /// Processes in it and in every cgroup under it.
     pub procs: usize,
-    /// Its `memory.current`, which counts everything under it.
-    pub memory_bytes: u64,
+    /// Its `memory.current`, which counts everything under it, or `None` when that could not be
+    /// read.
+    pub memory_bytes: Option<u64>,
 }
 
 /// What one pass did to the cgroups of gone boxes.
@@ -76,33 +78,24 @@ pub struct Reclaimed {
     pub held: Vec<StaleCgroup>,
 }
 
-/// The Settings → Diagnostics row: a mark, and what is said under it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UnownedRow {
-    /// `true` draws ✓: every running container belongs to a box and no gone box's cgroup holds
-    /// anything. Anything else draws `!`, never ✗, because nothing here is broken (the owner's
-    /// decision on the wording).
-    pub clear: bool,
-    pub said: Vec<Said>,
-}
-
-/// One paragraph of the row, and the commands that go under it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One thing a pass found, as the Fleet page (`leftRunning`, cockpit/src/leftrunning.mjs) and
+/// `skein doctor` ([`unowned_printed`]) say it, and the commands that go under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Said {
     pub text: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
 }
 
 /// A command for a person to copy. **There is no button for any of these**: the owner declined
 /// one, and this file never runs what it offers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     /// The words before the command, ending in a colon.
     pub lead: String,
     pub command: String,
-    /// Running it destroys something, so the page says so beside it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// Running it destroys something, which is said beside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub destructive: bool,
 }
 
@@ -150,7 +143,7 @@ fn parse_inspect(text: &str) -> Vec<Container> {
                 label: label
                     .as_str()
                     .map(str::trim)
-                    .filter(|l| !l.is_empty())
+                    .filter(|l| valid_name(l))
                     .map(str::to_string),
                 pid: pid.as_u64()? as u32,
                 disk_bytes: size.as_u64().unwrap_or(0),
@@ -293,8 +286,7 @@ pub fn reclaim(cgroup_root: &Path, live: &BTreeSet<String>, rmdir: Rmdir) -> Rec
             out.held.push(StaleCgroup {
                 memory_bytes: std::fs::read_to_string(dir.join("memory.current"))
                     .ok()
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(0),
+                    .and_then(|s| s.trim().parse().ok()),
                 owner,
                 path: shown,
                 procs,
@@ -308,16 +300,17 @@ pub fn reclaim(cgroup_root: &Path, live: &BTreeSet<String>, rmdir: Rmdir) -> Rec
     out
 }
 
-/// Memory as the row prints it: `210M` under a gigabyte and `1.4G` from one up.
-fn memory(bytes: u64) -> String {
-    let mib = bytes / (1024 * 1024);
-    match mib < 1024 {
-        true => format!("{mib}M"),
-        false => gib(mib),
+/// Memory as it is said: `210M` under a gigabyte, `1.4G` from one up, and `?` when it could not be
+/// read.
+fn memory(bytes: Option<u64>) -> String {
+    match bytes.map(|b| b / (1024 * 1024)) {
+        None => "?".into(),
+        Some(mib) if mib < 1024 => format!("{mib}M"),
+        Some(mib) => gib(mib),
     }
 }
 
-/// Disk as the row prints it, `0.4G`.
+/// Disk as it is said, `0.4G`.
 fn disk(bytes: u64) -> String {
     gib(bytes / (1024 * 1024))
 }
@@ -427,51 +420,75 @@ fn path_word(path: &str) -> String {
     }
 }
 
-/// The row, from what one pass found. `containers` is `Err` when docker did not answer.
-pub fn unowned_row(
+/// What one pass found, empty when it found nothing. `containers` is `Err` when docker did not
+/// answer, which is said: it is not the same as finding none.
+pub fn unowned_said(
     containers: &Result<Vec<Unowned>, String>,
     held: &[StaleCgroup],
     sandbox: &str,
-) -> UnownedRow {
+) -> Vec<Said> {
     let way = Way::here();
-    let mut said = Vec::new();
-    match containers {
-        Err(_) => said.push(Said {
+    let mut said = match containers {
+        Err(_) => vec![Said {
             text: "docker did not answer, so skein cannot say which containers belong to no box"
                 .into(),
             offers: Vec::new(),
-        }),
-        Ok(found) if found.is_empty() => said.push(Said {
-            text: "every running container belongs to a box".into(),
-            offers: Vec::new(),
-        }),
-        Ok(found) => said.extend(containers_said(found, way, sandbox)),
-    }
+        }],
+        Ok(found) if found.is_empty() => Vec::new(),
+        Ok(found) => containers_said(found, way, sandbox),
+    };
     for stale in held {
-        let (holds, count) = match stale.procs {
-            1 => ("1 process".to_string(), "it counts"),
-            n => (format!("{n} processes"), "they count"),
+        let (run, count) = match stale.procs {
+            1 => ("1 of its processes still runs".to_string(), "It counts"),
+            n => (format!("{n} of its processes still run"), "They count"),
         };
         said.push(Said {
             text: format!(
-                "{} no longer exists, but its cgroup still holds {holds} using {}, and {count} \
-                 against the fleet's memory. skein removes a gone box's cgroup only once it is \
-                 empty.",
+                "{} no longer exists, but {run}, using {} of memory. {count} against the fleet's \
+                 memory.",
                 stale.owner,
                 memory(stale.memory_bytes),
             ),
             offers: stale_offers(way, sandbox, stale),
         });
     }
-    UnownedRow {
-        clear: matches!(containers, Ok(found) if found.is_empty()) && held.is_empty(),
-        said,
-    }
+    said
 }
+
+/// What a pass found, as `skein doctor` prints it: each thing under a `!`, never a ✗, because
+/// nothing here is broken, with its commands on lines of their own. `None` is that no pass has been
+/// made, and is said as that.
+pub fn unowned_printed(said: Option<&[Said]>) -> String {
+    const LABEL: &str = "left running ";
+    let pad = " ".repeat(14);
+    let Some(said) = said else {
+        return format!("\x1b[2m·\x1b[0m {LABEL} skein has not looked for this yet");
+    };
+    if said.is_empty() {
+        return format!(
+            "\x1b[32m✓\x1b[0m {LABEL} every running container belongs to a box, and no deleted \
+             box's processes still run"
+        );
+    }
+    let mut lines = Vec::new();
+    for Said { text, offers } in said {
+        lines.push(format!("\x1b[33m!\x1b[0m {LABEL} {text}"));
+        for o in offers {
+            lines.push(format!("\x1b[2m{pad}→ {}\x1b[0m", o.lead));
+            lines.push(format!("{pad}  {}", o.command));
+            if o.destructive {
+                lines.push(format!("\x1b[2m{pad}  {DESTROYS}\x1b[0m"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// What is said beside a command that destroys something, here and on the Fleet page.
+const DESTROYS: &str = "destroys something — copy it and run it yourself";
 
 /// The paragraphs about containers that belong to no box, and the two commands under them.
 fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
-    let mem = |u: &Unowned| u.memory_bytes.map(memory).unwrap_or_else(|| "?".into());
     let items: Vec<String> = found
         .iter()
         .enumerate()
@@ -479,10 +496,15 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
             0 => format!(
                 "{} ({} memory, {} on disk)",
                 u.name,
-                mem(u),
+                memory(u.memory_bytes),
                 disk(u.disk_bytes)
             ),
-            _ => format!("{} ({}, {})", u.name, mem(u), disk(u.disk_bytes)),
+            _ => format!(
+                "{} ({}, {})",
+                u.name,
+                memory(u.memory_bytes),
+                disk(u.disk_bytes)
+            ),
         })
         .collect();
     let first = match found.len() {
@@ -498,12 +520,7 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
             and_list(&items),
             // Unknown if any one of them is: a total that left one out would be a smaller number
             // than the truth, printed as though it were the truth.
-            found
-                .iter()
-                .map(|u| u.memory_bytes)
-                .sum::<Option<u64>>()
-                .map(memory)
-                .unwrap_or_else(|| "?".into()),
+            memory(found.iter().map(|u| u.memory_bytes).sum()),
             disk(found.iter().map(|u| u.disk_bytes).sum()),
         ),
     };
@@ -516,12 +533,13 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
     // Every box shares the one daemon, so with no way in from the host a box's own shell reaches
     // these; the variable is what its `docker` asks for before touching a container that is not the
     // box's (`docker-shim.sh`).
-    let (place, run) = match way.exec {
-        Some(exec) => ("", exec(sandbox, "docker")),
-        None => (
-            " in any box's Shell tab",
-            "SKEIN_DOCKER_ANY_BOX=1 docker".to_string(),
-        ),
+    let place = match way.exec {
+        Some(_) => "",
+        None => " in any box's Shell tab",
+    };
+    let run = |docker: String| match way.exec {
+        Some(exec) => exec(sandbox, &docker),
+        None => format!("SKEIN_DOCKER_ANY_BOX=1 {docker}"),
     };
     let offers = vec![
         Offer {
@@ -529,7 +547,7 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
                 true => format!("stopping keeps it and frees its memory{place}:"),
                 false => format!("stopping keeps them and frees their memory{place}:"),
             },
-            command: format!("{run} stop {names}"),
+            command: run(format!("docker stop {names}")),
             destructive: false,
         },
         Offer {
@@ -540,7 +558,7 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
                           to delete:"
                     .into(),
             },
-            command: format!("{run} rm -f {names}"),
+            command: run(format!("docker rm -f {names}")),
             destructive: true,
         },
     ];
@@ -581,14 +599,14 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
 /// `/sys/fs/cgroup/skein`.
 ///
 /// **Nothing is removed when the fleet root or `places` cannot be read.** Every box would then look
-/// gone, so the pass reports and removes nothing, and the row keeps whatever the previous pass
-/// said.
+/// gone, so the pass reports and removes nothing, and the report keeps whatever the previous pass
+/// found.
 pub fn reconcile_under(
     cgroup_root: &Path,
     proc_root: &Path,
     docker: Docker,
     rmdir: Rmdir,
-) -> Option<UnownedRow> {
+) -> Option<Vec<Said>> {
     // An absent fleet root is no boxes to `live_box_names`, and here it is a fleet that cannot be
     // seen: every cgroup would read as gone. So it is asked first, as it always was.
     std::fs::read_dir(fleet_root()).ok()?;
@@ -601,16 +619,15 @@ pub fn reconcile_under(
             container_memory(pid, proc_root, cgroup_root)
         })
     });
-    Some(unowned_row(&containers, &reclaimed.held, &fleet_sandbox()))
+    Some(unowned_said(&containers, &reclaimed.held, &fleet_sandbox()))
 }
 
-/// The last row a pass produced, or `None` before the first one.
-static LAST: std::sync::Mutex<Option<UnownedRow>> = std::sync::Mutex::new(None);
+/// What the last pass found, or `None` before the first one.
+static LAST: std::sync::Mutex<Option<Vec<Said>>> = std::sync::Mutex::new(None);
 
 /// What the last pass found, for the health report. **Reads only**: the report is polled, and a
-/// polled endpoint must not spawn `docker`. `None` until a pass has run, and the page then draws
-/// no row, since it has nothing true to say yet.
-pub fn unowned_report() -> Option<UnownedRow> {
+/// polled endpoint must not spawn `docker`. `None` until a pass has run.
+pub fn unowned_report() -> Option<Vec<Said>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -654,7 +671,7 @@ fn real_rmdir(dir: &Path) -> bool {
 /// that pins nothing is refused before the tree is read.
 ///
 /// `rmdir` is a parameter so a test can watch what would be removed; the server passes the real one.
-fn live_pass(rmdir: Rmdir) -> Option<UnownedRow> {
+fn live_pass(rmdir: Rmdir) -> Option<Vec<Said>> {
     let root = PathBuf::from(crate::util::cgroup_root());
     if !root.join(boxes_cgroup_rel()).is_dir() {
         return None;
@@ -663,13 +680,18 @@ fn live_pass(rmdir: Rmdir) -> Option<UnownedRow> {
 }
 
 /// One pass, as the server's `unowned` reconciler runs it now and every [`RECONCILE_EVERY`]
-/// (`crate::reconcile`, SKEIN-1516), its row kept for [`unowned_report`]. A sandbox with no
+/// (`crate::reconcile`, SKEIN-1516), what it found kept for [`unowned_report`]. A sandbox with no
 /// `/sys/fs/cgroup/skein` has no boxes' cgroups and no fleet to reconcile, so the pass does nothing
-/// there and the row stays absent.
+/// there and the report has nothing.
 pub fn reconcile_unowned() {
-    if let Some(row) = live_pass(&mut real_rmdir) {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(row);
+    if let Some(said) = live_pass(&mut real_rmdir) {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
     }
+}
+
+/// A look that removes nothing, for `skein doctor` with no server to ask.
+pub fn look_for_unowned() -> Option<Vec<Said>> {
+    live_pass(&mut |_| false)
 }
 
 #[cfg(test)]
@@ -829,7 +851,7 @@ mod tests {
                 owner: "box-old".into(),
                 path: "/sys/fs/cgroup/skein/box-old".into(),
                 procs: 3,
-                memory_bytes: 180 * MIB,
+                memory_bytes: Some(180 * MIB),
             }],
             "the cgroup left in place is not the one reported"
         );
@@ -927,8 +949,8 @@ mod tests {
                 path: root.join(rel).display().to_string(),
                 ..stale.clone()
             };
-            let row = unowned_row(&Ok(Vec::new()), std::slice::from_ref(&here), "example");
-            let see = &row.said[1].offers[0];
+            let row = unowned_said(&Ok(Vec::new()), std::slice::from_ref(&here), "example");
+            let see = &row[0].offers[0];
             assert!(see.lead.starts_with("see "), "{see:?}");
             let out = std::process::Command::new("sh")
                 .arg("-c")
@@ -1058,8 +1080,8 @@ mod tests {
                 path: root.join(rel).display().to_string(),
                 ..stale.clone()
             };
-            let row = unowned_row(&Ok(Vec::new()), std::slice::from_ref(&here), "example");
-            let end = &row.said[1].offers[1];
+            let row = unowned_said(&Ok(Vec::new()), std::slice::from_ref(&here), "example");
+            let end = &row[0].offers[1];
             assert!(end.lead.contains("yours to end"), "{end:?}");
             for log in [&sudo_log, &kill_log] {
                 let _ = std::fs::remove_file(log);
@@ -1145,57 +1167,53 @@ mod tests {
         };
         assert_eq!(
             row,
-            UnownedRow {
-                clear: false,
-                said: vec![
-                    Said {
-                        text: "2 containers belong to no box skein can name: pg-scratch (1.4G \
+            vec![
+                Said {
+                    text: "2 containers belong to no box skein can name: pg-scratch (1.4G \
                                memory, 3.2G on disk) and a3f9c01e (210M, 0.4G), 1.6G memory and \
                                3.6G disk in all. Stopping or destroying a box never stops them, \
                                and what they use counts against every box."
-                            .into(),
-                        offers: vec![],
-                    },
-                    Said {
-                        text: "A container whose label names a gone box: pg-scratch was started \
+                        .into(),
+                    offers: vec![],
+                },
+                Said {
+                    text: "A container whose label names a gone box: pg-scratch was started \
                                by box-old, which no longer exists."
-                            .into(),
-                        offers: vec![
-                            offer(
-                                "stopping keeps them and frees their memory:",
-                                "sbx exec example docker stop pg-scratch a3f9c01e",
-                                false,
-                            ),
-                            offer(
-                                "skein did not start them and does not remove them; if they are \
+                        .into(),
+                    offers: vec![
+                        offer(
+                            "stopping keeps them and frees their memory:",
+                            "sbx exec example docker stop pg-scratch a3f9c01e",
+                            false,
+                        ),
+                        offer(
+                            "skein did not start them and does not remove them; if they are \
                                  yours to delete:",
-                                "sbx exec example docker rm -f pg-scratch a3f9c01e",
-                                true,
-                            ),
-                        ],
-                    },
-                    Said {
-                        text: "box-old no longer exists, but its cgroup still holds 3 processes \
-                               using 180M, and they count against the fleet's memory. skein \
-                               removes a gone box's cgroup only once it is empty."
-                            .into(),
-                        offers: vec![
-                            offer(
-                                "see them:",
-                                "sbx exec example find /sys/fs/cgroup/skein/box-old -name \
+                            "sbx exec example docker rm -f pg-scratch a3f9c01e",
+                            true,
+                        ),
+                    ],
+                },
+                Said {
+                    text: "box-old no longer exists, but 3 of its processes still run, using \
+                               180M of memory. They count against the fleet's memory."
+                        .into(),
+                    offers: vec![
+                        offer(
+                            "see them:",
+                            "sbx exec example find /sys/fs/cgroup/skein/box-old -name \
                                  cgroup.procs -exec cat {} +",
-                                false
-                            ),
-                            offer(
-                                "if they are yours to end:",
-                                "sbx exec example sudo sh -c 'echo 1 > \
+                            false
+                        ),
+                        offer(
+                            "if they are yours to end:",
+                            "sbx exec example sudo sh -c 'echo 1 > \
                                  /sys/fs/cgroup/skein/box-old/cgroup.kill'",
-                                true,
-                            ),
-                        ],
-                    },
-                ],
-            }
+                            true,
+                        ),
+                    ],
+                },
+            ]
         );
         assert!(
             !root.join("skein/box-gone").exists() && root.join("skein/box-a").is_dir(),
@@ -1218,7 +1236,7 @@ mod tests {
             owner: "box-old".into(),
             path: "/sys/fs/cgroup/skein/box-old".into(),
             procs: 3,
-            memory_bytes: 0,
+            memory_bytes: None,
         };
         let vm = &crate::place::OWN_VM;
         let mut offers: Vec<Offer> = containers_said(&found, vm, "example")
@@ -1239,8 +1257,65 @@ mod tests {
             ]
         );
         assert!(offers[0].lead.contains("Shell tab"), "{}", offers[0].lead);
-        let incus = stale_offers(&crate::place::INCUS, "example", &stale);
-        assert!(incus.iter().all(|o| o.command.starts_with("incus exec ")));
+    }
+
+    /// **On an Incus fleet each command reaches the program it names, whole** (SKEIN-2126): run here
+    /// through stand-ins for `incus`, `docker`, `sudo` and `find` that say what they were given.
+    ///
+    /// What would make it fail: a command put after what [`Way::exec`] returns rather than into it.
+    /// `su -c` takes one word, so `docker` ran alone, and nothing was stopped.
+    #[test]
+    fn an_incus_fleets_commands_arrive_whole() {
+        let dir = tempdir();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // `incus exec <name> -- su - agent -c <command>`, as `su` runs it.
+        crate::testutil::write_executable(
+            bin.join("incus"),
+            "#!/bin/sh\nshift 7\nexec sh -c \"$@\"\n",
+        );
+        for program in ["docker", "sudo", "find"] {
+            let says = format!("#!/bin/sh\necho {program} \"$@\"\n");
+            crate::testutil::write_executable(bin.join(program), &says);
+        }
+        let found = ["pg-scratch", "a3f9c01e"].map(|name| Unowned {
+            name: name.into(),
+            gone_box: None,
+            memory_bytes: None,
+            disk_bytes: 0,
+        });
+        let stale = StaleCgroup {
+            owner: "box-old".into(),
+            path: "/sys/fs/cgroup/skein/box-old".into(),
+            procs: 3,
+            memory_bytes: None,
+        };
+        let incus = &crate::place::INCUS;
+        let said = containers_said(&found, incus, "example");
+        let mut offers: Vec<Offer> = said.into_iter().flat_map(|s| s.offers).collect();
+        offers.extend(stale_offers(incus, "example", &stale));
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let ran: Vec<String> = offers
+            .iter()
+            .map(|o| {
+                let out = std::process::Command::new("sh")
+                    .args(["-c", &o.command])
+                    .env("PATH", &path)
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            })
+            .collect();
+        assert_eq!(
+            ran,
+            [
+                "docker stop pg-scratch a3f9c01e",
+                "docker rm -f pg-scratch a3f9c01e",
+                "find /sys/fs/cgroup/skein/box-old -name cgroup.procs -exec cat {} +",
+                "sudo sh -c echo 1 > /sys/fs/cgroup/skein/box-old/cgroup.kill",
+            ],
+            "{offers:?}"
+        );
     }
 
     /// **The reconciler never calls `docker stop` or `docker rm`**, or anything else that
@@ -1349,60 +1424,45 @@ mod tests {
         );
     }
 
-    /// The other two states of the row: ✓ when there is nothing to say, and `!` when docker did
-    /// not answer, in the approved words.
+    /// Nothing is said when there is nothing to say, and a docker that did not answer is said, in
+    /// the approved words.
     ///
-    /// What makes it fail: an unanswered docker read as "nothing unowned" (the `clear` assertion),
-    /// or a stale cgroup left off a row whose containers are all accounted for.
+    /// What makes it fail: an unanswered docker read as nothing found, or a stale cgroup left out
+    /// when the containers are all accounted for.
     #[test]
-    fn nothing_unowned_is_a_tick_and_a_silent_docker_is_not() {
-        let none = unowned_row(&Ok(Vec::new()), &[], "example");
-        assert!(none.clear);
-        assert_eq!(
-            none.said,
-            vec![Said {
-                text: "every running container belongs to a box".into(),
-                offers: vec![],
-            }]
-        );
+    fn nothing_unowned_says_nothing_and_a_silent_docker_is_said() {
+        let none = unowned_said(&Ok(Vec::new()), &[], "example");
+        assert_eq!(none, []);
+        assert!(unowned_printed(Some(&none)).contains("every running container belongs to a box"));
+        assert!(unowned_printed(None).contains("has not looked"));
 
-        let silent = unowned_row(&Err("Cannot connect".into()), &[], "example");
-        assert!(
-            !silent.clear,
+        let silent = unowned_said(&Err("Cannot connect".into()), &[], "example");
+        assert_eq!(
+            silent.first().map(|s| s.text.as_str()),
+            Some("docker did not answer, so skein cannot say which containers belong to no box"),
             "docker not answering was read as nothing unowned"
         );
-        assert_eq!(
-            silent.said[0].text,
-            "docker did not answer, so skein cannot say which containers belong to no box"
-        );
+        assert!(!unowned_printed(Some(&silent)).contains('✓'));
 
         let stale = StaleCgroup {
             owner: "box-old".into(),
             path: "/sys/fs/cgroup/skein/box-old".into(),
             procs: 2,
-            memory_bytes: 3 * 1024 * MIB,
+            memory_bytes: Some(3 * 1024 * MIB),
         };
-        let held = unowned_row(&Ok(Vec::new()), std::slice::from_ref(&stale), "example");
+        let held = unowned_said(&Ok(Vec::new()), std::slice::from_ref(&stale), "example");
         assert!(
-            !held.clear,
-            "a gone box's cgroup holding processes was drawn as a tick"
-        );
-        assert!(
-            held.said[1]
+            held[0]
                 .text
-                .contains("still holds 2 processes using 3.0G"),
-            "{:?}",
-            held.said
+                .contains("2 of its processes still run, using 3.0G"),
+            "{held:?}"
         );
         // Both stale-cgroup commands run in the sandbox, where the cgroup is, and the kill as root,
         // because `cgroup.kill` is root's. What makes it fail: either command losing its
         // `sbx exec <sandbox>` prefix (it would then read the host's own `/sys`), or the kill losing
         // its `sudo` (the write is refused).
-        let [see, end] = held.said[1].offers.as_slice() else {
-            panic!(
-                "a stale cgroup offers two commands: {:?}",
-                held.said[1].offers
-            );
+        let [see, end] = held[0].offers.as_slice() else {
+            panic!("a stale cgroup offers two commands: {:?}", held[0].offers);
         };
         for offer in [see, end] {
             assert!(
@@ -1428,27 +1488,29 @@ mod tests {
             memory_bytes,
             disk_bytes: 0,
         };
-        let partly = unowned_row(
+        let partly = unowned_said(
             &Ok(vec![unread("box-a-db", Some(MIB)), unread("thing", None)]),
             &[],
             "example",
         );
         assert!(
-            partly.said[0]
+            partly[0]
                 .text
                 .contains("thing (?, 0.0G), ? memory and 0.0G disk in all"),
             "an unread memory was left out of the total: {}",
-            partly.said[0].text
+            partly[0].text
         );
     }
 
-    /// `inspect` output is read for what it says, and a line that does not read is skipped
-    /// rather than guessed at.
+    /// `inspect` output is read for what it says, a line that does not read is skipped rather than
+    /// guessed at, and a label that names no box is not passed on: whoever starts a container writes
+    /// it, and the name is said on the page and in a terminal.
     #[test]
     fn a_container_is_read_from_inspect_and_a_torn_line_is_skipped() {
         let got = parse_inspect(
             "\"/pg-scratch\" \"box-old\" 101 3435973837\n\
              \"/a3f9c01e\" \"\" 102 null\n\
+             \"/odd\" \"a box, says \\u001b[31mthis\" 103 0\n\
              \"/half\n",
         );
         assert_eq!(
@@ -1464,6 +1526,12 @@ mod tests {
                     name: "a3f9c01e".into(),
                     label: None,
                     pid: 102,
+                    disk_bytes: 0,
+                },
+                Container {
+                    name: "odd".into(),
+                    label: None,
+                    pid: 103,
                     disk_bytes: 0,
                 },
             ]
