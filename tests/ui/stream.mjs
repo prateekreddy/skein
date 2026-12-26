@@ -455,9 +455,13 @@ await check("a first read that fails says why in the server's words, and Try aga
     why = "and still not";
     await p.locator("#fleetlist [data-readagain]").click();
     if (!(await until(p, async () => (await list()).includes("skein could not read the boxes: and still not")))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    // The rail's list is the same read (SKEIN-2127), and on a phone it is the only one on its screen.
+    const rail = () => p.locator("#railbody").innerText();
+    if (!(await rail()).includes("skein could not read the boxes: and still not")) throw new Error(`the rail says ${JSON.stringify(await rail())}`);
     why = "";
-    await p.locator("#fleetlist [data-readagain]").click();
+    await p.locator("#railbody [data-readagain]").click();
     if (!(await until(p, async () => (await p.locator('#fleetlist [data-row="a"]').count()) === 1))) throw new Error(`Fleet says ${JSON.stringify(await list())}`);
+    if ((await rail()).includes("could not read")) throw new Error(`the rail says ${JSON.stringify(await rail())}`);
     await p.locator("#nav-inbox").click();
     if ((await inbox()).includes("could not read")) throw new Error(`the Inbox says ${JSON.stringify(await inbox())}`);
   } finally { stream.refuse = 0; }

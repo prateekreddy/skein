@@ -15,7 +15,7 @@
 // first box.
 //
 // Not here: setting up a GitHub App (its id and key) and adding a token, which are both done on
-// Settings → GitHub identities (SKEIN-1683); this step opens it.
+// Settings → GitHub identities (SKEIN-1683); this step opens it at the form (`idsOpenAt`).
 const FR = {
   health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false,
@@ -239,14 +239,18 @@ frEl && frEl.addEventListener("click", e => {
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
     frDo("access", async () => { await ask(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", json: {} }); FR.listing = null; });
-  } else if (what === "token" || what === "appsetup") go("settings", "identities");
+  } else if (what === "token" || what === "appsetup") {
+    const id = firstRunIdentity(FR.grants);
+    // The App an identity already holds is on its line, with no form to open.
+    idsOpenAt(what === "token" ? "add" : idnApp(id.id, FR.grants).can ? "app" : "", id.id);
+  }
   else if (what === "skip") {
     FR.skipped = true;
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
     drawFirstRun();
   } else if (what === "repo") openAddRepo();
   else if (what.startsWith("repo-")) openAddRepo(what.slice(5));
-  else if (what === "addidentity") go("settings", "identities");
+  else if (what === "addidentity") idsOpenAt("new");
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
 });

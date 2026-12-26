@@ -545,6 +545,9 @@ await check("a prompt shows what it would run and what Always allow would save",
   const labels = await answerLabels();
   if (JSON.stringify(labels) !== JSON.stringify(["1 Allow", "2 Always allow", "3 Deny"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
   if (await detail.locator(".idinput").innerText() !== "git push origin main") throw new Error(`input: ${await detail.locator(".idinput").innerText()}`);
+  // The agent's own words for the command, said to be its own (SKEIN-2127).
+  const says = await detail.locator(".idpsays").innerText();
+  if (says !== "The agent describes it as: Push <b>the</b> branch") throw new Error(`its description reads ${JSON.stringify(says)}`);
   if (await detail.locator(".idsaves code").innerText() !== "allow Bash(git push:*)") throw new Error("the saved rule is not shown");
   await page.locator("#inboxlist .qrow").nth(1).click();
   if (!(await until(async () => (await detail.locator(".opt").count()) === 2))) throw new Error(`a prompt with no rule offers ${await detail.locator(".opt").count()} answers`);
@@ -576,6 +579,17 @@ await check("Always allow sends back what the prompt showed, and the prompt leav
     body: { tool: "Bash", input: PUSH.permission.input, rules: RULES, decision: "always" } };
   if (JSON.stringify(answers[1]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[1])}`);
   if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+// SKEIN-2127. What would make this fail: no way from the ask to an identity that is not made yet, one
+// that opens the page without its form, or one that answers the question.
+await check("the identity question leads to making an identity, and still waits after", async () => {
+  await page.locator("#inboxlist .qrow", { hasText: "alice and acme-bot" }).click();
+  await detail.locator(".opt", { hasText: "Add an identity" }).click();
+  if (!(await until(() => page.evaluate(() => NX.setting === "identities" && document.activeElement?.id === "idsname")))) {
+    throw new Error(`it opened ${await page.evaluate(() => `${NX.place}/${NX.setting}`)} with ${await page.evaluate(() => document.activeElement?.id || "nothing")} focused`);
+  }
+  await page.locator("#nav-inbox").click();
+  if ((await page.locator("#inboxlist .qrow", { hasText: "alice and acme-bot" }).count()) !== 1) throw new Error("the question is no longer listed");
 });
 // SKEIN-2031. What would make this fail: No identity not offered, sent to the row's reply path (it
 // has no ref) or sent as anything but an empty identity; or the identities never read.

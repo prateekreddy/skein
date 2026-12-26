@@ -12,7 +12,7 @@
 // only once the box's name is typed: `POST /api/boxes/<name>/destroy` with `{"name": <typed>}`,
 // which the server refuses otherwise. The words are cockpit/src/boxview.mjs's `destroyLoss`.
 //
-// Beside the push offer, "Save to this Mac" (SKEIN-1658): `POST /api/boxes/<name>/bundle` answers
+// Beside the push offer, "Download" (SKEIN-1658): `POST /api/boxes/<name>/bundle` answers
 // a git bundle of the branches no remote has and the browser saves it (`saveBoxToMac`, which the
 // repo page's Remove uses too). It is its own press and its own state: Delete neither waits on it
 // nor asks for it.
@@ -225,7 +225,7 @@ function boxEndHtml() {
         + `<div class="bsoffer">`
         + (l.push && running ? `<button type="button" class="btn" id="bspush">Ask its agent to push first</button>` : "")
         + (l.push && !running ? `<span class="dim" id="bspushnote">To push it first, start it again and push from inside it.</span>` : "")
-        + (saveOffered(boxEnd.loss) ? `<button type="button" class="btn" id="bssave" title="${esc(SAVE_SAYS)}"${boxSaving === name ? " disabled" : ""}>${boxSaving === name ? "Saving…" : "Save to this Mac"}</button>` : "")
+        + (saveOffered(boxEnd.loss) ? `<button type="button" class="btn" id="bssave" title="${esc(SAVE_SAYS)}"${boxSaving === name ? " disabled" : ""}>${boxSaving === name ? "Saving…" : "Download"}</button>` : "")
         + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div>`
         + (saveOffered(boxEnd.loss) ? `<div class="dim" id="bssavesays">${esc(SAVE_SAYS)}</div>` : "")
         + `</div>`
@@ -336,7 +336,7 @@ async function askAgentToPush(name) {
   else endSays(end, "Nothing was typed: its terminal is not connected. Once its Agent tab shows the agent again, press Ask its agent to push first again.", "bad");
   if (boxEnd === end) renderBoxEnd();
 }
-// ---------- Save to this Mac (SKEIN-1658) ----------
+// ---------- Download (SKEIN-1658) ----------
 // The bundle fetched and handed to the browser as a download; answers what to say about it, or
 // throws the server's reason. Shared with the repo page's Remove.
 async function saveBoxToMac(name) {

@@ -349,6 +349,7 @@ function renderInboxDetail(item, groups) {
   const perm = inboxPermission(item);
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
+      + (perm.says ? `<span class="idpsays"><span class="dim">The agent describes it as:</span> ${esc(perm.says)}</span>` : "")
       + (perm.what ? `<pre class="idinput">${esc(perm.what)}</pre>` : "") + `</div>`;
     if (perm.saves.length) {
       body += `<div class="idwhy idsaves"><span class="lab">Always allow would save</span>`
@@ -592,6 +593,7 @@ function ibAct(item, what) {
   const c = answers.choices[what];
   if (!c) return;
   if (c.open) openBox(c.open);
+  else if (c.identities) idsOpenAt(c.identities);
   else if (c.login) ibLogin(item, c.login);
   else if (c.restart) ibRestart(item, c.restart);
   else ibSend(item, c.send, c.label);

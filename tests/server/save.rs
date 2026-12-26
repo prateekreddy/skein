@@ -1,4 +1,4 @@
-//! "Save to this Mac" (SKEIN-1658): a box's branches that no remote has, as a git bundle the
+//! "Download" (SKEIN-1658): a box's branches that no remote has, as a git bundle the
 //! browser saves, from `POST /api/boxes/:name/bundle`.
 
 use super::*;

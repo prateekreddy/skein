@@ -49,7 +49,8 @@ function renderRail() {
   // With no repo yet (screen 15) the rail says where repos will be listed, above any archived ones.
   const empty = railEmpty({ filter: NX.filter, boxesRead: !!NX.boxesAt, reposRead: !!NX.reposAt, repos: NX.repos,
     archived: NX.archived, boxes: NX.boxes, listed: !!html });
-  if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
+  if (NX.unread.boxes && !NX.boxesAt) html = unreadNote("the boxes", NX.unread.boxes) + html;
+  else if (empty) html = `<div class="rempty" id="railempty">${esc(empty)}</div>` + html;
   redraw(railBody, html);
   // The Inbox's first two groups, each counted as it lists them (inbox.js): what needs you, and the
   // boxes finished and waiting for their next word.
@@ -148,12 +149,12 @@ for (const el of document.querySelectorAll(".navi[data-place]")) {
 // under them shows the rest (SKEIN-2085): a figure nobody has to act on is not worth a glance. Under,
 // because the rail's foot stays put and a gauge that turns high would push a button over them up.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
-function gaugeLine(key, pct, value, hint, cls = "") {
+function gaugeLine(key, pct, value, hint, cls = "", age = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
   const high = p >= GAUGE_HIGH;
   return `<div class="gauge${high ? " hot" : ""}${cls === "none" ? " none" : ""}" title="${esc(hint)}"${high || NX.gaugesAll ? "" : " hidden"}><span class="gk">${esc(key)}</span>`
     + `<span class="gbar"><span class="gfill${cls === "limit" ? " limit" : ""}" style="display:block;width:${p.toFixed(1)}%"></span></span>`
-    + `<span class="gv">${esc(value)}</span></div>`;
+    + `<span class="gv">${esc(value)}${age ? `<span class="gage">${esc(age)}</span>` : ""}</span></div>`;
 }
 function renderGauges() {
   const r = NX.res;
@@ -169,7 +170,7 @@ function renderGauges() {
   const now = Date.now() / 1000;
   for (const which of ["five_hour", "seven_day"]) {
     const g = limGauge(NX.limits, which, now);
-    rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
+    rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit", g.age));
   }
   redraw(document.getElementById("gauges"), rows.join("") + `<button type="button" class="gmore" id="gaugesmore" aria-expanded="${NX.gaugesAll}">`
     + `${NX.gaugesAll ? "Only the high gauges" : "All gauges"}</button>`);
@@ -181,6 +182,8 @@ document.getElementById("gauges").addEventListener("click", e => {
   renderGauges();
   saveView();
 });
+// A limit's age and its reset come with the clock, not with a reading.
+setInterval(renderGauges, 60000);
 // Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
 // has seen them", which is null here; a failed ask keeps the last reading up.
 async function loadLimits() {

@@ -125,7 +125,7 @@ git rev-parse -q --verify HEAD >/dev/null || {{ echo "its HEAD names no commit s
     )
 }
 
-/// "Save to this Mac" (SKEIN-1658): a git bundle, on stdout, of every local branch with a commit
+/// "Download" (SKEIN-1658): a git bundle, on stdout, of every local branch with a commit
 /// no remote-tracking ref has — the same `--branches --not --remotes` [`Unpushed::commits`]
 /// counts, so the button is offered for exactly the work the dialog says would be lost.
 ///
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(parse_unpushed(&["1".into(), "1".into()]), None);
     }
 
-    /// **"Save to this Mac" bundles every branch no remote has, and the file opens with a bare
+    /// **"Download" bundles every branch no remote has, and the file opens with a bare
     /// `git clone`** (SKEIN-1658), asked inside a running box and read from a stopped one's
     /// checkout from outside it. Real git, a scratch repository: `main` has a commit past
     /// `origin/main`, `pushed` is exactly its remote, and `feature`, checked out, has a commit and a

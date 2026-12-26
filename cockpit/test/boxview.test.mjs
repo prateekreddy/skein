@@ -294,16 +294,17 @@ test("a delete that left something to do says so by the box's name, and a clean 
   }
 });
 
-// "Save to this Mac" (SKEIN-1658). Fails if it is offered while the loss is still being asked or for
+// "Download" (SKEIN-1658). Fails if it is offered while the loss is still being asked or for
 // uncommitted changes alone (a bundle holds neither), withheld when the loss could not be read, or
 // if what is said afterwards stops naming the file, its branches and `git clone`.
-test("Save to this Mac is offered for commits no remote has, and says where the file went and how to open it", () => {
+test("Download is offered for commits no remote has, and says where the file went and how to open it", () => {
   assert.equal(saveOffered(undefined), false);
   assert.equal(saveOffered({ known: true, commits: 0, changes: 4, stashes: 1 }), false);
   assert.equal(saveOffered({ known: true, commits: 2, changes: 0, stashes: 0 }), true);
   assert.equal(saveOffered({ known: false, why: "no answer" }), true);
   assert.equal(saveOffered(null), true);
   assert.match(SAVE_SAYS, /git clone/);
+  assert.doesNotMatch(SAVE_SAYS, /Mac/, "a phone and a Linux machine are offered it too");
   assert.match(SAVE_SAYS, /Uncommitted changes and stashes are not in it/);
 
   assert.deepEqual(savedFile("web-main", "web-main-2026-12-11-0300.bundle", "work,fix%2Fa%20b"),

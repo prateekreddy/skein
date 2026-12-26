@@ -242,7 +242,7 @@ await check("each limit is the highest any box's status line saw this window, wi
   };
   // beta-docs saw the higher figures; alpha-main's status line redrew last with older ones, as an
   // idle box's does.
-  statusLine("beta-docs", now - 900, 90, 95);
+  statusLine("beta-docs", now - 600, 90, 95);
   statusLine("alpha-main", now - 60, 42, 61);
   await page.evaluate(() => loadMachine());
   const [clock, day] = await page.evaluate(([five, week]) => {
@@ -257,6 +257,25 @@ await check("each limit is the highest any box's status line saw this window, wi
   }))) throw new Error(`the limit gauges say ${JSON.stringify(await limitGauges())}, not ${JSON.stringify(want)}`);
   const hint = await page.locator("#gauges .gauge").nth(3).getAttribute("title");
   if (!/read from beta-docs's status line/.test(hint)) throw new Error(`its hover says ${JSON.stringify(hint)}`);
+});
+// SKEIN-2127. What would make this fail: the age left in the hover, which a phone does not have, or
+// drawn only when a gauge was read again.
+await check("a limit read hours ago says how long ago beside its figure, on a phone too", async () => {
+  const was = await page.evaluate(() => { const was = NX.limits; for (const w of ["five_hour", "seven_day"]) NX.limits = { ...NX.limits, [w]: { ...NX.limits[w], read_at: Math.floor(Date.now() / 1000) - 3 * 3600 } }; renderGauges(); return was; });
+  try {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width === 390) await page.evaluate(() => go("boxes"));
+      const ages = page.locator("#gauges .gauge .gage");
+      const said = await ages.allInnerTexts();
+      if (JSON.stringify(said) !== JSON.stringify(["3 h ago", "3 h ago"])) throw new Error(`at ${width}px the ages are ${JSON.stringify(said)}`);
+      for (const age of await ages.all()) if (!(await age.isVisible())) throw new Error(`at ${width}px an age is not on screen`);
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(was => { NX.limits = was; renderGauges(); go("inbox"); }, was);
+  }
+  if (await page.locator("#gauges .gage").count()) throw new Error("a reading of ten minutes ago has an age");
 });
 
 console.log("\nthe Fleet page");

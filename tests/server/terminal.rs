@@ -414,3 +414,90 @@ fn a_terminal_that_waited_out_a_delete_says_so_and_stops() {
         "{close:?} after {said}"
     );
 }
+
+/// **From the moment a create is taken, the board lists its box as starting and its terminal says it
+/// is being made** (SKEIN-2127): before the start has written any record, and once it has.
+///
+/// The launch is a stand-in that writes nothing until it is told to end. What would make this fail:
+/// the board listing only boxes with a record (the box is absent, and the page says it is not in the
+/// fleet), or the terminal answering "no record of a start having been attempted" in either half.
+#[test]
+fn a_box_just_asked_for_is_starting_before_its_start_has_a_record() {
+    let home = token_home("terminal-made");
+    let end = home.join("end");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env(
+                "SKEIN_LAUNCH_CMD",
+                format!(
+                    "for i in $(seq 600); do [ -e '{}' ] && exit 1; sleep 0.1; done",
+                    end.display()
+                ),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let json = "Content-Type: application/json\r\n";
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"notes","start":"empty"}}"#,
+    );
+    assert_eq!(code, 200, "{said}");
+    let state = || {
+        let (_, body) = http_get(&addr, "/api/boxes");
+        let rows = body[body.find('[').expect("a list of boxes")..].to_string();
+        let rows: serde_json::Value =
+            serde_json::from_str(&rows[..=rows.rfind(']').unwrap()]).unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["name"] == "notes-first")
+            .map(|b| b["state"].as_str().unwrap_or_default().to_string())
+    };
+    let being_made = |when: &str| {
+        let (said, close) = terminal_says(&addr, "/api/boxes/notes-first/terminal");
+        assert!(
+            said.contains("box notes-first is still being made")
+                && said.contains("watching the board for notes-first")
+                && !said.contains("no record of a start"),
+            "{when}: {said}"
+        );
+        assert!(
+            close.as_ref().is_some_and(|(_, why)| why == "wait-box"),
+            "{when}: {close:?}"
+        );
+    };
+    let (code, said) = http_post(
+        &addr,
+        "/api/boxes/notes-first/create",
+        json,
+        br#"{"repo":"notes"}"#,
+    );
+    assert_eq!(code, 202, "{said}");
+    assert_eq!(state().as_deref(), Some("starting"), "before any record");
+    being_made("before any record");
+
+    // The record a start writes, held by a process that is alive: this one.
+    let starts = home.join("starts");
+    std::fs::create_dir_all(&starts).unwrap();
+    let record = skein::state::starts::Starting::here();
+    std::fs::write(starts.join("notes-first.starting"), record.render()).unwrap();
+    std::fs::write(&end, "").unwrap();
+    for _ in 0..200 {
+        if http_get(&addr, "/api/acts/create-notes-first")
+            .1
+            .contains("ended")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(state().as_deref(), Some("starting"), "with a record");
+    being_made("with a record");
+}

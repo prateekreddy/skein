@@ -354,7 +354,7 @@ export function destroyArmed(name, typed) {
 // step: they read it and press Enter themselves.
 export const DESTROY_PUSH_ASK = "Before this box is deleted: commit what is worth keeping, push every branch that has commits no remote has, and tell me what you pushed and what you left.";
 
-// "Save to this Mac" (SKEIN-1658), the safe step offered beside a box's Delete and beside each box
+// "Download" (SKEIN-1658), the safe step offered beside a box's Delete and beside each box
 // in a repo's Remove: `POST /api/boxes/<name>/bundle` answers a git bundle of the branches with
 // commits no remote has, which the browser saves. A one-off file at the moment of removal, not a
 // backup, and removal never waits on it. Offered when the unpushed answer `u` counts a commit no
@@ -364,7 +364,7 @@ export function saveOffered(u) {
   if (u === undefined) return false;
   return !u || u.known !== true || u.commits > 0;
 }
-export const SAVE_SAYS = "Save to this Mac downloads its branches that have commits no remote has as one file, with their history, to open with git clone <file>. Uncommitted changes and stashes are not in it.";
+export const SAVE_SAYS = "Download saves its branches that have commits no remote has as one file, with their history, to open with git clone <file>. Uncommitted changes and stashes are not in it.";
 // The file's name and the branches it holds, from the answer's `X-Skein-File` and
 // `X-Skein-Branches` (percent-encoded, comma-separated), with a name of the page's own when the
 // header is missing.

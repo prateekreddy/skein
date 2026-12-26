@@ -441,10 +441,19 @@ test("a permission prompt is answered with what it showed, and always only when 
   }
   const none = inboxItems([prompt({ permission: { tool: "Read", input: { file_path: "/etc/hosts" }, rules: [], rule_lines: [], agent: "explore" } })])[0];
   assert.deepEqual(inboxAnswers(none, null).choices.map(c => c.label), ["Allow", "Deny"]);
-  assert.deepEqual(inboxPermission(none), { tool: "Read", what: "/etc/hosts", agent: "explore", saves: [] });
+  assert.deepEqual(inboxPermission(none), { tool: "Read", what: "/etc/hosts", says: "", agent: "explore", saves: [] });
   assert.deepEqual(inboxPermission(item).saves, ["allow Bash(git push:*)"]);
   const odd = inboxItems([prompt({ permission: { tool: "mcp__x", input: { a: 1 }, rules: [], rule_lines: [], agent: "" } })])[0];
   assert.equal(inboxPermission(odd).what, '{\n  "a": 1\n}');
+});
+
+// SKEIN-2127. What would make it fail: the agent's words for a command left out, or said a second
+// time over an input that is shown whole.
+test("a permission prompt carries the agent's own description of the command, once", () => {
+  assert.equal(inboxPermission(inboxItems([prompt()])[0]).says, "push");
+  const whole = inboxPermission(inboxItems([prompt({ permission: { tool: "Task", input: { description: "look at it", prompt: "x" }, rules: [], rule_lines: [], agent: "" } })])[0]);
+  assert.equal(whole.says, "");
+  assert.match(whole.what, /look at it/);
 });
 
 // The agent's own question dialog, carried out as a permission row whose tool is AskUserQuestion
@@ -524,8 +533,19 @@ test("a repo waiting for its identity is a question answered with an identity or
   assert.deepEqual(inboxAnswers(q, inboxRecord(q, {})).choices, [], "nothing to press until the identities are read");
   const lists = { identities: [{ id: "me", name: "Personal" }, { id: "bot", name: "" }] };
   const { choices } = inboxAnswers(q, inboxRecord(q, lists));
-  assert.deepEqual(choices.map(c => [c.label, c.send.body.identity]), [["Personal", "me"], ["bot", "bot"], ["No identity", ""]]);
-  assert.deepEqual([...new Set(choices.map(c => c.send.url))], ["/api/repos/web/settings"]);
+  const sent = choices.filter(c => c.send);
+  assert.deepEqual(sent.map(c => [c.label, c.send.body.identity]), [["Personal", "me"], ["bot", "bot"], ["No identity", ""]]);
+  assert.deepEqual([...new Set(sent.map(c => c.send.url))], ["/api/repos/web/settings"]);
+});
+
+// SKEIN-2127. What would make it fail: a person with no identity yet offered No identity alone, or
+// the way to add one answering the question.
+test("a repo waiting for its identity can be given one that is not made yet", () => {
+  const q = inboxItems([row("identity", { name: "web", id: "web", headline: "No GitHub identity is chosen for web." })])[0];
+  const { choices } = inboxAnswers(q, inboxRecord(q, { identities: [] }));
+  assert.deepEqual(choices.map(c => c.label), ["Add an identity", "No identity"]);
+  assert.equal(choices[0].identities, "new");
+  assert.equal(choices[0].send, undefined);
 });
 
 // SKEIN-1646: a box's ask to change a standing rule, as `request::waiting::rules` spells its row.

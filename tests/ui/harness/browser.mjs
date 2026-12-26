@@ -205,6 +205,21 @@ export function settler(page, ms = 700) {
   return (n = ms) => page.waitForTimeout(n);
 }
 
+/** The hints on screen that their field is too narrow to show, each with its width and the room it has. */
+export function hintsCut(page) {
+  return page.evaluate(() => {
+    const pen = document.createElement("canvas").getContext("2d");
+    return [...document.querySelectorAll("input[placeholder]")].filter(e => e.offsetWidth && e.placeholder).map(e => {
+      const how = getComputedStyle(e);
+      pen.font = how.font;
+      // Not from `clientWidth`, which leaves a field's padding out in some Chromiums and not in others.
+      const edges = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(how[k]), 0);
+      return { hint: e.placeholder, wide: Math.round(pen.measureText(e.placeholder).width),
+        room: Math.round(e.getBoundingClientRect().width - edges) };
+    }).filter(h => h.wide > h.room);
+  });
+}
+
 /** The trimmed text of one selector, or "" when nothing matches. */
 export function texter(page) {
   return async sel => ((await page.$eval(sel, e => e.textContent).catch(() => "")) || "").trim();

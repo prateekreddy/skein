@@ -86,6 +86,7 @@
   .gauge.hot .gfill { background:var(--waiting); }
   .gauge .gv { flex:0 0 84px; text-align:right; white-space:nowrap; font-family:var(--mono); font-size:11px; color:var(--text-2); }
   .gauge.none .gv { color:var(--dim); font-family:var(--ui); }
+  .gauge .gage { display:block; color:var(--dim); font-family:var(--ui); }
   .gauge[hidden] { display:none; }
   .gmore { align-self:flex-start; padding:0; border:0; background:none; color:var(--dim); font-size:11px; cursor:pointer; }
   .gmore:hover { color:var(--text); }
@@ -480,6 +481,7 @@
   .bsv select, .bsv input { height:28px; max-width:220px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
                             background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
   .bsv input { width:120px; }
+  #fleetset .bsv input { width:200px; }   /* as wide as its longest hint, "70% of the boxes' share" */
   .bspair { display:flex; flex-direction:column; gap:4px; }
   .bspair input { width:200px; }
   .bsv select:focus, .bsv input:focus { outline:none; border-color:var(--accent); }

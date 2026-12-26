@@ -250,7 +250,8 @@ depends_on = []
 # no turn of its agent watching them (SKEIN-1523). `jobs` reads nothing of the board, so the edge
 # closes no cycle.
 # `state` for the box status noun (SKEIN-1516): the row's word is `state::box_status::derive`'s.
-depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "state", "util"]
+# `act` for a create this server is running whose start has written no record yet (SKEIN-2127).
+depends_on = ["act", "diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "state", "util"]
 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
