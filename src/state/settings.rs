@@ -95,10 +95,11 @@ pub struct Config {
     /// and a single `cargo build` takes the fleet down with it.
     #[serde(default = "default_fleet_memory")]
     pub fleet_memory: String,
-    /// CPUs for the fleet sandbox (`sbx --cpus`). Empty ⇒ every host CPU but one.
+    /// CPUs for the fleet sandbox (`sbx --cpus`). Empty ⇒ skein names none, and the sandbox gets
+    /// every CPU of the host.
     ///
-    /// Leaving one back is what keeps the machine answering while the fleet is busy: `--cpus 0`
-    /// means *all* of them, and a fleet compiling on every core makes the host's own UI stutter.
+    /// A fleet compiling on every one of them makes the host's own UI stutter. One fewer than the
+    /// host has keeps it answering, and that is the person's to set.
     #[serde(default)]
     pub fleet_cpus: String,
     /// Root filesystem size for the fleet sandbox, e.g. "60g". Empty ⇒ sbx's default of 20 GB.

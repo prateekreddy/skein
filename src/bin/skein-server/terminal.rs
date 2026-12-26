@@ -93,7 +93,7 @@ async fn terminal_session(
     // never meant to exist. Say what is wrong once and stop, rather than forever and mislead.
     let boxed = name.clone();
     if let Ok(Some(why)) =
-        tokio::task::spawn_blocking(move || skein::board::absent_box_reason(&boxed)).await
+        tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
     {
         // `why` is the best recovery sentence skein has — it names the command to run and the
         // command NOT to run. What it could not say is that nobody has to come back here
@@ -132,7 +132,7 @@ async fn terminal_session(
     // nothing to attach to and nothing to try again.
     let boxed = name.clone();
     if let Ok(Some(absent)) =
-        tokio::task::spawn_blocking(move || skein::board::absent_box_reason(&boxed)).await
+        tokio::task::spawn_blocking(move || skein::fleet::absent_box_reason(&boxed)).await
     {
         let why = match ensured {
             Ok(Err(why)) => format!("{why}\r\n"),

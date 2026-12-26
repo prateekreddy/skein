@@ -2775,6 +2775,91 @@ mod tests {
         }
     }
 
+    /// **While a box whose last start failed is started again, its row says starting and nothing of
+    /// that failure, and a start that fails too is on the row with its own reason** (SKEIN-2134), for
+    /// each way a start begins: `skein start`, a terminal opened on the box, its Restart, and the
+    /// restart that Restart all and an update make.
+    ///
+    /// A first step stands in for a start's work: it reads the row, and fails or goes on.
+    ///
+    /// What would make it fail: any of them running with no start record (the row says failed, and
+    /// the old reason), or its failure not kept (the row goes back to the old reason).
+    #[test]
+    fn a_box_started_again_after_a_failed_start_never_shows_the_old_reason() {
+        use crate::fleet::steps::{in_place::with_one_first, Left};
+        type Way = fn(&crate::util::Name) -> Result<(), String>;
+        type Row = (String, Option<String>);
+        const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
+        static DURING: std::sync::Mutex<Vec<Row>> = std::sync::Mutex::new(Vec::new());
+        fn row() -> Row {
+            let rows = crate::board::load_views();
+            let row = rows
+                .into_iter()
+                .find(|v| v.name == "thing-x")
+                .expect("a row");
+            (row.state, row.failure)
+        }
+        let ways: [(&str, Way); 4] = [
+            ("skein start", |name| bring_box_up(name, None).map(drop)),
+            ("a terminal", |name| {
+                crate::fleet::ensure_box_session(name).map(drop)
+            }),
+            ("Restart", |name| restart_box(name, None, WHY).map(drop)),
+            ("Restart all and an update", |name| {
+                restart_box_and_reopen(name, WHY).map(drop)
+            }),
+        ];
+        let first = |run| crate::fleet::StartStep {
+            key: "made-up",
+            doing: "Doing what a test made up",
+            what_to_do: "Nothing.",
+            left: Left::Nothing,
+            before_stop: true,
+            not_for: &[],
+            run,
+        };
+        let _g = env_lock();
+        let mut wrong = Vec::new();
+        for (way, start) in ways {
+            let fleet = one_box(false, || {});
+            // Coarse file clocks: the failure is visibly later than the box's placement.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            crate::fleet::remember_start_failure("thing-x", "the old reason");
+            assert_eq!(row(), ("failed".into(), Some("the old reason".into())));
+
+            let refused = first(|_| {
+                DURING.lock().unwrap().push(row());
+                Err("the new reason".into())
+            });
+            with_one_first(refused, || start(&fleet.name)).expect_err(way);
+            let starting: Row = ("starting".into(), None);
+            let during = DURING.lock().unwrap().remove(0);
+            if during != starting {
+                wrong.push(format!("{way}, while it is started again: {during:?}"));
+            }
+            if row() != ("failed".into(), Some("the new reason".into())) {
+                wrong.push(format!("{way}, once that has failed: {:?}", row()));
+            }
+
+            let goes_on = first(|_| {
+                DURING.lock().unwrap().push(row());
+                Ok(())
+            });
+            with_one_first(goes_on, || start(&fleet.name)).expect(way);
+            let during = DURING.lock().unwrap().remove(0);
+            if during != starting {
+                wrong.push(format!(
+                    "{way}, while it is started a third time: {during:?}"
+                ));
+            }
+            let up = row();
+            if up.0 == "failed" || up.1.is_some() {
+                wrong.push(format!("{way}, once it is up: {up:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// **A box being deleted stays gone, whatever start of it was asked for meanwhile**
     /// (SKEIN-2065): a terminal left open on it, `skein start`, and both restarts. Each was asked for
     /// while the teardown ran, so it had read the box as there, and each says the box was deleted. No

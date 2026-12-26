@@ -20,8 +20,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// Whether this is a whole start somebody asked for: shown on the board while it runs, and its
-    /// failure kept there.
+    /// Whether this is a whole start somebody asked for ([`Start::shown`]).
     fn asked(self) -> bool {
         matches!(self, Kind::Asked | Kind::Restart)
     }
@@ -224,6 +223,9 @@ pub(crate) struct Start<'a> {
     /// The box has been stopped, looked at and given its disk project: what follows is done to it.
     pub(in crate::fleet) settled: bool,
     pub(in crate::fleet) starting: Starting,
+    /// Whether the board shows this start and keeps its failure: one that was asked for, and one a
+    /// terminal makes of a box whose last start failed, whose reason it answers (SKEIN-2134).
+    pub(in crate::fleet) shown: bool,
     pub(in crate::fleet) refresh: Option<MirrorRefresh>,
     /// Whether the box was given tokens for a route behind the broker.
     pub(in crate::fleet) broker: Option<bool>,
@@ -256,6 +258,7 @@ impl<'a> Start<'a> {
             found: None,
             settled: false,
             starting: Starting::unrecorded(),
+            shown: kind.asked(),
             refresh: None,
             broker: None,
             anchor: (0, 0),
@@ -268,8 +271,10 @@ impl<'a> Start<'a> {
     pub(crate) fn run(mut self) -> Result<Vec<String>, String> {
         // First, so a fenced fleet writes nothing to a volume that is not its own.
         crate::fence::ensure_may_start(&skein_home()).map_err(|why| self.told(why))?;
-        if self.kind.asked() {
+        self.shown |= self.kind == Kind::Reopened && start_failure_now(self.name).is_some();
+        if self.shown {
             self.starting = Starting::begin(self.name);
+            self.starting.quiet = !self.kind.asked();
         }
         let act = match self.kind {
             Kind::Reopened => crate::operation::BoxLifecycle::Relaunch,
@@ -305,8 +310,9 @@ impl<'a> Start<'a> {
             // row would read as failed for this (SKEIN-2062). Whoever asked is told.
             (Kind::Restart, None) => fleet_liveness().get(self.name.as_str()) != Some(&true),
             (Kind::Restart, Some(_)) => !self.not_restarted,
-            // Only where the box is left running without something (SKEIN-1922): before that the
-            // terminal says it, and the box is as down as it was.
+            // Of a box that was only stopped, no more than one left running without something
+            // (SKEIN-1922): before that the terminal says it, and the box is as down as it was.
+            (Kind::Reopened, _) if self.shown => true,
             (Kind::Reopened, _) => self.starting.step.get().is_some_and(StartStep::box_is_up),
             // Its box is in no list here. The machine that sent the job is told, and keeps it with
             // the job (`remotejob::FarJob::why`).
@@ -814,10 +820,21 @@ pub(crate) mod in_place {
             const { std::cell::Cell::new(None) };
     }
 
+    fn copied() -> impl Iterator<Item = StartStep> {
+        super::STEPS.iter().map(|s| StartStep { ..*s })
+    }
+
     /// The list with `step` added at its end, while `run` runs.
     pub(crate) fn with_one_more<T>(step: StartStep, run: impl FnOnce() -> T) -> T {
-        let copied = super::STEPS.iter().map(|s| StartStep { ..*s });
-        let steps: Vec<StartStep> = copied.chain([step]).collect();
+        with(copied().chain([step]).collect(), run)
+    }
+
+    /// The list with `step` added before the others, while `run` runs.
+    pub(crate) fn with_one_first<T>(step: StartStep, run: impl FnOnce() -> T) -> T {
+        with([step].into_iter().chain(copied()).collect(), run)
+    }
+
+    fn with<T>(steps: Vec<StartStep>, run: impl FnOnce() -> T) -> T {
         STEPS.with(|s| s.set(Some(Box::leak(steps.into_boxed_slice()))));
         let out = run();
         STEPS.with(|s| s.set(None));
