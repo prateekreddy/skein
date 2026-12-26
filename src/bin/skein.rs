@@ -53,6 +53,11 @@ fn main() {
             .collect();
         skein::fleet::boxrequest::run(&rest);
     }
+    // Whether a request is the owner's, for the doorway while no build starts: before the volume is
+    // looked at, since a volume that is refused is one reason none does.
+    if std::env::args().nth(1).as_deref() == Some(skein::apiauth::VERB) {
+        skein::apiauth::run();
+    }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
     // deadline ends the work and not the shell in front of it (SKEIN-912) — which also takes that

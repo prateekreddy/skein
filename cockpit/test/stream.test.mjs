@@ -106,3 +106,11 @@ test("a server that is still starting is said in its own words", () => {
     "skein is starting. It is mending the fleet. To start skein again, run this on your host: sbx exec f x");
   for (const other of [null, {}, { error: "no" }]) assert.equal(startingLine(other, true), null);
 });
+
+// Fails on: a stopped skein not said, or its owner not told what starts it.
+test("a skein that is stopped is said, and to its owner with what starts it", () => {
+  const said = { error: "The cockpit is not running.", stopped: true };
+  assert.equal(startingLine({ ...said, command: "sbx exec f x" }, true),
+    "The cockpit is not running. To start skein again, run this on your host: sbx exec f x");
+  assert.equal(startingLine(said, true), "The cockpit is not running.");
+});

@@ -63,8 +63,9 @@ repairs on, and one that never ends them does not work. If it exits first, or ha
 answer after `ANSWER_SECONDS`, the doorway swaps the two links and starts `previous` instead, and
 writes what happened to `release-state` beside them, where the install's closing check and the
 cockpit read it. If `previous` does not answer either, or there is
-none, the links are put back as the install left them and the doorway itself answers every request
-with one page: both errors, and the command that makes it try again. Only a reload ends that, and
+none, the links are put back as the install left them and the doorway itself answers every request:
+that skein is stopped, and to its owner alone both errors and the command that makes it try again
+(`stopped_answer`). Only a reload ends that, and
 when the build it starts then answers, the `stopped` record goes too. What is written is the event
 alone, which build failed and why: which build serves is the `current` link.
 
@@ -524,10 +525,6 @@ def answers(state: dict, port: int):
         time.sleep(0.5)
 
 
-def escape(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-
-
 def fleet_sandbox() -> str:
     """The fleet sandbox's name, from the config the server reads, for the command on the page."""
     try:
@@ -552,34 +549,114 @@ def retry_command(start_door: str) -> str:
     return f"sbx exec {fleet_sandbox()} {start_door}"
 
 
-def stopped_page(skein_dir: str, failures: list) -> bytes:
-    """The one page served when no build answers: each build and why, and the command to retry."""
-    retry = retry_command(os.path.join(skein_dir, "start-door.sh"))
-    log = os.path.join(os.environ.get("SKEIN_HOME", "") or "$SKEIN_HOME", "server.log")
-    items = "".join(f"<li><b>{escape(build)}</b>: {escape(why)}.</li>" for build, why in failures)
+# What whoever asks is told while no build answers. `skein_home` is mounted from `~/.skein` whichever
+# way the fleet runs, and `start_with_fallback` ends the log with the command.
+STOPPED = (
+    "skein is stopped. If it is yours, the end of ~/.skein/server.log, on the computer it runs on, "
+    "says how to start it."
+)
+
+
+def stopped_for_owner(skein_dir: str, failures: list) -> dict:
+    """What the owner is told: each build and why it did not answer, the log, and the command."""
     if len(failures) > 1:
         lead = "The cockpit is not running: neither the new build nor the one before it answered."
     else:
         lead = "The cockpit is not running: the new build did not answer, and there is no earlier build to go back to."
+    return {
+        "error": lead,
+        "stopped": True,
+        "builds": [{"build": build, "why": why} for build, why in failures],
+        "log": os.path.join(os.environ.get("SKEIN_HOME", "") or "$SKEIN_HOME", "server.log"),
+        "command": retry_command(os.path.join(skein_dir, "start-door.sh")),
+    }
+
+
+# The page every address that is no API route gets, the same to everybody: it asks with what the
+# browser holds (`src/web/next/noauth.js`), or with the link's token, and draws what it is told. It
+# goes by itself once anything but this answers.
+STOPPED_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>skein is not running</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem;overflow-wrap:anywhere}
+pre{background:#eee;padding:.75rem;white-space:pre-wrap;user-select:all}@media (prefers-color-scheme:dark)
+{body{background:#111;color:#ddd}pre{background:#222}}</style></head><body>
+<h1>skein is not running</h1><p id="said">""" + STOPPED + """</p><div id="how"></div>
+<script>
+const link = (/[?&]t=([\\w-]+)/.exec(location.search) || [])[1];
+const headers = link ? { authorization: `Bearer ${link}` } : {};
+try { const key = localStorage.getItem("skein_page"); if (key) headers["x-skein-page"] = key; } catch {}
+const el = (tag, ...inside) => { const e = document.createElement(tag); e.append(...inside); return e; };
+async function look() {
+  let answer;
+  try { answer = await fetch("/api/fleet/owner", { headers }); } catch { return; }
+  const said = await answer.json().catch(() => null);
+  if (!said?.stopped) return location.reload();
+  const how = document.getElementById("how");
+  if (!said.command || how.childElementCount) return;
+  document.getElementById("said").textContent = said.error;
+  how.append(
+    el("ul", ...said.builds.map(b => el("li", el("b", b.build), `: ${b.why}.`))),
+    el("p", "What each one printed is in ", el("code", said.log),
+      ". When you have dealt with it, run this on your host to start skein again:"),
+    el("pre", said.command));
+}
+look();
+setInterval(look, 5000);
+</script></body></html>
+"""
+
+
+def is_owners(skein_dir: str, head: bytes) -> bool:
+    """Whether a request is the owner's, which `skein` decides by the rules the server has
+    (`apiauth::asked_by_owner`). This process neither reads the token nor keeps what it was sent.
+
+    The build before is asked when the new one's `skein` gives neither answer, as one that cannot
+    run does not. When neither can say, nobody is the owner, and `STOPPED` says where to look.
+    """
+    import subprocess
+
+    # Without a credential nobody is, and a stranger costs no process.
+    names = {line.split(b":", 1)[0].strip().lower() for line in head.split(b"\r\n")[1:]}
+    if not names & {b"authorization", b"cookie"}:
+        return False
+    # As `spawn` sets it: the switch that turns the token off is refused here too.
+    env = dict(os.environ, SKEIN_LISTEN_INHERITED_ONLY="1")
+    for link in ("current", "previous"):
+        try:
+            said = subprocess.run(
+                [os.path.join(skein_dir, link, "skein"), "asked-by-owner"],
+                input=head, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=5,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if said in (b"yes", b"no"):
+            return said == b"yes"
+    return False
+
+
+def stopped_answer(skein_dir: str, head: bytes, owners: dict) -> bytes:
+    """The whole answer to one request while no build answers: `owners` to the owner's."""
+    import json
+
+    target = (head.split(b" ", 2) + [b"", b""])[1]
+    if target.startswith(b"/api/"):
+        kind = "application/json"
+        said = owners if is_owners(skein_dir, head) else {"error": STOPPED, "stopped": True}
+        body = json.dumps(said).encode()
+    else:
+        kind, body = "text/html; charset=utf-8", STOPPED_PAGE.encode()
     return (
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>skein is not running</title>"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem}"
-        "pre{background:#eee;padding:.75rem;overflow-x:auto}@media (prefers-color-scheme:dark)"
-        "{body{background:#111;color:#ddd}pre{background:#222}}</style></head><body>"
-        f"<h1>skein is not running</h1><p>{escape(lead)}</p><ul>{items}</ul>"
-        f"<p>What each one printed is in <code>{escape(log)}</code>. "
-        "When you have dealt with it, run this on your host to try both again, newest first:</p>"
-        f"<pre>{escape(retry)}</pre></body></html>"
-    ).encode()
+        f"HTTP/1.1 503 Service Unavailable\r\nContent-Type: {kind}\r\n"
+        f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
+        "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; "
+        "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
+        "frame-ancestors 'none'\r\nConnection: close\r\n\r\n"
+    ).encode() + body
 
 
-def serve_stopped(door: socket.socket, page: bytes, state: dict) -> None:
-    """Answer every request with `page` until a reload. The doorway's only HTTP, and only here."""
-    head = (
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\n"
-        f"Content-Length: {len(page)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-    ).encode()
+def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict) -> None:
+    """Answer every request with `stopped_answer` until a reload. The doorway's only HTTP, and only
+    here."""
     door.settimeout(0.5)
     try:
         while not state["reload"]:
@@ -591,14 +668,17 @@ def serve_stopped(door: socket.socket, page: bytes, state: dict) -> None:
                 time.sleep(0.1)
                 continue
             try:
-                conn.settimeout(2)
+                # Two seconds for the whole request: the next caller waits behind this one.
+                until = time.monotonic() + 2
                 got = b""
                 while b"\r\n\r\n" not in got and len(got) < 65536:
+                    conn.settimeout(max(0.01, until - time.monotonic()))
                     more = conn.recv(4096)
                     if not more:
                         break
                     got += more
-                conn.sendall(head + page)
+                conn.settimeout(2)
+                conn.sendall(stopped_answer(skein_dir, got.split(b"\r\n\r\n", 1)[0], owners))
             except OSError:
                 pass
             finally:
@@ -655,7 +735,13 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
         # Which build is the one before is the `previous` link, which the swap above put back.
         fields["previous_why"] = failures[1][1]
     record(skein_dir, fields)
-    serve_stopped(door, stopped_page(skein_dir, failures), state)
+    owners = stopped_for_owner(skein_dir, failures)
+    # The last thing in the log until a reload, which is where `STOPPED` sends an owner.
+    sys.stderr.write(
+        "server-doorway: skein is stopped. When you have dealt with it, run this on your host to "
+        f"start skein again: {owners['command']}\n"
+    )
+    serve_stopped(door, skein_dir, owners, state)
     return False
 
 

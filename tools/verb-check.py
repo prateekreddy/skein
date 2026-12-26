@@ -20,7 +20,7 @@ with a `=>`, before it. Crude on purpose, since a stricter parse of Rust would b
 keep in step with the first. Plus the verbs `main` answers before its dispatch, each read from its
 constant while `main` still compares with it: `skein::scope::VERB` (SKEIN-1898),
 `skein::fleet::boxstart::VERB`, `skein::fleet::boxrequest::VERB` and
-`skein::fleet::boxcgroup::VERB` (SKEIN-1518).
+`skein::fleet::boxcgroup::VERB` (SKEIN-1518), and `skein::apiauth::VERB`.
 
 Usage:
     python3 tools/verb-check.py      # non-zero, and every line that names a verb skein lacks
@@ -50,6 +50,7 @@ def verbs():
         ("src/fleet/boxstart.rs", "fleet::boxstart"),
         ("src/fleet/boxrequest.rs", "fleet::boxrequest"),
         ("src/fleet/boxcgroup.rs", "fleet::boxcgroup"),
+        ("src/apiauth.rs", "apiauth"),
     ):
         if f"== Some(skein::{module}::VERB)" in cli:
             m = re.search(r'^\s*pub const VERB: &str = "([a-z-]+)";', read(path), re.M)

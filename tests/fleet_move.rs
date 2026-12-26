@@ -1399,11 +1399,16 @@ impl Install {
 
     /// The status line and body of `GET /` on the cockpit's port, asked with no token.
     fn page(&self) -> Option<String> {
+        self.asked("GET / HTTP/1.0\r\n\r\n")
+    }
+
+    /// What the port answers to `request`, whole.
+    fn asked(&self, request: &str) -> Option<String> {
         use std::io::{Read, Write};
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
         let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
         s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        write!(s, "GET / HTTP/1.0\r\n\r\n").ok()?;
+        write!(s, "{request}").ok()?;
         let mut reply = String::new();
         s.read_to_string(&mut reply).ok()?;
         Some(reply)
@@ -1679,15 +1684,19 @@ fn an_update_whose_build_never_gets_past_starting_leaves_the_cockpit_on_the_buil
     }
 }
 
-/// **When neither build answers, the doorway serves one page with both errors and the command
-/// that tries again** (SKEIN-1557). The build before is made unable to start too, as a build would
+/// **When neither build answers, the doorway tells the owner both errors and the command that tries
+/// again, and anybody else only that skein is stopped and where its owner finds that** (SKEIN-1557,
+/// SKEIN-2135). Who is the owner is for the real `skein` to say, from either build; with none that
+/// runs nobody is, and the log still ends with the command. The build before is made unable to start too, as a build would
 /// be that refuses what the new one did to the volume.
 ///
 /// Then the new build is mended and the retry the page names is run: it answers, and the `stopped`
 /// record goes with it (SKEIN-1516), since nothing else would remove it before the next install.
 ///
 /// What would make it fail: the doorway going back to restarting a server that never answers, so
-/// the port accepts and says nothing (no page); a page naming only one of the two builds; the
+/// the port accepts and says nothing (no page); the owner told of only one of the two builds; the
+/// command, a build or the log's path in the page or in an answer to a stranger; two strangers told
+/// different things; everybody the owner where the token is switched off; `skein` not asked, or only the new build's; the command not in the log; the
 /// links left pointing at the old build, so the retry it names would not try the new one first;
 /// the record naming the build before, which is the `previous` link's to say; or the `stopped`
 /// record left after the retry answered.
@@ -1735,17 +1744,88 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
         page.starts_with("HTTP/1.1 503"),
         "the door did not answer with the page saying nothing is running:\n{page}\n{said}"
     );
-    for want in [
-        "neither the new build nor the one before it answered",
-        "<b>broken2</b>: it exited with status 1 before answering.",
-        "<b>aaaa111</b>: it exited with status 3 before answering.",
-        "start-door.sh",
-    ] {
-        assert!(
-            page.contains(want),
-            "the page does not say {want:?}:\n{page}"
-        );
+    let ask = |headers: &str| {
+        let request = format!("GET /api/fleet/owner HTTP/1.0\r\n{headers}\r\n");
+        let raw = fleet.asked(&request).expect("the doorway answers");
+        assert!(raw.starts_with("HTTP/1.1 503"), "{raw}");
+        serde_json::from_str::<serde_json::Value>(raw.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let token = skein::secret::Secret::new(TOKEN);
+    let bearer = format!("Authorization: Bearer {TOKEN}\r\n");
+    let cookie = format!(
+        "Cookie: {}={}\r\n",
+        skein::apiauth::COOKIE,
+        skein::apiauth::session_cookie(&token).expose()
+    );
+    let key = format!(
+        "{}: {}\r\n",
+        skein::apiauth::PAGE_HEADER,
+        skein::apiauth::page_key(&token).expose()
+    );
+    let stranger = ask("");
+    assert_eq!(stranger["stopped"], true);
+    assert_eq!(stranger.as_object().unwrap().len(), 2, "{stranger}");
+    let where_it_is = stranger["error"].as_str().unwrap();
+    assert!(where_it_is.contains("server.log"), "{stranger}");
+    assert!(page.contains(where_it_is), "{page}");
+    for owners in ["broken2", "aaaa111", "start-door.sh", TOKEN] {
+        assert!(!page.contains(owners), "the page says {owners:?}:\n{page}");
     }
+    // The stand-in's `skein` says nothing, so there is no telling the owner; the log tells them.
+    assert_eq!(ask(&bearer), stranger);
+    let log = fs::read_to_string(fleet.home.join("server.log")).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(last.contains("start-door.sh"), "the log ends with: {last}");
+
+    let real = |release: &str| {
+        let at = fleet.fleet_root.join(".skein").join(release).join("skein");
+        let staged = at.with_extension("new");
+        fs::copy(env!("CARGO_BIN_EXE_skein"), &staged).unwrap();
+        fs::rename(&staged, &at).unwrap();
+    };
+    for release in ["previous", "current"] {
+        real(release);
+        for owner in [bearer.clone(), format!("{cookie}{key}")] {
+            let told = ask(&owner);
+            assert_eq!(told["stopped"], true);
+            assert_eq!(
+                told["builds"],
+                serde_json::json!([
+                    {"build": "broken2", "why": "it exited with status 1 before answering"},
+                    {"build": "aaaa111", "why": "it exited with status 3 before answering"},
+                ]),
+                "asked of {release}: {told}"
+            );
+            let command = told["command"].as_str().unwrap();
+            assert!(command.contains("start-door.sh") && last.ends_with(command));
+            assert!(!told.to_string().contains(TOKEN), "{told}");
+        }
+        let near = format!("Authorization: Bearer {}x\r\n", &TOKEN[..TOKEN.len() - 1]);
+        for other in [
+            near,
+            "Authorization: Bearer no\r\n".into(),
+            cookie.clone(),
+            key.clone(),
+        ] {
+            assert_eq!(ask(&other), stranger, "told to {other:?}");
+        }
+    }
+    let log = fs::read_to_string(fleet.home.join("server.log")).unwrap();
+    assert!(!log.contains(TOKEN), "the token is in the log");
+    // The switch that turns the token off makes nobody the owner here, as it does not in the server.
+    let asks = "import runpy, sys\nd = runpy.run_path(sys.argv[1])\n\
+                print(d['is_owners'](sys.argv[2], b'GET / HTTP/1.0\\r\\nCookie: a=b'))";
+    let out = Command::new("python3")
+        .args(["-c", asks])
+        .arg(fleet.doorway())
+        .arg(fleet.fleet_root.join(".skein"))
+        .env("SKEIN_HOME", &fleet.home)
+        .env("SKEIN_NO_API_AUTH", "1")
+        .env_remove(skein::doorway::INHERITED_ONLY)
+        .env_remove(skein::apiauth::IN_BOX)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "False\n", "{out:?}");
     assert!(
         fleet.link("current").starts_with("releases/broken2"),
         "the links were left on the old build, so the retry would not try the new one first: \

@@ -69,8 +69,10 @@ export function lostLine(since, held, now, localStamp) {
 
 // The same across the top when the server answers that it is still starting: `said` is that refusal's
 // answer (`starting`, src/bin/skein-server/starting.rs), whose words say which step it is on, and
-// what to run when that step has taken too long. Null when it is no such answer.
+// what to run when that step has taken too long. Or that it is stopped, with what starts it
+// (`stopped_for_owner`, src/server-doorway.py). Null when it is no such answer.
 export function startingLine(said, held) {
+  if (said?.stopped === true) return said.command ? `${said.error} To start skein again, run this on your host: ${said.command}` : said.error;
   if (!said || said.starting !== true) return null;
   return `${said.error} ${held ? "What is shown is from before that. " : ""}`
     + (said.slow && said.command ? `To start skein again, run this on your host: ${said.command}` : "This page goes on by itself when it is ready.");

@@ -291,6 +291,7 @@ const BROWSER_SUITES: &[&str] = &[
     // and until the ordinary page; the line across an open page; and what a step that has taken too
     // long says to run (SKEIN-2120).
     "starting",
+    "stopped",
     // "Restart on new build" against a real doorway: an old build running, a new one installed, one
     // click, and the same page served by the new build; and a server with no doorway, which is
     // told so rather than sent anything (SKEIN-1029).
