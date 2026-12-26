@@ -100,7 +100,7 @@ impl Found {
             }
             stale.procs = procs_in(&dir);
             stale.memory_bytes = memory_current(&dir);
-            stale.procs > 0
+            true
         });
         self
     }
