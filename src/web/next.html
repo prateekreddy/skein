@@ -7493,6 +7493,14 @@ function repoMovePoll() {
 function repoMoveWaitTick() {
   if (MV.phase !== "waiting") return;
   if (moveInFlight(NX.boxes, NX.jobs, MV.id, groupOf).says) { renderRepoMove(); return; }
+  // The passphrase was changed while it waited and cannot seal the file: the wait ends and says so,
+  // since nothing after this would start the move.
+  if (MV.to === "file" && movePassProblem(MV.pass, MV.again)) {
+    MV.phase = "choose";
+    MV.said = "The agents have finished, and the move did not start: the passphrase is not ready. Nothing was stopped.";
+    renderRepoMove();
+    return;
+  }
   repoMoveStart();
 }
 async function repoMoveCancel() {

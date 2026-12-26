@@ -23,6 +23,7 @@
 // - `moveSteps` reading `check` as not begun: "… and its steps tick as the move to it goes".
 // - repo-move.js's wait starting the move whatever the box list says (`repoMoveWaitTick` without
 //   its `moveInFlight` test): "with an agent mid-turn, Wait for the agents is first …".
+// - `repoMoveWaitTick` without its passphrase test: the same check, at "the dialog says".
 // - repo.js without its two `repoMoveRestartedRow` calls: "after a restart during a move, …".
 // - `api_move_file` serving any file: not broken here; the download check reads the sealed header.
 // - `api_move_cancel` not unarchiving (the `set_archived` call removed): "Cancel before the file is
@@ -253,6 +254,19 @@ await check("with an agent mid-turn, Wait for the agents is first and Move now s
   if (!(await text("#mvflight")).startsWith("1 agent is mid-turn (web-one). They are stopped at step 1.")) throw new Error(`the warning is ${JSON.stringify(await text("#mvflight"))}`);
   const order = await page.locator("#rpmovebox .rpcfoot button").evaluateAll(els => els.map(e => `${e.id || e.dataset.mvd}${e.classList.contains("primary") ? "*" : ""}`));
   if (JSON.stringify(order) !== JSON.stringify(["close", "mvnow", "mvwait*"])) throw new Error(`the buttons are ${order}`);
+  // The passphrase changed while it waits, and the agent done: the move does not start, and says so.
+  await page.locator("#mvwait").click();
+  if (!(await until(() => visible("#mvwaiting")))) throw new Error("no wait is said");
+  await page.locator("#mvagain").fill(PASS.slice(0, -1));
+  webBusy = false;
+  if (!(await until(async () => (await text("#mvsaid")).startsWith("The agents have finished, and the move did not start: the passphrase is not ready.")))) {
+    throw new Error(`with the passphrases apart and the agent done, the dialog says ${JSON.stringify(await text("#rpmovebox"))}`);
+  }
+  if (await visible("#mvwaiting") || movePosts.length) throw new Error("it still waits, or the move was sent");
+  webBusy = true;
+  // The dialog reads the boxes when it is drawn, so it is drawn again once the page has the change.
+  if (!(await until(() => page.evaluate(() => { renderRepoMove(); return !!document.getElementById("mvflight"); })))) throw new Error("the agent is not said to be working again");
+  await page.locator("#mvagain").fill(PASS);
   await page.locator("#mvwait").click();
   if (!(await until(() => visible("#mvwaiting")))) throw new Error("no wait is said");
   await page.waitForTimeout(2500);
