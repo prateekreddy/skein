@@ -1,0 +1,5 @@
+binary = "lib"
+filter = "kit::tests::a_box_local_memory_note_is_rescued_into_the_store_by_reading_it"
+exact = true
+repeats = 1
+expect = "fail"
