@@ -40,6 +40,8 @@
 //   the sentence without `destroyNotice`, so a clean delete says "but undefined" ("a delete the
 //   server accepts closes the box"); `closeNotice` not removing (the first again, at "Close left
 //   the notice"); the strip put inside `#place-box` (the same, at "inside the box's view").
+// - box-transcript.js scrolling to the end after Load older, or offering it at the largest window:
+//   "Load older keeps the message being read where it was, and says when nothing older is shown".
 // - `listDir` drawing every answer as it comes: "the folder pressed last is the one shown, …".
 // - SKEIN-1994, against next.css before the fix, the page and the server rebuilt: "a long list of
 //   rules scrolls to its last rule…" (the list shrank to the pane and clipped its rows) and "a long
@@ -345,6 +347,42 @@ await check("the Transcript is the record's tail, and Load older asks for more o
   await page.locator("#txolder").click();
   if (!(await until(() => txAsks.length >= 2))) throw new Error("Load older asked nothing");
   if (!(txAsks.at(-1) > txAsks[0])) throw new Error(`asked ${txAsks}`);
+});
+await check("Load older keeps the message being read where it was, and says when nothing older is shown", async () => {
+  // A record of 200 messages, read from its end: each window holds the messages it reaches back to,
+  // and none of them its beginning.
+  const all = Array.from({ length: 200 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", ts: "2026-12-10T10:00:00Z",
+    text: `message ${i} of a long conversation`, tools: [], sidechain: false, at: 1000 * (i + 1) }));
+  const long = route => {
+    const bytes = Number(new URL(route.request().url()).searchParams.get("bytes"));
+    const n = bytes >= 4 * 1048576 ? 160 : bytes >= 1048576 ? 100 : 60;
+    route.fulfill(json({ path: "/x/long.jsonl", current: true, size: 90 * 1048576, scanned: bytes, from: 1, complete: false, latest: true, messages: all.slice(-n) }));
+  };
+  await page.route(`**/api/boxes/${BOX}/transcript?*`, long);
+  const msgs = () => page.locator("#txconv .txmsg").count();
+  try {
+    await page.evaluate(n => showTranscript(n, { bytes: 256 * 1024 }), BOX);
+    if (!(await until(async () => (await msgs()) === 60))) throw new Error(`${await msgs()} messages`);
+    const down = at => page.evaluate(a => {
+      const conv = document.getElementById("txconv");
+      return conv.querySelector(`.txmsg[data-at="${a}"]`).getBoundingClientRect().top - conv.getBoundingClientRect().top;
+    }, at);
+    const oldest = all.at(-60).at;
+    await page.evaluate(() => { document.getElementById("txconv").scrollTop = 0; });
+    const was = await down(oldest);
+    await page.locator("#txolder").click();
+    if (!(await until(async () => (await msgs()) === 100))) throw new Error(`${await msgs()} messages after Load older`);
+    const now = await down(oldest);
+    if (Math.abs(now - was) > 2) throw new Error(`the message at ${was}px down the pane is at ${now}px after Load older`);
+    await page.locator("#txolder").click();
+    if (!(await until(async () => (await msgs()) === 160))) throw new Error(`${await msgs()} messages after Load older again`);
+    await page.locator("#txolder").click();
+    if (!(await until(async () => !(await page.locator("#txolder").count())))) throw new Error("Load older is still offered where it shows nothing more");
+    if (!(await text("#txconv .txolder")).startsWith("Nothing older is shown here.")) throw new Error(`it says ${await text("#txconv .txolder")}`);
+  } finally {
+    await page.unroute(`**/api/boxes/${BOX}/transcript?*`, long);
+    await page.evaluate(n => showTranscript(n, { bytes: 256 * 1024 }), BOX);
+  }
 });
 await check("Rules lists the box's standing rules, with their count on the tab", async () => {
   if (!(await until(async () => (await tab("rules").innerText()).replace(/\s/g, "") === "Rules2"))) throw new Error(`the tab says ${await tab("rules").innerText()}`);
