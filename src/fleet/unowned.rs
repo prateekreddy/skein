@@ -89,7 +89,7 @@ impl Found {
             containers.retain(|c| {
                 c.init
                     .as_ref()
-                    .is_none_or(|(pid, was)| membership(*pid, proc_root).as_ref() == Some(was))
+                    .is_none_or(|(pid, was)| membership(*pid, proc_root).is_some() || was.is_empty())
             });
         }
         self.held.retain_mut(|stale| {

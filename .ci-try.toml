@@ -1,0 +1,4 @@
+binary = "lib"
+filter = "what_has_ended_since_the_pass"
+repeats = 1
+expect = "fail"
