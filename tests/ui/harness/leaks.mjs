@@ -413,6 +413,14 @@ function pause(ms) {
  * server per hatch it closes; a listener per call would earn a MaxListenersExceededWarning in the
  * middle of a suite's output, and a `once("SIGINT")` per call would each re-raise the signal. So
  * scopes and callbacks accumulate into the module and the handlers go on at the first call. */
+/** What Playwright says of a route handler's reply when the request has gone: its page or browser
+ * closed, or its handler was taken away, while the handler waited for something. It says nothing about
+ * the page, whose checks judge it, so it ends no suite (SKEIN-2133). Matched on the calls a handler
+ * makes, so a page or a locator that closed too soon is still a failure; Playwright quotes the call when
+ * the handler waited for it. Here because a handler that does not wait for its own reply
+ * (`route.fulfill(…)` with no `await`) leaves the failure to nobody else. */
+const REPLY_TOO_LATE = /^"?(route|apiResponse|apiRequestContext)\.[\w]+: (Route is already handled!|Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
+
 const runScopes = new Set();
 const callbacks = [];
 let installed = false;
@@ -433,7 +441,11 @@ export function quiesceOnExit(theirs, also = () => {}) {
     });
   }
   for (const event of ["uncaughtException", "unhandledRejection"]) {
-    process.once(event, err => {
+    process.on(event, err => {
+      if (REPLY_TOO_LATE.test(String((err && err.message) || err))) {
+        console.log(`        a fake reply had nowhere to go, which is not the page's doing: ${String(err.message).split("\n")[0]}`);
+        return;
+      }
       console.error(err instanceof Error ? err.stack : String(err));
       quiesce();
       process.exit(1);

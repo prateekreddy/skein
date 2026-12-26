@@ -142,14 +142,19 @@ pub fn have(tool: &str) -> bool {
 /// Deliberately identical to `src/testutil.rs::bwrap_works`. The crate boundary is why there are
 /// two, not a difference of opinion, and `.github/workflows/ci.yml` runs this exact command as a
 /// step of its own before the suites so that a green CI run means no guard here was taken.
+///
+/// What bwrap said when it could not is printed, so a test that then skips or fails carries it.
 pub fn bwrap_works() -> bool {
-    Command::new("bwrap")
+    let asked = Command::new("bwrap")
         .args(["--dev-bind", "/", "/", "--", "/bin/true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output();
+    let why = match asked {
+        Ok(out) if out.status.success() => return true,
+        Ok(out) => format!("{}: {}", out.status, String::from_utf8_lossy(&out.stderr)),
+        Err(e) => e.to_string(),
+    };
+    eprintln!("bwrap made no namespace here: {}", why.trim());
+    false
 }
 
 /// Is Playwright's chromium actually installed — which `have("chromium")` does not ask, and cannot.
@@ -1436,17 +1441,27 @@ pub fn cgroups_delegable() -> bool {
 /// `sudo -n` for the loop device, the mount and `setquota`, and a kernel with ext4's quota format
 /// (`quota_v2`), which a cloud kernel without its extra modules lacks. The CI runner can; a box
 /// cannot, because `sudo` cannot leave its user namespace.
+///
+/// **In a mount namespace of its own** (`unshare -m`), so its unmount is no other process's. A mount
+/// that goes from the machine goes from every namespace bwrap is still setting up, and a bwrap that
+/// has read its mount table and not yet set each mount's flags then ends on `Unable to apply mount
+/// flags: remount "…": Invalid argument`: 14 of 6000 [`bwrap_works`] beside this probe on the CI
+/// runner, and none once its mount was its own (SKEIN-2133).
 pub fn project_quota_mountable() -> bool {
-    Command::new("sh")
+    Command::new("sudo")
         .args([
+            "-n",
+            "unshare",
+            "-m",
+            "sh",
             "-c",
             "d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; \
              command -v setquota >/dev/null && truncate -s 64M \"$d/i\" \
              && mkfs.ext4 -q -O quota,project -E quotatype=prjquota \"$d/i\" \
-             && mkdir \"$d/m\" && l=$(sudo -n losetup -f --show \"$d/i\") \
-             && { sudo -n mount -o prjquota \"$l\" \"$d/m\" \
-                  && { sudo -n setquota -P 1 0 1024 0 0 \"$d/m\"; r=$?; sudo -n umount \"$d/m\"; }; \
-                  sudo -n losetup -d \"$l\"; exit ${r:-1}; }",
+             && mkdir \"$d/m\" && l=$(losetup -f --show \"$d/i\") \
+             && { mount -o prjquota \"$l\" \"$d/m\" \
+                  && { setquota -P 1 0 1024 0 0 \"$d/m\"; r=$?; umount \"$d/m\"; }; \
+                  losetup -d \"$l\"; exit ${r:-1}; }",
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

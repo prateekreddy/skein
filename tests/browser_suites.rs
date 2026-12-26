@@ -140,6 +140,9 @@ const BROWSER_SUITES: &[&str] = &[
     // of the real queue and a running one killed, each wrapper saying the owner stopped it
     // (SKEIN-1422). Here because the claim is a click and what the agent's wrapper then says.
     "jobs",
+    // A suite whose checks all passed is not failed by a fake reply that comes too late, however it
+    // closes its browser, and any other failure nobody waited for still ends it (SKEIN-2133).
+    "latereply",
     // The login terminal an Inbox login item opens: one socket onto the login route per press, the
     // server's frames written to it, the close that ends it telling the page once with the server's
     // last sentence, and Close ending it when the socket never says so (SKEIN-212, SKEIN-1725).

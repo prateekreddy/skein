@@ -46,6 +46,12 @@ test-group = 'far-jobs'
 filter = 'binary(browser_suites) & test(/^the_cockpit_suites_that_/)'
 threads-required = 'num-test-threads'
 
+# Each mounts a volume on the machine and unmounts it, and a bwrap another test is starting at that
+# moment ends without its box (`project_quota_mountable`, tests/common/mod.rs, SKEIN-2133).
+[[profile.default.overrides]]
+filter = 'binary(disk_quota)'
+threads-required = 'num-test-threads'
+
 # It watches an idle server for five minutes, so it starts first rather than being waited for alone.
 [[profile.default.overrides]]
 filter = 'binary(server) & test(=idle::an_idle_server_over_a_working_fleet_spends_little_cpu_and_memory)'
