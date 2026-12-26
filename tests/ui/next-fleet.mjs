@@ -23,6 +23,8 @@
 // - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
 // - The Start first click handler returning before its fetch: "Start first asks the queue to move
 //   that job ahead of every other, and it then reads as moved" (SKEIN-1890).
+// - The Stop and Start first handlers dropping the answer: "a Stop or Start first the server refuses
+//   says its reason on the page, and a slow one says so".
 // - `renderFleet` measuring the boxes whatever place is on screen: "the boxes are measured only
 //   while the page is on screen", and the checks after it, which never open the page.
 //
@@ -487,6 +489,30 @@ await check("Stop asks the queue to stop that job", async () => {
   await page.locator('#fleetlist .fbj[data-job="alpha-main/j-run"] button[data-stop]').click();
   if (!(await until(() => stops.length > 0))) throw new Error("no stop was sent");
   if (stops[0] !== "/api/fleet/jobs/alpha-main/j-run/stop POST") throw new Error(`sent ${stops[0]}`);
+});
+await check("a Stop or Start first the server refuses says its reason on the page, and a slow one says so", async () => {
+  const refuse = why => route => route.fulfill({ status: 404, contentType: "text/plain", body: why });
+  const said = () => page.locator("#fleetjobsaid").innerText();
+  const stop = page.locator('#fleetlist .fbj[data-job="alpha-main/j-run"] button[data-stop]');
+  const cases = [
+    ["stop", refuse("alpha-main has no job j-run"), stop, "The job of alpha-main was not stopped: alpha-main has no job j-run"],
+    ["front", refuse("j-next is not waiting"), page.locator('#fleetlist .fq[data-job="beta-docs/j-next"] button[data-front]'),
+      "The job of beta-docs was not moved: j-next is not waiting"],
+    ["stop", route => route.fulfill(json({ stopped: false })), stop,
+      "The queue has not stopped the job of alpha-main yet. It does when it next looks."],
+  ];
+  for (const [what, answer, button, want] of cases) {
+    const url = `**/api/fleet/jobs/*/*/${what}`;
+    await page.route(url, answer);
+    try {
+      await button.click();
+      if (!(await until(async () => (await page.locator("#fleetjobsaid").count()) && (await said()) === want))) {
+        throw new Error(`after ${what} the page says ${JSON.stringify((await page.locator("#fleetjobsaid").count()) ? await said() : "nothing")}, want ${JSON.stringify(want)}`);
+      }
+    } finally { await page.unroute(url, answer); }
+  }
+  await stop.click();
+  if (!(await until(async () => !(await page.locator("#fleetjobsaid").count())))) throw new Error(`a Stop that worked still says ${JSON.stringify(await said())}`);
 });
 await check("Start first asks the queue to move that job ahead of every other, and it then reads as moved", async () => {
   const later = page.locator('#fleetlist .fq[data-job="beta-docs/j-next"]');
