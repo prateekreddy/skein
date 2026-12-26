@@ -9027,6 +9027,7 @@ function drawUpdate() {
   const log = updEl.querySelector("#updlog");
   const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;
   redraw(updEl, head + `<div class="updbody">`
+    + (UPD.error ? `<div class="updnote bad" id="updunread">${esc(`Could not read the update state again: ${UPD.error}. What is below is as it was last read.`)}</div>` : "")
     + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
     + (fell ? `<div class="updnote warn" id="updfellback"><span id="updfellbackline">${esc(fell.text)}</span>`
       + (fell.why ? `<span class="dim">${esc(fell.why)}</span>` : "") + `</div>` : "")
