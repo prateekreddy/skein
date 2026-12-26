@@ -32,13 +32,28 @@ use crate::signals::{
 use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+/// The fleet as one look found it: the rows, and what each box reported that its row was worked out
+/// from, by the box's name.
+pub struct Board {
+    /// When the look began.
+    pub began: std::time::Instant,
+    pub said: HashMap<String, Reports>,
+    pub views: Vec<BoxView>,
+}
 
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
 ///
 /// Not a `Result`: no path through the body returned `Err`, and a `Result` that is never `Err` had
 /// its callers writing `unwrap_or_default()` for a case that does not exist (SKEIN-1285).
 pub fn load_views() -> Vec<BoxView> {
+    read().views
+}
+
+/// [`load_views`], with the reports the rows were worked out from.
+pub fn read() -> Board {
+    let began = std::time::Instant::now();
     // **Which boxes exist is a question the placements answer, and `sbx ls` cannot** — see the
     // module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes
     // `placed_boxes` unconditional here rather than one arm of a fork.
@@ -96,7 +111,7 @@ pub fn load_views() -> Vec<BoxView> {
     let queue_unread = queue.is_err();
     let running_jobs = crate::jobs::running_by_box(&queue.unwrap_or_default());
 
-    let mut views: Vec<BoxView> = names
+    let (said, mut views): (HashMap<String, Reports>, Vec<BoxView>) = names
         .into_iter()
         .map(|name| {
             // Everything the box says of itself, read once: what the row says of it is worked out
@@ -285,7 +300,7 @@ pub fn load_views() -> Vec<BoxView> {
                 .and_then(|l| l.resume_failed);
             let unattended = unattended_job(&state, running_jobs.get(&name));
             let jobs_unread = queue_unread && !in_a_turn(&state);
-            BoxView {
+            let view = BoxView {
                 name: name.clone(),
                 state,
                 tier,
@@ -356,16 +371,17 @@ pub fn load_views() -> Vec<BoxView> {
                     (true, Some(why)) => crate::signals::stopped_words(why).to_string(),
                     _ => String::new(),
                 },
-            }
+            };
+            ((name, said), view)
         })
-        .collect();
+        .unzip();
     views.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
             .then(a.pause.rank().cmp(&b.pause.rank()))
             .then(a.name.cmp(&b.name))
     });
-    views
+    Board { began, said, views }
 }
 
 /// **A box's headline, from what it reported**: the first of these that applies to a row in `state`,

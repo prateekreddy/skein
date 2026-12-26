@@ -115,12 +115,12 @@ fn start_producing() {
                     return;
                 }
             }
-            // On the blocking pool: `load_views` is 1-2s of synchronous work for a busy fleet, and
-            // running it on an async worker starves every terminal socket scheduled there. That was
-            // the "typing lags only when the box is idle" freeze.
-            let Ok(views) = tokio::task::spawn_blocking(|| {
+            // On the blocking pool: reading the board is 1-2s of synchronous work for a busy fleet,
+            // and running it on an async worker starves every terminal socket scheduled there. That
+            // was the "typing lags only when the box is idle" freeze.
+            let Ok(board) = tokio::task::spawn_blocking(|| {
                 let _name = skein::util::thread_named("board");
-                load_views()
+                skein::board::read()
             })
             .await
             else {
@@ -128,9 +128,10 @@ fn start_producing() {
             };
             // What is due this turn, decided before the board is published, which moves the count
             // each of these reads, and the board the Inbox is due on having moved from.
+            let views = board.views.clone();
             let moved = skein::stream::board_moved(&views);
             if moved {
-                skein::reconcile::happened(skein::reconcile::Happened::Board);
+                skein::health::board_moved(board);
             }
             let inbox_due = skein::stream::queue_due(moved);
             let gauges = skein::stream::gauges_due();

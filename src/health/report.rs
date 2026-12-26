@@ -229,9 +229,34 @@ pub(super) fn no_memory_ceiling() -> HealthCheck {
     }
 }
 
+/// The board [`board_moved`] was last given, until a look at the boxes takes it.
+static MOVED: std::sync::Mutex<Option<Board>> = std::sync::Mutex::new(None);
+
+/// How old a board may be and still be what a look at the boxes goes by.
+const MOVED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Have the boxes looked at now, by `board`: the caller has just read it and a row of it changed.
+/// While boxes work that is every turn of the page's stream, and a look that read the fleet again
+/// for itself was the larger half of what the server spent (SKEIN-2125).
+pub fn board_moved(board: Board) {
+    *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(board);
+    crate::reconcile::happened(crate::reconcile::Happened::Board);
+}
+
+/// The board for one look: the one that woke it, or else read now. Not one whose reading began
+/// before something was last done here, a box stopped or a setting saved, which it may not show.
+fn board_to_look_at() -> Board {
+    let acted = crate::reconcile::registry().acted();
+    let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    moved
+        .filter(|b| b.began.elapsed() < MOVED_FOR && acted.is_none_or(|at| at < b.began))
+        .unwrap_or_else(crate::board::read)
+}
+
 /// The look at the boxes and what they share: their stores and reports, the board's rows, the
 /// fleet's memory and its logins. One look for six checks, because they are read from the same rows.
 pub(super) fn look_at_the_boxes() -> Found {
+    let board = board_to_look_at();
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
     let gib = |mib: u64| format!("{:.1}G", mib as f64 / 1024.0);
@@ -335,7 +360,15 @@ pub(super) fn look_at_the_boxes() -> Found {
                 continue;
             };
             let box_name = name.as_str();
-            let said = crate::signals::Reports::read(box_name);
+            // A folder with no row, of a box that is not placed, is read here.
+            let read;
+            let said = match board.said.get(box_name) {
+                Some(said) => said,
+                None => {
+                    read = crate::signals::Reports::read(box_name);
+                    &read
+                }
+            };
             let boot = said.boot.as_ref();
             let jq_available = boot.and_then(|value| value.get("jq")?.as_bool());
             if jq_available == Some(false) {
@@ -380,13 +413,12 @@ pub(super) fn look_at_the_boxes() -> Found {
     }
     let mut probes = probes_line(repos.len(), &probe_errors);
     let mailbox = mailbox_line(&mailbox_errors);
-    let views = load_views();
     let BoxFaults {
         dark_boxes,
         stale_boxes,
         uncovered,
         uncapped_boxes,
-    } = box_faults(views, &mut probes, &mut memory);
+    } = box_faults(board.views, &mut probes, &mut memory);
     if crate::fleet::docker_rootless() {
         let tree = crate::fleet::boxes_tree();
         let there = boxes_in_tree(&tree);

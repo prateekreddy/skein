@@ -122,6 +122,7 @@ impl Entry {
 #[derive(Default)]
 pub struct Registry {
     entries: Mutex<Vec<Arc<Entry>>>,
+    acted: Mutex<Option<std::time::Instant>>,
 }
 
 impl Registry {
@@ -178,6 +179,10 @@ impl Registry {
     /// Have every reconciler that waits for `what` run at once, and once more when its pass is
     /// already under way, since that one may have looked too early.
     pub fn happened(&self, what: Happened) {
+        // Before anything is woken, so a pass that this wakes finds it said.
+        if !matches!(what, Happened::Board | Happened::Pass(_)) {
+            *self.acted.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        }
         for entry in self.entries() {
             if entry.reconciler.on().contains(&what) {
                 let mut asked = entry.asked();
@@ -189,6 +194,12 @@ impl Registry {
                 entry.wake.notify_one();
             }
         }
+    }
+
+    /// When something was last done here, and not only seen to have changed: a reading begun before
+    /// it may not show it.
+    pub fn acted(&self) -> Option<std::time::Instant> {
+        *self.acted.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Wait for the reconcilers `which` says to have answered what they were asked, each no longer
