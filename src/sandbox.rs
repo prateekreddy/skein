@@ -5137,14 +5137,10 @@ mod tests {
 
     /// Whether this machine has what the hook reads a prompt with, as every box does.
     fn reads_a_prompt() -> bool {
-        let there = Command::new("sh")
+        Command::new("sh")
             .args(["-c", "command -v jq && command -v sha256sum"])
             .output()
-            .is_ok_and(|out| out.status.success());
-        if !there {
-            crate::testutil::skip("no jq or sha256sum for the prompt hook to read a prompt with");
-        }
-        there
+            .is_ok_and(|out| out.status.success())
     }
 
     /// **A first task is the first agent session's prompt, exactly as typed, and no later
@@ -5164,7 +5160,9 @@ mod tests {
     #[test]
     fn a_first_task_is_the_first_sessions_prompt_as_typed_and_no_later_ones() {
         if !reads_a_prompt() {
-            return;
+            return crate::testutil::skip(
+                "no jq or sha256sum for the prompt hook to read a prompt with",
+            );
         }
         let _g = env_lock();
         let dir = tempdir();
@@ -5307,7 +5305,9 @@ mod tests {
     #[test]
     fn a_first_task_is_kept_until_an_agent_starts_with_it() {
         if !reads_a_prompt() {
-            return;
+            return crate::testutil::skip(
+                "no jq or sha256sum for the prompt hook to read a prompt with",
+            );
         }
         let _g = env_lock();
         let dir = tempdir();
@@ -5490,7 +5490,7 @@ mod tests {
         fn until(&self, file: &str) {
             let from = std::time::Instant::now();
             while !self.dir.join(file).exists() {
-                assert!(from.elapsed().as_secs() < 10, "there is no {file}");
+                assert!(from.elapsed().as_secs() < 10, "no agent was started on the task, or it did not get as far: there is no {file}");
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -5526,7 +5526,9 @@ mod tests {
     #[test]
     fn a_first_task_is_given_until_its_agent_says_it_took_it() {
         if !reads_a_prompt() {
-            return;
+            return crate::testutil::skip(
+                "no jq or sha256sum for the prompt hook to read a prompt with",
+            );
         }
         let taken = "skein_takes \"$task\"";
 
