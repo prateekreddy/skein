@@ -13,11 +13,11 @@
 
 use super::*;
 use crate::github::About;
-use crate::state::github_names::{self, Former, Names};
+use crate::state::github_names::{Former, Names};
 use std::collections::BTreeMap;
 
 fn on_record() -> Names {
-    github_names::read(&crate::config::skein_home())
+    crate::state::github_names::read(&crate::config::skein_home())
 }
 
 /// The name the repository called `slug` has now, as far as skein has learned.
@@ -70,7 +70,7 @@ pub(crate) fn name_to_add(slug: &str) -> Result<String, String> {
 
 fn change(f: impl FnOnce(&mut Names)) -> Result<(), String> {
     crate::secret::make_dir(&crate::state::home::private(&crate::config::skein_home()))?;
-    github_names::update(&crate::config::skein_home(), f)
+    crate::state::github_names::update(&crate::config::skein_home(), f)
 }
 
 /// Asks GitHub which repository is where, with whatever skein holds that can see it. What it is
