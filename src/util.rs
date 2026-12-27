@@ -3061,6 +3061,25 @@ mod tests {
         );
     }
 
+    /// **The first ask of all is kept as the last answer though an invalidate overtook it, and is asked
+    /// again** (SKEIN-2158): a caller that waits for nothing has a figure from then on, however often
+    /// boxes start meanwhile.
+    ///
+    /// **What would make this fail:** `settle` dropping an answer from before an invalidate when there
+    /// is no other, or arming the clock with it.
+    #[test]
+    fn a_first_answer_overtaken_by_an_invalidate_is_known_and_still_owed() {
+        static GATE: Gate<u32> = Gate::new();
+        let fresh = Duration::from_secs(600);
+        let taken = GATE.get(fresh, || {
+            GATE.invalidate();
+            Some(1)
+        });
+        assert_eq!(taken, Some(1));
+        assert_eq!(GATE.last_good(), Some(1), "the only answer was dropped");
+        assert_eq!(GATE.remembered(fresh), None, "it was called current");
+    }
+
     /// **A refresh that panicked, or was refused a thread, is a failed ask: the old answer is served
     /// as degraded, and the question is asked again** (SKEIN-2080).
     ///
