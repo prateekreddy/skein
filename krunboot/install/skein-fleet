@@ -1010,6 +1010,7 @@ making it $disk GiB could cut off what is written in it. Nothing was changed."
 }
 
 # The length of the file $1 in bytes. Not `wc -c`, which on some systems reads all of it.
+# shellcheck disable=SC2012 # the length alone is read, not the name
 length() { ls -ln "$1" | awk '{ print $5 }'; }
 # Whether the volume $1 is there and longer than $2 bytes.
 longer() { [ -f "$1" ] && [ "$(length "$1")" -gt "$2" ]; }

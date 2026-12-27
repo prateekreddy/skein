@@ -480,10 +480,10 @@ mod tests {
 
     /// The create does not write through a link somebody planted at the archive's path.
     ///
-    /// `tar -cf` follows a symbolic link at its output path, and the output path is inside the box's
+    /// A shell's `>` follows a symbolic link at its output path, and the output path is inside the box's
     /// own state directory — it has to be, since that is the one place mounted into the sandbox that
-    /// outlives it. So anything able to plant a link there gets **root** to write a tar file
-    /// wherever it points. The cover stops an ordinary box; the workshop box is exempt from the
+    /// outlives it. So anything able to plant a link there gets a tar file written wherever it points.
+    /// The cover stops an ordinary box; the workshop box is exempt from the
     /// cover by design, which is exactly the actor this has to hold against.
     #[test]
     fn the_archive_is_not_written_through_a_link_left_at_its_path() {
@@ -498,15 +498,26 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
         let archive = box_archive(&crate::util::Name::new("web-main").unwrap(), "resize-x");
         let script = archive_script(&crate::util::Name::new("web-main").unwrap(), &archive);
-        let unlink = format!("sudo rm -f {}", sh_quote(&archive));
-        assert!(
-            script.contains(&unlink),
-            "nothing unlinks the path first: {script}"
-        );
-        assert!(
-            script.find(&unlink) < script.find("tar -C"),
-            "the unlink happens after the archive is written, which is no unlink at all: {script}"
-        );
+        let root = std::path::PathBuf::from(box_root(&crate::util::Name::new("web-main").unwrap()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("work"), "unpushed").unwrap();
+        let victim = skein_home.join("victim");
+        std::fs::write(&victim, "somebody else's").unwrap();
+        let archive = std::path::Path::new(&archive);
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, archive).unwrap();
+        // The shell's own `sudo`, so this machine's is not asked for anything.
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "sudo() {{ [ \"$1\" != -n ] || shift; \"$@\"; }}; {script}"
+            ))
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "somebody else's");
+        let made = std::fs::symlink_metadata(archive).unwrap();
+        assert!(made.is_file() && made.len() > 0, "{made:?}");
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
     }
