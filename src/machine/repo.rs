@@ -247,7 +247,8 @@ fn while_it_imports(
 
 /// **Stream the bundle at `file` to `peer` and wait for its import**: the bytes read and written a
 /// megabyte at a time, counted in `sending`. Cancel stops it short, or ends the wait; so does a
-/// machine that no longer says it is importing ([`PATIENCE`]), as on a link that died without a word.
+/// machine that takes no more of it, or that no longer says it is importing ([`PATIENCE`]), as on a
+/// link that died without a word.
 /// Answers what the target said once the copy is imported and checked there.
 pub fn send_bundle(
     home: &Path,
@@ -270,6 +271,7 @@ fn send_while(
 ) -> Result<Landed, String> {
     let mut importing = while_it_imports(peer.name.clone(), patience, ask);
     let mut over = None;
+    let whole = std::cell::Cell::new(false);
     let mut bundle =
         std::fs::File::open(file).map_err(|e| format!("opening {}: {e}", file.display()))?;
     let len = bundle
@@ -293,11 +295,16 @@ fn send_while(
             left -= want as u64;
             sending.sent.fetch_add(want as u64, Ordering::Relaxed);
         }
+        whole.set(true);
         Ok(())
     };
     let mut go_on = || {
         if !(sending.goes_on)(false) {
             return Err("cancelled".into());
+        }
+        // Nothing is imported before all of it is there, however long a slow link takes to it.
+        if !whole.get() {
+            return Ok(());
         }
         importing().inspect_err(|why| over = Some(why.clone()))
     };
@@ -379,6 +386,59 @@ mod tests {
             assert!(why.contains(words), "{why}");
             let asked = asked.load(Ordering::SeqCst) as usize;
             assert!(asked >= at_least, "it gave up on a yes, after {asked}");
+        }
+    }
+
+    /// **A send ends in seconds when that machine takes no more of it** (SKEIN-2150): it hung up, or
+    /// the move is cancelled, or it takes nothing and says nothing. Its window is shut while bytes
+    /// are still to go, which is where a link cut part way left one move in eighty.
+    ///
+    /// What would make it fail: the write's timeout lost on the way (each case then ends after a
+    /// minute or more, with "failed to write whole buffer" or not in the words below), the hang-up
+    /// not looked for, or the move not asked about while a write waits (each ends at 15 s); the wait for an import begun
+    /// before all of it is there ("is not importing it any more").
+    #[test]
+    fn a_send_nothing_is_taken_of_ends() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let file = home.join("bundle");
+        // More than the two ends of a connection hold.
+        std::fs::File::create(&file)
+            .and_then(|f| f.set_len(64 << 20))
+            .unwrap();
+        // Whether it hangs up, whether the move is cancelled, within how long, and the reason.
+        for (hangs_up, cancelled, within, words) in [
+            (true, false, 8, "stopped answering: it hung up"),
+            (false, true, 8, "cancelled"),
+            (false, false, 25, "it took nothing for 15 seconds"),
+        ] {
+            let peer = crate::machine::call::tests::takes_no_more(&home, hangs_up);
+            let (home, file) = (home.to_path_buf(), file.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let began = Instant::now();
+            let sending = Sending {
+                goes_on: Box::new(move |_| !cancelled || began.elapsed() < Duration::from_secs(3)),
+                ..Sending::default()
+            };
+            let sent = sending.sent.clone();
+            std::thread::spawn(move || {
+                // It is not asked about an import: nothing is imported yet.
+                let patience = Patience {
+                    ask: Duration::from_millis(200),
+                    without_a_yes: Duration::from_millis(1500),
+                };
+                let ask = || Ok(false);
+                let _ = tx.send(send_while(&home, &peer, &file, &sending, patience, ask));
+            });
+            let why = rx
+                .recv_timeout(Duration::from_secs(within))
+                .unwrap_or_else(|_| panic!("the send still waits, for {words:?}"))
+                .unwrap_err();
+            assert!(why.contains(words), "{why}");
+            assert!(
+                sent.load(Ordering::Relaxed) < 64 << 20,
+                "all of it was taken"
+            );
         }
     }
 
