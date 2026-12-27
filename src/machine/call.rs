@@ -51,8 +51,10 @@ impl Route {
                         machines again";
             return Some((403, said.to_string()));
         }
-        (self.who == Who::SameSkein && speaks != Some(PROTOCOL))
-            .then(|| (426, other_protocol(&super::status().machine)))
+        (self.who == Who::SameSkein && speaks != Some(PROTOCOL)).then(|| {
+            let named = &super::status().machine;
+            (426, other_protocol(named, PROTOCOL, speaks.unwrap_or(0)))
+        })
     }
 }
 
@@ -164,7 +166,8 @@ impl Link {
             if route.who == Who::SameSkein && speaks != Some(PROTOCOL) {
                 return Ok(Reply {
                     status: 426,
-                    body: other_protocol(&self.peer.name).into_bytes(),
+                    body: other_protocol(&self.peer.name, speaks.unwrap_or(0), PROTOCOL)
+                        .into_bytes(),
                 });
             }
         }
@@ -468,6 +471,14 @@ pub(crate) mod tests {
                 Box::new(|_, _| Some((200, b"yes".to_vec()))),
             );
             let reply = Link::to(&home, &peer).ask(&MADE_UP, &()).unwrap();
+            if status == 426 {
+                let older = match protocol {
+                    None => peer.name.as_str(),
+                    Some(_) => "the machine asking it",
+                };
+                let what_to_do = format!("until skein is updated on {older} too");
+                assert!(reply.said().ends_with(&what_to_do), "{}", reply.said());
+            }
             assert_eq!(reply.status, status, "{protocol:?}: {}", reply.said());
         }
     }

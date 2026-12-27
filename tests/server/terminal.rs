@@ -646,3 +646,82 @@ fn a_boxs_transcript_is_the_one_of_the_session_in_its_terminal() {
         assert_eq!(shown("transcript/search?q=i", "current"), session, "{when}");
     }
 }
+
+/// **A terminal that finds every slot taken once its box has started is told so, and that it opens
+/// again by itself, and its pane is told what to wait for** (SKEIN-2148): the box's start is held
+/// here while other terminals take every slot. The pane acting on that close is
+/// tests/ui/recovery.mjs's.
+///
+/// **What would make this fail:** the slot waited for without a word, the terminal opened over the
+/// limit, or the refusal closed as a failed attach is, whose pane tries five times and stops.
+#[test]
+fn a_terminal_whose_slot_went_while_its_box_started_waits_for_one() {
+    const SLOW: &str = "nomatch-slow";
+    const OTHER: &str = "nomatch-other";
+    // `PTY_MAX` in src/bin/skein-server/terminal.rs.
+    const SLOTS: usize = 24;
+    let home = token_home("terminal-late");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
+    for name in [SLOW, OTHER] {
+        std::fs::write(
+            home.join("places").join(format!("{name}.json")),
+            r#"{"sandbox":"skein-fleet","ns_pid":0,"home":"","tree":""}"#,
+        )
+        .unwrap();
+    }
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_ATTACH_CMD", "echo attached; exec sleep 300")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let kid = Kid(child);
+
+    let (tells, told) = std::sync::mpsc::channel();
+    let open = |name: &str, awaited: &'static str| {
+        let (addr, tells) = (addr.clone(), tells.clone());
+        let route = format!("/api/boxes/{name}/terminal");
+        std::thread::spawn(move || {
+            terminal_told(&addr, &route, &mut |said| {
+                if said.contains(awaited) {
+                    let _ = tells.send(());
+                }
+            })
+        })
+    };
+    let heard = |what: &str| {
+        told.recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{what}"));
+    };
+    let lock = skein::state::locks::box_start(home.path(), SLOW);
+    let starting = skein::state::locks::take(&lock).unwrap();
+    let late = open(SLOW, "so this waits for that to finish");
+    heard("the terminal does not wait for its box's start");
+    let taken: Vec<_> = (0..SLOTS).map(|_| open(OTHER, "attached")).collect();
+    for n in 0..SLOTS {
+        heard(&format!("only {n} of {SLOTS} slots were taken"));
+    }
+    drop(starting);
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || ended.send(late.join()));
+    let (said, close) = end
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the terminal was neither opened nor refused")
+        .unwrap();
+    assert!(
+        said.contains("too many terminals open") && said.contains("reopens on its own"),
+        "{said}"
+    );
+    assert!(!said.contains("attached"), "opened over the limit: {said}");
+    assert!(
+        close.as_ref().is_some_and(|(_, why)| why == "wait-pty"),
+        "{close:?}"
+    );
+    drop(kid);
+    for terminal in taken {
+        let _ = terminal.join();
+    }
+}

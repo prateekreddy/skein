@@ -1162,10 +1162,15 @@ fn a_machine_of_another_protocol_is_refused_on_every_job_and_repo_route() {
         for says in ["", other.as_str()] {
             let (status, raw) = machine_req_saying(&port, &identity, "POST", path, says, "{}");
             assert_eq!(status, 426, "{path} was served to {says:?}: {raw}");
-            assert!(
-                raw.contains("mini-01 runs a different skein from the machine asking it"),
-                "{raw}"
+            let older = match says {
+                "" => "the machine asking it",
+                _ => "mini-01",
+            };
+            let told = format!(
+                "mini-01 runs a different skein from the machine asking it, so no job or repo goes \
+                 between them until skein is updated on {older} too"
             );
+            assert!(raw.contains(&told), "{raw}");
         }
         let (status, raw) = machine_req_saying(&port, &identity, "POST", path, &same, "{}");
         assert!(status != 426 && status != 0, "{path}: {raw}");

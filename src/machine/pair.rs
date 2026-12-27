@@ -242,11 +242,16 @@ pub const PROTOCOL: u32 = 4;
 /// The header that carries [`PROTOCOL`].
 pub const PROTOCOL_HEADER: &str = "x-skein-protocol";
 
-/// What is said when the machine `named` speaks another [`PROTOCOL`].
-pub fn other_protocol(named: &str) -> String {
+/// What is said when the machine `named` was asked by one that speaks another [`PROTOCOL`]:
+/// `asked` and `asking` are what each speaks, 0 when it does not say.
+pub fn other_protocol(named: &str, asked: u32, asking: u32) -> String {
+    let older = match asked < asking {
+        true => named,
+        false => "the machine asking it",
+    };
     format!(
         "{named} runs a different skein from the machine asking it, so no job or repo goes between \
-         them until both are updated"
+         them until skein is updated on {older} too"
     )
 }
 

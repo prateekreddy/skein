@@ -489,8 +489,8 @@ pub(crate) fn output_with_timeout_watched(
     cmd: &mut Command,
     timeout: Duration,
     line: &mut dyn FnMut(&str),
-) -> Result<std::process::Output, String> {
-    run_bounded(cmd, None, Limit::Whole(timeout), Some(line)).map_err(|gave_up| gave_up.why)
+) -> Result<std::process::Output, GaveUp> {
+    run_bounded(cmd, None, Limit::Whole(timeout), Some(line))
 }
 
 /// The same run, with `feed` written to the child's stdin and the pipe then closed.
@@ -538,12 +538,14 @@ pub(crate) fn output_while_heard(
 pub(crate) struct GaveUp {
     pub why: String,
     pub said: Vec<u8>,
+    /// It ran, and was ended for the time it took.
+    pub late: bool,
 }
 
 impl From<String> for GaveUp {
     fn from(why: String) -> GaveUp {
-        let said = Vec::new();
-        GaveUp { why, said }
+        let (said, late) = (Vec::new(), false);
+        GaveUp { why, said, late }
     }
 }
 
@@ -711,6 +713,7 @@ fn run_bounded(
                     return Err(GaveUp {
                         why: format!("{} {over} and was killed", program_of(cmd)),
                         said: read(&stderr),
+                        late: true,
                     });
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -1022,9 +1025,11 @@ impl Drop for Forwarding {
 
 /// A timeout as a person would say it. Seconds read as "0s" below a second, which is the one case
 /// where the number is the whole point of the sentence.
-fn budget(timeout: Duration) -> String {
+pub(crate) fn budget(timeout: Duration) -> String {
     match timeout.as_secs() {
         0 => format!("{}ms", timeout.as_millis()),
+        60 => "1 minute".into(),
+        secs if secs % 60 == 0 => format!("{} minutes", secs / 60),
         secs => format!("{secs}s"),
     }
 }

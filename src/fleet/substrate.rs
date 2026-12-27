@@ -141,6 +141,7 @@ pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String
             step,
         )
         .map(|said| record_not_installed(&not_installed_in(&said)))
+        .map_err(String::from)
 }
 
 /// An approved package a box start could not install, and what apt or npm said of it.

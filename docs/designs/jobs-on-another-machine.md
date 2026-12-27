@@ -471,7 +471,8 @@ record alone is read. The record and both files go 24 h after the end.
 | The visiting box does not start | "its visiting box would not start: " and why; running here. The job on m3-max keeps it, and mini-01's record of the job keeps it for a sender that lost the answer (`FarJob::why`); mini-01's board shows no visiting box, so it says nothing there |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |
 | The job reads git history | no `.git` is sent, so git commands in it fail; said in the job's first line |
-| The two machines run different skein versions | "mini-01 runs a different skein from the machine asking it, so no job or repo goes between them until both are updated; running here" (no older protocol is spoken) |
+| The two machines run different skein versions | "mini-01 runs a different skein from the machine asking it, so no job or repo goes between them until skein is updated on mini-01 too; running here", or "on the machine asking it", whichever is older (no older protocol is spoken) |
+| Stop, when only one of the two was updated since the job was sent | the Stop is refused like every other job request, and asked again for 60 s; then the job ends here with 137: "stopped here, but mini-01 did not stop it", the reason above, "it may still be running there, where Stop on mini-01's own Heavy jobs ends it" |
 
 Exit 75 is the wrapper's existing status for a job that ended without running
 (`src/plugin/bin/skein-job:573`).

@@ -704,7 +704,7 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
     let fleet = s.fleet();
     let spec = BoxSpec::for_box(name, s.tell);
     let script = spec.render(name, "skein-shell", s.agent_command);
-    let said = match fleet.exec(&script, Duration::from_secs(120)) {
+    let said = match fleet.exec(&script, step_limit(Duration::from_secs(120))) {
         Ok(said) => said,
         // Another start brought the box up since this one looked. If it is the box this start would
         // have made, that is what was asked for (SKEIN-2059), and the rest goes on as it does over a
