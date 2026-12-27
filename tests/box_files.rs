@@ -206,11 +206,7 @@ fn skeins_types_are_the_samples() {
         "mod.json" "watchers[]" skein::signals::EngineWatcher,
     }
     // For whoever looks at the file: the sample says so.
-    wrong.retain(|w| {
-        !["agent", "heart"]
-            .iter()
-            .any(|f| *w == format!("mod.json {f}: the sample has it and skein does not"))
-    });
+    wrong.retain(|w| w != "mod.json heart: the sample has it and skein does not");
     // `CleanItem` answers for these where the box's own items are.
     held.insert("resources.json clean.repo_cache.items[]".into());
     // Not structs: a line for each kind, and [`a_limit_is_read_by_the_samples_names`]'s.
