@@ -872,14 +872,17 @@ pub fn shown_access(
         };
         return derive(repo, &record, now);
     }
-    // The refresher's own record says where the token in the box came from: the App's is good for an
-    // hour from when it was written, and a stored one has no lifetime skein knows. A stored token
-    // that is ticked for the repo and is not the one placed says nothing about this box.
-    let from_app = crate::util::Name::new(box_name)
-        .is_some_and(|name| app_minted(&box_tokens_dir(&name), repo).is_file());
+    // The refresher's own record says when the token in the box is the App's, good for an hour from
+    // when it was written; a stored one has no lifetime skein knows. With no stored token for the
+    // repo it can be no other's, record or not. A stored token that is ticked for the repo and is
+    // not the one placed says nothing about this box.
     let stored = write_credentials()
         .into_iter()
-        .find(|c| !from_app && c.covers(repo) && credential_has_token(&c.id));
+        .find(|c| c.covers(repo) && credential_has_token(&c.id));
+    let from_app = stored.is_none()
+        || crate::util::Name::new(box_name)
+            .is_some_and(|name| app_minted(&box_tokens_dir(&name), repo).is_file());
+    let stored = stored.filter(|_| !from_app);
     let lifetime = from_app.then_some(APP_TOKEN_LIFE);
     let record = Record {
         declared,
