@@ -837,15 +837,18 @@ try {
   let askedBy = [];
   await page6.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => { askedBy.push(ws); });
   await page6.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page6.waitForFunction(() => typeof openBox === "function" && !!NX.boxesAt && !!window.__events);
+  await page6.waitForFunction(() => typeof openBox === "function" && !!window.__events);
+  await page6.evaluate(() => __say("snapshot", { boxes: [] }));
   const socket = async (n, ms = 6000) => {
     for (const end = Date.now() + ms; askedBy.length < n && Date.now() < end;) await page6.waitForTimeout(50);
     if (askedBy.length < n) throw new Error(`the pane has asked ${askedBy.length} times and does not ask again`);
     return askedBy[n - 1];
   };
+  // Its close is on the page, or the pane has asked again already.
   const refused = async (n, why) => {
     (await socket(n)).close({ code: 4001, reason: why });
-    await page6.waitForFunction(() => [...terms.values()].at(-1)?.dead === true);
+    const closed = () => page6.evaluate(() => [...terms.values()].at(-1)?.dead === true);
+    for (const end = Date.now() + 6000; askedBy.length === n && !(await closed()) && Date.now() < end;) await page6.waitForTimeout(20);
   };
   const waiting = async box => {
     askedBy = [];
