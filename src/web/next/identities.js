@@ -489,9 +489,9 @@ async function idsRemove(credId) {
     IDS.form = null;
     // The repos left with no token are rows of Needs attention once the identities are read again,
     // so the notice only counts them.
-    if (bare.length) idsOk("top", `Token removed. ${bare.length === 1 ? `${bare[0]} now has no token.` : `${bare.length} repos now have no token: ${bare.join(", ")}.`} Each is under Needs attention.`);
-    else if (problems.length) IDS.said.top = { text: `Token removed. Some boxes could not be told:\n${problems.join("\n")}`, tone: "bad" };
-    else idsOk("top", "Token removed, and taken back from every box.");
+    const left = bare.length ? ` ${bare.length === 1 ? `${bare[0]} now has no token.` : `${bare.length} repos now have no token: ${bare.join(", ")}.`} Each is under Needs attention.` : "";
+    if (problems.length) IDS.said.top = { text: `Token removed.${left} Some boxes could not be told:\n${problems.join("\n")}`, tone: "bad" };
+    else idsOk("top", left ? `Token removed.${left}` : "Token removed, and taken back from every box.");
   } catch (e) {
     IDS.said[credId] = { text: `Not removed: ${e.message}`, tone: "bad" };
   }

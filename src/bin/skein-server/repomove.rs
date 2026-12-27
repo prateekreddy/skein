@@ -1156,7 +1156,7 @@ pub(super) async fn api_move_to_machine(
         return (
             StatusCode::BAD_REQUEST,
             format!(
-                "{} is not a machine this one is paired with. Pair it under Settings, Fleet.",
+                "{} is not a machine this one is paired with. Pair it under Settings, Other machines.",
                 req.machine
             ),
         )

@@ -4,17 +4,22 @@
 // every module here; the dialog is src/web/next/repo-move.js.
 
 // Each paired machine as the To list draws it, from `GET /api/machine/peers`'s rows (`heard` is
-// what this machine last heard from it). A machine that holds no repos, has not answered, or runs
-// another protocol is listed but cannot be picked, and says why.
+// what this machine last heard from it). A machine that holds no repos, did not answer when last
+// asked, or runs another protocol is listed but cannot be picked, and says why. `ago` is
+// fleetset.mjs's `fleetAgo`.
 //   -> [{ id, name, ok, says }]
-export function moveTargets(peers, protocol) {
+export function moveTargets(peers, protocol, ago) {
   return (Array.isArray(peers) ? peers : []).map(p => {
     const name = p.name || p.fleet_id;
     const heard = p.heard || {};
     const st = heard.status;
     const row = { id: p.fleet_id, name, ok: false, says: "" };
+    if (heard.missed) {
+      row.says = `Not reachable from here: ${heard.missed}${st && heard.ago != null ? ` · seen ${ago(heard.ago)} ago` : ""}`;
+      return row;
+    }
     if (!st) {
-      row.says = heard.missed ? `Not reachable from here: ${heard.missed}` : "Not heard from yet.";
+      row.says = "Not heard from yet.";
       return row;
     }
     if (protocol != null && st.protocol !== protocol) {
@@ -25,7 +30,7 @@ export function moveTargets(peers, protocol) {
       row.says = "Takes jobs only. Turn on Holds repos and boxes there to move a repo to it.";
       return row;
     }
-    const seen = heard.ago == null ? "" : ` · seen ${heard.ago} s ago`;
+    const seen = heard.ago == null ? "" : ` · seen ${ago(heard.ago)} ago`;
     row.ok = true;
     row.says = `${st.cores || 0} cores${st.arch ? ` · ${st.arch}` : ""}${seen}`;
     return row;

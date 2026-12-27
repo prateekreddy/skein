@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { fleetAgo } from "../src/fleetset.mjs";
 import { groupOf } from "../src/groups.mjs";
 import { moveGoes, moveInFlight, movePassProblem, moveSteps, moveTargets } from "../src/movedlg.mjs";
 
 // Broken by: a machine that holds no repos, that was never heard, or that speaks another protocol
-// offered as a place to move to; the Holds-off reason said in other words than the design's.
+// offered as a place to move to, or one that answered once and does not now; the Holds-off reason said in other words than the design's.
 test("the To list offers only a machine that holds repos and answers, and says why the others cannot be picked", () => {
   const status = (more) => ({ fleet_id: "f", machine: "m", protocol: 1, arch: "aarch64", cores: 12, holds_repos: true, takes_jobs: true, ...more });
   const rows = moveTargets([
@@ -12,12 +13,14 @@ test("the To list offers only a machine that holds repos and answers, and says w
     { fleet_id: "b", name: "builder", heard: { ago: 3, status: status({ holds_repos: false }) } },
     { fleet_id: "c", name: "laptop", heard: { missed: "connection refused" } },
     { fleet_id: "d", name: "old", heard: { ago: 1, status: status({ protocol: 0 }) } },
-  ], 1);
-  assert.deepEqual(rows.map(r => [r.name, r.ok]), [["mac-studio", true], ["builder", false], ["laptop", false], ["old", false]]);
+    { fleet_id: "e", name: "asleep", heard: { ago: 90000, missed: "no route to host", status: status({}) } },
+  ], 1, fleetAgo);
+  assert.deepEqual(rows.map(r => [r.name, r.ok]), [["mac-studio", true], ["builder", false], ["laptop", false], ["old", false], ["asleep", false]]);
   assert.equal(rows[0].says, "12 cores · aarch64 · seen 5 s ago");
   assert.equal(rows[1].says, "Takes jobs only. Turn on Holds repos and boxes there to move a repo to it.");
   assert.match(rows[2].says, /^Not reachable from here: connection refused/);
   assert.match(rows[3].says, /different skein/);
+  assert.equal(rows[4].says, "Not reachable from here: no route to host · seen 25 h ago");
   assert.deepEqual(moveTargets(null, 1), []);
 });
 

@@ -18,6 +18,7 @@ const UPD = {
   quiet: 0,         // seconds the log has gone unwritten, once that counts as no progress
   ended: "",        // "cancelled" after a Cancel, so the pane says what to do next
   tail: 0,          // the log poll while a build runs
+  reload: 0, reloadSaid: 0,   // the reload that is due, and the notice that says so or offers it
   starting: false, cancelling: false,
   restart: null,    // what Restart on new build last said: { tone, text, cmd, busy }
   rollAsk: false,   // the Roll back confirmation is open (SKEIN-1877)
@@ -91,7 +92,7 @@ function drawUpdate() {
   const restart = (u.restartable ? `<div class="updrow"><button type="button" class="btn primary" id="updrestart"${r && r.busy ? " disabled" : ""}>`
       + `${esc(r && r.busy ? UPD_WORDS.restarting : UPD_WORDS.restart)}</button><span class="dim">${esc(UPD_WORDS.restartSays)}</span></div>` : "")
     + (r ? `<div class="updnote ${esc(r.tone || "")}" id="updrestartsaid">${esc(r.text)}`
-      + (r.cmd ? `<pre class="updlog" id="updrestartcmd">${esc(r.cmd)}</pre><button type="button" class="btn" id="updcopy">${esc(UPD_WORDS.copy)}</button>` : "")
+      + (r.cmd ? `<pre class="updlog" id="updrestartcmd">${esc(r.cmd)}</pre>${copyButton(r.cmd)}` : "")
       + (r.declined ? `<div class="dim" id="updrestartdeclined">${esc(r.declined)}</div>` : "")
       + `</div>` : "");
   const log = updEl.querySelector("#updlog");
@@ -256,14 +257,30 @@ async function pressUpdateSkein() {
 // over what is typed or picked on it, or a dialog that is open: the reload is then the person's press.
 function updReload(did = UPD_WORDS.updated) {
   const free = () => !rdPageTyped && !ibPicked() && !dlgOpen();
-  const said = free() ? notice(UPD_WORDS.reloading(did)) : 0;
+  // One at a time: the tab that pressed also hears the new build as its stream opens again.
+  clearTimeout(UPD.reload);
+  closeNotice(UPD.reloadSaid);
+  UPD.reloadSaid = free() ? notice(UPD_WORDS.reloading(did)) : 0;
   // After a beat: the new binary has to be the one that answers the reload.
-  setTimeout(() => {
+  UPD.reload = setTimeout(() => {
     if (free()) { location.reload(); return; }
-    closeNotice(said);
-    notice(UPD_WORDS.reloadHeld(did), "", { label: UPD_WORDS.reload, run: () => location.reload() });
+    closeNotice(UPD.reloadSaid);
+    UPD.reloadSaid = notice(UPD_WORDS.reloadHeld(did), "", { label: UPD_WORDS.reload, run: () => location.reload() });
   }, 2500);
 }
+// A tab that pressed nothing is the page of the build before as well, once another answers: every
+// time the stream opens again, `/api/health`'s `build` is held against the first one heard.
+async function updWatchBuild() {
+  for (let had = "";;) {
+    const opened = nxStaleWait("/api/health");
+    const build = (await readJson("/api/health").catch(() => null))?.build || "";
+    if (had && build && build !== had) updReload(UPD_WORDS.nowRunning(build));
+    had = build || had;
+    await opened;
+  }
+}
+
+setTimeout(updWatchBuild);     // once boot.js, the last part of the page, has run
 
 // Read the log by offset until it says the run ended. A failed poll is not a failed build: the
 // last thing a good update does is replace this server, so the poll in flight then dies, and the
@@ -399,12 +416,6 @@ updEl.addEventListener("click", e => {
   if (e.target.closest("#updsealgo")) { pressSeal(); return; }
   if (e.target.closest("#updcancel")) { pressCancelUpdate(); return; }
   if (e.target.closest("#updrestart")) { pressRestartBuild(); return; }
-  const copy = e.target.closest("#updcopy");
-  if (copy) {
-    const cmd = UPD.restart && UPD.restart.cmd;
-    if (cmd && navigator.clipboard?.writeText) navigator.clipboard.writeText(cmd).then(() => { copy.textContent = UPD_WORDS.copied; }, () => {});
-    return;
-  }
   const b = e.target.closest("[data-upd]");
   if (!b) return;
   const act = b.dataset.upd;

@@ -262,12 +262,13 @@ await page.route("**/api/fleet/git-read-token", passThrough(() => {
   if (holder) held.identities.find(i => i.id === holder.id).credentials.push({ id: "read", kind: "fine_grained", repos: [], reads_only: true });
 }));
 const deletes = [];
+const UNTOLD = "alpha-main: its token could not be taken back";
 await page.route("**/api/fleet/git-credentials/*", async route => {
   const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
   const real = await route.fetch();
   deletes.push({ id, method: route.request().method(), sent: route.request().postData(), status: real.status(), body: await real.text() });
   held.identities[1].credentials = held.identities[1].credentials.filter(c => c.id !== id);
-  route.fulfill({ response: real });
+  route.fulfill({ response: real, json: { ...(await real.json()), problems: [UNTOLD] } });
 });
 const listed = [];
 const morePages = [];    // each `credential=…&page=…` the page asked, as "<credential> <page>"
@@ -586,6 +587,8 @@ await check("a fine-grained token GitHub hides an organisation's repo from says 
   held.more = {};
   await readAgain();
 });
+// SKEIN-2163. The answer names a box that could not be told, laid over the server's own. What would
+// make it fail: that box left out of what is said when the removal also leaves a repo with no token.
 await check("Remove first lists the boxes that lose push access, and removes only when confirmed", async () => {
   await page.locator('[data-cred="work-pat"] [data-ids="remove"]').click();
   if (!(await until(async () => await visible('[data-form="remove"]')))) throw new Error("Remove showed nothing first");
@@ -613,7 +616,7 @@ await check("Remove first lists the boxes that lose push access, and removes onl
   if (deletes[0].id !== "work-pat" || deletes[0].method !== "DELETE") throw new Error(`it sent ${JSON.stringify(deletes[0])}`);
   if (deletes[0].sent !== JSON.stringify({ name: "work-pat" })) throw new Error(`it sent the body ${deletes[0].sent}`);
   if (deletes[0].status !== 200 || !Array.isArray(JSON.parse(deletes[0].body).problems)) throw new Error(`the server answered ${deletes[0].status} ${deletes[0].body}`);
-  if (!(await until(async () => (await said("top")) === "Token removed. alpha now has no token. Each is under Needs attention."))) throw new Error(`it says ${await said("top")}`);
+  if (!(await until(async () => (await said("top")) === `Token removed. alpha now has no token. Each is under Needs attention. Some boxes could not be told:\n${UNTOLD}`))) throw new Error(`it says ${await said("top")}`);
   if (!(await until(async () => (await page.locator("#identities .idcred").count()) === 1))) throw new Error("the removed token is still listed");
   // The details are a Needs attention row, whose button allows alpha on work's other token.
   const bare = '#idsattn [data-attn="repo:alpha"]';

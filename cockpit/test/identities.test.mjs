@@ -750,7 +750,8 @@ test("an identity that holds only a read-only token is not checked, rather than 
 
 // SKEIN-2153. Broken by: a token for reading read as the identity's one read-only token, which has no
 // ticks and no Remove; one GitHub says can push read as fine; its Remove naming boxes that would lose
-// push access; the add form's choice not sent, or sent for an ordinary token.
+// push access; the add form's choice not sent, or sent for an ordinary token; its last days said with
+// no date; one GitHub refuses still read as fine (SKEIN-2163).
 test("a token for reading only is ticked, replaced and removed as a token, and says it lets no box push", () => {
   const c = { id: "docs-read", kind: "fine_grained", repos: ["acme/docs"], reads_only: true };
   const line = idnCredential(c, { label: "docs-read", has_token: true });
@@ -759,6 +760,15 @@ test("a token for reading only is ticked, replaced and removed as a token, and s
   const wide = idnCredential(c, { has_token: true, reaches_more: ["acme/web"] });
   assert.deepEqual([wide.state, wide.tone], ["It can push", "bad"]);
   assert.match(wide.says, /push to acme\/web, so skein gives it to no box/);
+  const dated = { has_token: true, expiry_asked: "2026-12-01T00:00:00Z", expires: "2027-01-05 09:00:00 UTC" };
+  const soon = idnCredential(c, dated, Date.UTC(2027, 0, 1));
+  assert.deepEqual([soon.state, soon.tone], ["Expires in 4 days", "wait"]);
+  assert.match(soon.says, /It expires soon: 5 Jan\.$/);
+  const refused = { ...dated, turned_down: "GitHub rejected it (401: Bad credentials)" };
+  const revoked = idnCredential(c, refused, Date.UTC(2027, 0, 1));
+  assert.deepEqual([revoked.state, revoked.tone], ["Refused by GitHub", "bad"]);
+  assert.match(revoked.says, /401: Bad credentials/);
+  assert.equal(idnCredential(c, refused, Date.UTC(2027, 1, 1)).state, "Expired", "its date is why");
   assert.equal(idnReadToken({ identities: [{ id: "work", name: "work", credentials: [c] }], read_pat_set: false }).set, false);
   assert.match(idnRemoval(c, "work", REPOS, BOXES).says, /No box loses push access/);
   const ticks = idnTicks(c, {}, null, REPOS, BOXES, "", 0, { identity: "work", grants: GRANTS });

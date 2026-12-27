@@ -225,6 +225,18 @@ await check("a step in the history shows how the file read then, and puts that v
   if (fs.readFileSync(mem("alpha", "gates.md"), "utf8") !== "Run the gates before every push.\n") throw new Error("the version was not written to the store");
   if (!(await editorHas("Run the gates before every push.\n"))) throw new Error("the editor does not hold the version put back");
 });
+// SKEIN-2163. What would make it fail: the version put back in the place of text nobody saved.
+await check("a version is not put back over text not saved, which is shown with Save and Discard", async () => {
+  await page.locator("#memtext").fill("half a thought");
+  await page.locator("#memhist .mmstep").last().click();
+  if (!(await until(() => visible("#memputback")))) throw new Error("the earlier version is not shown");
+  const before = fs.readFileSync(mem("alpha", "gates.md"), "utf8");
+  await page.locator("#memputback").click();
+  if (!(await until(async () => (await text("#memsaid")).includes("Save or discard them first")))) throw new Error(`it says ${JSON.stringify(await text("#memsaid"))}`);
+  if (!(await visible("#memsave")) || !(await editorHas("half a thought"))) throw new Error("what was typed is not on screen with Save");
+  if (fs.readFileSync(mem("alpha", "gates.md"), "utf8") !== before) throw new Error("the version was written");
+  await page.locator("#memdiscard").click();
+});
 await check("Delete asks in the page, says what it costs, and Keep deletes nothing", async () => {
   await page.locator("#memdel").click();
   if (!(await until(() => visible("#memdelbox")))) throw new Error("no confirmation in the page");

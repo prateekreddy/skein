@@ -192,6 +192,15 @@ await check("paired machines skein cannot read are said in the To list, never as
     if (says !== "Skein cannot read which machines are paired with this one (parsing /x/peers.json: EOF). To mend it, make that file readable.") throw new Error(`it says ${JSON.stringify(says)}`);
     if ((await text("#rpmovebox")).includes("No machine is paired")) throw new Error("it still says no machine is paired");
     if (!(await visible('#rpmovebox [data-to="file"]'))) throw new Error("no Save to a file to carry over");
+    // SKEIN-2163: with none paired, it names the page that pairs them.
+    const none = route => route.fulfill(json({ peers: [], forgotten_by: [], fresh_for: 30, protocol: 1 }));
+    await page.route("**/api/machine/peers", none);
+    try {
+      await reopen();
+      if (!(await until(async () => (await text("#rpmovebox")).includes("No machine is paired with this one.")))) throw new Error("it does not say that none is paired");
+      const named = /Pair one under Settings, (.+?)\./.exec(await text("#rpmovebox"))?.[1];
+      if (named !== (await page.evaluate(() => document.querySelector('.setnav [data-setting="machines"]').textContent.trim()))) throw new Error(`it sends the person to ${JSON.stringify(named)}`);
+    } finally { await page.unroute("**/api/machine/peers", none); }
   } finally {
     await page.unroute("**/api/machine/peers", answer);
     await reopen();

@@ -88,12 +88,12 @@ function closeRepoMove() {
 }
 
 function repoMoveTargetHtml() {
-  const rows = moveTargets(MV.peers, MV.protocol);
+  const rows = moveTargets(MV.peers, MV.protocol, fleetAgo);
   const peers = MV.peers === null ? `<div class="dim">Asking which machines are paired…</div>`
     : rows.length ? rows.map(t => `<label class="mvto${t.ok ? "" : " off"}" data-to="${esc(t.id)}"><input type="radio" name="mvto" value="${esc(t.id)}"${MV.to === t.id ? " checked" : ""}${t.ok ? "" : " disabled"}>`
       + `<span class="mvtn">${esc(t.name)}</span><span class="dim mvts">${esc(t.says)}</span></label>`).join("")
     : MV.peersUnread ? `<div class="rpsaid bad" id="mvpeersunread">${esc(MV.peersUnread)}</div>`
-    : `<div class="dim">No machine is paired with this one. Pair one under Settings, Fleet.</div>`;
+    : `<div class="dim">No machine is paired with this one. Pair one under Settings, Other machines.</div>`;
   return `<div class="mvsec"><div class="lab">To</div>${peers}`
     + `<div class="dim">A machine that is not listed, or not reachable from here?</div>`
     + `<label class="mvto" data-to="file"><input type="radio" name="mvto" value="file"${MV.to === "file" ? " checked" : ""}><span class="mvtn">Save to a file to carry over</span>`
@@ -119,7 +119,7 @@ function repoMoveGoesHtml() {
     + `<div class="dim" id="mvnotmoved">${esc(p.not_moved)}</div></div>`;
 }
 function repoMoveStepsHtml() {
-  const peer = MV.to && MV.to !== "file" ? moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) : null;
+  const peer = MV.to && MV.to !== "file" ? moveTargets(MV.peers, MV.protocol, fleetAgo).find(t => t.id === MV.to) : null;
   const stage = MV.progress ? MV.progress.stage : "";
   // A move under way names its machine itself, so the steps read right when the page reopens it.
   const toName = MV.progress && MV.progress.to ? MV.progress.to : peer ? peer.name : "";
@@ -144,7 +144,7 @@ function renderRepoMove() {
   const p = MV.plan;
   const flight = moveInFlight(NX.boxes, NX.jobs, id, groupOf);
   const file = MV.to === "file";
-  const peer = MV.to && !file ? moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) : null;
+  const peer = MV.to && !file ? moveTargets(MV.peers, MV.protocol, fleetAgo).find(t => t.id === MV.to) : null;
   const problem = file ? movePassProblem(MV.pass, MV.again) : "";
   let left = "";
   let foot = "";
@@ -230,7 +230,7 @@ async function repoMoveStart() {
   }
   if (MV.id !== id) return;
   MV.busy = false; MV.pass = ""; MV.again = "";
-  const peerName = toFile ? "" : ((moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) || {}).name || "");
+  const peerName = toFile ? "" : ((moveTargets(MV.peers, MV.protocol, fleetAgo).find(t => t.id === MV.to) || {}).name || "");
   MV.phase = "running"; MV.progress = { stage: "stop", to: peerName };
   renderRepoMove();
   repoMovePoll();

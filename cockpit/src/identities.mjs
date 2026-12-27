@@ -230,9 +230,11 @@ function idnReadingToken(c, d, now) {
   } else if (d.reaches_all || more.length) {
     state = "It can push"; tone = "bad";
     says = `GitHub lets this token push to ${d.reaches_all ? "every repo its account can push to" : more.join(", ")}, so skein gives it to no box. Replace it with a fine-grained token with Contents: Read-only.`;
+  } else if (d.turned_down && exp.level !== "expired") {
+    state = "Refused by GitHub"; tone = "bad"; says = `Boxes cannot read with it: ${d.turned_down}. Replace token stores a new one. skein asks GitHub about it again every twenty minutes.`;
   } else if (exp.level === "expired" || exp.level === "soon") {
     state = exp.state; tone = exp.tone;
-    says = exp.level === "expired" ? "It has expired, so boxes cannot read with it. Replace token stores a new one." : `${may} It expires soon: ${idnShortDate(exp.at, now)}.`;
+    says = exp.level === "expired" ? "It has expired, so boxes cannot read with it. Replace token stores a new one." : `${may} It expires soon: ${idnShortDate(idnExpiryAt(d.expires), now)}.`;
   }
   return { id: c.id, title: idnTokenName(c, d).title, state, tone, says, link: null, token: true, ticks: true, reading: true, kind: "Fine-grained",
     label: (d.label || "").trim(), covers: `reads ${idnPlural(repos.length, "repo")}` };

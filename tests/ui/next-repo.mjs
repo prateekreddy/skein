@@ -199,7 +199,7 @@ const { log } = await startServer({
 });
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
 page.setDefaultTimeout(6000);
 page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
 const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -700,6 +700,51 @@ await check("Unarchive brings the repo back to the rail", async () => {
   if (!rec || rec.archived) throw new Error(`the server has ${JSON.stringify(rec)}`);
   if (!(await until(async () => (await railHas('.rrepo[data-repo="alpha"]')) > 0))) throw new Error("alpha did not come back to the rail");
 });
+// SKEIN-2163. What would make it fail: one mark for every repo, left set by an answer that lands
+// once the page is gone (every Archive then reads "Archiving…" and is dead), the lists not read again
+// then, or a refusal written on the page open by then.
+await check("an Archive answered after another repo's page is opened is that repo's alone, and a refusal is said in a notice", async () => {
+  const page2 = async id => {
+    await page.locator(`#railbody .rrepo[data-repo="${id}"] .rn`).click();
+    if (!(await until(async () => (await text("#repopage h1")) === id && (await visible("#rparchive"))))) throw new Error(`${id}'s page did not open`);
+  };
+  let held = null;
+  const hold = route => { held = route; };
+  await page.route("**/api/repos/*/archive", hold);
+  const press = async () => {
+    held = null;
+    await page.locator("#rparchive").click();
+    await page.locator("#rparchivego").click();
+    if (!(await until(() => held))) throw new Error("nothing was sent");
+  };
+  const untouched = async () => {
+    if ((await text("#rparchive")) !== "Archive" || (await page.locator("#rparchive").isDisabled())) throw new Error(`beta's button reads ${JSON.stringify(await text("#rparchive"))}`);
+    if ((await text('#repopage [data-said="archive"]')) !== "") throw new Error(`beta's page says ${JSON.stringify(await text('#repopage [data-said="archive"]'))}`);
+  };
+  try {
+    await page2("alpha");
+    await press();
+    await page2("beta");
+    await untouched();
+    await page2("alpha");
+    if ((await text("#rparchive")) !== "Archiving…") throw new Error(`back on alpha while it is archived, its button reads ${JSON.stringify(await text("#rparchive"))}`);
+    await page2("beta");
+    const read = page.waitForRequest(r => r.method() === "GET" && new URL(r.url()).pathname === "/api/repos");
+    await held.fulfill(json({ repo: { id: "alpha", archived: false }, stopped: [], warnings: [] }));
+    await read;
+    await untouched();
+    await page2("alpha");
+    await untouched();
+    await press();
+    await page2("beta");
+    await held.fulfill(json({ error: "the disk is full" }, 500));
+    const notices = () => page.locator("#notices .ntext").allInnerTexts();
+    if (!(await until(async () => (await notices()).includes("alpha: Not archived: the disk is full")))) throw new Error(`the notices are ${JSON.stringify(await notices())}`);
+    await untouched();
+    await page.locator("#notices button[data-notice]").last().click();
+    await page2("alpha");
+  } finally { await page.unroute("**/api/repos/*/archive", hold); }
+});
 
 console.log("\nremoving it");
 await check("Remove says what it deletes and what each box would lose before it asks for the name", async () => {
@@ -871,6 +916,15 @@ await check("a refusal that gives a command shows it whole, with a Copy that cop
   if ((await copy.getAttribute("data-copy")) !== command) throw new Error("Copy holds something else");
   await copy.click();
   if (!(await until(async () => (await copy.innerText()) === "Copied"))) throw new Error("Copy did nothing");
+  if ((await page.evaluate(() => navigator.clipboard.readText())) !== command) throw new Error("it says Copied, and the clipboard holds something else");
+  // SKEIN-2163: as on a page served over plain http, which has no clipboard. Fails on: "Copied" said.
+  await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }); getSelection().removeAllRanges(); });
+  try {
+    await page.evaluate(() => { document.querySelector("#addrepo .rpcmd [data-copy]").textContent = "Copy"; });
+    await copy.click();
+    if ((await page.evaluate(() => String(getSelection()))) !== command) throw new Error("with no clipboard, the command is not selected");
+    if ((await copy.innerText()) !== "Copy") throw new Error(`with no clipboard, it says ${await copy.innerText()}`);
+  } finally { await page.evaluate(() => { delete navigator.clipboard; }); }
   await page.locator('#addrepo [data-ar="close"]').first().click();
 });
 // SKEIN-2140. What would make it fail: the dialog emptied as it closes, so Escape pressed by mistake
@@ -906,6 +960,37 @@ await check("a first box's name the server would refuse is said as it is typed, 
   await page.locator("#arboxname").fill("good-name");
   if (await visible("#arboxprob") || await page.locator("#argo").isDisabled()) throw new Error("a good name is refused");
   await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+});
+// SKEIN-2163. What would make it fail: the list of what an identity reaches asked for once in the
+// page's life, so a failure, or a repo made on GitHub since, stays until a reload.
+await check("what an identity reaches is asked again each time the dialog opens", async () => {
+  const fail = route => route.fulfill(json({ error: "no route to host" }, 502));
+  await page.route("**/api/github/repos*", fail);
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="github"]').click();
+  if (!(await until(async () => (await text("#arlist")).includes("GitHub could not be asked: no route to host")))) throw new Error(`the list says ${JSON.stringify(await text("#arlist"))}`);
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+  await page.unroute("**/api/github/repos*", fail);
+  await page.locator("#addrepobtn").click();
+  if (!(await until(() => visible('#addrepo [data-slug="acme/web"]')))) throw new Error(`opened again, the list says ${JSON.stringify(await text("#arlist"))}`);
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+});
+// SKEIN-2163. What would make it fail: a start whose act went with a restart of skein asked after
+// again at each Carry on, rather than started again.
+await check("carrying on after skein forgot the start starts the box again", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://git.example.com/a/one.git");
+  const creates = boxCreates.length;
+  const forgot = route => route.fulfill(json({ error: "no such act" }, 404));
+  await page.route("**/api/acts/*", forgot);
+  await page.locator("#argo").click();
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="agent"]').count()) === 1))) throw new Error("the lost start is not said");
+  await page.unroute("**/api/acts/*", forgot);
+  await page.locator("#argo").click();
+  if (!(await until(() => boxCreates.length === creates + 2))) throw new Error(`carrying on made ${boxCreates.length - creates - 1} more creates`);
+  if (JSON.stringify(boxCreates.at(-1).body) !== JSON.stringify({ repo: "web", again: true })) throw new Error(`it sent ${JSON.stringify(boxCreates.at(-1))}`);
+  if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
 });
 // SKEIN-2140. What would make it fail: Carry on after a failed start making a second box beside the
 // one that failed, or asking for that one as a new box, which the server refuses once the start left
@@ -1455,13 +1540,12 @@ page.on("request", r => { if (r.method() === "GET" && new URL(r.url()).pathname 
 page.on("requestfinished", r => { const x = repoReads.find(e => e.req === r); if (x) x.done = Date.now(); });
 const readsSince = t => JSON.stringify(repoReads.filter(e => e.at >= t).map(e => ({ after_ms: e.at - t, took_ms: e.done ? e.done - e.at : null })));
 const record = id => page.evaluate(async id => (await (await fetch("/api/repos")).json()).find(x => x.id === id), id);
-// Open once the page's own read of the repo has landed (`repoMv` is this repo's): the page is drawn
-// before it, and that read starts the move's field over, so a code typed into the first drawing is
-// gone by the press, which then says "Type the code first."
+// Open once the page's own read of the repo has landed (`RP.rec`): the page is drawn
+// before it, from the copy of the record this page holds.
 const openArchived = async id => {
   if (!(await railHas(`[data-arepo="${id}"]`))) await page.locator("#railbody [data-archived]").click();
   await page.locator(`#railbody [data-arepo="${id}"]`).click();
-  const read = () => page.evaluate(i => repoMv.id === i, id);
+  const read = () => page.evaluate(i => RP.id === i && !!RP.rec, id);
   if (!(await until(async () => (await visible("#place-repo.on #repopage h1")) && (await text("#repopage h1")) === id && (await record(id)) && (await visible("#rpmvtitle")) && (await read())))) {
     throw new Error(`${id}'s page did not open with its move: ${JSON.stringify(await text("#repopage"))}`);
   }
@@ -1495,6 +1579,23 @@ await check("a repo moved here shows the code to carry to the machine it left, a
   if (!rec.archived || !rec.arrival) throw new Error(`the server has ${JSON.stringify(rec)}`);
   const by = await page.evaluate(async () => (await fetch("/api/repos/delta/archive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived: false }) })).status);
   if (by !== 400 || !(await record("delta")).archived) throw new Error(`a plain unarchive answered ${by}`);
+});
+// SKEIN-2163. What would make it fail: the refusal written on the page of the repo open by then.
+await check("a move's code refused after another repo's page is opened is said in a notice, not on that page", async () => {
+  let held = null;
+  const hold = route => { held = route; };
+  await page.route("**/api/repos/delta/finish-arrival", hold);
+  await openArchived("delta");
+  await page.locator("#rpmvcode").fill(carried);
+  await page.locator("#rpmvgo").click();
+  if (!(await until(() => held))) throw new Error("nothing was sent");
+  await openArchived("gamma");
+  await held.fulfill(json({ error: "not that code" }, 400));
+  const notices = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notices()).includes("delta: Not started: not that code")))) throw new Error(`the notices are ${JSON.stringify(await notices())}`);
+  if ((await moveSaid()) !== "") throw new Error(`gamma's page says ${JSON.stringify(await moveSaid())}`);
+  await page.locator("#notices button[data-notice]").last().click();
+  await page.unroute("**/api/repos/delta/finish-arrival", hold);
 });
 let answer = "";
 await check("a repo moving away records the arrival only with the import's code, and answers the code that starts it there", async () => {
