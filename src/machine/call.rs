@@ -7,8 +7,8 @@
 //! speak, and what is said when any of that fails.
 
 use super::pair::{
-    find_way, identity, other_protocol, parse_address, peers, reach_of, Address, Peer, PROTOCOL,
-    PROTOCOL_HEADER,
+    find_way, identity, other_protocol, parse_address, peers, reach_of, with_its_fleet, Address,
+    Peer, PROTOCOL, PROTOCOL_HEADER,
 };
 use super::tls::{Identity, Pin};
 use serde::de::DeserializeOwned;
@@ -94,12 +94,17 @@ impl Reply {
     }
 }
 
-/// The paired machine called `name` (as it paired) or with fleet id `name`.
+/// The paired machine with fleet id `name`, or called `name`: the one [`peers`] gives it, or the one
+/// it had while another machine of its name was paired too, which a job sent then still says.
 pub fn peer_named(home: &Path, name: &str) -> Option<Peer> {
     let all = peers(home);
     all.iter()
         .find(|p| p.fleet_id == name)
         .or_else(|| all.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
+        .or_else(|| {
+            all.iter()
+                .find(|p| with_its_fleet(&p.name, &p.fleet_id).eq_ignore_ascii_case(name))
+        })
         .cloned()
 }
 

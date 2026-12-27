@@ -2035,6 +2035,19 @@ def disk_ask_now():
     return {"id": rid, "state": state, "says": says}
 
 
+def spelled(folder, name):
+    """The file called `name` in `folder`, in whatever case it is spelled there: GitHub reads two
+    spellings of a repository's name as one, and the host names each file as the repo was added or
+    granted. `name` itself when there is none."""
+    try:
+        there = os.listdir(folder)
+    except OSError:
+        return name
+    if name in there:
+        return name
+    return next((f for f in there if f.lower() == name.lower()), name)
+
+
 def write_access_now(repo):
     """What a `granted` write answer is worth now, from what the host has placed in this box.
 
@@ -2047,13 +2060,14 @@ def write_access_now(repo):
         return {}
     name = repo.replace("/", "%2F")
     try:
-        held = os.lstat(os.path.join(tokens, name))
+        held = os.lstat(os.path.join(tokens, spelled(tokens, name)))
         if stat.S_ISREG(held.st_mode) and held.st_size > 0:
             return {}
     except OSError:
         pass
     try:
-        with open(os.path.join(tokens, "why", name), encoding="utf-8") as f:
+        why = os.path.join(tokens, "why")
+        with open(os.path.join(why, spelled(why, name)), encoding="utf-8") as f:
             said = f.readline(1024).strip()
     except (OSError, ValueError):
         said = ""

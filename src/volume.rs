@@ -454,23 +454,30 @@ fn below(value: &str, base: &str) -> Option<String> {
 /// volume that does is one it refuses. Two walks would be two things to keep in step, and the one
 /// that only counted would be the one nobody exercised.
 fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
-    let mut repos = crate::state::repos::read(target)?;
     let old = source.to_string_lossy().to_string();
     let new = target.to_string_lossy().to_string();
-    let mut moved = 0usize;
-    for repo in &mut repos {
-        for value in [&mut repo.store, &mut repo.source] {
-            let Some(rest) = below(value, &old) else {
-                continue;
-            };
-            *value = format!("{new}{rest}");
-            moved += 1;
+    let point = |repos: &mut Vec<crate::state::repos::Repo>| {
+        let mut moved = 0usize;
+        for repo in repos.iter_mut() {
+            for value in [&mut repo.store, &mut repo.source] {
+                let Some(rest) = below(value, &old) else {
+                    continue;
+                };
+                *value = format!("{new}{rest}");
+                moved += 1;
+            }
         }
-    }
-    let ids: Vec<String> = repos.iter().map(|repo| repo.id.clone()).collect();
-    if moved > 0 && apply {
-        crate::state::repos::write(target, &repos)?;
-    }
+        let ids: Vec<String> = repos.iter().map(|repo| repo.id.clone()).collect();
+        (moved, ids)
+    };
+    // Written under the list's lock, so a repo added or changed meanwhile is not written over.
+    let (moved, ids) = match apply {
+        true => crate::repos::update_repos_at(target, |repos| {
+            let (moved, ids) = point(repos);
+            Ok((moved > 0, (moved, ids)))
+        })?,
+        false => point(&mut crate::state::repos::read(target)?),
+    };
     Ok(moved + repoint_remotes(&old, &new, target, &ids, apply)?)
 }
 
@@ -576,7 +583,7 @@ pub(crate) fn human(kb: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, tempdir};
+    use crate::testutil::{env_lock, env_pins, tempdir};
 
     /// Every file a fresh store is built with, so a path into the volume cannot hide in one.
     fn every_file(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -978,6 +985,51 @@ mod tests {
         fs::write(crate::state::home::migrating(&home), "x").unwrap();
         let why = ensure_volume().unwrap_err();
         assert!(why.contains("half-finished move"), "{why}");
+    }
+
+    /// **A repo added while the volume's paths are being rewritten is kept, and named where the volume
+    /// is now** (SKEIN-2142). What would make it fail: `repoint` reading and writing the list without
+    /// its lock (it answers at once, and the add it did not see is written over).
+    #[test]
+    fn a_repo_added_during_a_repoint_is_not_lost() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
+        let store = |id: &str| format!("/moved/from/repos/{id}/store");
+        let list = |ids: &[&str]| {
+            let repos: Vec<crate::state::repos::Repo> = ids
+                .iter()
+                .map(|id| crate::state::repos::Repo {
+                    id: id.to_string(),
+                    store: store(id),
+                    ..Default::default()
+                })
+                .collect();
+            crate::state::repos::write(&home, &repos).unwrap();
+        };
+        list(&["web"]);
+        let held = crate::state::locks::take(&crate::state::locks::repos(&home)).unwrap();
+        let at = home.to_path_buf();
+        let going = std::thread::spawn(move || super::repoint(Path::new("/moved/from"), &at, true));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!going.is_finished(), "it did not wait for the list's lock");
+        list(&["api", "web"]);
+        drop(held);
+        assert_eq!(going.join().unwrap(), Ok(2));
+        let now: Vec<String> = crate::state::repos::read(&home)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.store)
+            .collect();
+        assert_eq!(
+            now,
+            ["api", "web"].map(|id| format!("{}/repos/{id}/store", home.display()))
+        );
     }
 
     /// The failure this was written for, walked into on a real installation: a `.skein` copied

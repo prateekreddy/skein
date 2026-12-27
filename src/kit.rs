@@ -1205,6 +1205,11 @@ mod tests {
 
         /// The kit, as the fleet runs it for this box.
         fn start(&self) {
+            self.start_on("");
+        }
+
+        /// [`KitBox::start`], for a box started on `branch`.
+        fn start_on(&self, branch: &str) {
             let out = Command::new("bash")
                 .arg(self.root.join(".skein/skein-startup.sh"))
                 .env("HOME", &self.home)
@@ -1216,7 +1221,7 @@ mod tests {
                 .env("SKEIN_BOX", "web-main")
                 .env("SKEIN_STORE", &self.store)
                 .env("WORKSPACE_DIR", &self.tree)
-                .env("SKEIN_BRANCH", "")
+                .env("SKEIN_BRANCH", branch)
                 .env("SKEIN_BOX_AGENT", &self.agent)
                 .env("SKEIN_STARTUP_MARKERS", self.dir.join("markers"))
                 .stdin(std::process::Stdio::null())
@@ -1565,6 +1570,21 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
+    }
+
+    /// **The start's report reads whatever the branch is called** (SKEIN-2142): git allows a quote in
+    /// a branch's name. What would make it fail: the words written into the JSON as they are (the
+    /// file does not parse, and the box reads as one that never reported).
+    #[test]
+    fn a_branch_with_a_quote_in_its_name_leaves_the_start_report_readable() {
+        let _lock = env_lock();
+        let skein_home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &*skein_home);
+        env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
+        let kit = KitBox::new("claude", None);
+        kit.start_on("fix/the-\"quoted\"-name");
+        assert_eq!(kit.boot()["branch"], "fix/the-\"quoted\"-name");
     }
 
     /// **A box's own memory notes reach the store byte for byte, even where `cp` copies a

@@ -4525,7 +4525,6 @@ mod tests {
             std::os::unix::net::UnixListener::bind(root.join("thing-x").join("session.sock"))
                 .unwrap();
         placed("thing-x");
-        env::remove_var("SKEIN_RESUME_CMD");
         assert_eq!(
             box_liveness("thing-x"),
             Liveness::Running,

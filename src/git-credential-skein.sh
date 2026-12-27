@@ -72,6 +72,16 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exit 0 ;; esac
 
 [ -n "${SKEIN_GIT_TOKENS-}" ] || exit 0
 
+# The file called $2 in $1, in whatever case it is spelled there: GitHub reads `Acme/Tools` and
+# `acme/tools` as one repository, and the host names each file as the repo was added or granted, which
+# need not be as this checkout spells it (SKEIN-2142). $1/$2 when there is none.
+skein_file() {
+  if [ ! -e "$1/$2" ]; then
+    set -- "$1" "$2" "$(ls "$1" 2>/dev/null | grep -ixF -e "$2" | head -n 1)"
+  fi
+  printf '%s/%s' "$1" "${3:-$2}"
+}
+
 # Narrowest first. Each of these is a file the HOST placed; none is minted here, and there is no
 # credential in the environment to fall back on.
 #
@@ -84,9 +94,10 @@ case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exit 0 ;; esac
 #   read/_any         the optional read-only PAT, for someone who wanted cross-repo reads without
 #                     running an App. Absent in the ordinary setup.
 token=''
+write="$(skein_file "$SKEIN_GIT_TOKENS" "${owner}%2F${name}")"
 for candidate in \
-  "${SKEIN_GIT_TOKENS}/${owner}%2F${name}" \
-  "${SKEIN_GIT_TOKENS}/read/${owner}" \
+  "$write" \
+  "$(skein_file "$SKEIN_GIT_TOKENS/read" "$owner")" \
   "${SKEIN_GIT_TOKENS}/read/_any"
 do
   # Looked at twice before it is passed over: the host renames a fresh token into place on every
@@ -105,10 +116,10 @@ done
 # **And for a scoped box, silence now IS a boundary again — SKEIN-548 closed for the git path.**
 # This comment used to record the hole: the sandbox proxy terminates TLS for the GitHub hosts and
 # answered a request carrying no credential as the ACCOUNT, so `git ls-remote` against a private repo
-# that was not this box's — helper answering nothing — listed refs anyway. `src/box-session.sh` now
-# puts the GitHub hosts in `NO_PROXY` for a scoped box, so git reaches GitHub DIRECT: the proxy never
-# sees the request, and a private repo this box holds no token for is refused by GitHub itself (401/
-# 404). Silence therefore falls through to a genuinely unauthenticated DIRECT request — public still
+# that was not this box's — helper answering nothing — listed refs anyway. The start of a box
+# (`src/fleet/boxgithub.rs`) puts the GitHub hosts in `NO_PROXY` for a scoped box, so git reaches
+# GitHub DIRECT: the proxy never sees the request, and a private repo this box holds no token for is
+# refused by GitHub itself (401/404). Silence therefore falls through to a genuinely unauthenticated DIRECT request — public still
 # clones, private-and-not-yours does not. What remains outside this helper's reach is a process that
 # deliberately routes back through the proxy; the substrate's egress policy (SKEIN-926), not this
 # script, is what answers that. A `fleet`-scoped box keeps the proxy on purpose and this note does
@@ -139,8 +150,9 @@ if [ -z "$token" ] && [ -r "${SKEIN_GIT_TOKENS}/identity" ]; then
   fi
 fi
 why=''
-if [ ! -s "${SKEIN_GIT_TOKENS}/${owner}%2F${name}" ] && [ -r "${SKEIN_GIT_TOKENS}/why/${owner}%2F${name}" ]; then
-  why="$(head -n 1 "${SKEIN_GIT_TOKENS}/why/${owner}%2F${name}" 2>/dev/null)"
+reason="$(skein_file "$SKEIN_GIT_TOKENS/why" "${owner}%2F${name}")"
+if [ ! -s "$write" ] && [ -r "$reason" ]; then
+  why="$(head -n 1 "$reason" 2>/dev/null)"
 fi
 if [ -n "$why" ]; then
   printf 'skein: this box was granted write access to %s/%s, but skein has no token to give it: %s. Asking for access again will not help; ask the person to tick %s/%s on a token of the identity this box acts as, or add one, in the cockpit under Settings → GitHub identities.\n' \

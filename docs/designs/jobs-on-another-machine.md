@@ -99,6 +99,10 @@ status, so the others draw them and never offer a machine that would refuse.
 
 ### Finding and trusting each other without a hub
 
+A machine is not paired under a name another paired machine has, since a job and a move name the
+machine they go to. Two that already were are told apart: the first keeps the name, and the other's
+has the start of its fleet's id after it (`told_apart`, `src/machine/pair.rs`).
+
 Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs`
 already gives a fleet), the name you gave it, its address and its certificate's fingerprint. The
 record is declared state on the volume under the mount cover, as `api-token` is
@@ -237,7 +241,8 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    can write (`docs/decisions/a-box-is-covered-not-enumerated.md`).
 2. **Check.** skein-server refuses, and the job runs here in the local queue with the reason said,
    when the repo's switch is off, the machine is not paired, its status is older than 30 s, it does
-   not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
+   not take jobs, or its architecture differs. So it does when the folder the job was started in is
+   not in the checkout there, once the files are (`folder_of`, `src/remotejob.rs`). That is the wrapper's rule today: it never strands
    the caller and runs under the box's lock when the queue cannot (`src/plugin/bin/skein-job:298`).
 3. **Send.** The server reads the listed files straight out of the box's checkout, refusing a path
    that leaves the tree (`src/volume/plan.rs`) and leaving out what never travels in a bundle

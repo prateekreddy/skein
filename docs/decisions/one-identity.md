@@ -90,7 +90,7 @@ holds that, and neither when its identity is one skein no longer has; a read fil
 longer holds is taken away at the next refresh (`refresh_tokens`, `src/gitgate/mint.rs`). An
 identity's write tokens are not placed as read tokens, because a token is handed to a box only for
 its own repository or a grant, and only where it is ticked. `gh` in a box takes its token from the
-same lookup git does, for the repository the call is about (the `gh` shim in `src/box-session.sh`
+same lookup git does, for the repository the call is about (the `gh` shim, `src/gh-shim.sh`,
 asks `git-credential-skein`), so the two never disagree. A box commits as its identity's commit
 name and email unless the box was given a committer of its own (`identity_committer`,
 `fleet::box_identity`). A box whose repository is in no identity commits as the fleet's committer

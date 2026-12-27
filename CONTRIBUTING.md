@@ -67,10 +67,10 @@ cargo build --release --workspace
 ```
 
 `--workspace` and not a bare `cargo build`: the workspace's second crate is `warden/`, which
-produces `skein-warden`, and the fleet cannot be created or resized without it. The warden is a
-separate crate deliberately — architecture §10 gives it an empty depends-on column, because it
-exists to authorise the privileged operations skein is not trusted to authorise for itself, and a
-shared library would be a shared blast radius.
+produces `skein-warden`, the program on the host that audits what the fleet does there and keeps SSH
+tunnels open. The warden is a separate crate deliberately, and may not depend on skein
+(`tools/module-check.py`): it runs outside the fleet, and a shared library would be a shared blast
+radius.
 
 Then the submodule, if you did not clone with `--recursive`:
 

@@ -129,6 +129,16 @@ fn shown(c: &skein::config::Config) -> serde_json::Value {
     v
 }
 
+/// What a setting whose default is `like` takes, in words.
+fn wants(like: &serde_json::Value) -> &'static str {
+    match like {
+        serde_json::Value::Bool(_) => "it is on or off, true or false",
+        serde_json::Value::Number(n) if n.is_f64() => "it is a number",
+        serde_json::Value::Number(_) => "it is a whole number, 0 or more",
+        _ => "it is text",
+    }
+}
+
 /// Update skein's app settings — MERGED onto what is stored, never replacing it.
 ///
 /// Every field of `Config` has a serde default, so deserializing a partial body into one silently
@@ -154,6 +164,16 @@ pub(super) async fn api_set_settings(
     // store's limits are checked here (SKEIN-1357), against the merged result, so a page that sends
     // one of the pair is judged with the other as stored.
     let mut refused: Option<String> = None;
+    // Only what is sent is judged: a `config.json` with a key this skein does not know is still read
+    // and still saved over.
+    let known = serde_json::to_value(skein::config::Config::default()).unwrap_or_default();
+    for key in patch.keys().filter(|k| *k != "held") {
+        if known.get(key).is_none() {
+            return Err(bad(format!(
+                "skein has no setting called {key}. Nothing was saved."
+            )));
+        }
+    }
     // Turning **Holds repos and boxes** off is refused while this machine holds a repo, with the
     // repos named so the page can offer moving or removing each (`repos::unless_holding`, which
     // holds the repo list's lock until the settings are written).
@@ -164,7 +184,18 @@ pub(super) async fn api_set_settings(
                 Ok(serde_json::Value::Object(map)) => map,
                 _ => return Err("unreadable config".to_string()),
             };
-            for (key, value) in patch {
+            for (key, value) in patch.iter().filter(|(key, _)| *key != "held") {
+                // Each alone over the defaults, so the one that is of the wrong kind is named.
+                let mut alone = known.clone();
+                alone[key] = value.clone();
+                if serde_json::from_value::<skein::config::Config>(alone).is_err() {
+                    let why = format!(
+                        "{key} cannot be {value}: {}. Nothing was saved.",
+                        wants(&known[key])
+                    );
+                    refused = Some(why.clone());
+                    return Err(why);
+                }
                 merged.insert(key.clone(), value.clone());
             }
             let next: skein::config::Config =
@@ -249,6 +280,64 @@ mod tests {
         let (status, why) = post(serde_json::json!({ "box_memory_max": "18g" }));
         assert_eq!(status, StatusCode::OK, "{why}");
         assert_eq!(skein::config::load_config().box_memory_max, "18g");
+    }
+
+    /// **A setting skein does not have, or one of the wrong kind, is refused by name and nothing is
+    /// saved** (SKEIN-2142), a good one sent beside it included. What the page read back, `held`
+    /// among it, is still taken, and so is a save over a file that holds a key skein does not know.
+    ///
+    /// What would make it fail: the keys not looked at (a misspelt one is answered 200 and dropped),
+    /// or the wrong kind left to the parse of the whole (a 500 that names no setting).
+    #[test]
+    fn a_setting_skein_does_not_have_or_of_the_wrong_kind_is_refused_by_name() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("2142");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        std::fs::write(
+            skein::state::home::config(&home),
+            r#"{"box_disk_max":"11g","an_old_key":1}"#,
+        )
+        .unwrap();
+        let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
+        for (key, value, says) in [
+            (
+                "box_disk_maximum",
+                serde_json::json!("9g"),
+                "no setting called box_disk_maximum",
+            ),
+            ("holds_repos", serde_json::json!("yes"), ": it is on or off"),
+            (
+                "stale_build_days",
+                serde_json::json!(-1),
+                "stale_build_days cannot be -1: it is a whole number",
+            ),
+            (
+                "jobs_oversubscribe",
+                serde_json::json!([]),
+                "jobs_oversubscribe cannot be []: it is a number",
+            ),
+            (
+                "fleet_memory",
+                serde_json::json!(26),
+                "fleet_memory cannot be 26: it is text",
+            ),
+        ] {
+            let (status, why) = post(serde_json::json!({ key: value, "unused_tool_days": 7 }));
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {why}");
+            assert!(why.contains(says), "{key}: {why}");
+            assert_eq!(skein::config::load_config().unused_tool_days, 30, "{key}");
+        }
+        let mut all = shown(&skein::config::load_config());
+        assert!(all["held"].is_object(), "{all}");
+        all["unused_tool_days"] = 7.into();
+        let (status, why) = post(all);
+        assert_eq!(status, StatusCode::OK, "{why}");
+        let stored = skein::config::load_config();
+        assert_eq!(
+            (stored.unused_tool_days, stored.box_disk_max.as_str()),
+            (7, "11g")
+        );
     }
 
     /// **A fleet-wide size that does not parse is refused on save, with the sentence in a 400 and

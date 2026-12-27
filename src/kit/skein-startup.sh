@@ -418,8 +418,11 @@ if [ -n "$boot_reports" ]; then
   # The hook wiring this start loads, as skein installed it beside these helpers, read-only to every
   # box (`probes::plugin_install`): the store's copy was every box of the repo's to rewrite.
   revision="$(sed -n '1p' "$skein_probe/probe-revision" 2>/dev/null || true)"
+  # The words as JSON strings hold them: a branch may have a quote in its name, and one bare quote
+  # would leave the whole report unreadable.
+  json_text() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/[\\"]/\\&/g'; }
   printf '{"ts":"%s","claude_link":"%s","claude_note":"%s","shared_home":"%s","agent_guide":"%s","agents":"%s","jq":%s,"tmux":%s,"probe_revision":"%s","branch":"%s","agent_trust":"%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$link_state" "$claude_note" "$shared_home_state" "$agent_guide_state" "$cap" "$jqp" "$tmuxp" "$revision" "$branch" "$agent_trust" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$link_state" "$(json_text "$claude_note")" "$shared_home_state" "$agent_guide_state" "$(json_text "$cap")" "$jqp" "$tmuxp" "$(json_text "$revision")" "$(json_text "$branch")" "$agent_trust" \
     > "$boot_reports/boot.json" 2>/dev/null || true
 fi
 [ "$tools_ok" = "true" ] || exit 1

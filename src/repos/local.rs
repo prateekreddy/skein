@@ -299,12 +299,12 @@ fn make_master_copy(
     if mirror_is_made(master) {
         return match start {
             LocalStart::Empty => Ok(Some(format!(
-                "{id} was here before: its master copy at {at} was kept when it was removed, and \
-                 is used again as it is, with its history."
+                "{id} was here before: its master copy at {at}, kept from a repo that was removed \
+                 or from adding one that was cut off, is used again as it is, with its history."
             ))),
             _ => Err(format!(
-                "a repo called {id} lived only on this machine before, and its master copy is \
-                 still at {at}. Adding {id} again from a folder or a copy would replace that \
+                "a master copy called {id} is at {at} already: a repo of that name was removed, or \
+                 adding one was cut off. Adding {id} from a folder or a copy would replace that \
                  history. Nothing was changed.\n  Add it empty to keep what is there, or choose \
                  another name."
             )),
@@ -323,10 +323,8 @@ fn make_master_copy(
         .ok_or_else(|| format!("{at} has no parent"))?;
     fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     // Made beside the path and renamed over it, so what is at the path is always whole.
-    let making = parent.join(format!(".master-making-{}", std::process::id()));
-    if making.exists() {
-        fs::remove_dir_all(&making).map_err(|e| format!("clearing {}: {e}", making.display()))?;
-    }
+    clear_part_made(parent)?;
+    let making = parent.join(format!("{MAKING}{}", std::process::id()));
     let made = match start {
         LocalStart::Empty => start_empty(id, &making),
         LocalStart::Folder(folder) => start_from_folder(id, &making, folder),
@@ -342,6 +340,51 @@ fn make_master_copy(
         let _ = fs::remove_dir_all(&making);
     }
     made.map(|()| None)
+}
+
+/// What a master copy is called, with a process id after it, while it is being made.
+const MAKING: &str = ".master-making-";
+
+/// Remove from the repo's directory `at` each master copy whose making was cut off. The caller holds
+/// the lock a master copy is made under, so none is being made.
+fn clear_part_made(at: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(MAKING) {
+            let making = entry.path();
+            fs::remove_dir_all(&making)
+                .map_err(|e| format!("clearing {}: {e}", making.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove what adding a repo that lives only on this machine left when it was cut off part way
+/// (SKEIN-2142), registered since or not. One being made now, whose lock is held, is left. Answers
+/// what could not be removed.
+pub fn sweep_part_made() -> Vec<String> {
+    let mut said = Vec::new();
+    for entry in fs::read_dir(crate::state::home::repos_dir(&skein_home()))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let part_made = fs::read_dir(entry.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(MAKING));
+        if !part_made || !valid_name(&id) {
+            continue;
+        }
+        let guard = crate::state::locks::repo_master(&skein_home(), &id);
+        let cleared = crate::state::locks::take_within(&guard, Duration::ZERO)
+            .and_then(|held| held.map_or(Ok(()), |_held| clear_part_made(&entry.path())));
+        said.extend(cleared.err());
+    }
+    said
 }
 
 /// Run git in the git directory `at`, saying what failed in git's own words.
@@ -576,6 +619,79 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         no_host_credential(&home, &mut env);
         (home, env)
+    }
+
+    /// **A master copy whose making was cut off is removed at the next start, and by the next add of
+    /// that name; one being made now is left, and so is a whole one** (SKEIN-2142). What would make
+    /// it fail: only this process's own leftover cleared (another's stays for ever), or the sweep
+    /// not asking for the lock (an add in another process loses what it is making).
+    #[test]
+    fn what_a_cut_off_add_left_is_removed_and_one_under_way_is_not() {
+        let _g = env_lock();
+        let (home, _env) = home();
+        let at = |id: &str| crate::state::home::repo(&home, id).join(".master-making-4194999");
+        for id in ["cut", "busy", "notes"] {
+            fs::create_dir_all(at(id).join("objects")).unwrap();
+        }
+        let whole = crate::state::home::repo_master(&home, "cut");
+        fs::create_dir_all(&whole).unwrap();
+        let busy = crate::state::locks::repo_master(&home, "busy");
+        let held = crate::state::locks::take(&busy).unwrap();
+        let notes = crate::state::locks::take(&crate::state::locks::repo_master(&home, "notes"));
+        assert_eq!(sweep_part_made(), Vec::<String>::new());
+        assert!(!at("cut").exists(), "left at the start");
+        assert!(whole.is_dir() && at("busy").is_dir(), "more than that went");
+        drop((held, notes));
+        add_machine_only_repo("notes", LocalStart::Empty).unwrap();
+        assert!(!at("notes").exists(), "left by the next add");
+    }
+
+    /// **The clean-up never takes a master copy, nor one another process is making** (SKEIN-2142). A
+    /// master copy is the only copy of what it holds: a registered repo's, and one a removed repo
+    /// left, are the same after it, history and all, whether it runs at the start or in an add. The
+    /// server's start and `skein add` are two processes, so the lock is held here by another one.
+    ///
+    /// What would make it fail: the sweep matching more than a part-made copy's name (the history
+    /// goes), or asking for the lock only of its own process (what the other is making goes).
+    #[test]
+    fn the_clean_up_takes_no_master_copy_and_nothing_another_process_is_making() {
+        let _g = env_lock();
+        let (home, _env) = home();
+        let part_made = |id: &str| {
+            let at = crate::state::home::repo(&home, id).join(".master-making-4194999");
+            fs::create_dir_all(at.join("objects")).unwrap();
+            at
+        };
+        let head = |id: &str| in_bare(&master_path(id), &["rev-parse", "main"]);
+        add_machine_only_repo("kept", LocalStart::Empty).unwrap();
+        add_machine_only_repo("gone", LocalStart::Empty).unwrap();
+        remove_repo("gone").unwrap();
+        let before = [head("kept"), head("gone")];
+        let left = [part_made("kept"), part_made("gone")];
+        assert_eq!(sweep_part_made(), Vec::<String>::new());
+        assert!(left.iter().all(|at| !at.exists()), "left at the start");
+        assert_eq!([head("kept"), head("gone")], before);
+        add_machine_only_repo("gone", LocalStart::Empty).unwrap();
+        assert_eq!([head("kept"), head("gone")], before);
+
+        let making = part_made("busy");
+        let lock = crate::state::home::repo(&home, "busy").join(".master.lock");
+        let mut other = Command::new("flock")
+            .arg(&lock)
+            .args(["sh", "-c", "echo held; read _"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("flock");
+        let mut said = [0u8; 4];
+        std::io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut said).unwrap();
+        let swept = sweep_part_made();
+        let there = making.join("objects").is_dir();
+        drop(other.stdin.take());
+        other.wait().unwrap();
+        assert_eq!((swept, there), (Vec::new(), true), "another's was taken");
+        assert_eq!(sweep_part_made(), Vec::<String>::new());
+        assert!(!making.exists(), "left once nobody is making it");
     }
 
     /// **A machine-only repo refused at its master copy says what to do next, in full**
@@ -1109,7 +1225,9 @@ mod tests {
             .expect_err("a kept master copy was replaced");
         assert!(why.contains("would replace that history"), "{why}");
         let again = add_machine_only_repo("notes", LocalStart::Empty).unwrap();
-        assert!(again.kept.is_some_and(|k| k.contains("was kept")));
+        assert!(again
+            .kept
+            .is_some_and(|k| k.contains("is used again as it is")));
         assert_eq!(in_bare(&master, &["rev-parse", "main"]), first);
 
         // The mirror of a repo with a remote, left by its removal, is nobody's master copy.
