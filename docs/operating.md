@@ -313,7 +313,9 @@ that repo's page allows it. Turning the first switch off closes the port at once
 
 The machines need a network in common: the same local network, or a private one such as Tailscale. On
 an sbx sandbox or an Incus container the page also shows one command to run on the computer around
-it, and one that takes it back. A firewall on the computer has to let port 7879 in.
+it, and one that takes it back. A firewall on the computer has to let port 7879 in. `skein-warden`
+takes that port too unless it is told otherwise, so on a computer that runs both, start it with
+`SKEIN_WARDEN_PORT` set to another port, and do what its start line then says.
 
 ## Work tracking — a backlog the fleet claims from
 

@@ -21,7 +21,7 @@
 
 use crate::handoff::Folder;
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -135,7 +135,7 @@ impl LetIn {
                     self.open = Some(relay);
                     self.why = None;
                 }
-                Err(e) => self.why = Some(plain(&e)),
+                Err(e) => self.why = Some(refused(&e, self.at.1)),
             }
         }
         if again {
@@ -177,6 +177,42 @@ impl Drop for LetIn {
             let _ = folder.remove(HOST);
         }
     }
+}
+
+/// Why the port could not be opened. When another program has it: whether that is `skein-warden`,
+/// whose default port is this one too and which answers a caller it does not know with its name, and
+/// what to do. The port is tried again by itself.
+fn refused(e: &std::io::Error, port: u16) -> String {
+    let said = plain(e);
+    if e.kind() != std::io::ErrorKind::AddrInUse {
+        return said;
+    }
+    if is_warden(port).unwrap_or(false) {
+        format!(
+            "{said}, by skein-warden. Stop it and start it again with SKEIN_WARDEN_PORT set to \
+             another port, and do what its start line then says; this port opens by itself"
+        )
+    } else {
+        format!("{said}, by another program. Once that is stopped, this port opens by itself")
+    }
+}
+
+fn is_warden(port: u16) -> std::io::Result<bool> {
+    let long = Duration::from_millis(500);
+    let mut s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), long)?;
+    s.set_read_timeout(Some(long))?;
+    s.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+    let mut said = Vec::new();
+    // A warden's answer is short, and another program's may have no end.
+    for _ in 0..4 {
+        let mut more = [0u8; 1024];
+        let n = s.read(&mut more)?;
+        said.extend_from_slice(&more[..n]);
+        if n == 0 || String::from_utf8_lossy(&said).contains("this warden") {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&said).contains("this warden"))
 }
 
 /// An error without Rust's `(os error N)`.
@@ -356,7 +392,6 @@ fn pass_on(theirs: TcpStream, inner: u16, id: u64, ends: &Ends) -> std::io::Resu
 mod tests {
     use super::*;
     use std::fs;
-    use std::io::Read;
     use std::os::unix::fs::symlink;
 
     /// A share whose pairings folder is there, and the guest's machine port: a listener that
@@ -450,8 +485,8 @@ mod tests {
         assert!(r.host().starts_with("{\"open\":false,"), "{}", r.host());
     }
 
-    /// **A port something else has is said, and taken once it is free.** What would make it fail:
-    /// the reason dropped, or no second try.
+    /// **A port something else has is said, with what has it, and taken once it is free.** What would
+    /// make it fail: the reason dropped, a warden not told from another program, or no second try.
     #[test]
     fn a_port_that_is_taken_is_said_and_tried_again() {
         let mut r = Rig::new("taken");
@@ -463,7 +498,24 @@ mod tests {
             "{}",
             r.host()
         );
-        drop(other);
+        assert!(r.host().contains("by another program"), "{}", r.host());
+
+        // A warden's answer to a caller it does not know (`Warden::serve`, warden/src/serve.rs).
+        other.set_nonblocking(true).unwrap();
+        drop(other.accept());
+        other.set_nonblocking(false).unwrap();
+        let warden = std::thread::spawn(move || {
+            let (mut s, _) = other.accept().unwrap();
+            assert!(s.read(&mut [0u8; 64]).unwrap() > 0);
+            s.write_all(b"HTTP/1.1 401 Unauthorized\r\n\r\n").unwrap();
+            s.write_all(b"{\"error\":\"this warden does not know who is asking\"}")
+                .unwrap();
+        });
+        r.let_in.looked = None;
+        r.let_in.look();
+        assert!(r.host().contains("by skein-warden."), "{}", r.host());
+        assert!(r.host().contains("SKEIN_WARDEN_PORT"), "{}", r.host());
+        warden.join().unwrap();
         r.let_in.looked = None;
         r.let_in.look();
         assert!(r.host().contains("\"open\":true"), "{}", r.host());

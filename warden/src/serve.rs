@@ -519,12 +519,16 @@ fn bridges_in(route: &str, fib_trie: &str) -> Vec<Ipv4Addr> {
 
 /// The startup line when [`bind`] fails (SKEIN-752). The usual cause is the port being taken, and
 /// a warden already on it is the one case where nothing needs doing; otherwise another port is the
-/// step, and this warden's start line then says what skein needs to find it.
+/// step, and this warden's start line then says what skein needs to find it. skein's own VM takes the
+/// same port of this computer while other machines are let in (`krunboot/src/letin.rs`), and moving
+/// this one is the step there too, as the machines paired with it know that port.
 pub fn could_not_listen(port: u16, wanted: &str, why: &str) -> String {
     format!(
         "could not listen on port {port} at {wanted}: {why}. If another skein-warden already holds \
-         it, that one is serving and this one is not needed; otherwise start this one with \
-         SKEIN_WARDEN_PORT set to a free port, and its start line says what skein needs to find it"
+         it, that one is serving and this one is not needed. skein's own VM holds it while \
+         \"Let my other machines reach this skein\" is on, in Settings, Other machines. There, and \
+         for any other program, start this one with SKEIN_WARDEN_PORT set to a free port, and its \
+         start line says what skein needs to find it"
     )
 }
 
@@ -1428,8 +1432,9 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
             could_not_listen(7879, "127.0.0.1", "Address already in use (os error 98)"),
             "could not listen on port 7879 at 127.0.0.1: Address already in use (os error 98). If \
              another skein-warden already holds it, that one is serving and this one is not \
-             needed; otherwise start this one with SKEIN_WARDEN_PORT set to a free port, and its \
-             start line says what skein needs to find it"
+             needed. skein's own VM holds it while \"Let my other machines reach this skein\" is \
+             on, in Settings, Other machines. There, and for any other program, start this one with \
+             SKEIN_WARDEN_PORT set to a free port, and its start line says what skein needs to find it"
         );
     }
 }
