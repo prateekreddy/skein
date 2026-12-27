@@ -972,6 +972,7 @@ fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
     let mut row = note.row.clone();
     row.archived = true;
     row.moving = None;
+    row.to_start.clear();
     // Started on arrival: the boxes that were running when the move began, and are in the bundle.
     let start = note
         .row

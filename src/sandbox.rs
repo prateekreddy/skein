@@ -1353,15 +1353,28 @@ pub fn bring_box_up(name: &Name, branch: Option<&str>) -> Result<(String, Vec<St
 /// a manual box on its recorded branch. One function for `skein unarchive <id> --arrived <code>`
 /// and the repo page's field, so the two start the same boxes the same way.
 pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived, String> {
-    crate::repos::finish_arrival(id, code, |name| {
-        let (_, warnings) = bring_box_up(&Name::checked(name)?, None)?;
-        // Printed, as the start printed it before it handed it back: this answer names boxes,
-        // not what each start said.
-        for warning in warnings {
-            eprintln!("{warning}");
-        }
-        Ok(())
-    })
+    crate::repos::finish_arrival(id, code, start_arrived_box)
+}
+
+/// Start the boxes of a repo moved here that [`start_arrived_repo`] was stopped before, and say how
+/// each went. Nothing while they are being started.
+pub fn start_the_rest_of(id: &str) -> Result<Vec<String>, String> {
+    let ended = crate::repos::start_the_rest(id, start_arrived_box)?;
+    let (started, warnings) = ended.unwrap_or_default();
+    let started = started.into_iter().map(|name| {
+        format!("started {name}, which was running when {id} was moved here and was still to start")
+    });
+    Ok(started.chain(warnings).collect())
+}
+
+fn start_arrived_box(name: &str) -> Result<(), String> {
+    let (_, warnings) = bring_box_up(&Name::checked(name)?, None)?;
+    // Printed, as the start printed it before it handed it back: what is answered names boxes,
+    // not what each start said.
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    Ok(())
 }
 
 /// **Delete the copy a move left here** (design, "On the source, afterwards"):

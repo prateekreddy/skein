@@ -224,6 +224,7 @@ during a move takes it on:
 | packing or sealing, by file | followed to its end if the command still runs; if not, called off, since the passphrase is kept nowhere |
 | sending, or waiting for the import | the other machine is asked what it has: a checked copy is recorded and started, an import still running is asked after again, and with nothing there it is sent whole |
 | recorded here, not started there | the other machine is asked, and told to start it if it has not |
+| starting its boxes, on the machine it went to | the boxes not started yet are named on the repo's record there (`Repo::to_start`), and the `moves` reconciler there starts them |
 | the file is written | nothing: it waits to be carried |
 
 While the other machine cannot be asked, neither copy starts. The repo's page says so and what to do,

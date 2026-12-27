@@ -162,7 +162,7 @@ fn a_status(fleet_id: &str, machine: &str) -> skein::machine::pair::Hello {
 
 /// A hello from the certificate in `identity_dir`, with a status that names `fleet_id`.
 fn hello_from(port: &str, identity_dir: &Path, fleet_id: &str) -> (u16, String) {
-    let body = serde_json::to_string(&a_status(fleet_id, "caller")).unwrap();
+    let body = serde_json::to_string(&a_status(fleet_id, "m3-max")).unwrap();
     machine_req(
         port,
         identity_dir,
@@ -1363,4 +1363,125 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
         TcpStream::connect((mac, local as u16)).is_err(),
         "something still listens at the tunnel's near end"
     );
+}
+
+/// **A pairing's end takes the other machine's visiting boxes with it on the machine that did not end
+/// it too**, whether that one is told or finds out at its next look, and what a skein stopped before
+/// is taken up by the next.
+///
+/// Records with no box behind them, which is what a box never brought up leaves: removing a real one
+/// is `destroy_box`'s.
+///
+/// What would make each part fail: `end_pairing` not waking `visiting-boxes` for a machine that ended
+/// it from its side (the records stay a minute more, past the wait), or the look or the notice ending
+/// the pairing some other way; `remove_unpaired` taking the boxes of a machine that is still paired.
+#[test]
+fn a_pairing_ended_by_the_other_machine_takes_its_visiting_boxes() {
+    use skein::repos::visiting;
+    let (mini_home, max_home) = (token_home("boxes-mini"), token_home("boxes-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+    let boxes = |home: &Scratch| visiting::all_or_why(home.path()).unwrap();
+    let visits = |home: &Scratch, from: &str, name: &str| {
+        visiting::ensure(home.path(), from, name, "web", "web-amber").unwrap();
+    };
+
+    // Told: m3-max forgets mini-01, where its jobs ran.
+    visits(&mini_home, &max_id, "m3-max");
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    until("mini-01 was told, and keeps m3-max's box", || {
+        boxes(&mini_home).is_empty()
+    });
+
+    // Found out: mini-01 has no address for m3-max.
+    pair_through_the_pages(&mini, &max, &port);
+    visits(&max_home, &mini_id, "mini-01");
+    visits(&mini_home, &max_id, "m3-max");
+    let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(json_body(&gone)["told"]["told"], "no_address", "{gone}");
+    assert_eq!(boxes(&mini_home), [], "the one that forgot keeps the box");
+    until("m3-max found out, and keeps mini-01's box", || {
+        boxes(&max_home).is_empty()
+    });
+
+    // Left by a skein that stopped in between, beside one of a machine that is paired.
+    pair_through_the_pages(&mini, &max, &port);
+    visits(&mini_home, &max_id, "m3-max");
+    visits(&mini_home, "gone1111-x", "air");
+    let said = {
+        let _env = common::env_lock();
+        let mut pins = common::env_pins();
+        pins.set("SKEIN_HOME", mini_home.path())
+            .set("SKEIN_FLEET_ROOT", fleet_root_in(&mini_home));
+        skein::remotejob::remove_unpaired(mini_home.path()).unwrap()
+    };
+    assert!(said.len() == 1 && said[0].contains("air"), "{said:?}");
+    assert_eq!(boxes(&mini_home).len(), 1);
+    assert_eq!(boxes(&mini_home)[0].from_fleet, max_id);
+}
+
+/// **A machine that cannot read which machines are paired with it says so, and none of them forgets
+/// it**; once it reads them again the pairing works as before.
+///
+/// What would make it fail: `admitted` taking a record it cannot read for one that names nobody (403,
+/// and m3-max drops its pairing at the next look).
+#[test]
+fn a_machine_that_cannot_read_its_pairings_is_not_forgotten_by_the_others() {
+    let (mini_home, max_home) = (token_home("unread-mini"), token_home("unread-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let max_id = fleet_id(&max_home);
+    let record = mini_home.join("private/machine/peers.json");
+    let whole = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, "[{").unwrap();
+
+    let missed = || {
+        let row = peers_on(&max)[0].clone();
+        row["heard"]["missed"].as_str().map(str::to_string)
+    };
+    until("m3-max does not say what is wrong on mini-01", || {
+        assert_eq!(notes_on(&max), serde_json::json!([]), "forgotten for good");
+        missed().is_some_and(|why| why.contains("cannot read which machines are paired with it"))
+    });
+    let identity = max_home.join("private/machine");
+    let (status, raw) = hello_from(&port, &identity, &max_id);
+    assert_eq!(status, 503, "{raw}");
+    assert!(
+        !raw.contains("peers.json"),
+        "a path left the machine: {raw}"
+    );
+
+    std::fs::write(&record, whole).unwrap();
+    until("the pairing did not come back", || {
+        !peers_on(&max)[0].is_null() && missed().is_none()
+    });
+    assert_eq!(hello_from(&port, &identity, &max_id).0, 200);
+}
+
+/// **A machine given another name has it on the machines it is paired with too**, on the one that asks
+/// it and on the one it asks.
+///
+/// What would make it fail: `heard_from` not taking the name in, either way it is heard.
+#[test]
+fn a_machine_given_another_name_has_it_on_the_others() {
+    let (mini_home, max_home) = (token_home("name-mini"), token_home("name-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    pair_through_the_pages(&mini, &max, &machine_port(&mini_home));
+    for (home, name) in [(&mini_home, "studio"), (&max_home, "laptop")] {
+        std::fs::write(fleet_root_in(home).join(".skein/machine-name"), name).unwrap();
+    }
+    until("m3-max calls it by its old name", || {
+        peers_on(&max)[0]["name"] == "studio"
+    });
+    until("mini-01 calls it by its old name", || {
+        peers_on(&mini)[0]["name"] == "laptop"
+    });
 }

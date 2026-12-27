@@ -2187,6 +2187,56 @@ fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box(
     );
 }
 
+/// **Of a command that prints more than is kept, the first part is kept as it comes, and the last once
+/// it ends, with a line at each that says so**; one that prints less is kept whole.
+///
+/// What would make it fail: the output written on without end (the file is as long as what was
+/// printed), its last lines lost, or nothing said where the rest is missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_job_that_prints_without_end_keeps_its_first_and_last_output() {
+    let fleet = Fleet::new(
+        "skein-job-prints",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let drop = fleet.places.requests.join(&fleet.name);
+    let kept = |id: &str, lines: u32| {
+        let child = fleet
+            .wrapper()
+            .env("SKEIN_JOB_KEPT_FIRST", "10000")
+            .env("SKEIN_JOB_KEPT_LAST", "2000")
+            .args(["run", "--id", id, "--keep-output", "--"])
+            .args(["seq", "-f", "line %06g", &lines.to_string()])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        finish_within(child, Duration::from_secs(60)).unwrap();
+        fs::read_to_string(drop.join(format!("{id}.out"))).unwrap()
+    };
+    let printed = |said: &str| -> Vec<u32> {
+        let lines = said.lines().filter_map(|l| l.strip_prefix("line "));
+        lines.filter_map(|n| n.parse().ok()).collect()
+    };
+    let whole = kept("j-prints1", 900);
+    assert_eq!(printed(&whole), (1..=900).collect::<Vec<_>>());
+
+    let long = kept("j-prints2", 200_000);
+    assert!(long.len() < 14_000, "{} bytes were kept", long.len());
+    let numbers = printed(&long);
+    assert_eq!(numbers[..800], (1..=800).collect::<Vec<_>>());
+    assert_eq!(
+        numbers[numbers.len() - 100..],
+        (199_901..=200_000).collect::<Vec<_>>()
+    );
+    let at = |what: &str| long.find(what).unwrap_or_else(|| panic!("{what}: {long}"));
+    assert!(
+        at("\nskein-job: this command has printed 10000 bytes")
+            < at("\nskein-job: 2 MB of this command's output is left out here"),
+        "{long}"
+    );
+}
+
 /// **A job whose output is kept reads as running while its wrapper runs and as lost once it is
 /// killed, and a second wrapper of its id does not run its command** (SKEIN-2076): the shipped
 /// wrapper against what the machine that sent the job is answered.

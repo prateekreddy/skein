@@ -44,12 +44,26 @@ pub struct Route {
 
 impl Route {
     /// What is said, with its status, to a caller this route does not serve: `paired` is whether
-    /// its certificate is a peer's, and `speaks` what it says its protocol is.
-    pub fn refusal(&self, paired: bool, speaks: Option<u32>) -> Option<(u16, String)> {
-        if self.who != Who::Anyone && !paired {
-            let said = "this machine is not paired with the certificate that called; pair the two \
-                        machines again";
-            return Some((403, said.to_string()));
+    /// its certificate is a peer's, `None` while that cannot be told, and `speaks` what it says its
+    /// protocol is. Only a pairing known to be gone is answered 403, on which the caller forgets
+    /// this machine for good ([`super::pair::Unheard::Forgot`]).
+    pub fn refusal(&self, paired: Option<bool>, speaks: Option<u32>) -> Option<(u16, String)> {
+        let not_served = match paired {
+            _ if self.who == Who::Anyone => None,
+            Some(true) => None,
+            Some(false) => Some((
+                403,
+                "this machine is not paired with the certificate that called; pair the two \
+                 machines again",
+            )),
+            None => Some((
+                503,
+                "it cannot read which machines are paired with it, so it lets none of them in \
+                 until it can; its own page says what to do, in Settings, Other machines",
+            )),
+        };
+        if let Some((status, said)) = not_served {
+            return Some((status, said.to_string()));
         }
         (self.who == Who::SameSkein && speaks != Some(PROTOCOL)).then(|| {
             let named = &super::status().machine;
@@ -96,8 +110,9 @@ impl Reply {
     }
 }
 
-/// The paired machine with fleet id `name`, or called `name`: the one [`peers`] gives it, or the one
-/// it had while another machine of its name was paired too, which a job sent then still says.
+/// The paired machine with fleet id `name`, or called `name`: the one [`peers`] gives it, or one it
+/// had before, as a job sent then still says: before it was renamed, or while another machine of its
+/// name was paired too.
 pub fn peer_named(home: &Path, name: &str) -> Option<Peer> {
     let all = peers(home);
     all.iter()
@@ -106,6 +121,10 @@ pub fn peer_named(home: &Path, name: &str) -> Option<Peer> {
         .or_else(|| {
             all.iter()
                 .find(|p| with_its_fleet(&p.name, &p.fleet_id).eq_ignore_ascii_case(name))
+        })
+        .or_else(|| {
+            let had = |p: &&Peer| p.earlier_names.iter().any(|n| n.eq_ignore_ascii_case(name));
+            all.iter().find(had)
         })
         .cloned()
 }
@@ -182,6 +201,16 @@ impl Link {
         let id = identity(&self.home)?;
         let at = |at: Address| Open::to(&id, &at, Pin::Exactly(self.peer.fingerprint.clone()));
         reach_of(&self.peer).and_then(at).or_else(|why| {
+            if let Some(route) = &self.peer.ssh {
+                return Err(match super::tunnel::held(route) {
+                    true => why,
+                    false => format!(
+                        "the SSH tunnel to {} is not open. Open it on this machine, in Settings, \
+                         Other machines",
+                        self.peer.name
+                    ),
+                });
+            }
             let said = super::look::heard(&self.peer.fleet_id).and_then(|h| h.status);
             match find_way(&self.home, &self.peer, &said.unwrap_or_default().reached_at) {
                 Ok(Some(other)) => at(parse_address(&other)?),
@@ -537,6 +566,7 @@ pub(crate) mod tests {
             paired_at: 0,
             fingerprint: id.fingerprint.clone(),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let record = crate::state::home::machine(home).join("peers.json");
         crate::jobs::write_json(&record, &[&peer]).unwrap();
@@ -662,5 +692,41 @@ pub(crate) mod tests {
         assert_eq!((reply.status, reply.body.as_slice()), (503, &raw[37..]));
         assert_eq!(speaks, None);
         assert!((0..raw.len()).all(|n| answer(&raw[..n]).is_none()));
+    }
+
+    /// **A machine reached through SSH whose tunnel is not open is said to need it opened**, not to be
+    /// on another network; and one whose tunnel is open is said to be what it is found to be.
+    ///
+    /// What would make it fail: `Link::open` handing on what `Open::to` says of an address, or the
+    /// tunnel not looked at (the second ask is told to open a tunnel that is open).
+    #[test]
+    fn a_closed_tunnel_is_said_to_be_closed() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let _warden = crate::testutil::no_warden();
+        let near = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = stand_in(&home, Some(PROTOCOL), Box::new(|_, _| None));
+        peer.ssh = Some(super::super::tunnel::Route {
+            destination: "me@mini-01".into(),
+            ssh_port: 22,
+            machine_port: 7879,
+            local_port: near.local_addr().unwrap().port(),
+        });
+        std::thread::scope(|s| {
+            // As an ssh whose far end answers nothing: taken, and closed.
+            s.spawn(|| {
+                for _ in 0..2 {
+                    drop(near.accept());
+                }
+            });
+            let open = Link::to(&home, &peer).ask(&MADE_UP, &()).unwrap_err();
+            assert!(open.contains("not as a skein machine port does"), "{open}");
+        });
+        drop(near);
+        let closed = Link::to(&home, &peer).ask(&MADE_UP, &()).unwrap_err();
+        assert!(
+            closed.starts_with("the SSH tunnel to mini-01 is not open. Open it"),
+            "{closed}"
+        );
     }
 }

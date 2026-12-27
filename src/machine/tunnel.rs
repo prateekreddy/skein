@@ -672,6 +672,7 @@ mod tests {
         let rider = pair::Peer {
             fleet_id: "fleet-cccc".into(),
             name: "mini-01-again".into(),
+            earlier_names: Vec::new(),
             address: Some(r.shown()),
             first_address: None,
             paired_at: 1,

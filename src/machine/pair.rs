@@ -114,8 +114,12 @@ impl Here {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
     pub fleet_id: String,
-    /// The name it gave itself when it paired.
+    /// The name it gives itself: the one it paired with, or the one it has said since ([`now_called`]).
     pub name: String,
+    /// The names it had here before that, the latest last: a job or a move sent under one goes on
+    /// finding it ([`super::call::peer_named`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_names: Vec<String>,
     /// Where this machine reaches it, when it is known. The machine that offered is known by the
     /// line that was pasted; the one that joined, by the first of the addresses it says it is
     /// reached at that answered with its certificate ([`find_way`]).
@@ -564,6 +568,48 @@ fn read_peers(dir: &Path) -> Vec<Peer> {
         .unwrap_or_default()
 }
 
+/// The most [`Peer::earlier_names`] keeps.
+const EARLIER_NAMES: usize = 8;
+
+impl Peer {
+    /// Take `name` for its own, and keep the one it had.
+    fn rename(&mut self, name: &str) {
+        if self.name == name {
+            return;
+        }
+        let had = std::mem::replace(&mut self.name, name.to_string());
+        self.earlier_names.retain(|n| *n != had && n != name);
+        self.earlier_names.push(had);
+        let over = self.earlier_names.len().saturating_sub(EARLIER_NAMES);
+        self.earlier_names.drain(..over);
+    }
+}
+
+/// The machine paired as `fleet_id` says it is called `name`: it is, from now on, here too. It keeps
+/// the name it has while another paired machine has that one, since a job or a repo is sent to a
+/// machine by its name, and while `name` is not one a machine can have.
+pub fn now_called(home: &Path, fleet_id: &str, name: &str) -> Result<(), String> {
+    let news = |peers: &[Peer]| {
+        peers
+            .iter()
+            .any(|p| p.fleet_id == fleet_id && p.name != name)
+    };
+    if !news(&read_peers(&dir(home))) || crate::fence::machine_name_problem(name).is_some() {
+        return Ok(());
+    }
+    locked(home, |dir| {
+        if name_taken(dir, fleet_id, name) {
+            return Ok(());
+        }
+        crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
+            if let Some(peer) = peers.iter_mut().find(|p| p.fleet_id == fleet_id) {
+                peer.rename(name);
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Refuse while the pairings on record cannot be read: a new one could not be added to them. Asked
 /// before a code is made or an address called, so neither machine records half a pairing.
 fn may_record(dir: &Path) -> Result<(), String> {
@@ -578,7 +624,14 @@ fn record(dir: &Path, peer: Peer) -> Result<(), String> {
         // In its place, since of two machines of one name the first is the one the bare name means
         // ([`told_apart`]).
         match peers.iter_mut().find(|p| p.fleet_id == peer.fleet_id) {
-            Some(before) => *before = peer,
+            Some(before) => {
+                before.rename(&peer.name);
+                let earlier_names = std::mem::take(&mut before.earlier_names);
+                *before = Peer {
+                    earlier_names,
+                    ..peer
+                };
+            }
             None => peers.push(peer),
         }
         Ok(())
@@ -599,7 +652,14 @@ fn record(dir: &Path, peer: Peer) -> Result<(), String> {
 
 /// The machines this one is paired with, each under a name of its own ([`told_apart`]).
 pub fn peers(home: &Path) -> Vec<Peer> {
-    told_apart(read_peers(&dir(home)))
+    peers_or_why(home).unwrap_or_default()
+}
+
+/// [`peers`], or why they cannot be read: for a caller that would take a machine it does not find
+/// for one that is not paired.
+pub fn peers_or_why(home: &Path) -> Result<Vec<Peer>, String> {
+    let read = crate::util::read_json_or_why(&peers_path(&dir(home)))?;
+    Ok(told_apart(read.unwrap_or_default()))
 }
 
 /// `peers` with a name each: two paired under one name before that was refused ([`name_taken`]) are
@@ -638,7 +698,7 @@ fn name_taken(dir: &Path, fleet_id: &str, name: &str) -> bool {
 /// Why [`peers`] cannot be read, and `None` when they can, none at all included: the page says
 /// it where they are listed, since [`peers`] reads as none.
 pub fn peers_unread(home: &Path) -> Option<crate::state::locks::Unread> {
-    let why = crate::util::read_json_or_why::<Vec<Peer>>(&peers_path(&dir(home))).err()?;
+    let why = peers_or_why(home).err()?;
     Some(crate::state::locks::Unread {
         says: format!(
             "skein cannot read which machines are paired with this one ({why}). Until it can, \
@@ -717,10 +777,9 @@ pub struct Forgot {
 /// person (`super::tunnel::close`). Before that, the `ssh` went on running with nothing to carry.
 ///
 /// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
-/// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
-/// running finish while new ones follow the change. This forgets the pairing and tells the peer;
-/// the cockpit's forget route then removes the machine's visiting boxes
-/// (`remotejob::forget_visiting`, SKEIN-1742), which `machine` does not reach.
+/// jobs-on-another-machine.md`): the visiting box "is removed with its pairing". `machine` does not
+/// reach those, so nothing calls this but the server's one end of a pairing (`end_pairing` in
+/// `src/bin/skein-server/pairing.rs`), which removes them too.
 pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
     if !fleet_id_ok(fleet_id) {
         return Ok(None);
@@ -970,6 +1029,7 @@ pub fn answer(
             Peer {
                 fleet_id: asked.fleet_id.clone(),
                 name: asked.machine.clone(),
+                earlier_names: Vec::new(),
                 address,
                 first_address,
                 paired_at: now,
@@ -1051,6 +1111,7 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
     let peer = Peer {
         fleet_id: answer.fleet_id,
         name: answer.machine,
+        earlier_names: Vec::new(),
         address: Some(address),
         first_address: None,
         paired_at: now,
@@ -1180,11 +1241,11 @@ pub fn identity(home: &Path) -> Result<super::tls::Identity, String> {
 }
 
 /// The peer that paired with the certificate `fingerprint`, if any: whom the machine port's pinned
-/// routes serve.
-pub fn peer_with_fingerprint(home: &Path, fingerprint: &str) -> Option<Peer> {
-    peers(home)
-        .into_iter()
-        .find(|p| p.fingerprint == fingerprint)
+/// routes serve. `Err` while the pairings cannot be read, which is not the same as not being paired:
+/// a machine told that it is not forgets this one for good ([`Unheard::Forgot`]).
+pub fn peer_with_fingerprint(home: &Path, fingerprint: &str) -> Result<Option<Peer>, String> {
+    let peers = peers_or_why(home)?;
+    Ok(peers.into_iter().find(|p| p.fingerprint == fingerprint))
 }
 
 /// Why a look at a paired machine heard nothing from it.
@@ -1593,6 +1654,7 @@ mod tests {
             paired_at: 1,
             fingerprint: "ee".repeat(32),
             ssh: Some(route.clone()),
+            earlier_names: Vec::new(),
         };
         let dir = ensure_dir(&a).unwrap();
         record(&dir, known).unwrap();
@@ -1688,11 +1750,11 @@ mod tests {
         let (asked, _) = asked_for(&max, &offered.code_for_the_page());
         answer(&mini, &asked, &seen(), 1_001).unwrap();
         assert_eq!(
-            peer_with_fingerprint(&a, &seen().joiner).map(|p| p.fleet_id),
-            Some("fleet-bbbb".to_string())
+            peer_with_fingerprint(&a, &seen().joiner).map(|p| p.map(|p| p.fleet_id)),
+            Ok(Some("fleet-bbbb".to_string()))
         );
-        assert_eq!(peer_with_fingerprint(&a, &"cc".repeat(32)), None);
-        assert_eq!(peer_with_fingerprint(&a, &seen().offerer), None);
+        assert_eq!(peer_with_fingerprint(&a, &"cc".repeat(32)), Ok(None));
+        assert_eq!(peer_with_fingerprint(&a, &seen().offerer), Ok(None));
     }
 
     /// **A machine does not pair with its own fleet.** What would make it fail: the check removed,
@@ -1796,6 +1858,43 @@ mod tests {
             left,
             "a job sent under that name is lost"
         );
+    }
+
+    /// **A machine that says another name is called that here, and is still found by the one it had**,
+    /// also after it pairs again; one that says the name of another paired machine keeps its own.
+    ///
+    /// What would make it fail: `now_called` not writing the name (`--on` the new one is "not a machine
+    /// this one is paired with"), the earlier one dropped (a job on its way there is lost), or
+    /// `name_taken` not asked (two machines of one name).
+    #[test]
+    fn a_machine_renamed_is_found_by_its_new_name_and_its_old_one() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let pair = |fleet: &str, name: &str, at: u64| {
+            let offered = offer(&mini, "127.0.0.1", at).unwrap();
+            let (asked, _) = asked_for(&here(&a, fleet, name), &offered.code_for_the_page());
+            answer(&mini, &asked, &seen(), at + 1).unwrap();
+        };
+        pair("fleet-bbbb", "air", 1_000);
+        pair("fleet-cccc", "studio", 1_100);
+        let called =
+            |name: &str| super::super::call::peer_named(&a, name).map(|p| (p.fleet_id, p.name));
+        let air = |name: &str| Some(("fleet-bbbb".to_string(), name.to_string()));
+        now_called(&a, "fleet-bbbb", "laptop").unwrap();
+        assert_eq!(called("laptop"), air("laptop"));
+        assert_eq!(called("air"), air("laptop"), "a job sent to it is lost");
+        for refused in ["Studio", "../x", ""] {
+            now_called(&a, "fleet-bbbb", refused).unwrap();
+            assert_eq!(called("fleet-bbbb"), air("laptop"), "{refused:?}");
+        }
+        pair("fleet-bbbb", "book", 1_200);
+        for name in ["book", "laptop", "air"] {
+            assert_eq!(called(name), air("book"), "{name}");
+        }
+        // The name it had is another machine's now.
+        now_called(&a, "fleet-cccc", "air").unwrap();
+        assert_eq!(called("air").unwrap().0, "fleet-cccc");
     }
 
     /// **A machine paired before pairs again under its own name** (SKEIN-2142), whether this one still

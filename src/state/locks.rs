@@ -105,6 +105,12 @@ pub fn box_tokens(home: &Path, name: &str) -> Lock {
     of(home, "home/boxes/{}/git-tokens", name)
 }
 
+/// The lock the boxes of repo `id`, moved here, are started under: `locks/arrival/<id>.lock`
+/// (`repos::finish_arrival`).
+pub fn arrival(home: &Path, id: &str) -> Lock {
+    Lock(per_box(home).join("arrival").join(format!("{id}.lock")))
+}
+
 /// The lease one install for one box is held under: `locks/install/<name>/<id>.lock`.
 pub fn install_lease(home: &Path, name: &str, id: &str) -> Lock {
     Lock(

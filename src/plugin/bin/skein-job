@@ -101,7 +101,8 @@
 #
 # `--id ID --keep-output` are skein's own, for the job it starts in a visiting box: the job keeps
 # the sending job's id, and its output and status go to `<id>.out` and `<id>.exit` in this box's
-# drop-box, where the machine that sent it reads them. Where they cannot be kept, or skein here
+# drop-box, where the machine that sent it reads them. Of a command that prints more than KEPT_FIRST,
+# that and its last KEPT_LAST are kept, with a line between them that says so. Where they cannot be kept, or skein here
 # gave the job up as never started by making `<id>.out` first (SKEIN-1830), its command is not run.
 #
 # Python 3 standard library only, as `skein-mcp` is: it runs in every box and installs nothing.
@@ -149,6 +150,10 @@ BEHIND_OWN_BOX = "behind this box's own job"
 NOT_FOLLOWED = 75
 # How long a followed job may go without skein here answering before the wrapper gives up on it.
 LOST_SECONDS = float(os.environ.get("SKEIN_JOB_LOST_SECONDS") or 60)
+# How much of a job's output is kept for the machine that sent it (`--keep-output`): so much as it is
+# printed, and past that only so much of the last of it, once the command ends. Chosen figures.
+KEPT_FIRST = int(os.environ.get("SKEIN_JOB_KEPT_FIRST") or 64 << 20)
+KEPT_LAST = int(os.environ.get("SKEIN_JOB_KEPT_LAST") or 4 << 20)
 # How old the machines' offer may be and still be offered.
 OFFER_FRESH_SECONDS = 60
 # How long a wait line stands before one of the same place and kind of reason is said again.
@@ -857,7 +862,71 @@ def grant_env(env, job_id, cores):
     return env
 
 
-def run_child(argv, job_id, cores=None):
+def size_said(count):
+    return "%d MB" % (count >> 20) if count >= 1 << 20 else "%d bytes" % count
+
+
+class Kept:
+    """The output of a command that is kept in a file for another machine, which has a copy of that
+    file too: both would grow for as long as the command prints. The first KEPT_FIRST of it goes to
+    `out` as it comes. Of the rest the last KEPT_LAST is held here and goes there once the command
+    has ended, with a line before it that says how much was left out. The file is only ever added to,
+    since the other machine reads it by offset."""
+
+    def __init__(self, out):
+        self.out, self.room = out, KEPT_FIRST
+        self.last, self.dropped = bytearray(), 0
+        self.at_line = True
+
+    def write(self, data):
+        now, rest = data[:self.room], data[self.room:]
+        if rest and now:
+            # To the end of a line, when there is one.
+            whole = now.rfind(b"\n") + 1 or len(now)
+            now, rest = now[:whole], now[whole:] + rest
+        self.room = 0 if rest else self.room - len(now)
+        if now:
+            self.at_line = now.endswith(b"\n")
+            self.out.write(now)
+        if not rest:
+            return
+        if not self.last and not self.dropped:
+            self.said("this command has printed %s, and what it prints from here on is not kept as it "
+                      "comes: its last %s is, once it ends" % (size_said(KEPT_FIRST),
+                                                              size_said(KEPT_LAST)))
+        self.last += rest
+        # Twice as much is held as is kept, so that it is not moved at each write.
+        if len(self.last) > 2 * KEPT_LAST:
+            self.cut()
+
+    def cut(self):
+        over = len(self.last) - KEPT_LAST
+        if over > 0:
+            self.dropped += over
+            del self.last[:over]
+
+    def said(self, line):
+        # A line of its own, which the machine that reads it takes for this wrapper's.
+        self.out.write((b"" if self.at_line else b"\n") + ("skein-job: %s\n" % line).encode())
+        self.at_line = True
+
+    def flush(self):
+        self.out.flush()
+
+    def end(self):
+        self.cut()
+        if self.dropped:
+            # From the start of a line, when there is one.
+            whole = self.last.find(b"\n") + 1
+            self.dropped += whole
+            del self.last[:whole]
+            self.said("%s of this command's output is left out here; the last of it follows"
+                      % size_said(self.dropped))
+        self.out.write(bytes(self.last))
+        self.out.flush()
+
+
+def run_child(argv, job_id, cores=None, keep_output=False):
     """Run `argv` with the grant's environment, at this process's niceness.
 
     It is not niced (SKEIN-1928). It ran at `nice -n 19` from SKEIN-1388, when every job shared the
@@ -882,13 +951,15 @@ def run_child(argv, job_id, cores=None):
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, forward)
-    out = sys.stdout.buffer
+    out = Kept(sys.stdout.buffer) if keep_output else sys.stdout.buffer
     while True:
         chunk = child.stdout.read1(65536)
         if not chunk:
             break
         out.write(chunk)
         out.flush()
+    if keep_output:
+        out.end()
     return child.wait()
 
 
@@ -982,7 +1053,8 @@ def run(args):
             return NOT_FOLLOWED
     status = 130
     try:
-        status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued, first)
+        status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued, first,
+                         keep_output)
     finally:
         if exit_path is not None:
             try:
@@ -1038,7 +1110,7 @@ def follow_there(request, body, sent):
     return status
 
 
-def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
+def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False, keep_output=False):
     granted = False
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
                  "pid": os.getpid(), "started": started_at(os.getpid()), "state": "waiting"},
@@ -1122,7 +1194,7 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     ended = "cancelled"
     started = time.monotonic()
     try:
-        status = run_child(argv, job_id, cores)
+        status = run_child(argv, job_id, cores, keep_output)
         ended = "done"
         # Killed: by the owner's stop, if skein says so. Only a scheduled job can have been.
         if status == -signal.SIGKILL and isinstance(granted, dict) and \

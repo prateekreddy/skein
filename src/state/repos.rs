@@ -144,6 +144,11 @@ pub struct Repo {
     /// still call the move off and run it there. `None` is every repo that was not moved here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrival: Option<Arrival>,
+    /// **The boxes of a repo moved here that are still to be started**, those of [`Arrival::start`] not
+    /// tried yet: taken over from it as the repo is unarchived, and each taken off once its start
+    /// has ended, so a skein that stops in between goes on with the rest ([`start_the_rest`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_start: Vec<String>,
     /// **This repo lives only on this machine** (SKEIN-1660, plan 2.6): it has no remote
     /// anywhere else. Where another repo's boxes push to GitHub, this one's push to its **master
     /// copy**, a bare repository skein made itself at [`master_path`]

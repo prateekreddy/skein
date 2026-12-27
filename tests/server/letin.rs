@@ -200,6 +200,7 @@ fn an_address_another_machine_answers_at_is_not_the_paired_ones() {
         paired_at: 1,
         fingerprint,
         ssh: None,
+        earlier_names: Vec::new(),
     };
     let own = skein::machine::tls::fingerprint(
         &std::fs::read(home.join("private/machine/cert.der")).unwrap(),
@@ -243,6 +244,7 @@ fn the_address_a_machine_was_paired_at_is_found_again() {
             &std::fs::read(home.join("private/machine/cert.der")).unwrap(),
         ),
         ssh: None,
+        earlier_names: Vec::new(),
     };
     let dir = seeker.path().join("private/machine");
     std::fs::create_dir_all(&dir).unwrap();
