@@ -922,8 +922,7 @@ fn cmd_repos() -> Result<(), String> {
 /// `--now` without waiting, and hold their starts, before the backup (SKEIN-1946).
 fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: skein migrate send <file> [--leave-out-build-output] \
-                         [--skip-unreadable] [--stop [--now]]   (to move the volume into a \
-                         directory named send, write ./send)";
+                         [--skip-unreadable] [--stop [--now]]";
     let mut file = None;
     let mut options = skein::volume::SendOptions::default();
     let (mut stop, mut now) = (false, false);
@@ -961,8 +960,7 @@ fn cmd_migrate_rollback(args: &[String]) -> Result<(), String> {
         }
         _ => Err(
             "usage: skein migrate rollback <fleet-id> [--now]   (run on the fleet a move \
-             arrived at; to move the volume into a directory named rollback, write \
-             ./rollback)"
+             arrived at)"
                 .into(),
         ),
     }
@@ -1056,6 +1054,7 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     };
     if !now {
+        let args: Vec<_> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
         refuse_over_work(id, &format!("skein send-repo {} --now", args.join(" ")))?;
     }
     let boxes = skein::volume::repo_boxes(id);
@@ -1134,8 +1133,7 @@ fn cmd_receive_repo(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: skein migrate receive <file> (--into <empty-dir> | --here)   \
-                         (to move the volume into a directory named receive, write ./receive)";
+    const USAGE: &str = "usage: skein migrate receive <file> (--into <empty-dir> | --here)";
     match args {
         [file, flag, into] if flag == "--into" && !file.starts_with("--") => {
             skein::volume::migrate_receive(file, into).map(|report| println!("{report}"))
