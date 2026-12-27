@@ -499,9 +499,10 @@ fn a_wide_token_the_box_already_holds_refuses_reading_only() {
 /// **GitHub out of reach gives nothing new and takes nothing found safe; GitHub answering that the
 /// token can push takes it at once.**
 ///
-/// What would make it fail: an unanswered question read as "cannot push" (the first refresh places
-/// it) or as an answer that it can (the third takes it); a placed token not asked about again (the
-/// last leaves it).
+/// What would make it fail: no answer read as "cannot push" of every token asked about, the box's
+/// own included (the first refresh places it; of the one placed alone, the archived case of
+/// [`a_box_let_read_only_is_never_given_a_token_that_can_push`] fails); no answer read as "it can" (the
+/// third takes it); a placed token not asked about again (the last leaves it).
 #[test]
 fn github_out_of_reach_places_nothing_new_and_a_token_found_to_push_goes_at_once() {
     let (_lock, home, mut env) = fresh_home();
