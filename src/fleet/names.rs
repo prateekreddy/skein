@@ -141,7 +141,7 @@ pub fn name_taken(key: &str) -> Result<bool, String> {
     };
     match disk::presence(&name, disk::Asker::Create) {
         disk::Presence::Gone => Ok(false),
-        disk::Presence::Here(_) => Ok(true),
+        disk::Presence::Here(_) | disk::Presence::AskedFor => Ok(true),
         disk::Presence::CannotTell(why) => Err(why),
     }
 }

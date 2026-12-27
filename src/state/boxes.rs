@@ -155,6 +155,30 @@ pub fn notice_in(state: &Path) -> PathBuf {
     signal_in(state).with_file_name("notice.json")
 }
 
+/// The box's own spend, which an older skein wrote and nothing reads:
+/// `boxes/<name>/signals/usage.json`.
+fn old_spend_in(state: &Path) -> PathBuf {
+    signal_in(state).with_file_name("usage.json")
+}
+
+/// Remove each box's [`old_spend_in`], at the server's start, since a box can still read that old
+/// figure as its spend. The lines to log; none once no box has one.
+pub fn remove_old_spend(home: &Path) -> Vec<String> {
+    let states = std::fs::read_dir(root(home))
+        .into_iter()
+        .flatten()
+        .flatten();
+    states
+        .map(|entry| old_spend_in(&entry.path()))
+        .filter_map(|at| match std::fs::remove_file(&at) {
+            Ok(()) => Some(format!("removed {}, which nothing reads", at.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => None,
+            Err(e) => Some(format!("{} could not be removed: {e}", at.display())),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +215,33 @@ mod tests {
             !asked_to_free_memory(&state),
             "a signal that is not one asks nothing"
         );
+    }
+
+    /// **The spend an older skein left in each box's signals goes, and nothing beside it does.**
+    ///
+    /// What would make it fail: the file left, or a box's signals or conversation taken with it.
+    #[test]
+    fn the_old_spend_goes_from_every_box_and_nothing_else_does() {
+        let home = crate::testutil::tempdir();
+        let kept = |name: &str| {
+            [
+                resource_signal(&home, name),
+                projects(&home, name).join("t"),
+            ]
+        };
+        let old = |name: &str| home.join("boxes").join(name).join("signals/usage.json");
+        for name in ["web-a", "web-b"] {
+            for at in kept(name).into_iter().chain([old(name)]) {
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, "{}").unwrap();
+            }
+        }
+        std::fs::write(root(&home).join("a-file"), "").unwrap();
+        assert_eq!(remove_old_spend(&home).len(), 2);
+        for name in ["web-a", "web-b"] {
+            assert!(!old(name).exists() && kept(name).iter().all(|at| at.exists()));
+        }
+        assert_eq!(remove_old_spend(&home), Vec::<String>::new());
     }
 
     /// **Every part of a box's state is under that box's directory, at the name its readers

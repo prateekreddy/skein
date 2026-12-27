@@ -1444,10 +1444,10 @@ mod tests {
     use crate::repos::save_repos;
     use crate::testutil::*;
 
-    /// **At server start, the tracker token on record for a box that is gone is queued to be
-    /// revoked, and a live box keeps its own** (SKEIN-1351).
+    /// **At server start, the tracker token on record for a box that is gone, or has only settings
+    /// left, is queued to be revoked, and a live box keeps its own** (SKEIN-1351, SKEIN-2145).
     ///
-    /// What would make it fail: `departed_box_names` not subtracting the live boxes (the live box's
+    /// What would make it fail: `departed_box_names` leaving out the box with settings, or not subtracting the live boxes (the live box's
     /// token is queued, and its record goes), or `queue_departed_tokens` keeping the departed box's
     /// record (its connection cannot be removed), or forgetting a token it did not queue.
     #[test]
@@ -1461,6 +1461,7 @@ mod tests {
         crate::tracking::upsert_connection(Some("old"), "old", "http://127.0.0.1:1", None).unwrap();
         let record = |name: &str| crate::state::boxes::tracking_minted(&home, name);
         for (name, at) in [
+            ("web-asked", "old"),
             ("web-main", "old"),
             ("web-gone", "old"),
             ("web-odd", "vanished"),
@@ -1469,19 +1470,21 @@ mod tests {
             fs::write(record(name), at).unwrap();
         }
 
+        crate::state::declared::turn(&home, "web-asked", "nap", true).unwrap();
+
         let gone = crate::fleet::departed_box_names().unwrap();
-        assert_eq!(gone, ["web-gone", "web-odd"]);
+        assert_eq!(gone, ["web-asked", "web-gone", "web-odd"]);
         let said = crate::tracking::queue_departed_tokens(&gone);
-        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said.len(), 3, "{said:?}");
         assert!(
-            said[1].contains("Revoke the agent web-odd"),
+            said[2].contains("Revoke the agent web-odd"),
             "a token nothing here can revoke was not handed on: {said:?}"
         );
         assert_eq!(
             crate::tracking::pending_revocations().unwrap(),
-            [("web-gone".to_string(), "old".to_string())]
+            ["web-asked", "web-gone"].map(|name| (name.to_string(), "old".to_string()))
         );
-        assert!(!record("web-gone").exists());
+        assert!(!record("web-gone").exists() && !record("web-asked").exists());
         assert!(record("web-main").exists() && record("web-odd").exists());
         // The live box still holds the connection, and the departed one no longer does.
         let held = crate::tracking::remove_connection("old").unwrap_err();
