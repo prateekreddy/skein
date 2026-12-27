@@ -64,6 +64,10 @@
 //   none is called stopped, missing or absent".
 // - `/api/repos` gone from `NX_STALE`: "a repo list that moved is read again"; `readJson` not
 //   calling `missedWhileStarting`: "what a starting skein refused is asked again, with no reload".
+// - `takeBoxes` not calling `askRepoLosses` on the first list, or `renderRepo` counting an unread one:
+//   "a repo's page opened before the boxes are read asks what they would lose once they are".
+// - `FL.machineAsked` left set after a refusal: "a machine's name that could not be read is asked for
+//   again when Fleet is next opened".
 //
 //   node tests/ui/stream.mjs
 import { chromium } from "playwright";
@@ -316,18 +320,37 @@ await check("a repo list that moved is read again", async () => {
   send("stale", { event: "stale", route: "/api/repos" });
   if (!(await until(page, async () => counted(page, mark, "/api/repos") === 1))) throw new Error("the repos were not read");
 });
+const conns = stream.conns.length;
+const early = await browser.newPage();
 await check("what a starting skein refused is asked again, with no reload", async () => {
   let refused = 0;
-  const conns = stream.conns.length;
-  const early = await browser.newPage();
   await early.route("**/api/repos", route => (refused++ ? route.fulfill(json([{ id: "late-repo" }]))
     : route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "skein is starting.", starting: true }) })));
   await early.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   const listed = await until(early, async () => (await early.locator("#railbody").innerText()).includes("late-repo"));
-  await early.close();
-  stream.conns.length = conns;   // `send` writes to the newest, which is the first page's again
   if (!listed) throw new Error(`the repos were asked for ${refused} time(s) and are not listed`);
 });
+await check("a repo's page opened before the boxes are read asks what they would lose once they are", async () => {
+  const asked = [];
+  await early.route("**/api/boxes/*/unpushed", route => { asked.push(new URL(route.request().url()).pathname); route.fulfill(json({ known: true, commits: 0 })); });
+  await early.evaluate(async () => { openRepo("late-repo"); await loadRepoPage("late-repo"); });   // repo.js, opened and read
+  if (!(await until(early, () => early.evaluate(() => !!RP.rec && !NX.boxesAt)))) throw new Error("the repo's page is not open before the list");
+  const says = await early.locator("#place-repo").innerText();
+  if (/\b0 boxes/.test(says)) throw new Error(`it says ${says}`);
+  send("snapshot", { event: "snapshot", boxes: [{ ...box("late", "live", 1), repo: "late-repo" }] });
+  if (!(await until(early, async () => asked.length > 0))) throw new Error("no box was asked what it would lose");
+});
+await check("a machine's name that could not be read is asked for again when Fleet is next opened", async () => {
+  let asks = 0;
+  await early.route("**/api/fleet/machine", route => { asks++; route.fulfill({ status: 503, contentType: "application/json", body: "{}" }); });
+  for (const want of [1, 2]) {
+    await early.evaluate(() => { go("inbox"); go("fleet"); });
+    if (!(await until(early, async () => asks >= want))) throw new Error(`asked ${asks} time(s), opened ${want}`);
+    await early.waitForTimeout(200);
+  }
+});
+await early.close();
+stream.conns.length = conns;   // `send` writes to the newest, which is the first page's again
 await check("the heartbeat asks for nothing, nor does a minute of the clock", async () => {
   await page.waitForLoadState("networkidle").catch(() => {});
   mark = page.reads.length;
