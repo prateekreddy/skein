@@ -1264,12 +1264,12 @@ mod tests {
         // share script's `set -u` abort. Alone, with a real `$HOME`, this test ran the live share
         // against the live fleet and asserted the wrong arm.
         //
-        // A login to hand over, as the one just made is.
+        // A login to hand over, where the one just made is: the sandbox's own HOME.
         let ahead = |hours: i64| (chrono::Utc::now().timestamp_millis() + hours * 3_600_000);
-        let kept = fleet_home_dir().join(LOGIN_FILES[0]);
-        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let made = home.join(LOGIN_FILES[0]);
+        std::fs::create_dir_all(made.parent().unwrap()).unwrap();
         std::fs::write(
-            &kept,
+            &made,
             format!(
                 r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{},"expiresAt":{}}}}}"#,
                 ahead(500),
@@ -1290,6 +1290,10 @@ mod tests {
         // and the exit-code handling stay production's, so the `Err` arm is reached the way a real
         // failure reaches it.
         let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            // The read that saves the login, whose HOME is the fixture's here.
+            if crate::place::seam::asks(argv, &[&["cat \"$HOME\"/"]]) {
+                return Some(argv.to_vec());
+            }
             if !crate::place::seam::asks(argv, &[&["SKEIN_SHARE"]]) {
                 return None;
             }
@@ -1322,7 +1326,8 @@ mod tests {
             ahead(-9)
         );
         for body in ["{}", dead.as_str()] {
-            std::fs::write(&kept, body).unwrap();
+            std::fs::write(&made, body).unwrap();
+            std::fs::remove_dir_all(fleet_home_dir()).ok();
             assert_eq!(after_login("claude"), ["no claude login was made"]);
         }
     }
