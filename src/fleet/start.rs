@@ -28,7 +28,7 @@ use steps::{Kind, Start};
 /// reason as the status: it is the old session's last word, and the new one writes its own.
 ///
 /// Absent files are the normal case (a box being created for the first time), so this is silent.
-pub(super) fn forget_turn_state(name: &str) {
+pub(crate) fn forget_turn_state(name: &str) {
     use crate::reports::{report, ENGINE, LAUNCH, PRECOMPACT, SUBAGENTS, TURN};
     for file in [
         TURN, ENGINE,

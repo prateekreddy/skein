@@ -1673,6 +1673,9 @@ mod tests {
             } else if all.contains("tree=0; sess=0") {
                 "echo 10".to_string() // a tree and no session: what sends the relaunch
             } else if all.contains("box-session") {
+                // Nothing runs here, so this launch is never refused. The launcher drops the last
+                // session's turn once it has found that, and before the new one (`boxstart::run`).
+                crate::fleet::forget_turn_state("demo-task");
                 format!("echo 'SKEIN_ANCHOR {pid}'")
             } else if all.contains(&format!("/proc/{pid}/stat")) {
                 format!("echo 'SKEIN_BELONGS own {started}'; echo '{boot} {started}'")
