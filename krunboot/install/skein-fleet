@@ -107,6 +107,25 @@ case $(uname -m) in
     *) arch=$(uname -m) ;;
 esac
 
+# One command at a time changes the release, the VM's size or where the fleet runs (`one_at_a_time`):
+# a link that names the process of the one that does. One whose process has ended holds nothing, so
+# none has to be taken away.
+busy="${TMPDIR:-/tmp}/skein-fleet.$(id -u).busy"
+
+# End this command when another of them is under way: each would take away what the other downloaded,
+# and put the links back under it.
+one_at_a_time() {
+    ln -s "$$" "$busy" 2>/dev/null && return 0
+    other=$(readlink "$busy" || true)
+    if [ -n "$other" ] && ps -p "$other" -o args= 2>/dev/null \
+        | grep -Eq 'skein-fleet.* (install|update|rollback|uninstall|resize|migrate)( |$)'; then
+        die "another skein-fleet command that changes the fleet is running (process $other), so this one did
+nothing. Wait for that one to end, and then run this again."
+    fi
+    rm -f "$busy"
+    ln -s "$$" "$busy" 2>/dev/null || die "$busy could not be made, so this did nothing. Run it again."
+}
+
 load_settings() {
     # The file is lines of `: "${NAME:=value}"`, so a value from the environment still wins.
     # shellcheck source=/dev/null
@@ -751,7 +770,8 @@ vm_running() {
 # doing while WHAT has not happened: its state, and the last line of its console, which during a
 # boot is the unit systemd is starting and during a first boot is the build. Give up, saying why
 # and what to do, when the VM has stopped running for 30 s, when it has written nothing for QUIET
-# seconds, or after LIMIT seconds.
+# seconds, or after LIMIT seconds. A CHECK that hears from the VM itself sets $hears, which counts as
+# writing.
 #
 #   watch_vm CHECK WHAT LIMIT QUIET
 watch_vm() {
@@ -759,10 +779,12 @@ watch_vm() {
     start=$(date +%s)
     heard=$start seen=-1 said=0 down=''
     while :; do
+        hears=''
         if "$check"; then
             return 0
         fi
         now=$(date +%s)
+        [ -z "$hears" ] || heard=$now
         log=$(this_start)
         n=$(printf '%s\n' "$log" | wc -l)
         if [ "$n" != "$seen" ]; then seen=$n heard=$now; fi
@@ -803,14 +825,15 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
 
 # Whether the VM's cockpit answers on 127.0.0.1:7878: the VM is there, so the port is its own, and
 # there is an HTTP status, any status, from a skein that is not still starting: that one says so in a
-# header (src/bin/skein-server/starting.rs), and does nothing it is asked yet. passt
+# header (src/bin/skein-server/starting.rs), and does nothing it is asked yet. Its start is waited for
+# however little the VM writes meanwhile: the VM's doorway gives up one that does not get on. passt
 # accepts a connection on the host's side whether or not anything in the guest listens, and then
 # closes it, so a connection alone says nothing; curl reports that as code 000.
 cockpit_answers() {
     [ -n "$(vm_state)" ] || return 1
     # Not `heard`: that name is watch_vm's, and a name here is the whole script's.
     answered=$(curl -s -D - -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
-    case $answered in *[Xx]-[Ss]kein-[Ss]tarting:*) return 1 ;; esac
+    case $answered in *[Xx]-[Ss]kein-[Ss]tarting:*) hears=yes; return 1 ;; esac
     code=$(printf '%s\n' "$answered" | tail -n 1)
     [ "${code:-000}" != 000 ]
 }
@@ -922,6 +945,7 @@ cmd_install() {
     fi
     say "the VM builds skein on its first boot, which takes minutes. Ctrl-C ends only this wait, and"
     say "\`skein-fleet wait\` goes on with it."
+    rm -f "$busy"
     cmd_wait
 }
 
@@ -1367,6 +1391,7 @@ and its boxes' work is in $move/back.bundle. Fix what it says above and run this
 
 cmd=${1:-}
 [ $# -eq 0 ] || shift
+case $cmd in install | update | rollback | uninstall | resize | migrate) one_at_a_time ;; esac
 case $cmd in
     install) cmd_install "$@" ;;
     create) cmd_create ;;

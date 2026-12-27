@@ -160,6 +160,29 @@ fn a_vm_that_keeps_writing_is_waited_on_until_its_cockpit_answers() {
     assert!(said.contains("it last said:    Compiling crate-"), "{said}");
 }
 
+/// **A cockpit that says it is starting is heard, however little the VM writes meanwhile**
+/// (SKEIN-2165), and is waited for until it is ready or for `--timeout`.
+///
+/// What would make it fail: only the console counted, so that a long start is given up on at `--quiet`
+/// as a VM that has written nothing.
+#[test]
+fn a_cockpit_that_is_starting_is_waited_on_while_the_vm_writes_nothing() {
+    let root = Scratch::temp("skein-fleet-wait-starting");
+    let home = host(&root);
+    let starting = home.join("starting");
+    fs::write(&starting, "").unwrap();
+    fs::write(home.join("answers"), "").unwrap();
+    let ready = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(14));
+        fs::remove_file(starting).unwrap();
+    });
+    let (out, took) = wait(&root, &home, &["--quiet", "5", "--timeout", "120"]);
+    ready.join().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(took >= Duration::from_secs(12), "waited {took:?}: {said}");
+}
+
 /// **A first install that has stopped is given up on at once, with what the VM said and the
 /// command it named**, and `skein-fleet status` says the same; one that is trying again is waited
 /// on, and so is a stop that a later open door has overtaken.

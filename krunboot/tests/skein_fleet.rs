@@ -158,9 +158,17 @@ impl Rig {
             .args(args)
             .env("HOME", self.top.join("home"))
             .env("PATH", format!("{}:{path}", self.top.join("bin").display()))
+            .env("TMPDIR", self.busy())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME");
         c
+    }
+
+    /// Where a command says that it is under way: outside `top`, whose files a walk compares.
+    fn busy(&self) -> PathBuf {
+        let at = self.top.with_extension("busy");
+        fs::create_dir_all(&at).unwrap();
+        at
     }
 
     /// The host's own folder is as it was, nothing of the backup is left in the sandbox, and the
@@ -181,6 +189,7 @@ impl Drop for Rig {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.top);
         let _ = fs::remove_dir_all(self.saved());
+        let _ = fs::remove_dir_all(self.top.with_extension("busy"));
     }
 }
 
@@ -694,6 +703,62 @@ fn a_release_cut_off_half_way_is_fetched_again() {
     let (out, said) = r.run(&update);
     assert!(!out.status.success(), "{said}");
     assert_eq!(r.releases(), ["1", "2"], "{said}");
+}
+
+/// **A command that changes the fleet is refused while another of them is under way** (SKEIN-2165), and
+/// changes nothing; one that was killed holds up none, and neither does the wait at the end of an
+/// install, which `status` and the like never look at.
+///
+/// What would make it fail: the second one going on (it swaps the release under the first); a killed
+/// one's record taken for one under way.
+#[test]
+fn a_command_that_changes_the_fleet_waits_for_no_other_and_disturbs_none() {
+    let r = Rig::installed("two", "1");
+    r.serve("2");
+    let (out, said) = r.run(&["update", "--release-url", "http://127.0.0.1:8765"]);
+    assert!(out.status.success(), "{said}");
+    r.serve("3");
+    // The next download stands still until it is let go.
+    let curl = fs::read_to_string(r.top.join("bin/curl")).unwrap();
+    let t = r.top.display();
+    r.script(
+        "bin/curl",
+        &format!("touch {t}/asked; while [ ! -e {t}/go ]; do sleep 0.1; done\n{curl}"),
+    );
+    let script = r.data().join("current/skein-fleet");
+    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
+    let first = || {
+        let mut c = r.asks(&script, &update);
+        c.stderr(std::process::Stdio::null());
+        let _ = fs::remove_file(r.top.join("asked"));
+        let child = c.spawn().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !r.top.join("asked").exists() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the update asked nothing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child
+    };
+    let on = || fs::read_link(r.data().join("current")).unwrap();
+    let mut under_way = first();
+    for second in [&["rollback"][..], &update, &["resize", "--memory", "2048"]] {
+        let (out, said) = r.run(second);
+        assert!(!out.status.success(), "{second:?}: {said}");
+        assert!(
+            said.contains(&format!("(process {})", under_way.id())),
+            "{said}"
+        );
+        assert_eq!(on(), r.data().join("releases/2"), "{second:?}: {said}");
+    }
+    under_way.kill().unwrap();
+    under_way.wait().unwrap();
+    let mut again = first();
+    fs::write(r.top.join("go"), "").unwrap();
+    assert!(again.wait().unwrap().success());
+    assert_eq!(on(), r.data().join("releases/3"));
 }
 
 /// **An update writes the service the new release wants, and keeps that release and the one before
