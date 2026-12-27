@@ -706,13 +706,12 @@ fn a_release_cut_off_half_way_is_fetched_again() {
 }
 
 /// **A command that changes the fleet is refused while another of them is under way** (SKEIN-2165), and
-/// changes nothing; one that was killed holds up none, and neither does the wait at the end of an
-/// install, which `status` and the like never look at.
+/// changes nothing; one that was killed holds up none.
 ///
 /// What would make it fail: the second one going on (it swaps the release under the first); a killed
 /// one's record taken for one under way.
 #[test]
-fn a_command_that_changes_the_fleet_waits_for_no_other_and_disturbs_none() {
+fn a_command_that_changes_the_fleet_is_refused_beside_another() {
     let r = Rig::installed("two", "1");
     r.serve("2");
     let (out, said) = r.run(&["update", "--release-url", "http://127.0.0.1:8765"]);
@@ -723,7 +722,10 @@ fn a_command_that_changes_the_fleet_waits_for_no_other_and_disturbs_none() {
     let t = r.top.display();
     r.script(
         "bin/curl",
-        &format!("touch {t}/asked; while [ ! -e {t}/go ]; do sleep 0.1; done\n{curl}"),
+        &format!(
+            "case \"$*\" in *SHA256SUMS*) touch {t}/asked\n\
+             while [ -d {t} ] && [ ! -e {t}/go ]; do sleep 0.1; done ;; esac\n{curl}"
+        ),
     );
     let script = r.data().join("current/skein-fleet");
     let update = ["update", "--release-url", "http://127.0.0.1:8765"];

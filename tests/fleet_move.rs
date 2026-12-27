@@ -1113,6 +1113,10 @@ if BUILD.startswith(("stuck", "dies")):
     if BUILD.startswith("dies"):
         import threading
         threading.Timer(2, os._exit, (1,)).start()
+# A build that takes a while to stop, and answers meanwhile: `linger…`.
+if BUILD.startswith("linger"):
+    import signal, threading
+    signal.signal(signal.SIGTERM, lambda *_: threading.Timer(3, os._exit, (0,)).start())
 # Which doorway started this one (SKEIN-1877): the `# fixture-doorway:` line of the script its
 # parent runs, or "as built" when it has none, appended to `$SKEIN_HOME/starts` with the build.
 try:
@@ -1950,8 +1954,9 @@ fn two_bad_updates_in_a_row_leave_the_last_build_that_answered() {
 /// done only when the new copy serves** (SKEIN-2165).
 ///
 /// What would make it fail: `previous` made the same revision's copy (there is then nothing to go
-/// back to), or the server from before the update taken for the new copy, which says the same build:
-/// the new copy is then not marked as having answered when the install ends.
+/// back to), or the server from before the update, which takes its time to stop here, taken for the new
+/// copy, since it says the same build: the new copy is then not marked as having answered when the
+/// install ends.
 #[test]
 fn an_update_to_the_same_build_keeps_the_build_before_it() {
     let _env = env_lock();
@@ -1960,15 +1965,15 @@ fn an_update_to_the_same_build_keeps_the_build_before_it() {
     }
     let root = scratch();
     let fleet = Install::new(&root);
-    for rev in ["aaaa111", "bbbb222", "bbbb222", "bbbb222"] {
+    for rev in ["aaaa111", "linger2", "linger2", "linger2"] {
         let (ok, said) = fleet.bootstrap(rev, 60);
         assert!(ok, "the install of {rev} did not succeed:\n{said}");
         let current = fleet.fleet_root.join(".skein/current");
         assert!(current.join("answered").exists(), "{rev}:\n{said}");
     }
     assert_eq!(fleet.link("previous"), "releases/aaaa111");
-    assert!(fleet.link("current").starts_with("releases/bbbb222"));
-    assert_eq!(fleet.answering().as_deref(), Some("bbbb222"));
+    assert!(fleet.link("current").starts_with("releases/linger2"));
+    assert_eq!(fleet.answering().as_deref(), Some("linger2"));
 }
 
 /// What `release-state` says, one `key=value` a line, or empty when there is none.
