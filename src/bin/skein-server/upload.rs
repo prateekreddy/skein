@@ -139,7 +139,16 @@ impl UploadClock {
 
 /// Per-attachment ceiling. Streaming means the *host* never buffers the upload, but the box's /tmp is
 /// finite — this keeps a runaway (or fat-fingered) upload from filling the sandbox's disk.
-const UPLOAD_CAP: u64 = 2 * 1024 * 1024 * 1024;
+///
+/// `$SKEIN_UPLOAD_CAP`, in bytes, is for a test, which cannot send two gigabytes to meet it. Read as
+/// [`upload_stall`] reads its own: a value that does not parse, or is zero, is the default.
+fn upload_cap() -> u64 {
+    let asked = std::env::var("SKEIN_UPLOAD_CAP").ok();
+    match asked.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(bytes) if bytes > 0 => bytes,
+        _ => 2 * 1024 * 1024 * 1024,
+    }
+}
 
 /// The stall budget as the reader would say it. Seconds read better and are what the deadline is
 /// set in — but a test shortens it to milliseconds, and "nothing moved for 0s" is a sentence that
@@ -492,6 +501,7 @@ async fn stream_upload(
     clock.chose = clock.lap();
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
+    let cap = upload_cap();
     // Collect the failure instead of returning from inside the loop: the partial file has to be
     // cleaned up on the way out. An over-cap upload is exactly the case that would otherwise leave
     // gigabytes of junk in the box's /tmp — the thing the cap exists to prevent.
@@ -505,8 +515,8 @@ async fn stream_upload(
             }
         };
         total += chunk.len() as u64;
-        if total > UPLOAD_CAP {
-            failed = Some(format!("too large (cap {} MB)", UPLOAD_CAP / (1024 * 1024)));
+        if total > cap {
+            failed = Some(format!("too large (cap {} MB)", cap / (1024 * 1024)));
             break;
         }
         if let Err(e) = sink.push(&chunk).await {
