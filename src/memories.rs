@@ -69,6 +69,10 @@ pub const TEXT_MAX: u64 = 256 * 1024;
 /// The index the engine keeps beside its notes.
 const INDEX: &str = "MEMORY.md";
 
+/// How old a lock file in the history is before it is taken for a dead git's: far longer than any
+/// one of these commands runs.
+const LOCK_LEFT: Duration = Duration::from_secs(60);
+
 /// Who a step in the history is from, as the commit's author name.
 const BY_OWNER: &str = "owner";
 const BY_OUTSIDE: &str = "outside";
@@ -286,9 +290,31 @@ impl Memory {
         Ok(true)
     }
 
+    /// Remove the lock files a git that was killed left in the history, which would refuse every
+    /// command after it (SKEIN-2167). Called with skein's own lock held, under which every git of
+    /// skein's that takes these runs, so one older than [`LOCK_LEFT`] is a dead git's. A younger one
+    /// may be of a git that outlived the server that started it, and is left for a later look.
+    fn unlatch(&self) {
+        let heads = std::fs::read_dir(self.history.join("refs/heads"));
+        let branches = heads.into_iter().flatten().flatten().map(|e| e.path());
+        for lock in ["index.lock", "HEAD.lock", "config.lock"]
+            .map(|n| self.history.join(n))
+            .into_iter()
+            .chain(branches.filter(|p| p.extension().is_some_and(|x| x == "lock")))
+        {
+            let written = std::fs::symlink_metadata(&lock).and_then(|m| m.modified());
+            // A time ahead of this clock is one from before the clock was put back.
+            let is_left = |at: std::time::SystemTime| at.elapsed().map_or(true, |e| e > LOCK_LEFT);
+            if written.is_ok_and(is_left) {
+                let _ = std::fs::remove_file(&lock);
+            }
+        }
+    }
+
     /// Bring the history level with the directory: begin it if it has not begun, then commit what
     /// changed outside the cockpit since the last look. Answers whether a commit was made.
     fn see(&self) -> Result<bool, String> {
+        self.unlatch();
         if !self.begun() {
             std::fs::create_dir_all(&self.history)
                 .map_err(|e| format!("mkdir {}: {e}", self.history.display()))?;
@@ -970,6 +996,42 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two, from a box\n");
         assert_eq!(told(&back.history)[0], ("owner", "added"));
         assert!(m.list().unwrap().deleted.is_empty());
+    }
+
+    /// **A git killed as it committed does not end the history** (SKEIN-2167): the locks it left are
+    /// removed at the next look, and a lock that may still be a live git's is not.
+    ///
+    /// Fails if `see` stops calling `unlatch` (the read after the kill carries a note that no
+    /// history is kept, and the edit is refused), or if a lock just taken is removed with the rest.
+    #[test]
+    fn a_git_killed_as_it_committed_does_not_end_the_history() {
+        let (root, m) = memory(&[("note.md", "one\n")]);
+        let file = root.join("store/memory/note.md");
+        m.list().unwrap();
+        let heads = std::fs::read_dir(m.history.join("refs/heads")).unwrap();
+        let branch = heads.flatten().next().unwrap().path();
+        let locks = [
+            m.history.join("index.lock"),
+            m.history.join("HEAD.lock"),
+            branch.with_extension("lock"),
+        ];
+        let long_ago = std::time::SystemTime::now() - LOCK_LEFT * 2;
+        for lock in &locks {
+            let f = std::fs::File::create(lock).unwrap();
+            f.set_modified(long_ago).unwrap();
+        }
+
+        std::fs::write(&file, "two, from a box\n").unwrap();
+        let listed = m.list().unwrap();
+        assert_eq!(listed.history_note, "");
+        let seen = m.read("note.md", "").unwrap();
+        assert_eq!(told(&seen.history)[0], ("outside", "changed"));
+        let mine = m.write("note.md", "three, mine\n", &seen.rev).unwrap();
+        assert_eq!(told(&mine.history)[0], ("owner", "changed"));
+
+        std::fs::File::create(&locks[0]).unwrap();
+        assert!(m.write("note.md", "four\n", &mine.rev).is_err());
+        assert!(locks[0].exists(), "a lock just taken was removed");
     }
 
     /// **A name with no file and no history is not written**: a new memory is the engine's to
