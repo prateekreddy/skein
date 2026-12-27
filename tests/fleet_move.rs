@@ -3453,7 +3453,7 @@ impl Install {
             crate::common::write_executable(&cargo, builds.replacen("#!/bin/sh\n", needs, 1));
         }
         crate::common::write_executable(
-            &self.root.join("bin/sudo"),
+            self.root.join("bin/sudo"),
             format!("#!/bin/sh\ncase \"$*\" in *'apt-get install'*) {sudo} ;; esac\nexit 1\n"),
         );
     }
