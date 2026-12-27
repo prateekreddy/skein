@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRecordUnread, inboxRule,
-  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxAccessBlocked, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
+  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxAccessBlocked, inboxAsksFor, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxLeftSays, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
 
@@ -219,7 +219,8 @@ test("access to another repo is granted for reading only, to push for a while or
 });
 
 // SKEIN-2153. What would make it fail: an ask for reading offered a grant to push that does not say
-// it is more than was asked, or the pair choice, which is for pushing.
+// it is more than was asked, or the pair choice, which is for pushing; the card not saying which of the
+// two the box asks for.
 test("an ask for reading only is offered reading first, and letting it push as a choice that says it is more", () => {
   const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
   const a = inboxAnswers(item, { id: "w-1", box: "web-main", repo: "acme/docs", reads_only: true });
@@ -227,6 +228,8 @@ test("an ask for reading only is offered reading first, and letting it push as a
     ["Read only, for a day", 24, true], ["Read only, with no expiry", 0, true],
     ["Let it push too, for 1 hour", 1, false], ["Let it push too, for a day", 24, false], ["Deny", 24, undefined],
   ]);
+  assert.equal(inboxAsksFor(item, { repo: "acme/docs", reads_only: true }), "It asks to read acme/docs, and not to push to it.");
+  assert.equal(inboxAsksFor(item, { repo: "acme/docs" }), "It asks to push to acme/docs.");
   for (const c of a.choices.slice(2, 4)) assert.match(c.note, /^More than it asked for: it can push to acme\/docs as well/);
 });
 
@@ -252,7 +255,7 @@ test("a card says before anything is pressed why reading only, or pushing, is no
   assert.match(push.step, /Until then you can let it read only\.$/);
 
   const neither = { ...noPush, read_blocked: reading };
-  assert.equal(inboxAccessBlocked(item, neither).length, 2);
+  assert.deepEqual(inboxAccessBlocked(item, neither).map(b => b.setting), ["identities", ""], "one way to Settings");
   assert.match(inboxWriteBlocked(item, neither).step, /Until then it can only be denied\.$/);
   const nobody = { ...asked, blocked: "No identity.", read_blocked: "No identity.", refusal: { by: "identity", says: "No identity." } };
   assert.deepEqual(inboxAccessBlocked(item, nobody).map(b => b.lab), ["Why it cannot be granted yet"]);

@@ -767,9 +767,10 @@ async function idsWithdrawPair(from, repo) {
 }
 
 async function idsEndGrant(box, repo) {
+  const g = ((IDS.grants && IDS.grants.grants) || []).find(x => x.box === box && x.repo === repo);
   try {
     await idsSend(`/api/fleet/git-grants/${encodeURIComponent(box)}/${encodeURIComponent(repo)}`, { method: "DELETE" });
-    idsOk("top", `${box} can no longer push to ${repo}.`);
+    idsOk("top", `${box} can no longer ${g && g.reads_only ? "read" : "push to"} ${repo}.`);
   } catch (e) {
     IDS.said.top = { text: `${box} still has its access to ${repo}: ${e.message}`, tone: "bad" };
   }

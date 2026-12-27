@@ -314,6 +314,8 @@ function renderInboxDetail(item, groups) {
       + (changed.still ? "" : `<span class="dim">Your answers wait until it has stood still for five seconds.</span>`)
       + `</div>`;
   }
+  const asksFor = inboxAsksFor(item, record);
+  if (asksFor) body += `<div class="dim idasks">${esc(asksFor)}</div>`;
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
   const about = item.source === "question" ? inboxQuestion(record).item : "";
   if (about) body += `<div class="idwhy iditem"><span class="lab">Tracker item</span><span><span class="mono">${esc(about)}</span>. Your answer is posted there as a comment as well.</span></div>`;

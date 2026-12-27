@@ -1047,6 +1047,7 @@ await check("a write request offers reading only first, says what it lets the bo
   if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   await page.locator("#inboxlist .qrow").first().click();
   if (!(await until(async () => (await detail.locator(".opt").count()) === 7))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
+  if (!(await detail.innerText()).includes("It asks to push to acme/alpha-docs.")) throw new Error(`the card does not say what is asked: ${await detail.innerText()}`);
   const first = detail.locator(".opt").first();
   const says = await first.innerText();
   if (!says.includes("Read only, for a day") || !says.includes("It can fetch acme/alpha-docs and cannot push to it")) throw new Error(`it says ${says}`);

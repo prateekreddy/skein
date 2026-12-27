@@ -3998,6 +3998,13 @@ function inboxReadBlocked(item, record) {
   return says ? { says, setting: "identities" } : null;
 }
 
+// Which access a box asks for, since its item is headed by the repository alone; "" for any other
+// item, or one whose record has not been read.
+function inboxAsksFor(item, record) {
+  if (!item || item.source !== "git-write" || !record || !record.repo) return "";
+  return record.reads_only ? `It asks to read ${record.repo}, and not to push to it.` : `It asks to push to ${record.repo}.`;
+}
+
 // What a request card says stops it, one line for each: why it cannot be let push, then why it
 // cannot be let read only. A box whose own repo has no identity it can act as is told once.
 function inboxAccessBlocked(item, record) {
@@ -4007,7 +4014,8 @@ function inboxAccessBlocked(item, record) {
   const once = read && push && by && by !== "credential";
   return [
     push && { lab: once ? "Why it cannot be granted yet" : "Why it cannot be let push yet", ...push },
-    read && !once && { lab: "Why reading only is not possible now", step: "", ...read },
+    // The page both are taken on is offered once.
+    read && !once && { lab: "Why reading only is not possible now", step: "", ...read, setting: push && push.setting ? "" : read.setting },
   ].filter(Boolean);
 }
 
