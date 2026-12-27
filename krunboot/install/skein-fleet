@@ -20,7 +20,7 @@
 #   skein-fleet service                       write the service that runs the fleet, and no more
 #   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
 #
-# Any of them that was cut short is run again to finish it.
+# An install, update, rollback, resize or uninstall that was cut short is finished by running it again.
 #
 # Every command prints each command it runs, prefixed with `+`, before running it, so what it does
 # is what it prints, and a person can run the same lines by hand instead. Ordinary POSIX shell,

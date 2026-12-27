@@ -974,11 +974,10 @@ impl Rig {
         all
     }
 
-    /// Cut `args` short at each step, do `between`, run `again`, and hold the host to what `between`
-    /// and `again` make of it where nothing was cut. What went wrong is added to `wrong`.
-    fn walk(&self, args: &[&str], between: impl Fn(), again: &[&str], wrong: &mut Vec<String>) {
+    /// Cut `args` short at each step, run `again`, and hold the host to what `again` makes of it where
+    /// nothing was cut. What went wrong is added to `wrong`.
+    fn walk(&self, args: &[&str], again: &[&str], wrong: &mut Vec<String>) {
         put(&self.top, &self.saved());
-        between();
         self.done(again);
         let want = self.tree();
         put(&self.saved(), &self.top);
@@ -989,7 +988,6 @@ impl Rig {
             if !deletes && self.data_kept() != had {
                 say("the fleet's data is not as it was".into());
             }
-            between();
             let Some(mut c) = self.typed(again) else {
                 // Once an uninstall has taken the command away there is nothing more to run.
                 let left = differences(&without_empty(&want), &without_empty(&self.tree()));
@@ -1085,56 +1083,73 @@ fn an_install_cut_short_is_finished_by_the_next() {
     for os in ["Linux", "Darwin"] {
         let r = Rig::bare(&format!("cutinstall{os}"), os);
         r.serve("1");
-        r.walk(&INSTALL, || (), &INSTALL, &mut wrong);
+        r.walk(&INSTALL, &INSTALL, &mut wrong);
     }
     nothing_wrong(&wrong);
 }
 
 /// **An update cut short at any step is finished by the next** (SKEIN-2141, SKEIN-2144): the VM runs
-/// the new release by its service, and a rollback goes to the one before. So it is where a newer
-/// release came out meanwhile, and where the update replaced a release that was damaged. A rollback
-/// after the cut goes to a release that ran, and never leaves one that did not to go to.
+/// the new release by its service, and a rollback goes to the one before. So it is where the update
+/// puts a damaged release back.
 ///
-/// What would make it fail: "already on" said over a VM that is stopped; `previous` naming the
-/// release the cut-short update had put in place, which never ran; the damaged release moved away
-/// before the other is in its place, which takes the command with it.
+/// What would make it fail: "already on" said over a VM that is stopped; the damaged release moved
+/// away before the other is in its place, which takes the command with it.
 #[test]
-fn an_update_cut_short_is_finished_or_undone_by_the_next() {
+fn an_update_cut_short_is_finished_by_the_next() {
     let mut wrong = vec![];
     for os in ["Linux", "Darwin"] {
         let new = Rig::with_two(&format!("cutupdate{os}"), os);
         new.serve("3");
-        new.walk(&UPDATE, || (), &UPDATE, &mut wrong);
-
-        let newer = Rig::with_two(&format!("cutnewer{os}"), os);
-        newer.serve("3");
-        newer.walk(&UPDATE, || newer.serve("4"), &UPDATE, &mut wrong);
+        new.walk(&UPDATE, &UPDATE, &mut wrong);
 
         let damaged = Rig::with_two(&format!("cutdamaged{os}"), os);
         fs::write(damaged.data().join("current/last"), "something else").unwrap();
-        damaged.walk(&UPDATE, || (), &UPDATE, &mut wrong);
+        damaged.walk(&UPDATE, &UPDATE, &mut wrong);
+    }
+    nothing_wrong(&wrong);
+}
 
-        let back = Rig::with_two(&format!("cutback{os}"), os);
-        back.serve("3");
-        back.cut_at_each_step(&UPDATE, |step| {
-            let ran = |v: &Option<String>| matches!(v.as_deref(), Some("1" | "2"));
-            // Not begun, or cut short: 3 has run only where the update had started it.
-            let started =
-                back.names("current").as_deref() == Some("3") && back.top.join("active").exists();
-            let begun = back.data().join("updating").exists() || !back.top.join("active").exists();
-            let out = back.typed(&["rollback"]).unwrap().output().unwrap();
-            let (now, before) = (back.names("current"), back.names("previous"));
-            let link = fs::symlink_metadata(back.data().join("previous")).is_ok();
-            let good = out.status.success()
-                && back.top.join("active").exists()
-                && ran(&now)
-                && (!begun || now.as_deref() == Some("2"))
-                && now != before
-                && (ran(&before) || before.as_deref() == Some("3") && started || !link);
-            if !good {
+/// **After an update that was cut short, a rollback goes only to a release that ran** (SKEIN-2144):
+/// one asked for at once goes to the release the update began from, and the update to a release that
+/// came out meanwhile leaves that one to go back to.
+///
+/// What would make it fail: a rollback or an update that starts from what the links name then:
+/// `previous` is the release of before the last update, or the one the VM is on, and `current` the
+/// one that never ran.
+#[test]
+fn after_an_update_cut_short_a_rollback_goes_to_a_release_that_ran() {
+    let mut wrong = vec![];
+    for (os, newer) in [
+        ("Linux", false),
+        ("Linux", true),
+        ("Darwin", false),
+        ("Darwin", true),
+    ] {
+        let r = Rig::with_two(&format!("cutran{newer}{os}"), os);
+        r.serve("3");
+        r.cut_at_each_step(&UPDATE, |step| {
+            let runs = || r.top.join("active").exists();
+            let started = r.names("current").as_deref() == Some("3") && runs();
+            let begun = r.data().join("updating").exists() || !runs();
+            let args = if newer {
+                r.serve("4");
+                &UPDATE[..]
+            } else {
+                &["rollback"]
+            };
+            let out = r.typed(args).unwrap().output().unwrap();
+            let (now, before) = (r.names("current"), r.names("previous"));
+            let ran = |v: &str| v == "1" || v == "2" || v == "3" && started;
+            let right = match (now.as_deref(), before.as_deref()) {
+                (Some("4"), Some(to)) => newer && ran(to) && to != "1",
+                (Some("2"), Some(to)) => !newer && ran(to) && to != "2",
+                (Some("1"), Some(to)) => !newer && !begun && to == "2",
+                _ => false,
+            };
+            if !(right && out.status.success() && runs()) {
                 let said = String::from_utf8_lossy(&out.stderr);
                 wrong.push(format!(
-                    "rollback after an update cut {step}: on {now:?}, before it {before:?}: {}",
+                    "{args:?} after an update cut {step}: on {now:?}, before it {before:?}: {}",
                     said.lines().last().unwrap_or("")
                 ));
             }
@@ -1152,10 +1167,10 @@ fn a_rollback_cut_short_is_finished_by_the_next() {
     let mut wrong = vec![];
     for os in ["Linux", "Darwin"] {
         let r = Rig::with_two(&format!("cutrollback{os}"), os);
-        r.walk(&["rollback"], || (), &["rollback"], &mut wrong);
+        r.walk(&["rollback"], &["rollback"], &mut wrong);
         let r = Rig::with_two(&format!("cutforward{os}"), os);
         r.serve("3");
-        r.walk(&["rollback"], || (), &UPDATE, &mut wrong);
+        r.walk(&["rollback"], &UPDATE, &mut wrong);
     }
     nothing_wrong(&wrong);
 }
@@ -1169,7 +1184,7 @@ fn a_resize_cut_short_is_finished_by_the_next() {
     let resize = ["resize", "--cpus", "3", "--memory", "5000", "--disk", "65"];
     for os in ["Linux", "Darwin"] {
         let r = Rig::with_two(&format!("cutresize{os}"), os);
-        r.walk(&resize, || (), &resize, &mut wrong);
+        r.walk(&resize, &resize, &mut wrong);
     }
     nothing_wrong(&wrong);
 }
@@ -1185,7 +1200,7 @@ fn an_uninstall_cut_short_is_finished_by_the_next() {
     for os in ["Linux", "Darwin"] {
         for args in [&["uninstall"][..], &["uninstall", "--delete-data"]] {
             let r = Rig::with_two(&format!("cutuninstall{}{os}", args.len()), os);
-            r.walk(args, || (), args, &mut wrong);
+            r.walk(args, args, &mut wrong);
         }
     }
     nothing_wrong(&wrong);
