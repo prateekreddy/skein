@@ -506,7 +506,6 @@ function ibFormSend(item) {
   const kept = IB.picks.get(item.key) || { picks: {}, typed: {} };
   const said = inboxDialogAnswers(answers.form, kept.picks, kept.typed);
   if (!said) { IB.said = { key: item.key, text: "Pick or write an answer to at least one question first." }; renderInbox(); return; }
-  IB.picks.delete(item.key);
   ibSend(item, answers.formSend(said), Object.values(said).join("; "));
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
@@ -593,10 +592,11 @@ async function ibSend(item, send, said = "", words = false) {
 // Whether a Claude limit is used up now, which holds a message to an idle box until it resets.
 const ibLimited = () => ["five_hour", "seven_day"].some(w => limGauge(NX.limits, w, Date.now() / 1000).pct >= 100);
 
-// What was typed for an item, forgotten once it has gone or has nowhere to go: from the page's
+// What was typed or picked for an item, forgotten once it has gone or has nowhere to go: from the page's
 // record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).
 function ibForgetTyped(key) {
   IB.typed.delete(key);
+  IB.picks.delete(key);
   if (ibDetail.dataset.item === key) for (const f of ibDetail.querySelectorAll("textarea, input[type=text]")) f.value = "";
 }
 

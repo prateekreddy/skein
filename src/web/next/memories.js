@@ -189,15 +189,18 @@ async function loadMemories() {
     if (first) pickMemory(first.name);
   }
 }
+// Whether text typed is not saved, which is then said, with the text and its Save and Discard shown
+// in place of an earlier version.
+function memUnsaved() {
+  if (!memDirty()) return false;
+  MM.past = null;
+  MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first.`, tone: "bad" };
+  renderMemories();
+  return true;
+}
 // Open one file. A file with changes not saved is not left without a word.
 function pickMemory(name) {
-  if (name !== MM.sel && memDirty()) {
-    // From an earlier version back to the text typed, where Save and Discard are.
-    MM.past = null;
-    MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first.`, tone: "bad" };
-    renderMemories();
-    return;
-  }
+  if (name !== MM.sel && memUnsaved()) return;
   MM.sel = name; MM.file = null; MM.fileErr = ""; MM.past = null; MM.draft = null; MM.theirs = null; MM.said = null; MM.del = false;
   loadMemoryFile();
 }
@@ -401,7 +404,7 @@ if (memEl) {
     if (e.target.closest("#memdelkeep")) { MM.del = false; renderMemories(); return; }
     if (e.target.closest("#memdelgo")) { deleteMemory(); return; }
     if (e.target.closest("#memnow")) { MM.past = null; renderMemories(); return; }
-    if (e.target.closest("#memputback") && MM.past && typeof MM.past.text === "string") saveMemory(MM.past.text, "Put back.");
+    if (e.target.closest("#memputback") && MM.past && typeof MM.past.text === "string" && !memUnsaved()) saveMemory(MM.past.text, "Put back.");
   });
   // The text typed is kept as it is typed and the page is not redrawn under the caret: only the two
   // buttons that depend on it are.

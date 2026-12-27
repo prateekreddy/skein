@@ -94,7 +94,7 @@ function takeBoxes(listed, at) {
   for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
   renderAll();
   // A repo's page opened before the list came had no box to ask what it would lose.
-  if (first && NX.place === "repo" && RP.rec) askRepoLosses(RP.id);
+  if (first && NX.place === "repo" && RP.rec) askRepoLosses(RP);
   frAfterBoxes();
   termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)

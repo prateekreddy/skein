@@ -1370,7 +1370,7 @@ const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "wo
 // and only there: the box is not at fault, and its state and dot stay what the hooks and the
 // screen say.
 const FLEET_MOD_NOT_LOADED = "Mod not loaded: Claude Code started this session without skein's mod, "
-  + "so the row is read from the box's screen and the mod's features are off in it.";
+  + "so the row is read from its hooks and the mod's features are off in it.";
 
 // A box whose agent `claude --continue` could not reopen, so the session running is the new one
 // skein started in its place (`resume_failed`, the exit status, SKEIN-1892). Said on the hint line
@@ -1408,7 +1408,7 @@ function fleetUnscoped(signals) {
 // for. Only the whole box's start provisions, so restarting its agent would not.
 function fleetStartUnfinished(b) {
   const state = (b && b.state) || "";
-  if (!String((b && b.failure) || "").trim() || ["failed", "starting", "stale"].includes(state)) return "";
+  if (!String((b && b.failure) || "").trim() || ["failed", "starting", "stale", "unknown"].includes(state)) return "";
   const st = b.start && typeof b.start === "object" && b.start.number > 0 ? b.start : null;
   const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
   return `Unfinished start: its last start stopped${where}, so its hooks may not report what it is doing. `
@@ -2639,9 +2639,11 @@ function idnReadingToken(c, d, now) {
   } else if (d.reaches_all || more.length) {
     state = "It can push"; tone = "bad";
     says = `GitHub lets this token push to ${d.reaches_all ? "every repo its account can push to" : more.join(", ")}, so skein gives it to no box. Replace it with a fine-grained token with Contents: Read-only.`;
+  } else if (d.turned_down && exp.level !== "expired") {
+    state = "Refused by GitHub"; tone = "bad"; says = `Boxes cannot read with it: ${d.turned_down}. Replace token stores a new one. skein asks GitHub about it again every twenty minutes.`;
   } else if (exp.level === "expired" || exp.level === "soon") {
     state = exp.state; tone = exp.tone;
-    says = exp.level === "expired" ? "It has expired, so boxes cannot read with it. Replace token stores a new one." : `${may} It expires soon: ${idnShortDate(exp.at, now)}.`;
+    says = exp.level === "expired" ? "It has expired, so boxes cannot read with it. Replace token stores a new one." : `${may} It expires soon: ${idnShortDate(idnExpiryAt(d.expires), now)}.`;
   }
   return { id: c.id, title: idnTokenName(c, d).title, state, tone, says, link: null, token: true, ticks: true, reading: true, kind: "Fine-grained",
     label: (d.label || "").trim(), covers: `reads ${idnPlural(repos.length, "repo")}` };
@@ -5273,17 +5275,22 @@ function memoryRailRepo(repos, last = "", boxRepo = "") {
 // every module here; the dialog is src/web/next/repo-move.js.
 
 // Each paired machine as the To list draws it, from `GET /api/machine/peers`'s rows (`heard` is
-// what this machine last heard from it). A machine that holds no repos, has not answered, or runs
-// another protocol is listed but cannot be picked, and says why.
+// what this machine last heard from it). A machine that holds no repos, did not answer when last
+// asked, or runs another protocol is listed but cannot be picked, and says why. `ago` is
+// fleetset.mjs's `fleetAgo`.
 //   -> [{ id, name, ok, says }]
-function moveTargets(peers, protocol) {
+function moveTargets(peers, protocol, ago) {
   return (Array.isArray(peers) ? peers : []).map(p => {
     const name = p.name || p.fleet_id;
     const heard = p.heard || {};
     const st = heard.status;
     const row = { id: p.fleet_id, name, ok: false, says: "" };
+    if (heard.missed) {
+      row.says = `Not reachable from here: ${heard.missed}${st && heard.ago != null ? ` · seen ${ago(heard.ago)} ago` : ""}`;
+      return row;
+    }
     if (!st) {
-      row.says = heard.missed ? `Not reachable from here: ${heard.missed}` : "Not heard from yet.";
+      row.says = "Not heard from yet.";
       return row;
     }
     if (protocol != null && st.protocol !== protocol) {
@@ -5294,7 +5301,7 @@ function moveTargets(peers, protocol) {
       row.says = "Takes jobs only. Turn on Holds repos and boxes there to move a repo to it.";
       return row;
     }
-    const seen = heard.ago == null ? "" : ` · seen ${heard.ago} s ago`;
+    const seen = heard.ago == null ? "" : ` · seen ${ago(heard.ago)} ago`;
     row.ok = true;
     row.says = `${st.cores || 0} cores${st.arch ? ` · ${st.arch}` : ""}${seen}`;
     return row;
@@ -6914,8 +6921,6 @@ const UPD_WORDS = {
   // What leaving the `kill` line unrun leaves (SKEIN-452): the third part of a proposed command.
   noDoorwayDeclined: h => `If you don't: this server (pid ${h && h.server}) goes on serving this page on the build it runs now, and the installed build waits until this server next stops. Nothing breaks.`,
   restartFailed: why => `Could not restart: ${why}`,
-  copy: "Copy",
-  copied: "Copied",
   // The fleet's versions (SKEIN-1372). Claude Code rolls out by itself above its floor (SKEIN-1617),
   // so it offers no Roll out (SKEIN-1655); a Rust toolchain changes only when Roll out is pressed.
   versions: "Agent versions",

@@ -103,8 +103,6 @@ export const UPD_WORDS = {
   // What leaving the `kill` line unrun leaves (SKEIN-452): the third part of a proposed command.
   noDoorwayDeclined: h => `If you don't: this server (pid ${h && h.server}) goes on serving this page on the build it runs now, and the installed build waits until this server next stops. Nothing breaks.`,
   restartFailed: why => `Could not restart: ${why}`,
-  copy: "Copy",
-  copied: "Copied",
   // The fleet's versions (SKEIN-1372). Claude Code rolls out by itself above its floor (SKEIN-1617),
   // so it offers no Roll out (SKEIN-1655); a Rust toolchain changes only when Roll out is pressed.
   versions: "Agent versions",

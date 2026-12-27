@@ -628,6 +628,31 @@ await check("Always allow sends back what the prompt showed, and the prompt leav
   if (JSON.stringify(answers[1]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[1])}`);
   if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
+// SKEIN-2163. What would make this fail: what was picked and typed forgotten as it is sent, so an
+// answer the server refuses has to be made again; or kept once it was taken.
+await check("a form the server refuses keeps what was picked and typed, and sends it again", async () => {
+  const FORM = { ...PUSH, id: "toolu_03form", ref: "f0rmx", headline: "Which format?", waiting_secs: 10,
+    permission: { tool: "AskUserQuestion", rules: [], rule_lines: [], agent: "", input: { questions: ["Which format?", "How often?"].map(question => ({ question, header: "", multiSelect: false,
+      options: [{ label: "The first", description: "" }, { label: "The second", description: "" }] })) } } };
+  const sent = answers.length;
+  fakeQueue.unshift(FORM);
+  await page.evaluate(() => loadQueue());
+  await page.locator("#inboxlist .qrow", { hasText: "Which format?" }).click();
+  await detail.locator('[data-pick="0"]').first().click();
+  await detail.locator('[data-other="1"]').fill("weekly");
+  refuse = "the disk is full";
+  const holds = async () => (await detail.locator('[data-pick="0"]').first().getAttribute("aria-pressed")) === "true" && (await detail.locator('[data-other="1"]').inputValue()) === "weekly";
+  try {
+    await detail.locator("[data-form-send]").click();
+    if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("no refusal shown");
+    if (!(await holds())) throw new Error(`the form was emptied: ${JSON.stringify(await detail.innerText())}`);
+  } finally { refuse = ""; }
+  await detail.locator("[data-form-send]").click();
+  if (!(await until(() => page.evaluate(() => !NX.queue.some(r => r.ref === "f0rmx"))))) throw new Error("the form was not answered");
+  if (answers.length !== sent + 2 || JSON.stringify(answers.at(-1).body) !== JSON.stringify(answers.at(-2).body)) throw new Error(`it sent ${JSON.stringify(answers.slice(sent))}`);
+  if (await page.evaluate(() => IB.picks.size)) throw new Error("the picks are kept after the answer was taken");
+  answers.length = sent;
+});
 // SKEIN-2127. What would make this fail: no way from the ask to an identity that is not made yet, one
 // that opens the page without its form, or one that answers the question.
 await check("the identity question leads to making an identity, and still waits after", async () => {

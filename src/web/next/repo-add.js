@@ -41,6 +41,7 @@ function arEmpty() {
 async function openAddRepo(mode = "") {
   if (mode) AR.mode = mode;
   AR.open = true;
+  AR.listingFor = "";     // asked again each opening: a repo may have been made on GitHub since
   arEl.hidden = false;
   renderAddRepo();
   try {
@@ -305,7 +306,12 @@ async function runAddRepo() {
     // The create's act: followed until it ends. Its exit code is the answer; its last line, the why.
     let look;
     try { look = await arActEnded(AR.act); }
-    catch (e) { arFail("agent", `skein stopped answering about the start (${e.message}). The box may still be starting: open it from the rail.`); return; }
+    catch (e) {
+      // skein keeps its acts in memory: one it no longer knows ended with a restart of skein.
+      if (e.status === 404) { AR.act = ""; AR.done = AR.done.filter(d => d !== "box"); }
+      arFail("agent", `skein stopped answering about the start (${e.message}). The box may still be starting: open it from the rail.`);
+      return;
+    }
     if (!look) return;
     if (look.code !== 0) {
       const last = String(look.output || "").trim().split("\n").filter(Boolean).pop() || `it ended with code ${look.code}`;

@@ -185,7 +185,7 @@ const closeEverything = () => page.evaluate(() => {
   if (AR.open) closeAddRepo();
   if (MB.open) closeMailboxReader();
   if (RP.rm.open) closeRepoRemove();
-  if (repoMv.open) closeRepoMoveBox();
+  if (RP.move.open) closeRepoMoveBox();
   if (LG.open) closeLogin();
 });
 
@@ -322,7 +322,7 @@ const REDRAW = {
   addrepo: "renderAddRepo()",
   mailbox: "renderMailbox()",
   rprmbox: "renderRepo()",
-  rpmvbox: "repoMv.dsaid += '.', renderRepoMoveBox()",
+  rpmvbox: "RP.move.dsaid += '.', renderRepoMoveBox()",
 };
 const isOpen = id => page.evaluate(i => {
   const el = document.getElementById(i);

@@ -5,6 +5,19 @@
 // that blanks the whole page. Everything else on the page reads and writes this.
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+// The page's one Copy button, drawn right after the text it copies. "Copied" only once it is: a page
+// with no clipboard (one served over plain http from another machine) selects that text instead, for
+// the person's own copy.
+const copyButton = (text, cls = "btn") => `<button type="button" class="${cls}" data-copy="${esc(text)}">Copy</button>`;
+document.addEventListener("click", e => {
+  const copy = e.target.closest?.("[data-copy]");
+  if (!copy) return;
+  const select = () => getSelection().selectAllChildren(copy.previousElementSibling);
+  if (!navigator.clipboard?.writeText) { select(); return; }
+  navigator.clipboard.writeText(copy.dataset.copy).then(() => { copy.textContent = "Copied"; }, select);
+});
+
 const NX = {
   boxes: [],          // /api/boxes
   repos: [],          // /api/repos ids, so a repo with no box still has its line

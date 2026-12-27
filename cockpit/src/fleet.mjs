@@ -162,7 +162,7 @@ const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "wo
 // and only there: the box is not at fault, and its state and dot stay what the hooks and the
 // screen say.
 const FLEET_MOD_NOT_LOADED = "Mod not loaded: Claude Code started this session without skein's mod, "
-  + "so the row is read from the box's screen and the mod's features are off in it.";
+  + "so the row is read from its hooks and the mod's features are off in it.";
 
 // A box whose agent `claude --continue` could not reopen, so the session running is the new one
 // skein started in its place (`resume_failed`, the exit status, SKEIN-1892). Said on the hint line
@@ -200,7 +200,7 @@ function fleetUnscoped(signals) {
 // for. Only the whole box's start provisions, so restarting its agent would not.
 function fleetStartUnfinished(b) {
   const state = (b && b.state) || "";
-  if (!String((b && b.failure) || "").trim() || ["failed", "starting", "stale"].includes(state)) return "";
+  if (!String((b && b.failure) || "").trim() || ["failed", "starting", "stale", "unknown"].includes(state)) return "";
   const st = b.start && typeof b.start === "object" && b.start.number > 0 ? b.start : null;
   const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
   return `Unfinished start: its last start stopped${where}, so its hooks may not report what it is doing. `

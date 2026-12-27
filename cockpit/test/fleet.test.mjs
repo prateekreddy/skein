@@ -200,8 +200,8 @@ test("a box whose session started without skein's mod says so on its hint line, 
   const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
   const without = rowOf({ ...bare, engine_health: "absent" });
   assert.match(without.hint, /^Mod not loaded: /);
-  assert.match(without.hint, /read from the box's screen/);
-  assert.equal(without.label, rowOf(bare).label, "the state's word is the hooks' and the screen's");
+  assert.match(without.hint, /read from its hooks/);
+  assert.equal(without.label, rowOf(bare).label, "the state's word is the hooks'");
   assert.equal(without.group, rowOf(bare).group);
   assert.equal(rowOf(bare).hint, "", "no session yet, or the mod loaded");
   assert.equal(rowOf({ ...bare, engine_health: "stale" }).hint, "", "a mod gone quiet is the state's to say");
@@ -294,6 +294,7 @@ test("a running box whose last start did not finish says so on its hint line", (
   assert.equal(rowOf({ ...bare, start }).hint, "", "a step with no failure is not an unfinished start");
   const failed = rowOf({ ...bare, state: "failed", failure, start });
   assert.doesNotMatch(failed.hint, /Unfinished start/, "a failed box says its start its own way");
+  assert.equal(rowOf({ ...bare, state: "unknown", failure, start }).hint, "", "nor does one skein cannot tell about, as in its own header");
   const both = rowOf({ ...bare, failure, start, resume_failed: 1 });
   assert.match(both.hint, /^Unfinished start: .*again\. New conversation: /);
 });

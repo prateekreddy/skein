@@ -139,8 +139,7 @@ function omSwitchHtml() {
   return html + `</div>`;
 }
 function omCopyHtml(key, text) {
-  return `<div class="omcopy"><code class="mono" data-omtext="${key}">${esc(text)}</code>`
-    + `<button type="button" class="btn" data-omcopy="${key}">Copy</button></div>`;
+  return `<div class="omcopy"><code class="mono" data-omtext="${key}">${esc(text)}</code>${copyButton(text)}</div>`;
 }
 
 // The line another machine pastes, while the port is open: the address in it is the person's to
@@ -328,10 +327,9 @@ async function fsLoadTunnels() {
   fsTunnelWatch();
 }
 
-function fsTunnelPromptHtml(p, key) {
+function fsTunnelPromptHtml(p) {
   if (!p) return "";
-  return `<div class="bshint"><span class="mono" data-fstline="${esc(key)}">${esc(p.command)}</span> `
-    + `<button type="button" class="btn" data-fstcopy="${esc(key)}">Copy</button></div>`
+  return `<div class="bshint"><span class="mono">${esc(p.command)}</span> ${copyButton(p.command)}</div>`
     + (p.why ? `<div class="bshint dim">${esc(p.why)}</div>` : "")
     + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
 }
@@ -341,7 +339,7 @@ function fsForgetTunnelHtml() {
   const T = OM.forget.tunnel;
   if (!T) return `<div id="fsforgettunnel"></div>`;
   return `<div id="fsforgettunnel"><div class="bssaid ${T.tone}">${esc(T.said)}</div>`
-    + fsTunnelPromptHtml(T.prompt, "forget")
+    + fsTunnelPromptHtml(T.prompt)
     + (T.prompt && T.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(T.prompt.wardenSaid)}</div>` : "")
     + `</div>`;
 }
@@ -378,7 +376,7 @@ function fsTunnelsInner() {
     let html = `<div data-fstunnel="${esc(id)}"><div class="bssaid ${row.tone}">${esc(row.text)}</div>`;
     if (!t.up) {
       html += `<div class="bsv"><button type="button" class="btn" data-fstopen="${esc(id)}"${FT.busy === id ? " disabled" : ""}>${FT.busy === id ? "Asking the warden…" : "Open it with the warden"}</button></div>`
-        + fsTunnelPromptHtml((done && done.prompt) || row.prompt, id);
+        + fsTunnelPromptHtml((done && done.prompt) || row.prompt);
     }
     if (done && done.said) html += `<div class="bssaid ${done.tone}">${esc(done.said)}</div>`;
     return html + `</div>`;
@@ -393,7 +391,7 @@ function fsJoinTunnelInner() {
   if (!J) return "";
   const lead = fleetJoinTunnelSaid();
   return `<div class="bssaid ${lead.tone}">${esc(lead.said)}</div>`
-    + fsTunnelPromptHtml(J.prompt, "join")
+    + fsTunnelPromptHtml(J.prompt)
     + (J.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(J.prompt.wardenSaid)}</div>` : "")
     + `<div class="bshint" id="fsjoinwait" aria-live="polite">${esc(J.said)}</div>`;
 }
@@ -468,13 +466,6 @@ async function fsOpenTunnel(id) {
 
 // The tunnel's buttons; true when the click was one of them.
 function fsTunnelClick(e) {
-  const copy = e.target.closest("button[data-fstcopy]");
-  if (copy) {
-    const line = omEl.querySelector(`[data-fstline="${CSS.escape(copy.dataset.fstcopy)}"]`);
-    try { navigator.clipboard?.writeText(line ? line.textContent : "").catch(() => {}); } catch { /* a convenience */ }
-    copy.textContent = "Copied";
-    return true;
-  }
   const open = e.target.closest("button[data-fstopen]");
   if (open) { fsOpenTunnel(open.dataset.fstopen); return true; }
   return false;
@@ -498,8 +489,6 @@ if (omEl) {
     if (e.target.closest("#omnew")) { omOffer((document.getElementById("omaddr") || {}).value || (OM.letin || {}).address || ""); return; }
     if (e.target.closest("#omsshopen")) { OM.pair.ssh = !OM.pair.ssh; drawMachines(); return; }
     if (e.target.closest("#omjoingo")) { fsPair(); return; }
-    const copy = e.target.closest("button[data-omcopy]");
-    if (copy) { omCopy(copy); return; }
     const forget = e.target.closest("button[data-fsforget]");
     if (forget) { Object.assign(OM.forget, { id: forget.dataset.fsforget, said: "", tone: "" }); drawMachines(); return; }
     const keep = e.target.closest("button[data-fsforgetkeep]");
@@ -509,13 +498,4 @@ if (omEl) {
     const dismiss = e.target.closest("button[data-fsdismiss]");
     if (dismiss) { fsForget(dismiss.dataset.fsdismiss); return; }
   });
-}
-
-// "Copied" only once it is; a page with no clipboard selects the text for the person's own copy.
-function omCopy(button) {
-  const text = omEl.querySelector(`[data-omtext="${button.dataset.omcopy}"]`);
-  if (!text) return;
-  const select = () => getSelection().selectAllChildren(text);
-  if (!navigator.clipboard?.writeText) { select(); return; }
-  navigator.clipboard.writeText(text.textContent).then(() => { button.textContent = "Copied"; }, select);
 }

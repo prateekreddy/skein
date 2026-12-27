@@ -445,6 +445,44 @@ await page.click('.setnav [data-setting="update"]');
     await page.click("#updrollgo");
     check("a roll back reloads the page onto the build that answers", [await reloaded(), rolled], [true, true]);
     await ready();
+    // SKEIN-2163. A tab that pressed nothing: its stream opens again, which wakes what waits for that,
+    // and another build answers. What would make this fail: the page not asking which build answers,
+    // a reload onto the same build, or a reload over what is typed.
+    {
+      let build = "1111111";
+      const tab = await browser.newPage();
+      await tab.route("**/api/health", passed(h => ({ ...h, build })));
+      const asked = () => tab.waitForResponse(r => new URL(r.url()).pathname === "/api/health", { timeout: 8000 });
+      const first = asked();
+      await tab.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+      await first;
+      await tab.waitForFunction(() => document.getElementById("live").classList.contains("on"));
+      await tab.evaluate(() => { window.__stayed = true; });
+      const again = async () => { const a = asked(); await tab.evaluate(() => { for (const wake of nxEveryWait()) wake(); }); await a; };
+      const here = () => tab.evaluate(() => window.__stayed === true).catch(() => false);
+      await again();
+      await tab.waitForTimeout(3000);
+      check("a tab whose stream opens again on the same build stays", [await here(), await tab.locator("#notices").count()], [true, 0]);
+      await tab.evaluate(() => { go("settings"); showSetting("fleet"); });
+      const box = tab.locator('[data-fs="fleet_memory"]').first();
+      await box.click();
+      await tab.keyboard.type("12");
+      build = "2222222";
+      await again();
+      const button = tab.locator("#notices button[data-notice-act]");
+      const told = await button.waitFor({ timeout: 8000 }).then(() => true, () => false);
+      check("on another build, with something typed, it offers the reload and does not do it", [told, await here()], [true, true]);
+      await tab.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+      await tab.waitForFunction(() => document.getElementById("live").classList.contains("on"));
+      await tab.evaluate(() => { window.__stayed = true; });
+      await again();
+      build = "3333333";
+      await again();
+      let gone = false;
+      for (let i = 0; i < 60 && !gone; i++) { gone = !(await here()); await tab.waitForTimeout(100); }
+      check("on another build, with nothing typed, it reloads by itself", gone, true);
+      await tab.close();
+    }
     // SKEIN-2097. A question dialog's options are buttons, so a pick is no `input` event. What would
     // make this fail: the reload asking only whether anything was typed.
     const ask = { source: "permission", need: "you", repo: "alpha", name: "alpha-main", id: "toolu_1", ref: "pickd", headline: "It asks", state: "waiting", waiting_secs: 5, url: "", asked: new Date().toISOString(),

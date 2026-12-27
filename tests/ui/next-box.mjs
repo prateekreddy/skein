@@ -1048,6 +1048,33 @@ await check("a dropped terminal is reconnected and typed into, and one that cann
     await page.evaluate(n => { window.WebSocket = window.__realWS; WebSocket.prototype.send = window.__realSend; notices.length = 0; renderNotices(); reconnectTerm(n, "agent"); }, BOX);
   }
 });
+// SKEIN-2163. What would make it fail: the ask to push kept in the field that holds Stop's question,
+// so that waiting for the terminal draws a question with no words whose button stops the box, or
+// Stop's own question keeps the ask from being made.
+await check("asking the agent to push first asks nothing about Stop, and works while Stop asks", async () => {
+  if (!(await until(() => page.evaluate(n => terms.get(n).live && terms.get(n).ws.readyState === 1, BOX)))) throw new Error("the terminal is not connected, so this proves nothing");
+  await page.evaluate(n => { terms.get(n).live = false; }, BOX);
+  try {
+    await page.locator("#bspush").click();
+    if (!(await until(async () => (await text("#bsendsaid")) === "Waiting for its terminal to connect…"))) throw new Error(`the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+    if (await page.locator("#bsstopask").count()) throw new Error(`Stop asks ${JSON.stringify(await text("#bsstopask"))}`);
+    if (!(await page.locator("#bspush").isDisabled())) throw new Error("the ask can be pressed again while it waits");
+    await page.evaluate(n => { boxNamed(n).state = "working"; }, BOX);
+    await page.locator("#bsstop").click();
+    if ((await text("#bsstopyes")) !== "Stop box") throw new Error(`Stop's question offers ${JSON.stringify(await text("#bsstopyes"))}`);
+  } finally {
+    // The terminal's first output, which is what the ask waits for.
+    await page.evaluate(n => { const s = terms.get(n); s.live = true; s.ws.dispatchEvent(new MessageEvent("message", { data: new ArrayBuffer(0) })); }, BOX);
+  }
+  const said = () => until(async () => (await text("#bsendsaid")).startsWith("Typed into its Agent tab"));
+  if (!(await said())) throw new Error(`the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+  if (!(await page.locator("#bsstopyes").count())) throw new Error("the ask took Stop's question away");
+  await page.evaluate(() => { boxEnd.said = ""; renderBoxEnd(); });
+  await page.locator("#bspush").click();
+  if (!(await said())) throw new Error("with Stop's question open, the ask does nothing");
+  await page.locator("#bsstopno").click();
+  await page.evaluate(() => loadBoxes());
+});
 // SKEIN-2011: while the stop runs, Delete is held back and the panel says why. What would make it
 // fail: nothing said while the press is in flight, which is how it was.
 await check("Stop says it keeps the checkout, says Delete waits while it runs, and stops", async () => {

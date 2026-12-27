@@ -314,7 +314,7 @@ export function fleetPeersOf(answer) {
 }
 
 // How long ago, in the words the row uses: "12 s", "3 min", "2 h".
-function fleetAgo(secs) {
+export function fleetAgo(secs) {
   if (secs < 60) return `${secs} s`;
   if (secs < 3600) return `${Math.floor(secs / 60)} min`;
   return `${Math.floor(secs / 3600)} h`;
