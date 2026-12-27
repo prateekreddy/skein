@@ -1362,17 +1362,19 @@ pub fn gh_shim(root: &str, fleet_root: &str, own_repo: &str, body: &str) -> Stri
 }
 
 /// The `git` shim's text: the box, the `skein` it files the ask through ([`asks_through`]), the
-/// real `git`, and what it says when GitHub cannot be reached (`place::Way::github_blocked_in_a_box`),
-/// then `body`, `git-shim.sh`.
+/// real `git`, and what it says when GitHub is known to be blocked and when it only did not answer
+/// (`said`: `place::Way::github_walled_in_a_box`, `github_unreached_in_a_box`), then `body`, `git-shim.sh`.
 /// `skein_git` is the fourth line, where [`behind_shim`] reads it.
-pub fn git_shim(box_name: &str, asks: &str, root: &str, blocked: &str, body: &str) -> String {
+pub fn git_shim(box_name: &str, asks: &str, root: &str, said: [&str; 2], body: &str) -> String {
+    let [walled, unreached] = said;
     shim_text(
         "#!/bin/sh",
         &[
             &[("skein_box", box_name)],
             &[("skein_asks", asks)],
             &[("skein_git", &format!("{root}/bin/git.real"))],
-            &[("skein_blocked", blocked)],
+            &[("skein_blocked", walled)],
+            &[("skein_unreached", unreached)],
         ],
         body,
     )

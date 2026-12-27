@@ -86,7 +86,7 @@ static STEPS: &[StartStep] = &[
             (Kind::Reopened, "it clones nothing"),
             (Kind::Visiting, "it has no repo here"),
         ],
-        run: |s| s.mirrored(),
+        run: mirror,
     },
     StartStep {
         key: "clone",
@@ -572,6 +572,19 @@ fn fleet(s: &mut Start) -> Result<(), String> {
         true => Ok(()),
         false => Err(store_not_seen(name, repo)),
     }
+}
+
+/// Wait for the mirror's refresh, unless nothing of this start turns on it: a box that has its
+/// checkout clones nothing, and a restart of it is not held for as long as GitHub takes to answer or
+/// to be given up. The refresh goes on by itself, and [`Start::base`] still waits for it should the
+/// checkout be gone by the clone. A repo that lives only on this machine is always waited for: the
+/// guard over its master copy runs there and may refuse the start.
+fn mirror(s: &mut Start) -> Result<(), String> {
+    let checkout = std::path::Path::new(&box_root(s.name)).join("tree/.git");
+    if checkout.exists() && !s.repo.is_some_and(|repo| repo.machine_only) {
+        return Ok(());
+    }
+    s.mirrored()
 }
 
 /// The refusal of a box whose repo's store the fleet's machine cannot see.

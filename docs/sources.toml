@@ -100,9 +100,10 @@ reaches = {}
 # `.skein/private/` rather than on `0.0.0.0:8317` (ISO-4), so what `place` speaks to it is a
 # `socket` reach and no longer a network one. It came back at 1 for a reach that was never
 # counted (SKEIN-1201): `place/crossing.rs` embeds `box-session.sh`, whose git shim runs
-# `skein_reach_hint` when a git command that reaches GitHub fails — `curl --noproxy '*'` to
-# api.github.com, bounded (`-m 5 --connect-timeout 3`), no credential, status discarded, so a
-# blocked egress policy is named instead of read as a transient git error. **And left again with
+# `skein_reach_hint` when a git command that reaches GitHub fails — `curl`, the way git goes, to
+# api.github.com, bounded (`-m 5 --connect-timeout 3`), no credential, status discarded, so
+# GitHub out of reach is named, and called a blocked egress policy only when the sandbox's proxy shows
+# it is one. **And left again with
 # SKEIN-1518's slice 7**, the reach unchanged: the git shim's body moved out of the launcher into
 # `src/git-shim.sh`, which only `fleet` embeds (`fleet/kit.rs`), and `fleet` already counted the
 # same curl through its own copy of the launcher. `health` asks the same question from the server

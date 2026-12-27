@@ -67,9 +67,9 @@ chmod 555 "$outbox"
 push_case unfiled git@github.com:someone-else/unfiled.git git
 chmod 755 "$outbox"
 
-# A GitHub call that cannot connect: blocked (nothing listens), then answered (a listener that
+# A GitHub call that cannot connect: no answer (nothing listens), then answered (a listener that
 # says 401, which is GitHub answering and not a wall).
-(cd "$w" && SKEIN_GITHUB_REACH_URL=http://127.0.0.1:1/ git ls-remote https://127.0.0.1:1/nope.git) \
+(cd "$w" && HTTPS_PROXY= SKEIN_GITHUB_REACH_URL=http://127.0.0.1:1/ git ls-remote https://127.0.0.1:1/nope.git) \
   > /dev/null 2> "$w/blocked.err"
 echo $? > "$w/blocked.rc"
 python3 -c '
@@ -304,16 +304,17 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
     );
     assert_eq!(read("unfiled.landed").trim(), "yes", "{said}");
 
-    // Blocked: the policy hint, with this box's sandbox in it. Answered: no hint.
+    // No answer: the hint, with this box's sandbox in it. Answered: no hint.
     let blocked = read("blocked.err");
     assert_ne!(read("blocked.rc").trim(), "0", "{blocked}");
     assert!(
-        blocked.contains("GitHub is blocked by the sandbox's network policy")
+        blocked.contains("GitHub cannot be reached from the sandbox")
+            && !blocked.contains("This is a wall")
             && blocked.contains(&format!(
                 "sbx policy allow network --sandbox {FLEET} github.com,api.github.com"
             ))
             && blocked.contains("ask the owner with skein_ask_person"),
-        "a blocked box must get the policy command with its sandbox's name: {blocked}"
+        "a box GitHub does not answer must be told so, with the policy command: {blocked}"
     );
     assert!(
         !read("answers").is_empty(),
@@ -321,8 +322,8 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
     );
     let answered = read("answered.err");
     assert!(
-        !answered.contains("blocked by the sandbox's network policy"),
-        "a 401 is GitHub answering, and was called a block: {answered}"
+        !answered.contains("cannot be reached") && !answered.contains("network policy"),
+        "a 401 is GitHub answering, and was said not to: {answered}"
     );
 
     let no_proxy = read("no_proxy");

@@ -103,8 +103,11 @@ pub struct Way {
     /// How a directory of the host's outside skein's home is made visible in it, as a sentence, or
     /// `None` where that takes making it again.
     pub show_dir: Option<fn(dir: &str) -> String>,
-    /// What GitHub being out of reach means, and what to do about it.
-    pub github_blocked: fn(fleet: &str) -> Blocked,
+    /// GitHub did not answer, for whatever reason, and what to look at.
+    pub github_unreached: fn(fleet: &str) -> Blocked,
+    /// GitHub is known to be refused by the machine's own network policy, and what lifts that, or
+    /// `None` where the machine has no such policy.
+    pub github_walled: Option<fn(fleet: &str) -> Blocked>,
     /// The `$GH_TOKEN` skein's server gets from the host, where there is one.
     pub gh_token: Option<HostSecret>,
     /// Why its wall to the host is weaker than a VM's, where it is.
@@ -136,22 +139,19 @@ pub static SBX: Way = Way {
     },
     status: "sbx ls",
     show_dir: None,
-    github_blocked: |fleet| Blocked {
-        why: "GitHub is blocked by the sandbox's network policy".into(),
-        fix: match fleet {
-            // A half-written `--sandbox ` reads as a finished command and is not one (SKEIN-1529).
-            "" => {
-                "skein was never told its sandbox's name, so it cannot finish the command. It is \
-                   for the owner to run on their host: 'sbx ls' for the name, then: sbx policy \
-                   allow network --sandbox THAT-NAME github.com,api.github.com"
-                    .into()
-            }
-            fleet => format!(
-                "It is a command for the owner to run on their host:  sbx policy allow network \
-                 --sandbox {fleet} github.com,api.github.com"
-            ),
-        },
+    github_unreached: |fleet| Blocked {
+        why: "GitHub cannot be reached from the sandbox".into(),
+        fix: format!(
+            "It is for the owner to look at on their host: whether the host itself reaches \
+             github.com. If it does and this stays, the sandbox's network policy may be what stops \
+             it. {}",
+            sbx_allows_github(fleet)
+        ),
     },
+    github_walled: Some(|fleet| Blocked {
+        why: "GitHub is blocked by the sandbox's network policy".into(),
+        fix: sbx_allows_github(fleet),
+    }),
     gh_token: Some(HostSecret {
         set: |fleet| format!("sbx secret set github --sandbox {fleet}"),
         lost: "`sbx rm` deletes a sandbox-scoped secret along with the sandbox",
@@ -184,6 +184,21 @@ pub static SBX: Way = Way {
                    there first, or edit the size flags in the line before you run it.",
     },
 };
+
+/// The command that lets a sandbox reach GitHub, with whose it is to run.
+fn sbx_allows_github(fleet: &str) -> String {
+    match fleet {
+        // A half-written `--sandbox ` reads as a finished command and is not one (SKEIN-1529).
+        "" => "skein was never told its sandbox's name, so it cannot finish the command. It is \
+               for the owner to run on their host: 'sbx ls' for the name, then: sbx policy \
+               allow network --sandbox THAT-NAME github.com,api.github.com"
+            .into(),
+        fleet => format!(
+            "It is a command for the owner to run on their host:  sbx policy allow network \
+             --sandbox {fleet} github.com,api.github.com"
+        ),
+    }
+}
 
 /// The Incus system container the README makes by hand, on a host with no hypervisor.
 pub static INCUS: Way = Way {
@@ -219,13 +234,14 @@ pub static INCUS: Way = Way {
             incus_container()
         )
     }),
-    github_blocked: |_| Blocked {
+    github_unreached: |_| Blocked {
         why: "GitHub cannot be reached from the fleet's Incus container".into(),
         fix: "It is for the owner to look at on their host: whether the host itself reaches \
               github.com, and whether its firewall forwards the container's traffic (README.md, \
               \"Linux without virtualisation\")"
             .into(),
     },
+    github_walled: None,
     gh_token: None,
     weaker_wall: Some(
         "this fleet is a system container sharing the host's kernel, a weaker wall than a VM: a \
@@ -281,7 +297,7 @@ pub static OWN_VM: Way = Way {
             skein_home().display()
         )
     }),
-    github_blocked: |_| Blocked {
+    github_unreached: |_| Blocked {
         why: "GitHub cannot be reached from skein's VM".into(),
         fix:
             "It is for the owner to look at on their host, whose network the VM uses: whether the \
@@ -289,6 +305,7 @@ pub static OWN_VM: Way = Way {
               VM's network said"
                 .into(),
     },
+    github_walled: None,
     gh_token: None,
     weaker_wall: None,
     bridge: None,
@@ -352,10 +369,23 @@ impl Way {
         }
     }
 
-    /// What the `git` in a box adds when it cannot reach GitHub, for the agent there: what is wrong,
-    /// and that the owner is the one to ask.
-    pub fn github_blocked_in_a_box(&self, fleet: &str) -> String {
-        let Blocked { why, fix } = (self.github_blocked)(fleet);
+    /// What the `git` in a box adds when GitHub did not answer it, for the agent there. A connection
+    /// that dropped for a moment looks the same, so trying again comes before asking the owner.
+    pub fn github_unreached_in_a_box(&self, fleet: &str) -> String {
+        let Blocked { why, fix } = (self.github_unreached)(fleet);
+        format!(
+            "skein: {why} just now. Try again in a minute. If it still fails, nothing in this box \
+             can mend it: ask the owner with skein_ask_person. {fix}"
+        )
+    }
+
+    /// What the `git` in a box adds when it is known that the machine's network policy refuses
+    /// GitHub, or nothing where there is no such policy.
+    pub fn github_walled_in_a_box(&self, fleet: &str) -> String {
+        let Some(walled) = self.github_walled else {
+            return String::new();
+        };
+        let Blocked { why, fix } = walled(fleet);
         format!(
             "skein: {why}. This is a wall, not a fault, and nothing in this box can lift it: ask \
              the owner with skein_ask_person. {fix}"
@@ -505,8 +535,10 @@ mod tests {
             assert!(way.resize.is_some() || way.remake.is_some(), "{}", way.key);
             assert_eq!(way.resize.is_some(), !way.resized.is_empty(), "{}", way.key);
             words.extend(way.show_dir.map(|f| f("/srv/store")));
-            let blocked = (way.github_blocked)("a-fleet");
-            words.extend([blocked.why, blocked.fix]);
+            let walled = way.github_walled.map(|f| f("a-fleet"));
+            for said in [Some((way.github_unreached)("a-fleet")), walled] {
+                words.extend(said.into_iter().flat_map(|b| [b.why, b.fix]));
+            }
             words.push(serde_json::to_string(&way.size_page).unwrap());
             let program = |key: &str| match key {
                 "vm" => "skein-fleet ",
@@ -557,7 +589,7 @@ mod tests {
             vm_resize(&Size::default()),
             (OWN_VM.restart)(""),
             OWN_VM.status.to_string(),
-            (OWN_VM.github_blocked)("").fix,
+            (OWN_VM.github_unreached)("").fix,
         ]
         .join(" ; ");
         let words: Vec<&str> = said.split([' ', '`']).collect();

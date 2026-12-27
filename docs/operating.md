@@ -626,9 +626,10 @@ hold no GitHub credential of their own. For every box that means what it says: w
 and the GitHub hosts in `NO_PROXY`, the box reaches GitHub direct and unauthenticated, so it clones
 public repos and is refused everything else. There is no exception since SKEIN-1643: no box stays on
 the proxy for GitHub, so none reaches it as the account. `skein doctor` also carries a reachability
-line: if the sandbox's egress policy blocks GitHub, the direct path cannot connect, and it prints the
-one `sbx policy allow network` command that clears it rather than silently falling back to the proxy.
-In an Incus container or skein's own VM there is no such policy, and it says what to look at on the host
+line: where the direct path cannot connect it says that GitHub cannot be reached, and what to look at.
+It says that the sandbox's egress policy blocks GitHub only once that is known, which is when the
+sandbox's own proxy still gets there; either way it prints the one `sbx policy allow network` command
+that clears such a block, rather than silently falling back to the proxy. In an Incus container or skein's own VM there is no such policy, and it says what to look at on the host
 instead (`place::Way`).
 
 #### Asking to write another repo

@@ -31,8 +31,8 @@ ok = true for 13
 git = satisfied: available
     doctor: ✗ `git` is not on PATH, and skein needs it
 == GitHub cannot be reached
-gh = unsatisfied: GitHub is blocked by the sandbox's network policy
-    clears: this is a wall, not a fault, and nothing inside the fleet can lift it. It is a command for the owner to run on their host:  sbx policy allow network --sandbox skein-fleet github.com,api.github.com
+gh = unsatisfied: GitHub cannot be reached from the sandbox
+    clears: skein looks again every 30 seconds. It is for the owner to look at on their host: whether the host itself reaches github.com. If it does and this stays, the sandbox's network policy may be what stops it. It is a command for the owner to run on their host:  sbx policy allow network --sandbox skein-fleet github.com,api.github.com
     costs: every GitHub call skein makes with its own tokens fails — a box's push with its scoped token, and the Inbox's reads of pull requests and CI — for as long as GitHub is out of reach
     inbox: same words
     doctor: ✗ same words

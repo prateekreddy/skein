@@ -1529,6 +1529,48 @@ fn withdraw_unheld(
     }
 }
 
+/// **Take out of box `box_name`, now and asking GitHub nothing, every token it may not have**: one for a
+/// repository it is no longer given, and a stored one that skein no longer has. For a decision that has
+/// to hold before a refresh, which waits for GitHub, comes to this box. What could not be done.
+///
+/// A refresh under way is not waited for: it looks again before it writes.
+pub fn withdraw_now(box_name: &str) -> Vec<String> {
+    let Some(name) = crate::util::Name::new(box_name) else {
+        return vec![crate::util::box_name_refusal(box_name)];
+    };
+    let home = crate::config::skein_home();
+    let dir = box_tokens_dir(&name);
+    if let Some(why) = linked_away(box_name, &dir) {
+        return vec![why];
+    }
+    let (_, mut problems) = withdraw_unheld(box_name, &dir);
+    let mut withdrawn = Vec::new();
+    for rel in crate::ghbroker::book::files_under(&dir) {
+        let path = dir.join(&rel);
+        let file = rel.to_string_lossy().replace("%2F", "/");
+        let of_the_app = match rel.strip_prefix("read").map(|one| slug_in(one.as_os_str())) {
+            Ok(Some(slug)) => app_minted_to_read(&dir, &slug).is_file(),
+            Ok(None) => file != "read/_any",
+            Err(_) => app_minted(&dir, &file).is_file(),
+        };
+        let forgotten = !of_the_app
+            && path != crate::state::access::no_identity_path(&dir)
+            && crate::ghbroker::book::token_behind(&home, &name, &path)
+                .is_some_and(|token| !still_stored(&token));
+        if !forgotten {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => withdrawn.push(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => problems.push(format!("{file}: could not withdraw the token: {e}")),
+        }
+    }
+    report(box_name, "push", &[], &withdrawn);
+    problems.extend(crate::ghbroker::book::sweep(&home, &name));
+    problems
+}
+
 /// The repository a file is named for, `<owner>%2F<name>`, or `None` when it is named for none.
 fn slug_in(file: &std::ffi::OsStr) -> Option<String> {
     let name = file.to_string_lossy();
@@ -1847,6 +1889,10 @@ fn refresh_once(box_name: &str) -> Vec<String> {
                     problems.push(e);
                     continue;
                 }
+                // Forgotten since it was read, while GitHub was asked about the App's.
+                if how != Minted::App && !still_stored(&token) {
+                    continue;
+                }
                 match write(Placing::Push(slug), &path, &token) {
                     Err(e) => problems.push(format!("{slug}: {e}")),
                     Ok(false) => {}
@@ -2002,6 +2048,7 @@ fn refresh_once(box_name: &str) -> Vec<String> {
             Err(e) => problems.push(format!("listing installations: {e}")),
         }
     }
+    // Read here, just before it is placed, so one forgotten meanwhile is not.
     if let Some(pat) = read_pat().filter(|_| reads.read_token) {
         match write(Placing::Identitys, &read_dir.join("_any"), &pat) {
             Ok(_) => want_read.push("_any".into()),
@@ -2068,6 +2115,9 @@ fn refresh_once(box_name: &str) -> Vec<String> {
                 if !of_the_app {
                     if let Err(e) = crate::secret::forget(&from_app) {
                         problems.push(format!("{slug}: {e}; the stored token was not placed"));
+                        continue;
+                    }
+                    if !still_stored(&token) {
                         continue;
                     }
                 }
@@ -2310,9 +2360,11 @@ fn still_given(
             Token::Placed { expires: Some(at) } if at > chrono::Utc::now()
         );
     }
-    let Some(held) = crate::ghbroker::book::token_behind(home, name, path) else {
-        return false;
-    };
+    crate::ghbroker::book::token_behind(home, name, path).is_some_and(|held| still_stored(&held))
+}
+
+/// Whether skein still has `held` among the tokens stored in it. One that cannot be read may be it.
+fn still_stored(held: &Secret) -> bool {
     let stored = match std::fs::read_dir(credential_tokens_dir()) {
         Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -2322,7 +2374,7 @@ fn still_given(
         .into_iter()
         .chain([read_pat_path()])
         .any(|file| match crate::secret::read(&file) {
-            Ok(Some(token)) => token.is(&held),
+            Ok(Some(token)) => token.is(held),
             Ok(None) => false,
             Err(_) => true,
         })
@@ -3669,7 +3721,7 @@ mod tests {
     /// **A withdrawal that could not finish is finished by the next refresh, unasked** (SKEIN-1827).
     /// "could not withdraw" names the files to delete by hand, and says skein tries again: every
     /// refresh of the box's tokens withdraws whatever is still there, and the server refreshes every
-    /// box every twenty minutes (`refresh_every_box`, on its tick in `skein-server`'s `main`). So a
+    /// box every twenty minutes (`refresh_every_box_for_the_log`, on its tick in `skein-server`'s `main`). So a
     /// person who fixes the permission, or does nothing, is not left with a token that stays.
     ///
     /// What would make this fail: a withdrawal tried once and remembered as done (the second
@@ -4364,7 +4416,8 @@ mod tests {
     /// **Nor is forgetting a stored token** (SKEIN-2069), which leaves the grant, so only the order
     /// of the two refreshes takes it out: the later one reads the tokens after the earlier wrote.
     ///
-    /// What fails it: [`refresh_tokens`] not taking [`crate::state::locks::box_tokens`]. The later
+    /// What fails it: [`refresh_tokens`] not taking [`crate::state::locks::box_tokens`], and placing a
+    /// stored token without asking whether skein has it still. The later
     /// refresh is then done before GitHub answers the earlier, which puts the token back. With the
     /// lock it cannot be done, so it is given two seconds to be.
     #[test]
@@ -4375,6 +4428,26 @@ mod tests {
             |_, later| {
                 let begun = begun.get_or_init(std::time::Instant::now);
                 later.is_finished() || begun.elapsed() > std::time::Duration::from_secs(2)
+            },
+        );
+        assert!(!held, "the forgotten token is back in the box");
+    }
+
+    /// **A forgotten token is out of the box while GitHub has yet to answer**: [`withdraw_now`] neither
+    /// asks it nor waits for a refresh that does, and that refresh does not put the token back.
+    ///
+    /// What fails it: [`withdraw_now`] going by the repositories alone (the grant stands, so the token
+    /// stays); it waiting for the box's lock.
+    #[test]
+    fn a_forgotten_token_goes_before_github_answers() {
+        let held = held_after_a_decision_during_a_refresh(
+            || {
+                remove_write_credential("me-tok").unwrap();
+                assert_eq!(withdraw_now("a-one-main"), Vec::<String>::new());
+            },
+            |file, _| {
+                assert!(!file.exists(), "the box still has the forgotten token");
+                true
             },
         );
         assert!(!held, "the forgotten token is back in the box");

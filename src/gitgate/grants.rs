@@ -70,6 +70,7 @@ pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
         repo: req.repo.clone(),
         reads_only: req.given_reads_only,
         made: crate::state::declared::made(&crate::config::skein_home(), &req.box_name),
+        request: req.id.clone(),
         granted: now.to_rfc3339(),
         expires: match hours {
             // A grant with no hours is permanent, and says so by holding no date at all.
@@ -241,33 +242,7 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
     })?;
     if removed {
         for id in super::decide::granted_request_ids(box_name, repo) {
-            // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
-            let _ = crate::mailbox::with_inbox_lock(box_name, || {
-                let when = super::decide::record_revoked(box_name, &id, by).unwrap_or_else(|e| {
-                    eprintln!("skein: write request {id} was not recorded as revoked: {e}");
-                    String::new()
-                });
-                // Told from the record, as `decide::recorded_answers` tells it again.
-                let answer = match super::decide::decision(box_name, &id) {
-                    Some(r) => super::decide::told(&r, "revoked", by.map(str::to_string)),
-                    None => crate::mailbox::Answers {
-                        by: by.map(str::to_string),
-                        ..crate::mailbox::answers_to(super::decide::KIND, &id, "revoked")
-                    },
-                };
-                if let Err(e) = crate::mailbox::write_answer(
-                    box_name,
-                    &super::decide::QUEUE,
-                    &answer,
-                    &crate::mailbox::stamp_of(&when),
-                ) {
-                    eprintln!(
-                    "skein: the answer to write request {id} did not reach {box_name}'s inbox: {e}"
-                );
-                }
-                Ok(())
-            })
-            .map_err(|e| eprintln!("skein: write request {id} was not recorded as revoked: {e}"));
+            super::decide::tell_revoked(box_name, &id, by, "");
         }
     }
     match pairs_unread {

@@ -82,6 +82,36 @@ pub(super) fn granted_request_ids(box_name: &str, repo: &str) -> Vec<String> {
     ids
 }
 
+/// The request that box `box_name`'s grant for `repo` stands by. A grant from before that was kept on
+/// it is the latest granted request's, since each replaces the one before.
+fn standing_by(box_name: &str, repo: &str) -> Option<String> {
+    let repo = &present_name(repo);
+    let grant = grants()
+        .into_iter()
+        .find(|g| g.box_name == box_name && same_repo(&g.repo, repo))?;
+    if !grant.request.is_empty() {
+        return Some(grant.request);
+    }
+    granted_request_ids(box_name, repo)
+        .iter()
+        .filter_map(|id| decision(box_name, id))
+        .filter(|d| d.revoked.is_empty())
+        .max_by(|a, b| a.decided.cmp(&b.decided).then(a.id.cmp(&b.id)))
+        .map(|d| d.id)
+}
+
+/// The grant to push that serves box `box_name` for `repo` now, a repository that is not its own.
+fn push_grant(box_name: &str, repo: &str) -> Option<Grant> {
+    let repo = &present_name(repo);
+    let now = chrono::Utc::now();
+    grants()
+        .into_iter()
+        .find(|g| {
+            g.box_name == box_name && same_repo(&g.repo, repo) && !g.reads_only && g.is_live(now)
+        })
+        .filter(|_| grant_refusal(box_name, repo).is_none())
+}
+
 /// Where a box finds the token for a repository it may write.
 ///
 /// Inside the box's own host-mounted state directory, which is the whole reason this design needs no
@@ -164,6 +194,14 @@ fn sentence(a: &crate::mailbox::Answers) -> String {
         }
         "refused" => {
             format!("write request {id}, refused: {}", reason(a))
+        }
+        // Withdrawn after a later request's grant had taken its grant's place.
+        "revoked" if a.by.is_some() && a.why.is_some() => {
+            format!(
+                "write request {id}, revoked by {}: {}",
+                a.by.as_deref().unwrap_or_default(),
+                reason(a)
+            )
         }
         // The box's own withdrawal gave the grant back (`gitgate::revoke_as`).
         "revoked" if a.by.is_some() => {
@@ -260,7 +298,8 @@ fn copied_requests(box_name: &str) -> Vec<Request> {
 /// mistake leaves the owner's Inbox without costing them a card. Once the owner granted it, the
 /// withdrawal **gives the grant back** (§4 of `docs/designs/one-outbox.md`, the owner's answer 2): it ends the grant
 /// for that box and repository as the owner's Revoke does ([`super::revoke`]), and the request
-/// reads `revoked`. A denied request, or a grant already ended, has nothing to give back, and the
+/// reads `revoked`. One whose grant a later request's has replaced is ended alone, and the box keeps
+/// what the later one gave it. A denied request, or a grant already ended, has nothing to give back, and the
 /// withdrawal is refused saying so.
 pub fn judge(
     box_name: &str,
@@ -283,6 +322,10 @@ pub fn judge(
                 ))
             }
             Ok(Some(d)) if d.state == "granted" && d.revoked.is_empty() => {
+                if let Some(later) = standing_by(box_name, &d.repo).filter(|id| id != target) {
+                    tell_revoked(box_name, target, Some(&env.id), &later);
+                    return Ok(Take::New);
+                }
                 if let Err(why) = super::grants::revoke_as(box_name, &d.repo, Some(&env.id)) {
                     return refused(format!(
                         "skein could not give back the grant write request {target} was given \
@@ -434,7 +477,9 @@ fn with_blocker(
     r.refusal = pending
         .then(|| grant_refusal_parts(&r.box_name, &r.repo))
         .flatten();
-    r.read_blocked = pending
+    // Asked to read what it may push to by now, it is granted, whatever is answered but no.
+    let pushes = r.reads_only && pending && push_grant(&r.box_name, &r.repo).is_some();
+    r.read_blocked = (pending && !pushes)
         .then(|| read_refusal(&r.box_name, &r.repo))
         .flatten()
         .unwrap_or_default();
@@ -516,7 +561,14 @@ pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
 /// Returns when the record says it was revoked, which the answer is stamped with. `by` is the
 /// box's withdrawal that gave the grant back, or `None`
 /// for the owner's revoke ([`super::grants::revoke_as`]). The caller holds the box's inbox lock.
-pub fn record_revoked(box_name: &str, id: &str, by: Option<&str>) -> Result<String, String> {
+///
+/// `kept_by` is the later request whose grant the box keeps ([`Request::kept_by`]), or empty.
+fn record_revoked(
+    box_name: &str,
+    id: &str,
+    by: Option<&str>,
+    kept_by: &str,
+) -> Result<String, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
     let Some(mut done) = decision_or_why(box_name, id)? else {
         return Err(format!("no decision is recorded for {id}"));
@@ -529,8 +581,36 @@ pub fn record_revoked(box_name: &str, id: &str, by: Option<&str>) -> Result<Stri
     }
     done.revoked = chrono::Utc::now().to_rfc3339();
     done.revoked_by = by.unwrap_or_default().to_string();
+    done.kept_by = kept_by.to_string();
     write_decision(&path, &done)?;
     Ok(done.revoked)
+}
+
+/// [`record_revoked`], and the box told, together under its inbox lock (`mailbox::with_inbox_lock`).
+/// What went wrong is said in the log: the grant itself is dealt with by now.
+pub(super) fn tell_revoked(box_name: &str, id: &str, by: Option<&str>, kept_by: &str) {
+    let _ = crate::mailbox::with_inbox_lock(box_name, || {
+        let when = record_revoked(box_name, id, by, kept_by).unwrap_or_else(|e| {
+            eprintln!("skein: write request {id} was not recorded as revoked: {e}");
+            String::new()
+        });
+        // Told from the record, as [`recorded_answers`] tells it again.
+        let answer = match decision(box_name, id) {
+            Some(r) => told(&r, "revoked", by.map(str::to_string)),
+            None => crate::mailbox::Answers {
+                by: by.map(str::to_string),
+                ..crate::mailbox::answers_to(KIND, id, "revoked")
+            },
+        };
+        let stamp = crate::mailbox::stamp_of(&when);
+        if let Err(e) = crate::mailbox::write_answer(box_name, &QUEUE, &answer, &stamp) {
+            eprintln!(
+                "skein: the answer to write request {id} did not reach {box_name}'s inbox: {e}"
+            );
+        }
+        Ok(())
+    })
+    .map_err(|e| eprintln!("skein: write request {id} was not recorded as revoked: {e}"));
 }
 
 /// The answer this box's inbox should hold for each write request, each with when (SKEIN-1517):
@@ -605,6 +685,11 @@ pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Ans
         late: r.late && state != "revoked",
         why: match state {
             "refused" => Some(r.why.clone()),
+            "revoked" if !r.kept_by.is_empty() => Some(format!(
+                "this box keeps the access to {} that write request {} gave it. Withdraw that one \
+                 to give it back",
+                r.repo, r.kept_by
+            )),
             "granted" if r.given_reads_only => Some(format!(
                 "for reading only. This box can fetch {} and cannot push to it",
                 r.repo
@@ -674,6 +759,10 @@ fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
 /// [`revoke`], which acts on the grant itself; a second answer here is refused, and so is one where
 /// skein cannot read whether there was a first.
 ///
+/// **A request to read what the box may push to by now is granted by that**: the grant it has is left as
+/// it is, unless the answer lets it push for longer. And a denial also ends a grant made for the very
+/// request, which is there when skein stopped before it could record the approval.
+///
 /// Approved so, a request is given what it asked for: to push, or to read only. Giving the other is
 /// [`decide_giving`].
 pub fn decide(rendered: &Request, approve: bool, hours: Option<i64>) -> Result<Request, String> {
@@ -729,7 +818,6 @@ fn decide_locked(
             "{name}'s request has changed since this page drew it. Look at it again."
         ));
     }
-    let path = decision_path(&current.box_name, &current.id).ok_or("unusable request id")?;
     match decision_or_why(&current.box_name, &current.id) {
         Ok(None) => {}
         Ok(Some(_)) => return Err(answered_first(&current)),
@@ -753,8 +841,12 @@ fn decide_locked(
     // saying it had no token. So the request stays waiting, nothing is recorded and no answer is
     // sent, and the refusal says what to store. A configured App counts as "may work" without
     // asking GitHub; whether it is installed there is the refresher's to find out and record.
-    let given_reads_only = approve && reads_only.unwrap_or(current.reads_only);
-    if approve {
+    let mut given_reads_only = approve && reads_only.unwrap_or(current.reads_only);
+    let has = push_grant(&current.box_name, &current.repo)
+        .filter(|g| approve && current.reads_only && (given_reads_only || outlasts(g, hours)));
+    if has.is_some() {
+        given_reads_only = false;
+    } else if approve {
         let refusal = match given_reads_only {
             true => read_refusal(&current.box_name, &current.repo),
             false => grant_refusal(&current.box_name, &current.repo),
@@ -763,16 +855,56 @@ fn decide_locked(
             return Err(why);
         }
     }
-    let state = if approve { "granted" } else { "denied" };
     let mut done = current.clone();
     done.given_reads_only = given_reads_only;
     // The grant first, because it is what skein acts on: an answer recorded as granted with no
     // grant behind it would be a row telling its owner something that is not true.
-    if approve {
-        record(&done, hours)?;
+    match approve {
+        true if has.is_none() => record(&done, hours)?,
+        true => {}
+        false => take_back_unanswered(name, &current)?,
     }
+    commit(done, approve, chrono::Utc::now().to_rfc3339())
+}
+
+/// Whether `grant` lasts at least as long as one given now for `hours` would.
+fn outlasts(grant: &Grant, hours: Option<i64>) -> bool {
+    if grant.expires.trim().is_empty() {
+        return true;
+    }
+    hours.is_some_and(|h| grant.is_live(chrono::Utc::now() + chrono::Duration::hours(h)))
+}
+
+/// The grant on record that was made for waiting request `r`: skein stopped after it wrote that and
+/// before it wrote the answer.
+fn granted_unanswered(r: &Request) -> Option<Grant> {
+    let its = |g: &Grant| g.box_name == r.box_name && !r.id.is_empty() && g.request == r.id;
+    grants().into_iter().find(its)
+}
+
+/// End [`granted_unanswered`]'s grant, for a request that is about to be denied, and take its token.
+fn take_back_unanswered(name: &crate::util::Name, r: &Request) -> Result<(), String> {
+    let Some(grant) = granted_unanswered(r) else {
+        return Ok(());
+    };
+    crate::state::access::update_grants(&grants_path(), |all| {
+        all.retain(|g| *g != grant);
+        Ok(())
+    })?;
+    for problem in withdraw_now(name) {
+        eprintln!("skein: git token for {name}: {problem}");
+    }
+    Ok(())
+}
+
+/// Record the answer to `done`, a request with everything but its answer, given at `when`, and tell
+/// its box.
+fn commit(mut done: Request, approve: bool, when: String) -> Result<Request, String> {
+    let current = done.clone();
+    let state = if approve { "granted" } else { "denied" };
+    let path = decision_path(&current.box_name, &current.id).ok_or("unusable request id")?;
     done.state = state.into();
-    done.decided = chrono::Utc::now().to_rfc3339();
+    done.decided = when;
     done.late =
         crate::transcript::answered_late(&current.box_name, &current.asked, &current.session);
     // The answer, where [`list`] reads it and no box can write it (SKEIN-940). A denial had no
@@ -902,6 +1034,59 @@ pub fn answer_by_pairs() -> Vec<(String, String)> {
             ))
         })
         .collect()
+}
+
+/// **Answer every waiting request that what the box was given already answers.** One whose own grant is
+/// on record was approved, and skein stopped before it could write that down: it is granted, from when
+/// its grant was. One that asks to read a repository a later request let the box push to is granted by
+/// that, with nothing of that grant changed. Answered as [`answer_by_pairs`] does.
+pub fn answer_from_grants() -> Vec<(String, String)> {
+    copy_every_box();
+    let mut said = Vec::new();
+    for r in decided_over(queued())
+        .into_iter()
+        .filter(|r| r.is_pending())
+    {
+        let unanswered = granted_unanswered(&r).is_some();
+        if !unanswered && !(r.reads_only && push_grant(&r.box_name, &r.repo).is_some()) {
+            continue;
+        }
+        let Ok(name) = crate::util::Name::checked(&r.box_name) else {
+            continue;
+        };
+        let done = crate::outbox::with_requests_lock(&name, || {
+            // Read again: an answer being given holds this lock from its grant to its record.
+            let waits = crate::outbox::ended(&name, &r.id).is_none()
+                && decision_or_why(&name, &r.id)?.is_none();
+            if !waits {
+                return Ok(None);
+            }
+            match granted_unanswered(&r) {
+                Some(grant) => {
+                    let mut done = r.clone();
+                    done.given_reads_only = grant.reads_only;
+                    commit(done, true, grant.granted).map(Some)
+                }
+                None if push_grant(&name, &r.repo).is_some() => {
+                    decide_locked(&name, &r, true, None, Some(true)).map(Some)
+                }
+                None => Ok(None),
+            }
+        });
+        let may = match &done {
+            Ok(None) => continue,
+            Ok(Some(done)) if done.given_reads_only => "read",
+            _ => "push to",
+        };
+        said.push((
+            r.box_name.clone(),
+            match done {
+                Err(e) => format!("{name}'s write request {} was not answered: {e}", r.id),
+                Ok(_) => format!("{name} may {may} {}: you allowed it already", r.repo),
+            },
+        ));
+    }
+    said
 }
 
 /// **Close every waiting request only the owner's Deny could end**: one from a box whose repository

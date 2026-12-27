@@ -1512,6 +1512,9 @@ fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
 ///     shim with a lookup of its own that skips `read/<owner>` or the grant's write file.
 ///   * each spelling (`-R x`, `-Rx`, `--repo=x`, `GH_REPO`, a `gh api` path, `origin`): dropping
 ///     that branch of the shim, which then answers with the box's own token.
+///   * the words: the shim reading only options, which hands `gh` the checkout's token for another
+///     repository; the value of an option (`--branch`, `--body`), or a word after `--`, taken for
+///     the repository; a link not cut to its repository; or `GH_REPO` put before the word.
 ///   * `upstream` over `origin`, and `gh repo set-default` over `upstream`: a shim that reads only
 ///     `origin`, or skips the remote `gh-resolved` marks; either hands gh the read token of the
 ///     remote gh itself would not choose.
@@ -1736,6 +1739,112 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
             &granted,
             &[],
             &["api", "repos/{owner}/{repo}/pulls"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a repo to clone, in another's checkout",
+            &granted,
+            &[],
+            &["repo", "clone", "other/sub"],
+            "skein-test-pat-read-sub",
+        ),
+        (
+            "a repo to view, after an option and its value",
+            &granted,
+            &[],
+            &["repo", "view", "--branch", "fix/x", "other/sub"],
+            "skein-test-pat-read-sub",
+        ),
+        (
+            "a repo to view, over GH_REPO",
+            &granted,
+            &[("GH_REPO", "other/lib")],
+            &["repo", "view", "other/sub"],
+            "skein-test-pat-read-sub",
+        ),
+        (
+            "a repo to view by its link",
+            &granted,
+            &[],
+            &["repo", "view", "https://github.com/other/sub.git"],
+            "skein-test-pat-read-sub",
+        ),
+        (
+            "a stranger to clone",
+            &granted,
+            &[],
+            &["repo", "clone", "stranger/x", "--", "--branch", "a/b"],
+            "none",
+        ),
+        (
+            "a word after --",
+            &granted,
+            &[],
+            &["repo", "view", "--", "other/sub"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a pull request by its link",
+            &granted,
+            &[],
+            &[
+                "pr",
+                "view",
+                "--comments",
+                "https://github.com/other/sub/pull/3#issuecomment-1",
+            ],
+            "skein-test-pat-read-sub",
+        ),
+        (
+            "an issue by its link, over -R",
+            &granted,
+            &[],
+            &[
+                "issue",
+                "view",
+                "https://github.com/other/sub/issues/3",
+                "-R",
+                "other/lib",
+            ],
+            "skein-test-pat-read-sub",
+        ),
+        (
+            "a link that is what a comment says",
+            &granted,
+            &[],
+            &[
+                "pr",
+                "comment",
+                "3",
+                "--body",
+                "https://github.com/other/sub/pull/3",
+            ],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a link that closes with a comment",
+            &granted,
+            &[],
+            &[
+                "issue",
+                "close",
+                "3",
+                "-c",
+                "https://github.com/other/sub/pull/3",
+            ],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a link in a new pull request",
+            &granted,
+            &[],
+            &[
+                "pr",
+                "create",
+                "--body-file",
+                "-",
+                "https://github.com/other/sub/pull/3",
+            ],
             "skein-test-pat-grant",
         ),
         (

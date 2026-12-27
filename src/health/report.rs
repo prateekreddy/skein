@@ -1504,6 +1504,10 @@ mod tests {
             ("gh", no_curl()),
             ("gh", github_reach_line(GithubReach::Blocked, "skein-fleet")),
             (
+                "gh",
+                github_reach_line(GithubReach::Unreached, "skein-fleet"),
+            ),
+            (
                 "proxy_injection",
                 proxy_injection_line(ProxyCredential::Injected { ceiling: 5000 }, "skein-fleet"),
             ),

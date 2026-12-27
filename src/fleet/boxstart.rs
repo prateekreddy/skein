@@ -1909,11 +1909,15 @@ pub fn command_binds(of: &CommandsOf) -> Result<Vec<String>, String> {
         words.extend(binds::ssh_agent(sock, kept_open(cover)));
     }
     if let Some(real) = binds::on_path(of.path, "git") {
+        let way = crate::place::Way::here();
         let text = binds::git_shim(
             of.box_name,
             &binds::asks_through(of.fleet_root),
             of.root,
-            &crate::place::Way::here().github_blocked_in_a_box(of.fleet_name),
+            [
+                &way.github_walled_in_a_box(of.fleet_name),
+                &way.github_unreached_in_a_box(of.fleet_name),
+            ],
             super::kit::GIT_SHIM_SH,
         );
         words.extend(shim("git", &real, &behind("skein_git", &real, 4), &text)?);
@@ -3301,7 +3305,11 @@ esac
                         ("skein_git", real("git")),
                         (
                             "skein_blocked",
-                            crate::place::Way::here().github_blocked_in_a_box("o'fleet"),
+                            crate::place::Way::here().github_walled_in_a_box("o'fleet"),
+                        ),
+                        (
+                            "skein_unreached",
+                            crate::place::Way::here().github_unreached_in_a_box("o'fleet"),
                         ),
                     ],
                     super::super::kit::GIT_SHIM_SH,

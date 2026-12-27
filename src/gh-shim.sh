@@ -16,8 +16,42 @@
 
 # A GH_TOKEN set on purpose (skein exports none in a scoped box): use it unchanged.
 [ -n "${GH_TOKEN-}" ] && exec "$skein_gh" "$@"
-# The repository this call is about, as gh would choose it; the box's own when nothing says.
-skein_gh_repo="${GH_REPO-}"
+# The repository this call is about, as gh would choose it; the box's own when nothing says. One
+# given as a plain word comes first, as gh takes it over `-R` and `GH_REPO`: `gh repo clone acme/lib`,
+# or a link to a pull request or an issue. A word an option takes as its value is not it.
+skein_gh_repo=''
+skein_gh_word=''
+case "${1-} ${2-}" in
+  'repo clone' | 'repo view' | 'repo fork' | 'repo sync') skein_gh_word=repo ;;
+  'pr create' | 'pr new' | 'issue create' | 'issue new') ;;
+  'pr '?* | 'issue '?*) skein_gh_word=link ;;
+esac
+if [ -n "$skein_gh_word" ]; then
+  skein_gh_prev=2
+  for skein_gh_arg in "$@"; do
+    # The two words of the command, and then an option's value.
+    if [ "$skein_gh_prev" -gt 0 ]; then
+      skein_gh_prev=$((skein_gh_prev - 1))
+      continue
+    fi
+    case "$skein_gh_word:$skein_gh_arg" in
+      *:--) break ;;
+      repo:-[ubqts] | repo:--upstream-remote-name | repo:--branch | repo:--jq | repo:--json | \
+        repo:--template | repo:--fork-name | repo:--org | repo:--remote-name | repo:--source)
+        skein_gh_prev=1 ;;
+      link:-[bt] | link:--body | link:--title | link:--subject | link:--comment | link:--branch | \
+        link:--template | link:--duplicate-of) skein_gh_prev=1 ;;
+      # Only there is it the comment to leave; elsewhere it takes no value.
+      link:-c) case "$2" in close | reopen) skein_gh_prev=1 ;; esac ;;
+      *:-*) ;;
+      repo:*/*) skein_gh_repo="$skein_gh_arg"; break ;;
+      repo:*) break ;;
+      link:https://github.com/*/* | link:http://github.com/*/*)
+        skein_gh_repo="$skein_gh_arg"; break ;;
+    esac
+  done
+fi
+[ -z "$skein_gh_repo" ] && skein_gh_repo="${GH_REPO-}"
 if [ -z "$skein_gh_repo" ]; then
   skein_gh_prev=''
   for skein_gh_arg in "$@"; do
@@ -63,6 +97,12 @@ case "$skein_gh_repo" in
   github.com/*) skein_gh_repo="${skein_gh_repo#github.com/}" ;;
   *://* | *@*:* | */*/*) skein_gh_repo='' ;;
 esac
+# A link goes on past the repository.
+case "$skein_gh_repo" in
+  */*)
+    skein_gh_arg="${skein_gh_repo#*/}"
+    skein_gh_repo="${skein_gh_repo%%/*}/${skein_gh_arg%%[/?#]*}" ;;
+esac
 skein_gh_repo="${skein_gh_repo%.git}"
 GH_TOKEN=''
 case "$skein_gh_repo" in
@@ -90,7 +130,7 @@ if [ -z "$GH_TOKEN" ] && [ -n "$skein_gh_unnamed" ] && [ -z "$skein_gh_repo" ] \
     [ -n "$skein_gh_one" ] && GH_TOKEN=$(cat "$skein_gh_one" 2>/dev/null)
   fi
 fi
-unset skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
+unset skein_gh_word skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
 if [ -n "$GH_TOKEN" ]; then
   export GH_TOKEN
   unset skein_gh_repo

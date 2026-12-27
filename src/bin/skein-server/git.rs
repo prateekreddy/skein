@@ -198,6 +198,8 @@ pub(super) async fn api_git_credential(
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
+    // An empty token forgets the one stored, which is taken back as a removed one is.
+    let forgets = r.token.as_deref().is_some_and(|t| t.trim().is_empty());
     let save = move || {
         let identity = r
             .identity
@@ -249,6 +251,11 @@ pub(super) async fn api_git_credential(
         Ok(())
     };
     blocking(save).await?.map_err(turned_down)?;
+    if forgets {
+        for problem in blocking(withdraw_from_every_box).await? {
+            eprintln!("skein: git token for {problem}");
+        }
+    }
     refresh_every_box_behind();
     Ok(StatusCode::NO_CONTENT)
 }
@@ -344,17 +351,17 @@ pub(super) async fn api_github_app_setup(
 /// out what it holds, so a server that stopped between the archive and its withdrawal leaves
 /// nothing behind for longer than a tick. Skipping them here (SKEIN-1657) left the tokens already
 /// placed on disk until they expired, and a stored token does not expire.
-pub(super) fn refresh_every_box() -> Vec<String> {
-    refresh_boxes(|_, problems| problems)
-}
-
-/// [`refresh_every_box`] for the log: what a repository waiting for its identity is refused is said
-/// once, not at every refresh (`gitgate::unchosen_said_once`).
+///
+/// What a repository waiting for its identity is refused is said once, not at every refresh
+/// (`gitgate::unchosen_said_once`).
 pub(super) fn refresh_every_box_for_the_log() -> Vec<String> {
-    refresh_boxes(skein::gitgate::unchosen_said_once)
+    in_every_box(|name| {
+        skein::gitgate::unchosen_said_once(name, skein::gitgate::refresh_tokens(name))
+    })
 }
 
-fn refresh_boxes(said: fn(&str, Vec<String>) -> Vec<String>) -> Vec<String> {
+/// `act` on each placed box, and what each said, under its name.
+fn in_every_box(act: impl Fn(&str) -> Vec<String>) -> Vec<String> {
     let placed = match skein::place::placed_boxes(&skein::place::fleet_sandbox()) {
         Ok(placed) => placed,
         Err(why) => return vec![format!("skein cannot list its placement records: {why}")],
@@ -362,14 +369,14 @@ fn refresh_boxes(said: fn(&str, Vec<String>) -> Vec<String>) -> Vec<String> {
     placed
         .names()
         .flat_map(|name| {
-            said(name, skein::gitgate::refresh_tokens(name))
+            act(name)
                 .into_iter()
                 .map(move |problem| format!("{name}: {problem}"))
         })
         .collect()
 }
 
-/// [`refresh_every_box`] after a token is stored: boxes whose repo it now covers are given it
+/// [`refresh_every_box_for_the_log`] after a token is stored: boxes whose repo it now covers are given it
 /// without waiting for the next tick. Not waited for — minting is round trips to GitHub, and the
 /// save has already been checked — so what went wrong is logged, as the tick logs it.
 pub(super) fn refresh_every_box_behind() {
@@ -391,11 +398,18 @@ pub(super) fn refresh_box_behind(name: skein::util::Name) {
     });
 }
 
-/// [`refresh_every_box`] after a token is forgotten: **waited for**, so the reply comes once every
-/// box's copy has been taken back, and what could not be is the reply (SKEIN-1278). `problems` is
-/// empty when there was nothing to say.
+/// What every box has of a token that was forgotten, taken back, asking GitHub nothing.
+fn withdraw_from_every_box() -> Vec<String> {
+    in_every_box(skein::gitgate::withdraw_now)
+}
+
+/// [`withdraw_from_every_box`], **waited for**, so the reply comes
+/// once it is out of all of them, and what could not be is the reply (SKEIN-1278). `problems` is empty
+/// when there was nothing to say. What each box is given in its
+/// place follows behind the reply.
 async fn withdrawn_from_every_box() -> Answer<serde_json::Value> {
-    let problems = blocking(refresh_every_box).await?;
+    let problems = blocking(withdraw_from_every_box).await?;
+    refresh_every_box_behind();
     Ok(Json(serde_json::json!({ "problems": problems })))
 }
 
