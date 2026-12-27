@@ -3349,7 +3349,7 @@ mod tests {
         publish_fixture(&AGENT_CLI, &floor);
         publish_fixture(&TYPESCRIPT, &typescript_entry());
         let start = |body: &str| {
-            crate::testutil::write_exec(&bin.join("bwrap"), &format!("#!/bin/sh\n{body}\n"));
+            crate::testutil::write_executable(bin.join("bwrap"), format!("#!/bin/sh\n{body}\n"));
             ensure_claude(&crate::place::fleet_sandbox(), &|_| {})
         };
         let cut = start("exit 137").unwrap_err();

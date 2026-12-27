@@ -315,7 +315,7 @@ pub(crate) fn session_parts_revision() -> String {
                     .find(|(rel, _)| *rel == name)
                     .expect("a file the plugin ships");
                 let lines = body.lines().filter(|l| !l.trim_start().starts_with('#'));
-                for byte in lines.flat_map(|l| l.bytes().chain([b'\n'])).chain([0]) {
+                for byte in lines.flat_map(|l| l.bytes().chain(*b"\n")).chain([0]) {
                     hash ^= u64::from(byte);
                     hash = hash.wrapping_mul(0x100000001b3);
                 }
