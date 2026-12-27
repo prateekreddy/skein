@@ -153,6 +153,14 @@ export function addRepoLocalNameProblem(name) {
   return "";
 }
 
+// Why the first box cannot have the name typed, or "". The rule is `fleet::valid_short_name`'s
+// (src/fleet/names.rs); left empty, skein picks one.
+export function addRepoBoxNameProblem(name) {
+  const n = String(name || "").trim();
+  if (!n || (n.length <= 40 && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(n))) return "";
+  return "A box's name is lowercase letters, digits and dashes, at most 40 long, and starts and ends with a letter or a digit.";
+}
+
 // The files of a folder picked with a directory input (each a File with `webkitRelativePath`,
 // "folder/sub/file"), as they will be sent: the path inside the folder, the picked folder's own
 // name dropped. Anything under a .git is left out and counted, since the server refuses it

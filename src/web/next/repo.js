@@ -815,7 +815,8 @@ if (repoEl) {
   });
 }
 // A new box from the repo's page: the suggested short name, the repo's base branch, and the box
-// opened at once so its start steps are on screen (the box view draws them, SKEIN-1629).
+// opened at once so its start steps are on screen (the box view draws them, SKEIN-1629). A person who
+// has gone elsewhere since the press is left there: the rail has the box.
 async function newBoxFromRepo(id) {
   const btn = document.getElementById("rpnew");
   if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
@@ -823,7 +824,8 @@ async function newBoxFromRepo(id) {
     const { box } = await ask(`/api/repos/${encodeURIComponent(id)}/box-name`);
     await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo: id } });
     await loadBoxes();
-    openBox(box);
+    if (NX.place === "repo" && NX.repo === id) openBox(box);
+    else if (btn) { btn.disabled = false; btn.textContent = "New box"; }
   } catch (e) {
     RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     renderRepo();

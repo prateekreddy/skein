@@ -1460,7 +1460,7 @@ pub struct ProbeResult {
     pub detail: String,
 }
 
-/// Actually mint a token for every managed repo, and say what happened.
+/// Actually mint a token for every managed repo that is on GitHub, and say what happened.
 ///
 /// [`scope_status`] is deliberately offline, which means it can only report that a credential is
 /// *configured*: an App ID that GitHub rejects, a key belonging to a different App, or an App
@@ -1481,12 +1481,8 @@ pub struct ProbeResult {
 pub fn probe_credentials() -> Vec<ProbeResult> {
     let mut out = Vec::new();
     for repo in crate::repos::load_repos() {
+        // One that is not on GitHub has nothing GitHub could be asked.
         let Some(slug) = repo_slug(&repo) else {
-            out.push(ProbeResult {
-                repo: repo.id,
-                ok: true,
-                detail: "no GitHub remote — nothing to scope, and nowhere to push".into(),
-            });
             continue;
         };
         // No identity acts for it by the owner's choice: no token is meant to be issued.
