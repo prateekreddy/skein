@@ -711,7 +711,8 @@ fn a_box_in_the_image_is_saved_and_put_back_with_its_owners() {
         String::from_utf8(out.stdout).unwrap()
     };
     sh("cd \"$1/tree\"; echo theirs > theirs; chmod 600 theirs; chown 70:71 theirs; chmod 000 work.txt");
-    let all = "cd \"$1\"; find . -printf '%p %U:%G %m %T@ '  -type f -exec sha256sum {} \\;";
+    let all =
+        "cd \"$1\"; find . -exec stat -c '%n %u:%g %a %Y' {} \\; -type f -exec sha256sum {} \\;";
     let before = sh(all);
     assert!(before.contains("70:71 600"), "{before}");
     assert!(std::fs::read(its.join("tree/work.txt")).is_err());
