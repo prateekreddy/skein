@@ -4,12 +4,14 @@
 # the start builds it (`fleet::binds`).
 #
 # Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
-# four values that are the box's own, then this file, which it carries (`GIT_SHIM_SH`):
+# five values that are the box's own, then this file, which it carries (`GIT_SHIM_SH`):
 #
 #   skein_box   the box's name
 #   skein_asks  the `skein` whose `box-request write` files the ask
 #   skein_git   the real `git`, bound into the box at `<box root>/bin/git.real`
-#   skein_blocked  what to say when GitHub cannot be reached, for how this fleet runs
+#   skein_blocked  what to say when the sandbox's network policy refuses GitHub, empty for a fleet
+#                  that runs where there is none
+#   skein_unreached  what to say when GitHub did not answer and no more is known
 #
 # Static, so the same bytes serve every box; `fleet::launcher_revision` hashes it with the
 # launcher.
@@ -17,25 +19,40 @@
 # Not a push, or nothing scoped: be git, immediately and with no further thought.
 [ -n "${SKEIN_GIT_TOKENS-}" ] || exec "$skein_git" "$@"
 
-# Blocked egress vs an auth answer (SKEIN-548, SKEIN-926). A scoped box reaches GitHub direct (its
-# start puts the GitHub hosts in NO_PROXY) or through skein's broker (HTTPS_PROXY), so if the host's
-# deny-by-default network policy blocks GitHub the connection never lands and git fails with a bare
-# transport error — which an agent reads as "retry", not "ask the person to change a policy".
-# `skein_reach_hint` says the one thing that fixes it, and ONLY on a real block: the probe goes the
-# way git goes, by that same environment, and any HTTP status means GitHub answered (a 401/403 is an
-# auth answer, not a block), so `curl` without `-f` exits 0 and no hint prints; it exits non-zero
-# only when the transport itself failed to connect. The probe target
-# is overridable for tests via `$SKEIN_GITHUB_REACH_URL`, the same seam shape as `$SKEIN_GITHUB_API`.
+# No answer vs an auth answer (SKEIN-548, SKEIN-926). A scoped box reaches GitHub direct (its start
+# puts the GitHub hosts in NO_PROXY) or through skein's broker (HTTPS_PROXY), so where GitHub cannot
+# be reached git fails with a bare transport error. `skein_reach_hint` says what that is, and only
+# when GitHub did not answer: the probe goes the way git goes, by that same environment, and any HTTP
+# status means GitHub answered (a 401/403 is an auth answer), so `curl` without `-f` exits 0 and no
+# hint prints. The probe target is overridable for tests via `$SKEIN_GITHUB_REACH_URL`, the same seam
+# shape as `$SKEIN_GITHUB_API`.
+#
+# A connection that dropped fails as one the sandbox's network policy refuses does, so it is called a
+# wall only when that is known: the box goes to GitHub direct, the sandbox's own proxy gets there or
+# is what refuses, and direct still fails after it. `health::reach` tells the two apart the same way.
+skein_reaches() {
+  curl -sS -o /dev/null -m 5 --connect-timeout 3 "$@" \
+    "${SKEIN_GITHUB_REACH_URL:-https://api.github.com/}" 2>/dev/null
+}
 skein_reach_hint() {
   command -v curl >/dev/null 2>&1 || return 0
-  if curl -sS -o /dev/null -m 5 --connect-timeout 3 \
-      "${SKEIN_GITHUB_REACH_URL:-https://api.github.com/}" >/dev/null 2>&1; then
-    return 0
-  fi
-  printf '%s\n' "$skein_blocked" >&2
+  ! skein_reaches >/dev/null || return 0
+  hint="$skein_unreached"
+  case "${skein_blocked:+,${NO_PROXY-},}" in
+    *,api.github.com,*)
+      # What the proxy answered, then GitHub's answer through it. A 5xx is the proxy's own word for a
+      # host it could not reach.
+      [ -z "${HTTPS_PROXY-}" ] || case "$(skein_reaches -x "$HTTPS_PROXY" --noproxy '' \
+        -w '%{http_connect} %{http_code}')" in
+        403\ * | *\ [1-4][0-9][0-9])
+          ! skein_reaches >/dev/null || return 0
+          hint="$skein_blocked" ;;
+      esac ;;
+  esac
+  printf '%s\n' "$hint" >&2
 }
 
-# Run the real git, then — only if it failed — add the blocked-egress hint. Used on the paths that
+# Run the real git, then — only if it failed — add that hint. Used on the paths that
 # actually reach GitHub, so a passthrough (`status`, `log`) still execs immediately below and pays
 # nothing. Exits with git's own code, so nothing downstream sees a difference on success.
 #
@@ -336,7 +353,7 @@ skein_verb "$@"
 skein_read "$@"
 
 # Push falls through to the write-request logic below. The other GitHub-reaching verbs run through
-# `skein_git_run`, so a box blocked from GitHub gets the policy hint on a fetch or clone too, not
+# `skein_git_run`, so a box GitHub does not answer gets the hint on a fetch or clone too, not
 # only on a push, and so does one that may push. Everything else is git, immediately.
 [ -z "$unsure" ] || skein_git_run "$@"
 case "$verb" in
@@ -346,7 +363,7 @@ case "$verb" in
 esac
 
 # A token for it means this box may write it: nothing to say, get out of the way (but still add the
-# blocked-egress hint if the direct push cannot reach GitHub at all).
+# hint if the push cannot reach GitHub at all).
 if [ -z "$asks" ]; then
   [ -z "$held" ] || skein_git_run "$@"
   exec "$skein_git" "$@"

@@ -1142,17 +1142,17 @@ fn git_of_a_box(boxes: &Path, name: &str, path: &Path) -> PathBuf {
     bin.join("git")
 }
 
-/// **A box started inside a box says once that GitHub is blocked** (SKEIN-965): the `git` its start
+/// **A box started inside a box says once that GitHub cannot be reached** (SKEIN-965): the `git` its start
 /// finds is the outer box's shim, and its own shim runs the git behind that one. The outer box's
 /// name for that git is one its shim has to quote. A box inside the inner one says it once too.
 ///
 /// The git and the `curl` that asks whether GitHub answers are both `false`, so every call fails and
-/// every shim that ran it finds GitHub blocked.
+/// every shim that ran it finds that GitHub does not answer.
 ///
 /// What makes it fail: a start that puts its shim over the outer box's; one that cannot read a
 /// quoted name.
 #[test]
-fn a_box_started_inside_a_box_says_once_that_github_is_blocked() {
+fn a_box_started_inside_a_box_says_once_that_github_cannot_be_reached() {
     let b = Box_::new("stacked");
     let blocked = b.root.join("blocked");
     fs::create_dir_all(&blocked).unwrap();
@@ -1177,12 +1177,67 @@ fn a_box_started_inside_a_box_says_once_that_github_is_blocked() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{name}: git did not fail: {said}");
         assert_eq!(
-            said.matches("GitHub is blocked by the sandbox's network policy")
+            said.matches("GitHub cannot be reached from the sandbox")
                 .count(),
             1,
             "{name}: one blocked call, said other than once: {said}"
         );
         path = git.parent().unwrap().to_path_buf();
+    }
+}
+
+/// **The `git` in a box says that GitHub is blocked only once that is known**: the box goes to GitHub
+/// direct, the sandbox's proxy gets there or refuses to, and direct still fails after it. Anything
+/// else is GitHub not answering, which is worth another try before the owner is asked.
+///
+/// The git always fails, and the `curl` answers a request through the proxy as each case says, and a
+/// direct one with a failed connection, but for one case where it is back by the second try.
+///
+/// What makes it fail: the wall said of any failed connection, or never; the proxy's own 502 taken
+/// for GitHub; the proxy asked for a box that already goes through one; or no second look.
+#[test]
+fn a_boxs_git_says_github_is_blocked_only_when_that_is_known() {
+    let b = Box_::new("walled");
+    let bin = b.root.join("stand-ins");
+    fs::create_dir_all(&bin).unwrap();
+    crate::common::write_executable(bin.join("git"), "#!/bin/sh\nexit 128\n");
+    crate::common::write_executable(
+        bin.join("curl"),
+        "#!/bin/sh\ncase \" $* \" in *' -x '*) printf %s \"$PROXY_SAYS\"; exit ;; esac\n\
+         echo x >> \"$TRIED\"\n[ \"$(grep -c x \"$TRIED\")\" = \"$BACK_AT\" ] || exit 7\n",
+    );
+    let git = git_of_a_box(&b.root.join("boxes"), "walled-main", &bin);
+    let direct = "localhost,github.com,api.github.com";
+    let wall = "GitHub is blocked by the sandbox's network policy";
+    let lost = "GitHub cannot be reached from the sandbox just now. Try again in a minute";
+    for (n, (what, no_proxy, proxy_says, back_at, want)) in [
+        ("GitHub answers the proxy", direct, "200 401", "", wall),
+        ("the proxy refuses", direct, "403 000", "", wall),
+        ("nothing answers", direct, "000 000", "", lost),
+        ("the proxy cannot either", direct, "000 502", "", lost),
+        ("behind the broker", "localhost", "200 401", "", lost),
+        ("back a moment later", direct, "200 401", "2", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = Command::new("sh")
+            .arg(&git)
+            .args(["fetch"])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("SKEIN_GIT_TOKENS", &b.tokens)
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", no_proxy)
+            .env("PROXY_SAYS", proxy_says)
+            .env("TRIED", b.root.join(format!("tried-{n}")))
+            .env("BACK_AT", back_at)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(128), "{what}: {said}");
+        for line in [wall, lost] {
+            assert_eq!(said.contains(line), line == want, "{what}: {said}");
+        }
     }
 }
 
@@ -1402,15 +1457,15 @@ fn a_push_to_a_repository_with_a_token_asks_nothing_in_any_case() {
     p.each_asks(&[(&dir, &["push", "other"], "acme/main-other pushing main")]);
 }
 
-/// **Whether GitHub is blocked is asked the way git goes** (SKEIN-2142): a box whose way is a proxy
-/// that answers is not told that GitHub is blocked because nothing answers without it. What would
+/// **Whether GitHub can be reached is asked the way git goes** (SKEIN-2142): a box whose way is a proxy
+/// that answers is not told that GitHub cannot be reached because nothing answers without it. What would
 /// make it fail: the probe leaving the proxy out (`--noproxy`).
 #[test]
-fn a_box_whose_proxy_answers_is_not_told_that_github_is_blocked() {
+fn a_box_whose_proxy_answers_is_not_told_that_github_cannot_be_reached() {
     use std::io::{Read, Write};
     let p = Pushes::new("way");
     let dir = p.repo("way", "main", &[]);
-    let blocked = "This is a wall, not a fault";
+    let blocked = "GitHub cannot be reached from the sandbox";
     let args = ["fetch", "https://127.0.0.1:1/nope.git"];
     let (_, _, ok, said) = p.run(&dir, &args);
     assert!(!ok && said.contains(blocked), "the premise: {said}");

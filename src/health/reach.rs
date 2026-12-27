@@ -5,15 +5,18 @@ use super::*;
 
 /// Whether a DIRECT GitHub connection lands, told apart from what GitHub answers once it does.
 ///
-/// The distinction is the whole point (SKEIN-548, SKEIN-926): a 401/403 is GitHub answering, and a
-/// blocked egress policy is GitHub never being reached. Only the second is skein's to explain with a
-/// policy command; the first is an ordinary auth answer nobody should be told to change a firewall
-/// over.
+/// The distinction is the whole point (SKEIN-548, SKEIN-926): a 401/403 is GitHub answering, and an
+/// ordinary auth answer nobody should be told to change a firewall over. **Nor is a connection that
+/// failed a policy by itself**: a network that dropped fails the same way, so only [`Self::Blocked`]
+/// is said as the sandbox's wall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GithubReach {
     /// The connection landed and GitHub returned some HTTP status — reachable, whatever the status.
     Reachable,
-    /// The connection could not be made at all — refused, timed out, or DNS failed.
+    /// The connection could not be made, twice — refused, timed out, or DNS failed.
+    Unreached,
+    /// Nor could it be made direct while the sandbox's own proxy reached GitHub, or refused to: the
+    /// network works, and the sandbox's policy is what stops it.
     Blocked,
 }
 
@@ -27,6 +30,11 @@ pub(crate) fn github_reach_line(reach: GithubReach, fleet: &str) -> HealthCheck 
             "available — GitHub is reachable directly, so the token skein holds is the one GitHub \
              sees",
         ),
+        GithubReach::Unreached => {
+            let crate::place::Blocked { why, fix } =
+                (crate::place::Way::here().github_unreached)(fleet);
+            out_of_reach(why, format!("skein looks again every 30 seconds. {fix}"))
+        }
         // The approved wording (SKEIN-548), split across the diagnosis and its recipe, which are
         // the record's for how this fleet runs (`place::Way`). `{fleet}` is the real sandbox name.
         //
@@ -34,57 +42,77 @@ pub(crate) fn github_reach_line(reach: GithubReach, fleet: &str) -> HealthCheck 
         // `skein_reach_hint` does: a health line is read in the cockpit and by agents alike, and a
         // bare "on your host run" left an agent free to try it in the sandbox, where it cannot work.
         GithubReach::Blocked => {
+            let way = crate::place::Way::here();
             let crate::place::Blocked { why, fix } =
-                (crate::place::Way::here().github_blocked)(fleet);
-            HealthCheck::unsatisfied(
+                way.github_walled.unwrap_or(way.github_unreached)(fleet);
+            out_of_reach(
                 why,
                 format!(
                     "this is a wall, not a fault, and nothing inside the fleet can lift it. {fix}"
                 ),
-                "every GitHub call skein makes with its own tokens fails — a box's push with its \
-                 scoped token, and the Inbox's reads of pull requests and CI — for as long as \
-                 GitHub is out of reach",
             )
         }
     }
 }
 
-/// Probe `target` DIRECT (never through the proxy) and classify the outcome. A real HTTP status —
-/// including 401/403 — is [`GithubReach::Reachable`]; only a failure to connect is
-/// [`GithubReach::Blocked`]. `curl` without `-f` exits 0 for any response and writes `000` with a
-/// non-zero exit when it could not connect, so the http_code alone decides it.
-pub(crate) fn probe_github_reach_at(target: &str) -> GithubReach {
-    let out = std::process::Command::new("curl")
-        .args([
-            "-sS",
-            "--noproxy",
-            "*",
-            "-I",
-            "-o",
-            "/dev/null",
-            "-m",
-            "5",
-            "--connect-timeout",
-            "3",
-            "-w",
-            "%{http_code}",
-            target,
-        ])
-        .output();
-    match out {
-        Ok(out) => {
-            let code = String::from_utf8_lossy(&out.stdout);
-            let code = code.trim();
-            if code.len() == 3 && code != "000" && code.bytes().all(|b| b.is_ascii_digit()) {
-                GithubReach::Reachable
-            } else {
-                GithubReach::Blocked
-            }
-        }
-        // curl failed to even spawn. Presence is the caller's concern; here that reads as no
-        // connection.
-        Err(_) => GithubReach::Blocked,
+fn out_of_reach(why: String, fix: String) -> HealthCheck {
+    HealthCheck::unsatisfied(
+        why,
+        fix,
+        "every GitHub call skein makes with its own tokens fails — a box's push with its \
+         scoped token, and the Inbox's reads of pull requests and CI — for as long as \
+         GitHub is out of reach",
+    )
+}
+
+/// Ask `target` DIRECT (never through the proxy) and, where that fails, find out why as far as it
+/// can be known, asking once more before saying anything. `proxy` is the sandbox's own, which goes
+/// out of the sandbox by another way than a direct connection does.
+///
+/// A real HTTP status — including 401/403 — is an answer. `curl` without `-f` exits 0 for any
+/// response and writes `000` when it could not connect, so the codes alone decide it. The proxy may
+/// end TLS itself and answer a 5xx for a host it could not reach, so that is not GitHub's answer.
+pub(crate) fn probe_github_reach_at(target: &str, proxy: Option<&str>) -> GithubReach {
+    let direct = || matches!(codes_from(target, &["--noproxy", "*"]), (code, _) if code > 0);
+    if direct() {
+        return GithubReach::Reachable;
     }
+    let refused_by_policy = proxy.is_some_and(|proxy| {
+        let (code, connect) = codes_from(target, &["-x", proxy, "--noproxy", ""]);
+        (1..500).contains(&code) || connect == 403
+    });
+    if !refused_by_policy {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    match (direct(), refused_by_policy) {
+        (true, _) => GithubReach::Reachable,
+        (false, true) => GithubReach::Blocked,
+        (false, false) => GithubReach::Unreached,
+    }
+}
+
+/// The HTTP status `target` answered a `curl` that goes by `way`, and the one a proxy answered its
+/// CONNECT with; 0 for none. curl that could not be started answers none: its presence is the
+/// caller's concern.
+fn codes_from(target: &str, way: &[&str]) -> (u16, u16) {
+    let out = std::process::Command::new("curl")
+        .args(["-sS", "-I", "-o", "/dev/null"])
+        .args(["-m", "5", "--connect-timeout", "3"])
+        .args(["-w", "%{http_code} %{http_connect}"])
+        .args(way)
+        .arg(target)
+        .output();
+    let said = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let said = said.unwrap_or_default();
+    let mut codes = said.split_whitespace().map(|c| c.parse().unwrap_or(0));
+    (codes.next().unwrap_or(0), codes.next().unwrap_or(0))
+}
+
+/// The proxy this machine was given to go out by, or `None`.
+fn proxy_here() -> Option<String> {
+    ["HTTPS_PROXY", "https_proxy"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
 }
 
 /// The `gh` health line: curl is present (the caller has checked), so this answers reachability.
@@ -98,10 +126,17 @@ pub(super) fn github_reach_health(fleet: &str) -> HealthCheck {
     let pinned = std::env::var("SKEIN_GITHUB_REACH_URL")
         .ok()
         .filter(|v| !v.is_empty());
+    // Only where the machine has a policy that could be what refuses it.
+    let proxy = || proxy_here().filter(|_| crate::place::Way::here().github_walled.is_some());
     match pinned {
-        Some(target) => github_reach_line(probe_github_reach_at(&target), fleet),
+        Some(target) => {
+            github_reach_line(probe_github_reach_at(&target, proxy().as_deref()), fleet)
+        }
         None if crate::util::in_test() => HealthCheck::satisfied("available"),
-        None => github_reach_line(probe_github_reach_at("https://github.com/"), fleet),
+        None => github_reach_line(
+            probe_github_reach_at("https://github.com/", proxy().as_deref()),
+            fleet,
+        ),
     }
 }
 
@@ -311,9 +346,7 @@ pub(crate) fn probe_proxy_injection_at(proxy: &str, target: &str) -> ProxyCreden
 /// that wants the live path pins `$SKEIN_PROXY_PROBE_URL` at its own listener, exactly as
 /// `$SKEIN_GITHUB_REACH_URL` does for the neighbour above.
 pub(super) fn proxy_injection_health(fleet: &str) -> HealthCheck {
-    let proxy = ["HTTPS_PROXY", "https_proxy"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
+    let proxy = proxy_here();
     // No proxy is a complete answer, not a gap — and it is the answer on every deployment that is
     // not inside an sbx sandbox, which is most of them.
     let Some(proxy) = proxy else {
@@ -347,7 +380,7 @@ mod tests {
             let marks = crate::testutil::tempdir();
             crate::testutil::mark_way(&marks, way);
             env.set("SKEIN_LXC_PROBE_ROOT", &marks);
-            let blocked = github_reach_line(GithubReach::Blocked, "a-fleet");
+            let blocked = github_reach_line(GithubReach::Unreached, "a-fleet");
             let injected =
                 proxy_injection_line(ProxyCredential::Injected { ceiling: 5000 }, "a-fleet");
             let memory = crate::health::report::no_memory_ceiling();
@@ -416,13 +449,68 @@ mod tests {
         );
     }
 
+    /// **GitHub that did not answer is not called a wall**: what is said is that it cannot be
+    /// reached, the network first and the policy, with its command, second.
+    ///
+    /// What would make it fail: one line for both, or the policy's command gone from this one.
+    #[test]
+    fn a_github_that_did_not_answer_is_not_said_to_be_blocked() {
+        let _env = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        let marks = crate::testutil::tempdir();
+        crate::testutil::mark_way(&marks, "sbx");
+        env.set("SKEIN_LXC_PROBE_ROOT", &marks);
+        let said = github_reach_line(GithubReach::Unreached, "a-fleet");
+        assert!(said.is_fault());
+        let all = format!("{} {}", said.detail, said.fix);
+        assert!(all.contains("cannot be reached"), "{all}");
+        assert!(
+            !all.contains("a wall") && !all.contains("is blocked"),
+            "{all}"
+        );
+        let network = said.fix.find("whether the host itself reaches").unwrap();
+        let policy = said.fix.find("sbx policy allow network --sandbox a-fleet");
+        assert!(policy.is_some_and(|at| at > network), "{}", said.fix);
+    }
+
+    /// **A connection that fails is the sandbox's wall only when the sandbox's proxy gets through, or
+    /// is what refuses**; a proxy that got nowhere either is a network that is down.
+    ///
+    /// What would make it fail: any failed connection read as a block; the proxy's own 5xx for a
+    /// host it could not reach read as GitHub's answer; or the proxy not asked.
+    #[test]
+    fn a_failed_connection_is_a_wall_only_when_the_proxy_shows_it() {
+        if !crate::github::have_curl() {
+            return crate::testutil::skip(
+                "no curl, and the reachability probe under test is a wrapper around it",
+            );
+        }
+        for (answer, want) in [
+            ("401 Unauthorized", GithubReach::Blocked),
+            ("502 Bad Gateway", GithubReach::Unreached),
+        ] {
+            let (port, handle) =
+                fake_proxy(format!("HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n"));
+            let proxy = format!("http://127.0.0.1:{port}");
+            let seen = probe_github_reach_at("http://127.0.0.1:1/", Some(&proxy));
+            finish_responder(port, handle);
+            assert_eq!(seen, want, "the proxy answered {answer}");
+        }
+        let (port, handle) =
+            fake_proxy("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_string());
+        let proxy = format!("http://127.0.0.1:{port}");
+        let seen = probe_github_reach_at("https://127.0.0.1:1/", Some(&proxy));
+        finish_responder(port, handle);
+        assert_eq!(seen, GithubReach::Blocked, "the proxy refused the tunnel");
+    }
+
     /// **The probe tells a connect failure apart from an HTTP answer, by sabotage of the surface it
     /// runs against.** A listener that answers 401 is [`GithubReach::Reachable`]; a dead port is
-    /// [`GithubReach::Blocked`]. The counterfactual is real: if `probe_github_reach_at` treated any
-    /// non-200 as blocked, the 401 case would flip; if it treated a refused connection as reachable,
+    /// [`GithubReach::Unreached`]. The counterfactual is real: if `probe_github_reach_at` treated any
+    /// non-200 as no answer, the 401 case would flip; if it treated a refused connection as reachable,
     /// the dead-port case would. Both were watched to fail before this was trusted.
     #[test]
-    fn a_401_is_reachable_and_a_dead_port_is_blocked() {
+    fn a_401_is_reachable_and_a_dead_port_is_not() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         // Skip rather than fail where the harness has no curl — the same rule the rest of the file
@@ -451,7 +539,7 @@ mod tests {
         // (`-m 5`), and a brand-new thread racing that budget for its first scheduler slot is a
         // guess about the box's load, not a fact this test controls.
         wait_until_accepting(ready_rx);
-        let reachable = probe_github_reach_at(&format!("http://127.0.0.1:{port}/"));
+        let reachable = probe_github_reach_at(&format!("http://127.0.0.1:{port}/"), None);
         // `finish_responder` rather than a bare `.join()`: the responder blocks in `accept()`, so a
         // probe that never reached it would hang the test forever (SKEIN-1027).
         finish_responder(port, handle);
@@ -462,11 +550,11 @@ mod tests {
         );
 
         // Port 1 on loopback refuses immediately: a connection that cannot be made at all.
-        let blocked = probe_github_reach_at("http://127.0.0.1:1/");
+        let dead = probe_github_reach_at("http://127.0.0.1:1/", None);
         assert_eq!(
-            blocked,
-            GithubReach::Blocked,
-            "a refused connection is a block, not an answer"
+            dead,
+            GithubReach::Unreached,
+            "a refused connection is no answer, and by itself no block"
         );
     }
 
