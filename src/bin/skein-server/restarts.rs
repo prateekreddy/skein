@@ -133,7 +133,7 @@ impl Live {
 impl skein::fleet::restarts::Fleet for Live {
     type Hold = Restarting;
     fn up(&self, name: &str) -> Option<bool> {
-        skein::fleet::fleet_liveness().get(name).copied()
+        skein::fleet::is_up(name)
     }
     fn start(&self, name: &str) -> Option<notice::Start> {
         self.start_of(name)
@@ -215,5 +215,21 @@ mod tests {
             |keys: &[&str]| on_old_build(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
         assert!(old(&[]) && old(&["launcher"]) && old(&["ceiling", "kit"]));
         assert!(!old(&["ceiling"]));
+    }
+
+    /// **A box that was deleted is not running, as the run reads it** (SKEIN-2164).
+    ///
+    /// What would make it fail: this server reading only the boxes there are, to which a deleted one
+    /// is one it cannot tell about, for ever.
+    #[test]
+    fn a_deleted_box_is_down_and_not_unknown() {
+        use skein::fleet::restarts::Fleet as _;
+        let _g = crate::env_lock();
+        let home = crate::scratch_dir("restarts-gone");
+        let mut pins = crate::env_pins();
+        pins.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        assert_eq!(Live.up("web-gone"), Some(false));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

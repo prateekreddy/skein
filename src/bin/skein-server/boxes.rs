@@ -58,40 +58,17 @@ pub(super) async fn api_create_box(
     }
     // Refused before the box is admitted, so a task that cannot be given makes no box.
     skein::sandbox::first_task_fits(&body.task).map_err(bad)?;
-    let admitted = {
-        let (name, repo, again) = (name.clone(), body.repo.clone(), body.again);
-        blocking(move || match again {
-            true => skein::fleet::admit_again(&name).map(Some),
-            false => skein::fleet::admit_new_box(&name, &repo).map(|_| None),
-        })
-        .await?
-    };
-    match admitted {
-        Ok(None) => {}
-        // What the box was first asked for, from skein's record of it and not from this request.
-        Ok(Some(spec)) => {
-            branch = spec.branch;
-            agent = Some(spec.agent).filter(|a| skein::runtime::valid_runtime(a));
-        }
-        Err(skein::fleet::Refused::Bad(why)) => return Err(bad(why)),
-        Err(skein::fleet::Refused::Taken(why)) => return Err(conflict(why)),
-    }
-    // Kept for the box's first agent session, which the first attach makes; written for every new
-    // box, so an empty task also forgets one left by an earlier box of the same name. A create sent
-    // again leaves the kept one, which no session has been given yet.
-    if !body.again {
-        let named = name.clone();
-        blocking(move || skein::sandbox::give_first_task(&named, &body.task))
-            .await?
-            .map_err(|why| failed(format!("the first task could not be kept: {why}")))?;
-    }
     let id = skein::act::creating(&name);
     let boxed = name.clone();
-    // From here the board says the box is starting, and nothing an earlier start left.
-    let starting = name.clone();
-    let asked = blocking(move || skein::fleet::StartAsked::take(&starting))
-        .await?
-        .ok_or_else(|| conflict(format!("{name} is already starting.")))?;
+    let (admitted, asked) = {
+        let (name, repo, again, task) = (name.clone(), body.repo, body.again, body.task);
+        blocking(move || admit_create(&name, &repo, again, &task)).await??
+    };
+    // What the box was first asked for, from skein's record of it and not from this request.
+    if let Some(spec) = admitted {
+        branch = spec.branch;
+        agent = Some(spec.agent).filter(|a| skein::runtime::valid_runtime(a));
+    }
     // The command makes the box and does not attach to it: a surface that wants its terminal opens
     // it separately, and an attach with nobody on the other end is a tmux session talking to a
     // closed pipe.
@@ -103,6 +80,45 @@ pub(super) async fn api_create_box(
     let look = skein::act::begin(&id, &command).map_err(conflict)?;
     keep_a_launch_that_never_ran(id, boxed.to_string(), asked);
     Ok((StatusCode::ACCEPTED, Json(look)))
+}
+
+/// Admit a create, and keep what the box is given: the launch it was first asked for when it is sent
+/// again, and the hold that has the board say, from here, that it is starting.
+///
+/// One at a time, so that of two creates of one name the second is refused before it changes anything
+/// of the first's (SKEIN-2164).
+fn admit_create(
+    name: &skein::util::Name,
+    repo: &str,
+    again: bool,
+    task: &str,
+) -> Result<
+    (
+        Option<skein::state::launch::LaunchSpec>,
+        skein::fleet::StartAsked,
+    ),
+    Refused,
+> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let admitted = match again {
+        true => skein::fleet::admit_again(name).map(Some),
+        false => skein::fleet::admit_new_box(name, repo).map(|_| None),
+    };
+    let first_asked = admitted.map_err(|refused| match refused {
+        skein::fleet::Refused::Bad(why) => bad(why),
+        skein::fleet::Refused::Taken(why) => conflict(why),
+    })?;
+    let asked = skein::fleet::StartAsked::take(name)
+        .ok_or_else(|| conflict(format!("{name} is already starting.")))?;
+    // Kept for the box's first agent session, which the first attach makes; written for every new
+    // box, so an empty task also forgets one left by an earlier box of the same name. A create sent
+    // again leaves the kept one, which no session has been given yet.
+    if !again {
+        skein::sandbox::give_first_task(name, task)
+            .map_err(|why| failed(format!("the first task could not be kept: {why}")))?;
+    }
+    Ok((first_asked, asked))
 }
 
 /// Follow a create act to its end, settle in this server what it disturbed, and keep the reason

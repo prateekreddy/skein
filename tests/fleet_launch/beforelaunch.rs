@@ -144,11 +144,11 @@ fn a_launch_no_box_may_have_is_refused_before_anything_is_made() {
 }
 
 /// **A box that is running is refused with exit 4, and keeps the start it is on** (SKEIN-1221): its
-/// start's id, its socket and everything in its home. A box whose server is gone starts, over the
-/// socket it left, with an id of its own.
+/// start's id, its socket, everything in its home, and what it says of its turn (SKEIN-2164). A box
+/// whose server is gone starts, over the socket it left, with an id of its own and no turn yet.
 ///
-/// What makes it fail: the check asked of the session and not the server; the id written, or the
-/// home touched, before the refusal; a running box's socket unlinked, which strands it; a dead one's
+/// What makes it fail: the check asked of the session and not the server; the id written, the home
+/// touched or the turn taken away, before the refusal; the old turn left to a new session; a running box's socket unlinked, which strands it; a dead one's
 /// left.
 #[test]
 fn a_running_box_is_refused_and_left_as_it_is() {
@@ -159,6 +159,9 @@ fn a_running_box_is_refused_and_left_as_it_is() {
     }
     let l = Launch::new("before-running", "#!/bin/sh\necho ran\n");
     fs::create_dir_all(l.root()).unwrap();
+    let turn = l.dir.join("boxes/.skein/reports/web-main/turn.json");
+    fs::create_dir_all(turn.parent().unwrap()).unwrap();
+    fs::write(&turn, r#"{"status":"working"}"#).unwrap();
     // Another session than the one asked for: any server is the box.
     assert!(l
         .tmux(&["new-session", "-d", "-s", "other", "sleep 300"])
@@ -179,6 +182,7 @@ fn a_running_box_is_refused_and_left_as_it_is() {
         !l.root().join("home").exists(),
         "the refused start wrote into the running box's home"
     );
+    assert!(turn.exists(), "the refused start took the box's turn away");
     assert!(l.tmux(&["ls"]).status.success(), "the box was stranded");
 
     // Ended, its socket left behind.
@@ -192,6 +196,7 @@ fn a_running_box_is_refused_and_left_as_it_is() {
     let out = l.start().wait_with_output().unwrap();
     assert_eq!(said(&out), (Some(0), "ran\n".to_string(), String::new()));
     assert!(!l.sock().exists(), "a dead box's socket was left");
+    assert!(!turn.exists(), "the new session has the dead one's turn");
     let id = l.start_id();
     let (at, pid) = id.trim().split_once('-').expect("<time>-<pid>");
     assert!(

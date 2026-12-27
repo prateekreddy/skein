@@ -1209,13 +1209,13 @@ fn a_first_box_can_be_given_a_first_task_and_one_too_long_makes_no_box() {
         "a create was begun for an agent skein does not have"
     );
 
-    let long = "x".repeat(skein::sandbox::FIRST_TASK_MAX_CHARS + 1);
+    let long = "x".repeat(skein::sandbox::FIRST_TASK_MAX_BYTES + 1);
     let body = serde_json::json!({ "repo": "notes", "task": long }).to_string();
     let (code, why) = http_post(&addr, "/api/boxes/notes-long/create", json, body.as_bytes());
     assert_eq!(code, 400, "a first task too long was taken: {why}");
     assert!(
-        why.contains("2001 characters")
-            && why.contains("at most 2000")
+        why.contains("8001 bytes")
+            && why.contains("at most 8000")
             && why.contains("No box was made"),
         "{why}"
     );
@@ -1315,6 +1315,95 @@ fn a_create_sent_again_keeps_the_branch_and_the_task_the_box_was_given() {
         Some("count the notes"),
         "the task the box was given was lost"
     );
+}
+
+/// **A box being created when the server stops is made all the same, and the next server knows of
+/// it** (SKEIN-2164): its row says starting, a second create of it is refused and takes nothing of the
+/// first's, and it goes on to its end, past what it says on the way there.
+///
+/// The launch is a stand-in that writes the start record as `skein start` does and waits to be told to
+/// go on. What would make it fail: what it says going to a pipe the first server read, which ends it at
+/// its next line; or a create admitted, and the first task replaced, before a start under way is seen.
+#[test]
+fn a_box_being_created_when_the_server_stops_is_made_and_known_to_the_next() {
+    let home = token_home("createcut");
+    let at = home.to_path_buf();
+    let script = at.join("launch.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "cd '{}'; mkdir -p starts\n\
+             boot=$(cat /proc/sys/kernel/random/boot_id)\n\
+             began=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)\n\
+             printf '{{\"pid\":%s,\"boot\":\"%s\",\"start\":%s,\"step\":\"clone\"}}' \
+               $$ $boot $began > starts/new; mv starts/new starts/$1.starting\n\
+             for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done\n\
+             echo 'step 4' >&2; echo 'step 5'; touch finished; rm starts/$1.starting\n",
+            at.display()
+        ),
+    )
+    .unwrap();
+    let server = || {
+        let (child, addr) = serving(
+            skein_server()
+                .env("SKEIN_HOME", home.path())
+                .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+                .env("SKEIN_WARDEN", "127.0.0.1:1")
+                .env(
+                    "SKEIN_LAUNCH_CMD",
+                    format!("exec sh '{}' {{name}}", script.display()),
+                )
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        (Kid(child), addr)
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}");
+    };
+    let json = "Content-Type: application/json\r\n";
+    let (first, addr) = server();
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"notes","start":"empty"}}"#,
+    );
+    assert_eq!(code, 200, "{said}");
+    let create = |addr: &str, task: &str| {
+        let body = serde_json::json!({ "repo": "notes", "task": task }).to_string();
+        http_post(addr, "/api/boxes/notes-first/create", json, body.as_bytes())
+    };
+    let kept = || std::fs::read_to_string(at.join("first-tasks/notes-first")).unwrap_or_default();
+    let (code, said) = create(&addr, "count the notes");
+    assert_eq!(code, 202, "{said}");
+    until("the create never began", &|| {
+        at.join("starts/notes-first.starting").exists()
+    });
+    let (code, said) = create(&addr, "something else");
+    assert!(code == 409 && said.contains("already starting"), "{said}");
+    assert_eq!(kept(), "count the notes", "the second create's task");
+    drop(first);
+
+    let (_second, addr) = server();
+    let (_, rows) = http_get(&addr, "/api/boxes");
+    assert!(
+        rows.contains("notes-first") && rows.contains("\"state\":\"starting\""),
+        "the next server does not say the box is starting: {rows}"
+    );
+    let (code, said) = create(&addr, "something else");
+    assert!(code == 409 && said.contains("already starting"), "{said}");
+    assert_eq!(kept(), "count the notes", "the second create's task");
+    std::fs::write(at.join("go"), "").unwrap();
+    until("the create died with the server that began it", &|| {
+        at.join("finished").exists()
+    });
 }
 
 /// **A box whose create is sent again after it failed is starting from that moment, and says nothing

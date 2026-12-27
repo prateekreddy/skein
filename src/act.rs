@@ -40,9 +40,11 @@
 //! warden's outcome store does: something has to say when a finished thing may be forgotten, and the
 //! answer must not be "never".
 
-use crate::drain::{Drain, Lines, DRAIN};
+use crate::drain::Lines;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -54,6 +56,9 @@ pub const KEPT: usize = 256 * 1024;
 /// How long a finished act stays readable. A person who reloads a browser gets their answer; a
 /// server that has been up for a month does not accumulate every box it ever made.
 pub const RETENTION: Duration = Duration::from_secs(30 * 60);
+
+/// How often a running act's output is read.
+const LOOKED_AT_EVERY: Duration = Duration::from_millis(50);
 
 /// The Acts (architecture §2.4), named — because leaving them unnamed is how they grow *beside* the primitives.
 ///
@@ -189,6 +194,33 @@ fn did_not_start(id: &str, cmd: &Command, e: &std::io::Error) -> String {
     )
 }
 
+/// A file for what an act says, to write to and to read from. It has no name once this returns, so it
+/// is gone when the last of the act and this server is.
+///
+/// **A file and not a pipe, because an act outlives the server** (SKEIN-2164). A pipe closes with
+/// whoever reads it, and the next line written to a closed one ends the command that wrote it: a box
+/// being created when the server was restarted died at its next step. A file takes every line whoever
+/// reads it.
+fn transcript() -> std::io::Result<(File, File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let at = std::env::temp_dir().join(format!(
+        "skein-act-{}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        chrono::Utc::now().timestamp_micros(),
+    ));
+    // Appended to, so that the command's two streams and what it starts write after each other.
+    let write = File::options()
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&at)?;
+    let read = File::open(&at);
+    std::fs::remove_file(&at)?;
+    Ok((write, read?))
+}
+
 /// Begin an act, or say who is already doing it.
 ///
 /// `command` runs under `sh -c`, because every act skein has today is a command line it composes —
@@ -213,12 +245,20 @@ pub fn begin(id: &str, command: &str) -> Result<Look, String> {
         }
     }
 
+    // stdout and stderr both into one transcript — because a create's errors and its progress are one
+    // story and interleaving them is how it reads on a terminal.
+    let (out, mut said) = transcript().map_err(|e| {
+        format!("{id} was not started: no file could be made for what it says ({e})")
+    })?;
+    let err = out
+        .try_clone()
+        .map_err(|e| format!("{id} was not started: {e}"))?;
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
         .arg(command)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(out)
+        .stderr(err);
     // **Not in a group of its own, and not registered for interrupt forwarding** — the two are
     // the same decision, and `util::run_bounded` takes the opposite one. An act is allowed to leave
     // work behind: a `setsid` started under an act is started precisely so it outlives it, so
@@ -239,57 +279,35 @@ pub fn begin(id: &str, command: &str) -> Result<Look, String> {
     acts.insert(id.to_string(), std::sync::Arc::clone(&act));
     drop(acts);
 
-    // stdout and stderr both, on their own threads, into one transcript — because a create's errors
-    // and its progress are one story and interleaving them is how it reads on a terminal.
-    //
-    // The state must not say `Ended` before they are done ([`Drain::finish`] below). A caller that
-    // reads the transcript once, when the state flips, is the case this whole shape exists for — the
-    // browser that reloads mid-create — and a create that failed on its last line of stderr would
-    // report ended with the reason missing.
-    let drain = Drain::default();
-    let out = child
-        .stdout
-        .take()
-        .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>);
-    let err = child
-        .stderr
-        .take()
-        .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>);
-    for stream in [out, err].into_iter().flatten() {
-        let act = std::sync::Arc::clone(&act);
-        let mut lines = Lines::default();
-        let each = move |piece: &[u8]| {
-            lines.take(piece, |line| act.append(&String::from_utf8_lossy(line)))
-        };
-        let _ = drain.read(stream, each, |read| Ok(std::thread::spawn(read)));
-    }
-
-    let waiting = std::sync::Arc::clone(&act);
+    // The state must not say `Ended` before the transcript is whole. A caller that reads it once, when
+    // the state flips, is the case this whole shape exists for — the browser that reloads mid-create —
+    // and a create that failed on its last line of stderr would report ended with the reason missing.
+    // So the file is read to its end after the command is seen to be over.
     std::thread::spawn(move || {
-        let code = child
-            .wait()
-            .ok()
-            .and_then(|s| s.code())
-            // Killed by a signal. `-1` rather than a pretend success, because "it stopped and nobody
-            // knows why" is a real answer and a zero here would be a lie.
-            .unwrap_or(-1);
-        // **Drained before declared, and bounded.** Waiting unconditionally is right for every
-        // ordinary act and hangs on a pathological one: a command that leaves something holding its
-        // stdout never reaches EOF, and the act would stay `Running` for ever with the cockpit
-        // showing a create that never finishes. So the pumps get a deadline, and if they miss it the
-        // transcript says so rather than being quietly short.
-        let deadline = Instant::now() + DRAIN;
-        if !drain.finish(|| deadline.checked_duration_since(Instant::now())) {
-            waiting.append(
-                "… the command ended with something still holding its output open; what \
-                 follows was not captured …\n",
-            );
-        }
-        *waiting.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        *waiting.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Ended { code };
+        let mut lines = Lines::default();
+        let mut some = [0u8; 8192];
+        let ended = loop {
+            let ended = child.try_wait();
+            while let Ok(n @ 1..) = said.read(&mut some) {
+                lines.take(&some[..n], |line| {
+                    act.append(&String::from_utf8_lossy(line))
+                });
+            }
+            match ended {
+                Ok(None) => std::thread::sleep(LOOKED_AT_EVERY),
+                Ok(Some(status)) => break status.code(),
+                Err(_) => break None,
+            }
+        };
+        lines.take(&[], |line| act.append(&String::from_utf8_lossy(line)));
+        // Killed by a signal. `-1` rather than a pretend success, because "it stopped and nobody
+        // knows why" is a real answer and a zero here would be a lie.
+        let code = ended.unwrap_or(-1);
+        *act.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *act.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Ended { code };
         // A watcher blocked on the stream has to learn that there will be no more, and a closed
         // channel is the only signal that cannot be mistaken for a slow act.
-        let _ = waiting.say.send(String::new());
+        let _ = act.say.send(String::new());
     });
 
     look(id).ok_or_else(|| format!("{id} vanished as it started"))
@@ -477,18 +495,14 @@ mod tests {
     ///
     /// The case this whole shape exists for is a caller that reads **once**, when the state flips —
     /// `/v2`'s create watcher does exactly that, and the browser reloading mid-create is the story
-    /// in the doc above. The pumps run on their own threads, so an act that declared itself ended
-    /// while they were still draining would hand that caller a create whose failure is missing its
-    /// last line. It surfaced as a flake: one full parallel run in ten.
+    /// in the doc above. An act that declared itself ended with some of its output unread would hand
+    /// that caller a create whose failure is missing its last line.
     ///
-    /// A burst on stderr immediately before exiting, because stderr is the pipe that carries the
-    /// reason and the one most likely to still be in flight.
+    /// What would make it fail: the output read before the command is looked at and not after, or the
+    /// state said before the reading. A burst on stderr immediately before exiting, because stderr
+    /// carries the reason and is the one most likely to still be unread.
     #[test]
     fn what_it_said_is_all_there_the_moment_it_says_it_ended() {
-        // Enough that the pump cannot possibly be finished when the child exits: the pipe holds
-        // 64 KiB, so a burst larger than that is still in flight at the moment `wait()` returns.
-        // Two hundred lines was not enough — the sabotage that removes the drain passed against it,
-        // which made the test a description of the fix rather than a check on it.
         let lines = 20_000;
         begin_undisturbed(
             "act-drain",
@@ -516,27 +530,16 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("line-"))
             .count();
-        // Whole, or short AND saying so. The pumps get `DRAIN` after the child exits, and on a
-        // loaded machine — a four-core CI runner with the whole lib suite beside it — twenty
-        // thousand lines can take longer than that; the act then ends with the note, by design.
-        // What must never happen is the case this test exists for: `Ended` while the pumps are
-        // still going, with nothing in the transcript to say so. Removing the drain wait gives
-        // exactly that, and still fails here.
-        let said_short = done.output.contains("what follows was not captured");
-        assert!(
-            got == lines || said_short,
-            "it declared itself ended with {} of {lines} lines still to come, and the transcript \
-             does not say it was cut short",
-            lines - got
+        assert_eq!(
+            got, lines,
+            "it declared itself ended with some of what it said still to come"
         );
     }
 
-    /// An act whose output somebody else is holding open still ends.
+    /// An act whose output somebody else is holding open still ends, with all it said itself.
     ///
-    /// The other side of the drain, and the reason it is bounded: a command that leaves a grandchild
-    /// with the pipe never reaches EOF, and waiting for it would leave a create showing `running`
-    /// for ever. It ends, and the transcript says what it could not capture rather than being
-    /// quietly short.
+    /// What would make it fail: the end of the act taken from the end of its output, which something
+    /// it left behind can hold open, so that a create shows `running` for ever.
     ///
     /// **The grandchild is killed HERE, and not by `begin`** (SKEIN-912). The same defect at the
     /// warden's `bounded` was fixed in the production code, because a wedged command is nobody's
@@ -548,10 +551,10 @@ mod tests {
     /// So the script writes down what it started and the test ends exactly that pid — never a
     /// pattern, and never a group, since this shell shares the test runner's.
     #[test]
-    fn an_act_whose_pipe_is_held_open_still_ends() {
+    fn an_act_whose_output_is_held_open_still_ends() {
         let dir = crate::testutil::tempdir();
         let pidfile = dir.join("holder.pid");
-        // `sh` exits at once; the background `sleep` inherits stdout and keeps the pipe open.
+        // `sh` exits at once; the background `sleep` inherits stdout and keeps it open.
         begin_undisturbed(
             "act-held",
             &format!(
@@ -562,13 +565,7 @@ mod tests {
         .unwrap();
         let done = settle("act-held");
         assert_eq!(done.state, State::Ended { code: 0 });
-        // This line is also the proof that the grandchild was there: the transcript can only say it
-        // was truncated because something outlived the shell still holding the write end.
-        assert!(
-            done.output.contains("still holding its output open"),
-            "a truncated transcript said nothing about being truncated: {:?}",
-            done.output
-        );
+        assert_eq!(done.output, "started\n");
 
         let holder = crate::util::probe::pid_in(&pidfile)
             .expect("the act never wrote down the pid of what it left running");

@@ -72,7 +72,7 @@ impl Drain {
     }
 }
 
-/// Lines out of the pieces [`Drain::read`] hands on.
+/// Lines out of the pieces something is read in.
 #[derive(Default)]
 pub struct Lines(Vec<u8>);
 

@@ -150,27 +150,35 @@ pub fn fleet_liveness() -> std::collections::HashMap<String, bool> {
 /// skein never placed it. `false` is a box that runs or one the sweep could not tell about, and the
 /// two are never the same as stopped: whoever says "it is not running", or acts on it, asks this.
 pub fn known_stopped(name: &str) -> bool {
-    stopped_in(&fleet_liveness(), name)
+    is_up(name) == Some(false)
 }
 
-/// [`known_stopped`] over one sweep. The record is asked for by its file being there, since one that
-/// does not read is of a box that may be working.
-fn stopped_in(live: &std::collections::HashMap<String, bool>, name: &str) -> bool {
-    match live.get(name) {
-        Some(up) => !up,
-        None => crate::place::place_recorded_at(name).is_none(),
-    }
+/// **Whether box `name` is running**, or `None` when skein cannot tell. A box that was never placed,
+/// or was deleted, is not running.
+pub fn is_up(name: &str) -> Option<bool> {
+    up_in(&fleet_liveness(), name)
+}
+
+/// [`is_up`] over one sweep. The record is asked for by its file being there, since one that does not
+/// read is of a box that may be working.
+fn up_in(live: &std::collections::HashMap<String, bool>, name: &str) -> Option<bool> {
+    let gone = || crate::place::place_recorded_at(name).is_none();
+    live.get(name).copied().or_else(|| gone().then_some(false))
 }
 
 /// **Which of `names` an act that must leave none of them running has to stop** (an archive, a
 /// move, a rollback): each not [`known_stopped`] (SKEIN-2070). Passing over one skein could not tell
 /// about would archive or pack a box that is still writing; stopping one that was already stopped
 /// ends nothing.
+///
+/// Looked at now, not remembered: a box that came up since the last look would be passed over, and its
+/// own start asks whether its repo was archived only once it is up (`Start::unless_archived`).
 pub fn may_be_running(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    forget_fleet_liveness();
     let live = fleet_liveness();
     names
         .into_iter()
-        .filter(|name| !stopped_in(&live, name))
+        .filter(|name| up_in(&live, name) != Some(false))
         .collect()
 }
 
