@@ -1576,7 +1576,7 @@ await check("Bring it back here warns both machines may work on it, keeps it as 
   });
   const sent = movePosts.filter(p => p.repo === "eps" && p.route === "bring-back").at(-1);
   if (!sent || sent.method !== "POST" || sent.body !== JSON.stringify({ name: "eps" })) throw new Error(`it sent ${JSON.stringify(sent)}`);
-  if (!(await until(async () => (await moveSaid().catch(() => "")) ).startsWith("eps is back here. Its boxes start again when started. A work-tracking token given before the move may no longer work: wire eps-one up again") && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
+  if (!(await until(async () => (await moveSaid().catch(() => "")).startsWith("eps is back here. Its boxes start again when started. A work-tracking token given before the move may no longer work: wire eps-one up again") && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
 });
 await check("Delete the copy here lists each path and its size, goes only by the name, and leaves the repo on the other machine and every other repo alone", async () => {
   await openArchived("gamma");
