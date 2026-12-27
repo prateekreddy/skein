@@ -252,8 +252,9 @@ pub(super) async fn api_git_credential(
     };
     blocking(save).await?.map_err(turned_down)?;
     if forgets {
-        withdrawn_from_every_box().await?;
-        return Ok(StatusCode::NO_CONTENT);
+        for problem in blocking(withdraw_from_every_box).await? {
+            eprintln!("skein: git token for {problem}");
+        }
     }
     refresh_every_box_behind();
     Ok(StatusCode::NO_CONTENT)
@@ -397,12 +398,17 @@ pub(super) fn refresh_box_behind(name: skein::util::Name) {
     });
 }
 
-/// What every box has of a token that was forgotten, taken back: **waited for**, so the reply comes
+/// What every box has of a token that was forgotten, taken back, asking GitHub nothing.
+fn withdraw_from_every_box() -> Vec<String> {
+    in_every_box(skein::gitgate::withdraw_now)
+}
+
+/// [`withdraw_from_every_box`], **waited for**, so the reply comes
 /// once it is out of all of them, and what could not be is the reply (SKEIN-1278). `problems` is empty
-/// when there was nothing to say. GitHub is asked nothing before that; what each box is given in its
+/// when there was nothing to say. What each box is given in its
 /// place follows behind the reply.
 async fn withdrawn_from_every_box() -> Answer<serde_json::Value> {
-    let problems = blocking(|| in_every_box(|name| skein::gitgate::withdraw_now(name))).await?;
+    let problems = blocking(withdraw_from_every_box).await?;
     refresh_every_box_behind();
     Ok(Json(serde_json::json!({ "problems": problems })))
 }
