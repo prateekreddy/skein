@@ -255,6 +255,11 @@ fn board_to_look_at() -> Board {
 
 /// The look at the boxes and what they share: their stores and reports, the board's rows, the
 /// fleet's memory and its logins. One look for six checks, because they are read from the same rows.
+///
+/// It is over in a few milliseconds, so where no setting was ever saved, `/api/health` and `skein
+/// doctor` can show a fault written just after a row changed up to 1.6 s later than a look that read
+/// the fleet again, slowly, for itself would; the Inbox shows none later, and that is accepted
+/// (SKEIN-2146).
 pub(super) fn look_at_the_boxes() -> Found {
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.

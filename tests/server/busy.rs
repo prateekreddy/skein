@@ -16,11 +16,11 @@ const EACH: Duration = Duration::from_secs(3);
 const WARM: Duration = Duration::from_secs(20);
 const WINDOW: Duration = Duration::from_secs(60);
 
-/// Reads a minute. It makes 46,300, nearly all of them reading the fleet at each turn of the board:
-/// once for the page, and again for the look at the boxes that a changed row wakes. One more
-/// reading of the board a turn makes it 62,000, which is what this is here to refuse; halfway
-/// leaves room for a few reads more a box.
-const READS: f64 = 54_000.0;
+/// Reads a minute. It makes 22,900, nearly all of them reading the fleet once at each turn of the
+/// board, for the page and for the look at the boxes that a changed row wakes. A second reading a
+/// turn, as when that look reads the fleet again for itself, costs 15,000 more and makes it 37,900,
+/// which is what this is here to refuse; halfway leaves room for a few reads more a box.
+const READS: f64 = 30_400.0;
 
 /// Programs started a minute.
 const FORKS: f64 = 15.0;
@@ -180,7 +180,7 @@ fn reads(pid: u32) -> u64 {
     count.unwrap().parse().unwrap()
 }
 
-/// **A server with twenty boxes, eight of them at work, reads the fleet twice a turn and no more,
+/// **A server with twenty boxes, eight of them at work, reads the fleet once a turn and no more,
 /// and what a change breaks is in the page's Inbox before the next turn** (SKEIN-2125, SKEIN-2146).
 ///
 /// What would make it fail: another reading of the fleet on every turn, past [`READS`]; a program
@@ -188,7 +188,7 @@ fn reads(pid: u32) -> u64 {
 /// [`PASSES`]; a changed row that no longer has the boxes looked at, or what the look finds sent
 /// only with the next turn, past [`AFTER_ROW`]; or an Inbox sent again with nothing new in it.
 #[test]
-fn a_server_with_busy_boxes_reads_the_fleet_twice_a_turn() {
+fn a_server_with_busy_boxes_reads_the_fleet_once_a_turn() {
     if !Path::new("/proc/self/io").exists() {
         skip("no /proc here, so the server's reads cannot be counted");
         return;
