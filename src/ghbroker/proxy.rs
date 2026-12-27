@@ -31,16 +31,17 @@ use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 type Body = BoxBody<Bytes, hyper::Error>;
 
@@ -56,6 +57,33 @@ pub struct Config {
     pub extra_roots: Vec<CertificateDer<'static>>,
     /// `host:port` of the proxy tunnels go through, from the server's own `HTTPS_PROXY`.
     pub upstream_proxy: Option<String>,
+    pub limits: Limits,
+}
+
+/// What one box can take of the broker, which every box shares.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// How many connections a box holds at once; one more is refused (503).
+    pub per_box: usize,
+    /// How many connections are open that have not said which box they are from and where to; one
+    /// more closes the oldest of them. A client says both with its first bytes, so none is in use.
+    pub unnamed: usize,
+    /// How long a connection has to say that, and how long reaching a host may take,
+    /// from the first packet to the end of its TLS handshake or of the upstream proxy's `CONNECT`.
+    pub wait: Duration,
+}
+
+/// The broker runs in the cockpit's server, which may be allowed no more than 1,024 open files, and
+/// a connection takes two or, for a moment, three. So a box at its cap leaves room for the rest, and
+/// the cap is still well over what a package manager opens at once.
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            per_box: 200,
+            unnamed: 100,
+            wait: Duration::from_secs(30),
+        }
+    }
 }
 
 impl Config {
@@ -71,6 +99,7 @@ impl Config {
             github_at: None,
             extra_roots: Vec::new(),
             upstream_proxy,
+            limits: Limits::default(),
         }
     }
 }
@@ -101,6 +130,17 @@ pub struct Broker {
     certs: Mutex<HashMap<String, MadeConfig>>,
     /// Whether the repository GitHub numbers so is within a scope, as GitHub last said, and when.
     numbered: Mutex<HashMap<(book::Scope, u64), (bool, Instant)>>,
+    /// The connections each box may still open ([`Limits::per_box`]).
+    room: Mutex<HashMap<crate::util::Name, Arc<Semaphore>>>,
+    /// The open connections that have not said whose they are and where to, oldest first ([`Limits::unnamed`]),
+    /// each with what tells it to close.
+    unnamed: Mutex<Unnamed>,
+}
+
+#[derive(Default)]
+struct Unnamed {
+    next: u64,
+    open: BTreeMap<u64, Arc<Notify>>,
 }
 
 /// How long a host's certificate is served before another is made: well inside the thirty days one
@@ -155,7 +195,42 @@ impl Broker {
             upstream_tls: Arc::new(upstream),
             certs: Mutex::new(HashMap::new()),
             numbered: Mutex::new(HashMap::new()),
+            room: Mutex::new(HashMap::new()),
+            unnamed: Mutex::new(Unnamed::default()),
         })
+    }
+
+    /// Room for one more connection of `box_name`'s, held until it is dropped, or `None`.
+    fn room_for(&self, box_name: &crate::util::Name) -> Option<OwnedSemaphorePermit> {
+        self.room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(box_name.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(self.config.limits.per_box)))
+            .clone()
+            .try_acquire_owned()
+            .ok()
+    }
+
+    /// Take in a connection that has not said whose it is, closing the oldest such when there are
+    /// too many: its number, and what tells it to close.
+    fn unnamed(&self) -> (u64, Arc<Notify>) {
+        let mut unnamed = self.unnamed.lock().unwrap_or_else(|e| e.into_inner());
+        if unnamed.open.len() >= self.config.limits.unnamed {
+            if let Some((_, oldest)) = unnamed.open.pop_first() {
+                oldest.notify_one();
+            }
+        }
+        let (n, close) = (unnamed.next, Arc::new(Notify::new()));
+        unnamed.next += 1;
+        unnamed.open.insert(n, close.clone());
+        (n, close)
+    }
+
+    /// Connection `n` has said whose it is, or has ended. Whether it was still unnamed.
+    fn named(&self, n: u64) -> bool {
+        let mut unnamed = self.unnamed.lock().unwrap_or_else(|e| e.into_inner());
+        unnamed.open.remove(&n).is_some()
     }
 
     /// The certificate boxes must trust, PEM.
@@ -196,7 +271,9 @@ pub async fn serve(listener: TcpListener, broker: Arc<Broker>) {
         let broker = broker.clone();
         tokio::spawn(async move {
             let _ = stream.set_nodelay(true);
-            let conn = Arc::new(Conn::new(broker.config.home.clone()));
+            let (n, close) = broker.unnamed();
+            let conn = Arc::new(Conn::new(broker.config.home.clone(), n));
+            let its_broker = broker.clone();
             let io = TokioIo::new(Counting {
                 inner: stream,
                 conn: conn.clone(),
@@ -206,10 +283,21 @@ pub async fn serve(listener: TcpListener, broker: Arc<Broker>) {
                 let conn = conn.clone();
                 async move { Ok::<_, std::convert::Infallible>(front(req, broker, conn).await) }
             });
-            let _ = hyper::server::conn::http1::Builder::new()
+            let served = hyper::server::conn::http1::Builder::new()
                 .serve_connection(io, service)
-                .with_upgrades()
-                .await;
+                .with_upgrades();
+            // Until it is told to close, or has not said whose it is in time.
+            let unnamed = async {
+                let told = tokio::time::timeout(its_broker.config.limits.wait, close.notified());
+                if told.await.is_err() && !its_broker.named(n) {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = served => {}
+                _ = unnamed => {}
+            }
+            its_broker.named(n);
         });
     }
 }
@@ -219,6 +307,10 @@ pub async fn serve(listener: TcpListener, broker: Arc<Broker>) {
 /// whichever way it went.
 struct Conn {
     home: PathBuf,
+    /// Its number among the connections that had not said whose they were ([`Broker::unnamed`]).
+    n: u64,
+    /// Its place in its box's room ([`Broker::room_for`]), once it has said whose it is.
+    room: OnceLock<OwnedSemaphorePermit>,
     sent: AtomicU64,
     received: AtomicU64,
     target: Mutex<Option<Target>>,
@@ -233,9 +325,11 @@ struct Target {
 }
 
 impl Conn {
-    fn new(home: PathBuf) -> Conn {
+    fn new(home: PathBuf, n: u64) -> Conn {
         Conn {
             home,
+            n,
+            room: OnceLock::new(),
             sent: AtomicU64::new(0),
             received: AtomicU64::new(0),
             target: Mutex::new(None),
@@ -395,6 +489,25 @@ async fn front(req: Request<Incoming>, broker: Arc<Broker>, conn: Arc<Conn>) -> 
             refused: Vec::new(),
         });
     }
+    broker.named(conn.n);
+    match broker.room_for(&box_name) {
+        Some(room) => drop(conn.room.set(room)),
+        None => {
+            let why = format!(
+                "this box has {} connections open through skein's GitHub broker, the most one box \
+                 may have; close some and try again",
+                broker.config.limits.per_box
+            );
+            conn.refuse(why.clone());
+            // Answered and closed, so it holds nothing.
+            let mut r = plain(StatusCode::SERVICE_UNAVAILABLE, &why);
+            r.headers_mut().insert(
+                hyper::header::CONNECTION,
+                hyper::header::HeaderValue::from_static("close"),
+            );
+            return r;
+        }
+    }
     // The upstream first, so a host that cannot be reached is the box's 502 rather than a tunnel
     // that opens and closes at once.
     if brokered {
@@ -413,7 +526,8 @@ async fn front(req: Request<Incoming>, broker: Arc<Broker>, conn: Arc<Conn>) -> 
         });
         return empty(StatusCode::OK);
     }
-    let upstream = match open_tunnel(&broker.config, &host, port).await {
+    let opening = open_tunnel(&broker.config, &host, port);
+    let upstream = match in_time(broker.config.limits.wait, opening).await {
         Ok(u) => u,
         Err(e) => {
             conn.refuse(format!("could not reach it: {e}"));
@@ -435,6 +549,16 @@ async fn front(req: Request<Incoming>, broker: Arc<Broker>, conn: Arc<Conn>) -> 
         drop(conn);
     });
     empty(StatusCode::OK)
+}
+
+/// What `reaching` a host comes to, or that it took longer than `wait`.
+async fn in_time<T>(
+    wait: Duration,
+    reaching: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(wait, reaching)
+        .await
+        .unwrap_or_else(|_| Err(format!("no connection within {} s", wait.as_secs())))
 }
 
 enum Upstream {
@@ -725,7 +849,7 @@ impl Inside {
         }
         let mut upstream = self.upstream.lock().await;
         if upstream.as_ref().is_none_or(|s| s.is_closed()) {
-            match self.connect().await {
+            match in_time(self.broker.config.limits.wait, self.connect()).await {
                 Ok(s) => *upstream = Some(s),
                 Err(e) => {
                     self.conn.refuse(format!("could not reach it: {e}"));
@@ -942,6 +1066,7 @@ mod tests {
             github_at: None,
             extra_roots: Vec::new(),
             upstream_proxy: None,
+            limits: Limits::default(),
         })
         .unwrap();
         let start = chrono::Utc::now();
