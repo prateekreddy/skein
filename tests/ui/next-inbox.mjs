@@ -827,19 +827,19 @@ await check("the second press of a double press on an answer does not answer the
   await showQueue([PUSH, OF_B, OF_C], 0);
   if (!(await until(async () => (await asks()) === "git push origin main"))) throw new Error(`open: ${await asks()}`);
   const before = answers.length;
-  await page.evaluate(async () => {
-    const first = () => document.querySelector('#inboxdetail [data-choice="0"]');
-    const was = document.querySelector("#inboxdetail .idinput").textContent;
-    first().click();
-    for (const end = Date.now() + 6000; Date.now() < end;) {
-      const now = document.querySelector("#inboxdetail .idinput");
-      if (now && now.textContent !== was) { first().click(); return; }
-      await new Promise(requestAnimationFrame);
-    }
-    throw new Error("the page did not move to the next item");
-  });
+  // The mouse's own presses, the second counted as the end of a double one, as soon as the page moved.
+  const press = async n => {
+    const b = await detail.locator('[data-choice="0"]').boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down({ clickCount: n });
+    await page.mouse.up({ clickCount: n });
+  };
+  await press(1);
+  await page.waitForFunction(() => { const e = document.querySelector("#inboxdetail .idinput"); return e && e.textContent === "/etc/hosts"; }, null, { polling: "raf", timeout: 6000 });
+  const since = await page.evaluate(() => Date.now() - IB.movedAt);
+  await press(2);
   await page.waitForTimeout(900);
-  if (answers.length !== before + 1) throw new Error(`the second press answered ${answers.at(-1).path}`);
+  if (answers.length !== before + 1) throw new Error(`the second press, ${since} ms after the page moved, answered ${answers.at(-1).path}`);
   if ((await asks()) !== "/etc/hosts") throw new Error(`open: ${await asks()}`);
   await detail.locator('[data-choice="0"]').click();
   if (!(await until(() => answers.length === before + 2))) throw new Error("a press on the item it moved to does not answer it");

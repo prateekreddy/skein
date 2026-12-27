@@ -109,7 +109,9 @@ function tickAges() {
 }
 setInterval(tickAges, 1000);
 // How long after the page moved to the next item a press on it is taken for the end of a double press
-// on the one before: the next item's answers are drawn where the last one's were.
+// on the one before: the next item's answers are drawn where the last one's were. With a mouse the
+// browser counts the presses at one spot, so there only a second one is, and Send then Dismiss is two
+// presses that were meant.
 const IB_PRESS_MS = 700;
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
@@ -706,7 +708,7 @@ ibList.addEventListener("click", e => {
   if (row) ibSelect(row.dataset.item, ibNarrow());
 });
 ibDetail.addEventListener("click", e => {
-  if (IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && e.target.closest("button")) return;
+  if (IB.moved && Date.now() - IB.movedAt < IB_PRESS_MS && (phOn() || e.detail > 1) && e.target.closest("button")) return;
   ibChosen();
   const item = ibSelected(ibListed(ibGroups()));
   const t = e.target;
