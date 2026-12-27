@@ -645,7 +645,7 @@ struct Kept {
     mark: Option<Mark>,
     /// Passes since git last ran for it while it has been waiting for one.
     waited: u32,
-    /// What the last failure said, so the same one is reported once.
+    /// Why its last try kept no history; empty when it did.
     failed: String,
 }
 
@@ -659,7 +659,7 @@ pub struct Pass {
     /// Something moved in these and git was not run this pass: over [`GIT_PER_PASS`], or a
     /// directory past [`ENTRIES_MAX`] between two of its runs.
     pub put_off: Vec<String>,
-    /// No history could be kept for these, and why. A repo is named when the reason is new.
+    /// No history is being kept for these, and why: each pass names every one, until a try works.
     pub failed: Vec<(String, String)>,
 }
 
@@ -693,7 +693,7 @@ impl Watch {
                     continue;
                 }
                 Err(e) => {
-                    self.fail(m, e.words().to_string(), &mut pass);
+                    self.fail(m, e.words().to_string());
                     continue;
                 }
             };
@@ -740,21 +740,23 @@ impl Watch {
                         },
                     );
                 }
-                Err(e) => self.fail(m, e, &mut pass),
+                Err(e) => self.fail(m, e),
+            }
+        }
+        for m in memories {
+            if let Some(kept) = self.kept.get(&m.repo).filter(|k| !k.failed.is_empty()) {
+                pass.failed.push((m.repo.clone(), kept.failed.clone()));
             }
         }
         pass
     }
 
     /// No history for `m` this pass: it is tried again at the next, behind any repo that waited.
-    fn fail(&mut self, m: &Memory, why: String, pass: &mut Pass) {
+    fn fail(&mut self, m: &Memory, why: String) {
         let kept = self.kept.entry(m.repo.clone()).or_default();
         kept.mark = None;
         kept.waited = 0;
-        if kept.failed != why {
-            pass.failed.push((m.repo.clone(), why.clone()));
-            kept.failed = why;
-        }
+        kept.failed = why;
     }
 }
 
@@ -1095,10 +1097,10 @@ mod tests {
         assert_eq!(after.looked, vec!["web"], "{after:?}");
         assert_eq!(after.failed.len(), 1, "{after:?}");
         assert!(after.recorded.is_empty(), "{after:?}");
-        // The same failure is said once, and tried again each pass.
+        // It is tried again each pass, and said while it stands.
         let again = watch.pass(&all);
         assert_eq!(again.looked, vec!["web"]);
-        assert!(again.failed.is_empty(), "{again:?}");
+        assert_eq!(again.failed, after.failed);
     }
 
     /// **A file rewritten with the text it already had is looked at and is not a step**: its time
