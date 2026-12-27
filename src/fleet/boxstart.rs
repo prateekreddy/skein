@@ -2221,6 +2221,9 @@ pub fn run(args: &[String]) -> ! {
         &mut tell,
     );
     let skein_bin = skein_bin(box_name, &prepared.home, &fleet_root);
+    // The last session's word on its turn, before the next can write one. Past the refusal above, as
+    // the start's id is: a running box keeps its own.
+    super::start::forget_turn_state(box_name);
     // Last of what is written here: a box with an id has every directory it is started on held.
     if let Err(why) = write_start_id(&prepared.tmp, std::process::id()) {
         fail(

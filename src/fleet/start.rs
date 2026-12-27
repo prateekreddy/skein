@@ -10,6 +10,10 @@ use steps::{Kind, Start};
 
 /// Drop what the *previous* session said about this box, as a new one starts.
 ///
+/// Called by the launcher's first program ([`super::boxstart::run`]), under the box's start lock and
+/// once it has found nothing running (SKEIN-2164): a launch refused over a live box leaves that box
+/// its turn, and one that goes ahead has dropped the old one before the new session can write its own.
+///
 /// Turn state is a claim about a session — "working", "waiting", "ended" — and it is written into
 /// the repo's store, which lives on the host and outlives the box entirely. So a migrated box came
 /// up reading `ended`: stopping the old sandbox killed its agent, the SessionEnd hook faithfully
@@ -24,7 +28,7 @@ use steps::{Kind, Start};
 /// reason as the status: it is the old session's last word, and the new one writes its own.
 ///
 /// Absent files are the normal case (a box being created for the first time), so this is silent.
-pub(super) fn forget_turn_state(name: &str) {
+pub(crate) fn forget_turn_state(name: &str) {
     use crate::reports::{report, ENGINE, LAUNCH, PRECOMPACT, SUBAGENTS, TURN};
     for file in [
         TURN, ENGINE,
@@ -605,11 +609,18 @@ impl Starting {
 
 impl Drop for Starting {
     // Drop rather than a line after the call, so a start that panics does not leave its box
-    // reading "starting" until the pid is reused.
+    // reading "starting" until the pid is reused. Nor does it leave nothing: with no placement the box
+    // would have no row, so it is kept as a start that stopped (SKEIN-2164).
     fn drop(&mut self) {
-        if let Some(path) = &self.path {
-            let _ = std::fs::remove_file(path);
+        let Some(path) = &self.path else { return };
+        let name = path.file_stem().and_then(|n| n.to_str());
+        if let Some(name) = name.filter(|_| std::thread::panicking()) {
+            remember_start_failure(name, START_INTERRUPTED);
+            if let Some(step) = self.step.get() {
+                remember_failed_step(name, step);
+            }
         }
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -2226,6 +2237,49 @@ mod tests {
             Some("clone"),
             "a second start that failed took the running one's record"
         );
+    }
+
+    /// **A start that dies of a panic is kept as one that stopped, at its step** (SKEIN-2164), so the
+    /// box still has a row; it does not read as starting, whose process may go on.
+    ///
+    /// What would make it fail: the record of the start removed and nothing left in its place, or
+    /// left as it was.
+    #[test]
+    fn a_start_that_panics_leaves_its_box_on_the_board_as_stopped() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let died = std::panic::catch_unwind(|| {
+            let started = Starting::begin("web-main");
+            started.reached("web-main", start_step("clone").unwrap());
+            panic!("as a start would");
+        });
+        assert!(died.is_err());
+        assert_eq!(boxes_with_start_records(), ["web-main"]);
+        assert_eq!(
+            start_failure_now("web-main").as_deref(),
+            Some(START_INTERRUPTED)
+        );
+        assert_eq!(last_failed_step("web-main").map(|s| s.key), Some("clone"));
+    }
+
+    /// **What a restart that failed before it stopped the box says is true of a box that exists**
+    /// (SKEIN-2164): those steps run on one with weeks of work in it.
+    ///
+    /// What would make it fail: a step before the stop saying only that nothing was made.
+    #[test]
+    fn a_step_before_the_stop_says_the_box_was_not_changed() {
+        let before: Vec<_> = steps::steps().iter().filter(|s| s.before_stop).collect();
+        assert!(before.len() >= 2, "{before:?}");
+        for step in before {
+            assert!(
+                step.what_to_do
+                    .starts_with("Nothing was made or changed for this box"),
+                "{step:?}: {}",
+                step.what_to_do
+            );
+        }
     }
 
     /// **A start killed after an earlier one failed is what the box's last start is** (SKEIN-2134):

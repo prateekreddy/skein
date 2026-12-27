@@ -246,11 +246,13 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
-    /// The boxes: each one's start and work, those stopped, those held, and every restart begun.
+    /// The boxes: each one's start and work, those stopped, those skein cannot tell about, those
+    /// held, and every restart begun.
     #[derive(Default)]
     struct Fake {
         boxes: RefCell<BTreeMap<String, (u32, bool)>>,
         stopped: RefCell<BTreeSet<String>>,
+        unseen: RefCell<BTreeSet<String>>,
         held: RefCell<BTreeSet<String>>,
         restarts: RefCell<Vec<(String, bool)>>,
     }
@@ -282,7 +284,11 @@ mod tests {
     impl Fleet for Fake {
         type Hold = ();
         fn up(&self, name: &str) -> Option<bool> {
-            Some(!self.stopped.borrow().contains(name))
+            // One that is not here is asked of the fleet itself, as the server asks of every box.
+            if !self.boxes.borrow().contains_key(name) {
+                return crate::fleet::is_up(name);
+            }
+            (!self.unseen.borrow().contains(name)).then(|| !self.stopped.borrow().contains(name))
         }
         fn start(&self, name: &str) -> Option<Start> {
             self.boxes.borrow().get(name).map(|b| start(b.0))
@@ -357,6 +363,40 @@ mod tests {
         assert_eq!(fleet.begun(), ["a", "b", "c", "d", "e"]);
         assert!(!notice::read(&home).unwrap().unwrap().standing());
         assert!(fleet.restarts.borrow().iter().all(|r| !r.1));
+    }
+
+    /// **A box deleted while it waits ends its part of the run, and one skein cannot tell about goes
+    /// on waiting** (SKEIN-2164), "Restart now" or not.
+    ///
+    /// What would make it fail: a deleted box read as one skein cannot tell about (the run never ends,
+    /// and no other can begin), or the other way round (a box that may be working is passed over, or
+    /// restarted unseen).
+    #[test]
+    fn a_box_deleted_while_it_waits_does_not_keep_the_run_open() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_HOME", home.join("home"));
+        let home = home.join("home");
+        let fleet = Fake::default();
+        for n in ["gone", "hid"] {
+            fleet.put(n, 1, true);
+        }
+        begin(&home, &fleet);
+        pass(at(0), &fleet).unwrap();
+        fleet.boxes.borrow_mut().remove("gone");
+        fleet.unseen.borrow_mut().insert("hid".into());
+        notice::hurry(&home, at(1)).unwrap();
+        pass(at(2), &fleet).unwrap();
+        assert_eq!(end_of(&home, "gone"), Some(End::Stopped));
+        assert_eq!(end_of(&home, "hid"), None);
+        assert!(fleet.begun().is_empty(), "{:?}", fleet.begun());
+
+        fleet.unseen.borrow_mut().clear();
+        pass(at(4), &fleet).unwrap();
+        fleet.back("hid", at(5));
+        assert!(!notice::read(&home).unwrap().unwrap().standing());
     }
 
     /// **A working box is told and waits; its one ask for more time, filed in its outbox, moves its

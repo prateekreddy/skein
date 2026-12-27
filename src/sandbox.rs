@@ -790,10 +790,17 @@ pub fn initial_attach_argv_as(name: &Name, agent: &str) -> Vec<String> {
     )
 }
 
-/// The most a first task may be, in characters. It reaches the agent on its command line, through
-/// tmux, whose message to its server holds at most 16 KB (`MAX_IMSGSIZE`): 2000 characters of four
-/// bytes each, quoted, stay well inside that beside the rest of the command.
-pub const FIRST_TASK_MAX_CHARS: usize = 2000;
+/// The most a first task may be, in bytes as a shell is given it ([`first_task_bytes`]). It reaches
+/// the agent through tmux, which refuses a command of more than some 16,300 bytes (tried on tmux
+/// 3.6: `MAX_IMSGSIZE` is 16,384, with the message's own header in it), and [`first_task_command`]
+/// has it once, beside some 4,000 of its own. The add dialog's 2000 characters are never more.
+pub const FIRST_TASK_MAX_BYTES: usize = 8000;
+
+/// How long `task` is in the session's command: its bytes, with a `'` as the four that quoting makes
+/// of it.
+fn first_task_bytes(task: &str) -> usize {
+    sh_quote(task).len() - 2
+}
 
 /// Where a first task waits for the box's agent to start: under skein's own home, which no box
 /// reads, so one box cannot put words in another's first prompt.
@@ -801,16 +808,16 @@ fn first_task_path(name: &str) -> PathBuf {
     crate::state::home::first_task(&crate::config::skein_home(), name)
 }
 
-/// Why `task` cannot be a first task, or `Ok` when it can: at most [`FIRST_TASK_MAX_CHARS`] once
+/// Why `task` cannot be a first task, or `Ok` when it can: at most [`FIRST_TASK_MAX_BYTES`] once
 /// trimmed, and no NUL, which no command line can carry. Asked before a box is admitted, so a task
 /// refused makes no box.
 pub fn first_task_fits(task: &str) -> Result<(), String> {
     let task = task.trim();
-    let chars = task.chars().count();
-    if chars > FIRST_TASK_MAX_CHARS {
+    let bytes = first_task_bytes(task);
+    if bytes > FIRST_TASK_MAX_BYTES {
         return Err(format!(
-            "the first task is {chars} characters, and a first task can be at most \
-             {FIRST_TASK_MAX_CHARS}. Shorten it, or put the detail in a file in the repo and name \
+            "the first task is {bytes} bytes, and a first task can be at most \
+             {FIRST_TASK_MAX_BYTES}. Shorten it, or put the detail in a file in the repo and name \
              the file there. No box was made."
         ));
     }
@@ -866,7 +873,11 @@ fn first_task_marker(task: &str) -> String {
     format!("\"$HOME/.skein-first-task-{hex}\"")
 }
 
-/// What the session's shell runs while a first task is pending.
+/// The first task, as the commands of [`FirstTask`] name it.
+const FIRST_TASK_WORDS: &str = "\"$skein_words\"";
+
+/// What the session's shell runs while a first task is pending. A command that says the task reads
+/// it from [`FIRST_TASK_WORDS`].
 struct FirstTask {
     /// The start that opens a new conversation on the task.
     first: String,
@@ -895,6 +906,9 @@ struct FirstTask {
 /// sooner did not start its agent, and `kept` is said (SKEIN-2082). From the second on, the task goes
 /// into the conversation the earlier start left, so an agent that had begun it sees that it did.
 ///
+/// The task itself is in the command once, however often it is used: tmux takes a command only up to
+/// a length ([`FIRST_TASK_MAX_BYTES`], SKEIN-2164).
+///
 /// The wait is a child of the session's shell with none of its streams, so it holds no terminal
 /// open, and it counts nothing once that shell is gone (SKEIN-2097). This ends with the agent's own
 /// status, which the launch guard reads.
@@ -908,7 +922,7 @@ fn first_task_command(task: &str, start: &FirstTask) -> String {
         given_up,
     } = start;
     format!(
-        "skein_task={marker}; skein_runs=$(cat \"$skein_task.due\" 2>/dev/null); \
+        "skein_words={words}; skein_task={marker}; skein_runs=$(cat \"$skein_task.due\" 2>/dev/null); \
          if [ ! -e \"$skein_task\" ] && [ \"${{#skein_runs}}\" -ge {FIRST_TASK_GIVEN} ]; then \
          {given_up}; mv \"$skein_task.due\" \"$skein_task\"; fi; \
          if [ -e \"$skein_task\" ]; then {otherwise}; else \
@@ -920,7 +934,8 @@ fn first_task_command(task: &str, start: &FirstTask) -> String {
          if [ \"$skein_first\" != 0 ] && [ ! -e \"$skein_task\" ] && skein_soon; then {first}; skein_first=$?; fi; \
          kill \"$skein_wait\" 2>/dev/null; if [ ! -e \"$skein_task\" ]; then \
          if [ \"$skein_first\" != 0 ] && skein_soon; then printf %s \"$skein_runs\" >\"$skein_task.due\"; {kept}; \
-         else printf %s \"${{skein_runs}}x\" >\"$skein_task.due\"; fi; fi; (exit \"$skein_first\"); fi"
+         else printf %s \"${{skein_runs}}x\" >\"$skein_task.due\"; fi; fi; (exit \"$skein_first\"); fi",
+        words = sh_quote(task),
     )
 }
 
@@ -993,8 +1008,8 @@ fn agent_session_shell(
         &crate::runtime::box_guide_under(&crate::util::fleet_root()),
     );
     // **A first task is the first session's prompt and no other's** (SKEIN-1675). Substituted
-    // after `{box}` and `{plugin}`, so nothing the owner typed is read as either, and shell-quoted,
-    // so it reaches the agent as the words typed. Every session is made with it until the agent
+    // by the variable that holds the words typed, so nothing the owner typed is read as `{box}`,
+    // `{plugin}` or shell. Every session is made with it until the agent
     // says it took it, which the box records ([`first_task_command`]).
     let task = pending_first_task(name);
     let kept = format!(
@@ -1005,14 +1020,14 @@ fn agent_session_shell(
         Some(task) => {
             let on_task = |command| {
                 crate::runtime::for_box_with(command, name, &plugin)
-                    .replace("{prompt}", &sh_quote(task))
+                    .replace("{prompt}", FIRST_TASK_WORDS)
             };
             let given_up = format!(
-                "printf '%s\\n' {}",
+                "printf '%s%s\\n' {} {FIRST_TASK_WORDS}",
                 sh_quote(&format!(
                     "skein: {agent} was started on the first task this box was given \
                      {FIRST_TASK_GIVEN} times and never said that it took it, so it is not given \
-                     again. If it is not done, send it yourself: {task}"
+                     again. If it is not done, send it yourself: "
                 ))
             );
             let start = FirstTask {
@@ -2518,6 +2533,8 @@ mod tests {
         agentless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, the fleet cannot see the repo's store.
         storeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// While set, the repo is archived as the box comes up.
+        archives: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, a launch cannot give the box the GitHub broker, and routes it direct.
         routeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         _crossing: crate::place::seam::Installed,
@@ -2569,6 +2586,8 @@ mod tests {
         let no_store = storeless.clone();
         let routeless = Arc::new(AtomicBool::new(false));
         let no_route = routeless.clone();
+        let archives = Arc::new(AtomicBool::new(false));
+        let archive = archives.clone();
         let at = home.to_path_buf();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
@@ -2605,6 +2624,9 @@ mod tests {
                         fs::create_dir_all(route.parent().unwrap()).unwrap();
                         fs::write(route, if direct { "direct\n" } else { "broker\n" }).unwrap();
                         *session = Some(listen());
+                        if archive.load(Ordering::SeqCst) {
+                            crate::repos::archive_repo("thing", &[], &[], |_| Ok(())).unwrap();
+                        }
                         by.lock().unwrap().push(std::thread::current().id());
                         format!(
                             "echo 'SKEIN_LAUNCHER {}'; echo 'SKEIN_ANCHOR 5001'",
@@ -2652,6 +2674,7 @@ mod tests {
             unstoppable,
             agentless,
             storeless,
+            archives,
             routeless,
             _crossing: crossing,
             _env: env,
@@ -2770,6 +2793,40 @@ mod tests {
             why.contains("the box is up") && why.contains("no agent here"),
             "{why}"
         );
+    }
+
+    /// **A box whose repo is archived while it starts does not come up** (SKEIN-2164), nor one whose
+    /// repo began to move, which archives it: not launched when the archive came before that, and
+    /// ended when it came as the box did. The archive itself passed over it, as a box not running.
+    ///
+    /// What would make it fail: the flag not asked again before the launch, or not once the box is up.
+    #[test]
+    fn a_box_whose_repo_is_archived_while_it_starts_does_not_come_up() {
+        use crate::fleet::steps::{in_place::with_one_first, Left};
+        let _g = env_lock();
+        let archived = |why: String| assert!(why.contains("thing, which is archived"), "{why}");
+
+        let fleet = one_box(false, || {});
+        let first = crate::fleet::StartStep {
+            key: "made-up",
+            doing: "Doing what a test made up",
+            what_to_do: "Nothing.",
+            left: Left::Nothing,
+            before_stop: true,
+            not_for: &[],
+            run: |_| crate::repos::archive_repo("thing", &[], &[], |_| Ok(())).map(drop),
+        };
+        archived(with_one_first(first, || fleet.start()).expect_err("archived before the launch"));
+        assert!(fleet.launched_by.lock().unwrap().is_empty());
+        drop(fleet);
+
+        let fleet = one_box(false, || {});
+        fleet
+            .archives
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        archived(fleet.start().expect_err("archived as it came up"));
+        assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
+        assert_eq!(crate::fleet::is_up("thing-x"), Some(false), "it runs on");
     }
 
     /// **A start asked for while its box is being restarted waits for the restart, and the box is
@@ -5326,14 +5383,85 @@ mod tests {
             !later.iter().any(|a| a.contains("fix the")),
             "a later session opened on the first task again: {later:?}"
         );
+    }
 
-        let fits = first_task_fits(&"é".repeat(FIRST_TASK_MAX_CHARS));
-        assert_eq!(
-            fits,
-            Ok(()),
-            "the limit is counted in bytes, not characters"
+    /// **The longest first task there can be reaches its agent, whatever it is written in**
+    /// (SKEIN-2164): at the first start, at one that puts it to the conversation there is, and when it
+    /// is given up on, where the person is told it. One byte more is refused.
+    ///
+    /// Runs the real shell against a `tmux` that refuses a command as long as the real one does, and
+    /// names a box as long as a name can be. Characters of three and of four bytes, and quotes, each
+    /// of which a shell needs four bytes for.
+    ///
+    /// What would make it fail: the task in the command more than once, or its limit counted in
+    /// characters or without what quoting adds.
+    #[test]
+    fn the_longest_first_task_is_not_too_long_for_tmux() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &*dir);
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        // What tmux 3.6 takes: 16,384 bytes with its header, each argument and its end.
+        crate::testutil::write_executable(
+            bin.join("tmux"),
+            "#!/bin/bash\nLC_ALL=C\ncase \"$1\" in\n  has-session) exit 1 ;;\n  new-session)\n    \
+             n=0; for a; do n=$((n + ${#a} + 1)); done\n    \
+             [ $n -le 16364 ] || { echo 'command too long' >&2; exit 1; }\n    \
+             exec sh -c \"$5\" ;;\nesac\n",
         );
-        assert!(first_task_fits(&"é".repeat(FIRST_TASK_MAX_CHARS + 1)).is_err());
+        crate::testutil::write_executable(
+            bin.join("claude"),
+            format!(
+                "#!/bin/sh\nfor last; do :; done\nprintf %s \"$last\" >'{}'\n",
+                dir.join("given").display()
+            ),
+        );
+        let name = format!("thing-{}", "x".repeat(50));
+        let runtime = resolve_runtime("claude");
+        for one in ["中", "🙂", "'", "a"] {
+            let home = dir.join(format!("home-{}", one.len() + usize::from(one == "'")));
+            fs::create_dir_all(&home).unwrap();
+            let task = one.repeat(FIRST_TASK_MAX_BYTES / first_task_bytes(one));
+            assert!(first_task_fits(&format!("{task}{one}")).is_err(), "{one}");
+            give_first_task(&name, &task).unwrap();
+            for start in 0..=FIRST_TASK_GIVEN {
+                let _ = fs::remove_file(dir.join("given"));
+                let shell = agent_session_shell(
+                    &sandbox_itself(&name),
+                    &name,
+                    runtime,
+                    "skein-agent",
+                    runtime.interactive_resume,
+                    false,
+                    OnceCreated::Leave,
+                );
+                let out = crate::testutil::box_shell(&dir)
+                    .arg("-c")
+                    .arg(shell)
+                    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                    .env("HOME", &home)
+                    .current_dir(&home)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stdout).into_owned();
+                let given = fs::read_to_string(dir.join("given")).unwrap_or_else(|_| {
+                    panic!(
+                        "{one}, start {start}: the agent never started: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                });
+                match start < FIRST_TASK_GIVEN {
+                    true => assert!(given == task, "{one}, start {start}: another prompt"),
+                    false => assert!(
+                        said.contains(&format!("send it yourself: {task}\n")),
+                        "{one}: the task given up on is not said"
+                    ),
+                }
+            }
+        }
     }
 
     /// **A refused box name or runtime says what to do next** (SKEIN-752): the name's grammar and
@@ -5648,19 +5776,21 @@ mod tests {
         assert_eq!(thing.says(":"), "later");
     }
 
-    /// **The add dialog's field stops where the server does**: the length the page's bundle
-    /// gives the first-task field is `FIRST_TASK_MAX_CHARS`, asked of the bundle in node.
+    /// **The add dialog's field takes nothing the server refuses**: as many characters as the page's
+    /// bundle gives the first-task field, asked of the bundle in node, are never more bytes than
+    /// `FIRST_TASK_MAX_BYTES`, at the four that the longest character and a quote each are.
     ///
-    /// What would make it fail: `FIRST_TASK_MAX_CHARS` or `ADD_REPO_FIRST_TASK_MAX` changed alone.
+    /// What would make it fail: `ADD_REPO_FIRST_TASK_MAX` raised, or `FIRST_TASK_MAX_BYTES` lowered,
+    /// alone.
     #[test]
-    fn the_add_dialog_states_the_first_task_limit_the_server_enforces() {
+    fn the_add_dialog_takes_no_first_task_the_server_refuses() {
         let Some(page) = crate::cockpit::bundle_says("ADD_REPO_FIRST_TASK_MAX") else {
             crate::testutil::skip("no node on this machine to run the cockpit bundle");
             return;
         };
         assert_eq!(
-            page,
-            FIRST_TASK_MAX_CHARS.to_string(),
+            page.parse().ok().map(|chars: usize| chars * 4),
+            Some(FIRST_TASK_MAX_BYTES),
             "the add dialog's first-task field stops at a length the server does not"
         );
     }

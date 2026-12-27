@@ -63,8 +63,8 @@ static STEPS: &[StartStep] = &[
     StartStep {
         key: "fleet",
         doing: "Bringing the fleet sandbox into line and checking it can see the repo's store",
-        what_to_do: "Nothing was made for this box. The reason says whether the fleet sandbox \
-                     would not come up or cannot see the store; fix that, then start it again.",
+        what_to_do: "Nothing was made or changed for this box. The reason says whether the fleet \
+                     sandbox would not come up or cannot see the store; fix that, then start it again.",
         left: Left::Nothing,
         before_stop: true,
         not_for: &[(
@@ -77,8 +77,8 @@ static STEPS: &[StartStep] = &[
     StartStep {
         key: "mirror",
         doing: "Refreshing the repo's mirror",
-        what_to_do: "Nothing was made for this box: the fleet sandbox did not answer. Start it \
-                     again; if it repeats, the sandbox itself is not answering, which nothing on \
+        what_to_do: "Nothing was made or changed for this box: the fleet sandbox did not answer. \
+                     Start it again; if it repeats, the sandbox itself is not answering, which nothing on \
                      this box changes.",
         left: Left::Nothing,
         before_stop: true,
@@ -156,7 +156,7 @@ static STEPS: &[StartStep] = &[
     },
 ];
 
-fn steps() -> &'static [StartStep] {
+pub(super) fn steps() -> &'static [StartStep] {
     #[cfg(test)]
     if let Some(steps) = in_place::STEPS.with(|s| s.get()) {
         return steps;
@@ -374,6 +374,18 @@ impl<'a> Start<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Refuse to go on once the box's repo is archived, which a move to another machine does too.
+    ///
+    /// Asked before the launch and again once the box is up (SKEIN-2164), since minutes can pass
+    /// between [`Self::admit`] and the one, and an archive stops only what it finds running: it writes
+    /// the flag and then looks, and this start is up and then looks, so one of the two sees the other.
+    fn unless_archived(&self) -> Result<(), String> {
+        match self.repo {
+            Some(repo) => crate::repos::refuse_if_archived(&repo.id, self.name),
+            None => Ok(()),
+        }
     }
 
     fn walk(&mut self) -> Result<(), String> {
@@ -667,6 +679,7 @@ fn launch(s: &mut Start) -> Result<(), String> {
             })?,
         )
     } else {
+        s.unless_archived()?;
         // From the launch to the record, settled however it ends (SKEIN-1893): the sweep is wrong
         // the moment the launcher runs, and the provisioning after it takes minutes.
         performing(crate::operation::BoxLifecycle::Relaunch, || new_session(s))?
@@ -695,7 +708,6 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
             (s.tell)(&launcher_not_refreshed(&s.sandbox, name, &e));
         }
     }
-    forget_turn_state(name);
     if s.kind.asked() {
         // Two minutes' budget, and the launcher covers the mounts, makes the cgroup and starts tmux
         // before it reports, so there is nothing to see until it is done.
@@ -744,6 +756,11 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
         &s.placement(&spec, &said, (ns_pid, generation, ns_start))?,
     )?;
     s.anchor = (ns_pid, ns_start);
+    if let Err(archived) = s.unless_archived() {
+        end_session(&fleet, name, &shared_record(name).unwrap_or_default())
+            .map_err(|why| format!("{archived} Its session came up meanwhile, and {why}"))?;
+        return Err(archived);
+    }
     if s.kind == Kind::Reopened {
         // That the session was gone, and not why: a cycled sandbox is the common cause, and a killed
         // server or an OOM'd box reach here identically.

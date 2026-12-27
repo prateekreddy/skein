@@ -351,14 +351,23 @@ pub const ROOTLESS_DOCKER_UNIT: &str = "/etc/systemd/user/docker.service";
 /// answering. `docker ps` needs dockerd, and a wedged dockerd is one of the ways a box's container
 /// got out of hand in the first place — so the kill is aimed at the box's own subtree under the
 /// shared parent, which reaches the container's processes with dockerd out of the picture. After a
-/// `docker stop` that worked, the subtree is empty and the write ends nothing.
+/// `docker stop` that worked, the subtree is empty and the write ends nothing. One that hangs answers
+/// nothing for ever, so every `docker` here has a time limit ([`DOCKER_ANSWERS_SECS`], SKEIN-2164).
+///
+/// **A container that takes long to stop is left to the daemon.** It may have a grace period of
+/// minutes, and the daemon ends it when that is over whether or not anyone waits. So when the wait
+/// here is over and the daemon still answers, the box's stop is done and nothing is killed.
 ///
 /// Neither half reaches a container the shim never saw. A box holds the daemon (R11 of docs/decisions/a-box-is-covered-not-enumerated.md says so),
 /// so a container started by talking to the socket directly carries no label and lands in whatever
 /// cgroup it asked for. That is stated rather than closed, and [`unattributed_containers`] is what
 /// keeps it from being silent.
 pub fn box_containers_stop(name: &str) -> String {
-    box_containers_end(name, "ps -q", "stop")
+    let silent = format!(
+        "! {} ps -q >/dev/null 2>&1",
+        docker_within(DOCKER_ANSWERS_SECS)
+    );
+    box_containers_end(name, "ps -q", "stop", &silent)
 }
 
 /// Remove the containers a box started: what destroying a box does (the owner, 2026-12-15: "when
@@ -370,18 +379,37 @@ pub fn box_containers_stop(name: &str) -> String {
 /// to keep, and the box that made it is no longer there to ask. The cgroup backstop is the same as
 /// [`box_containers_stop`]'s, for the same reason.
 pub fn box_containers_remove(name: &str) -> String {
-    box_containers_end(name, "ps -aq", "rm -f")
+    box_containers_end(name, "ps -aq", "rm -f", "true")
+}
+
+/// How long a stop or a delete waits for the daemon to list containers. One that takes longer is not
+/// answering.
+pub(super) const DOCKER_ANSWERS_SECS: u32 = 10;
+
+/// How long a stop or a delete waits for the daemon to end a box's containers.
+pub(super) const DOCKER_ENDS_SECS: u32 = 20;
+
+/// The docker CLI with a time limit, for a script.
+fn docker_within(secs: u32) -> String {
+    format!("timeout -k 2 {secs} {}", sh_quote(&docker_program()))
 }
 
 /// The shared shape of [`box_containers_stop`] and [`box_containers_remove`]: find the box's
-/// containers by [`CONTAINER_LABEL`], end them with `verb`, then the cgroup backstop.
-fn box_containers_end(name: &str, list: &str, verb: &str) -> String {
+/// containers by [`CONTAINER_LABEL`], end them with `verb`, then the cgroup backstop. When `verb`
+/// ran out of its time (124), the backstop runs only if the shell test `kill_if` says so.
+fn box_containers_end(name: &str, list: &str, verb: &str, kill_if: &str) -> String {
     format!(
-        "if command -v {docker} >/dev/null 2>&1; then \
-           {docker} {list} --filter {filter} 2>/dev/null | xargs -r {docker} {verb} >/dev/null 2>&1 || true; \
+        "boxed=\"\"; ended=0; \
+         if command -v {docker} >/dev/null 2>&1; then \
+           boxed=\"$({ask} {list} --filter {filter} 2>/dev/null)\"; \
+           if [ -n \"$boxed\" ]; then {end} {verb} $boxed >/dev/null 2>&1; ended=$?; fi; \
          fi; \
-         {{ echo 1 > {kill}; }} 2>/dev/null || sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true",
+         if [ \"$ended\" != 124 ] || {kill_if}; then \
+           {{ echo 1 > {kill}; }} 2>/dev/null || sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true; \
+         fi",
         docker = sh_quote(&docker_program()),
+        ask = docker_within(DOCKER_ANSWERS_SECS),
+        end = docker_within(DOCKER_ENDS_SECS),
         filter = sh_quote(&format!("label={CONTAINER_LABEL}={name}")),
         kill = sh_quote(&format!("{}/cgroup.kill", box_container_cgroup(name))),
     )
@@ -397,14 +425,15 @@ fn box_containers_end(name: &str, list: &str, verb: &str) -> String {
 pub fn unattributed_containers() -> String {
     format!(
         "if command -v {docker} >/dev/null 2>&1; then \
-           orphans=\"$({docker} ps --filter label={label} --format '{{{{.Names}}}}' 2>/dev/null)\"; \
-           all=\"$({docker} ps --format '{{{{.Names}}}}' 2>/dev/null)\"; \
+           orphans=\"$({ask} ps --filter label={label} --format '{{{{.Names}}}}' 2>/dev/null)\" \
+             && all=\"$({ask} ps --format '{{{{.Names}}}}' 2>/dev/null)\" || all=\"\"; \
            for c in $all; do \
              case \" $orphans \" in *\" $c \"*) continue ;; esac; \
              echo \"skein: container $c belongs to no box skein can name, so stopping a box does not stop it\" >&2; \
            done; \
          fi",
         docker = sh_quote(&docker_program()),
+        ask = docker_within(DOCKER_ANSWERS_SECS),
         label = CONTAINER_LABEL,
     )
 }
@@ -1729,6 +1758,69 @@ exit 0
             all(&[("stackb-cache-1", "running")]),
             "destroying web-a did not remove exactly its own containers"
         );
+    }
+
+    /// **A Docker that answers nothing holds up neither a stop nor a delete, and a container that is
+    /// slow to stop is left to it** (SKEIN-2164). The real scripts, with each time limit cut to one
+    /// second: one with no limit hangs here as it would in a fleet, and is ended as a failure.
+    ///
+    /// What would make it fail: a `docker` with no `timeout` before it (the script never ends); the
+    /// kill of the box's containers not reached, or the box's files left, after a daemon said nothing;
+    /// or the kill made while the daemon is still stopping a container that has its own time to do it.
+    #[test]
+    fn a_docker_that_hangs_holds_up_no_stop_and_a_slow_container_is_not_killed() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_TEST_DOCKER", dir.join("docker"));
+        pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
+        pins.set("SKEIN_FLEET_ROOT", dir.join("placed"));
+        let name = crate::util::Name::new("web-a").unwrap();
+        let rec = crate::place::PlaceRecord {
+            sock: dir.join("session.sock").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let kill = dir.join("cgroup/skein/containers/web-a/cgroup.kill");
+        std::fs::create_dir_all(kill.parent().unwrap()).unwrap();
+        let root = dir.join("placed/web-a");
+        let hangs = "case \"$1\" in ps|stop|rm) exec sleep 60 ;; *) not_told ;; esac";
+        let slow = "case \"$1\" in ps) echo c1 ;; stop|rm) exec sleep 60 ;; *) not_told ;; esac";
+        let stop = crate::fleet::stop_script("web-a", &rec);
+        let delete = crate::sandbox::destroy_script(&name, &rec);
+        for (case, docker, script, killed) in [
+            ("a stop, Docker hung", hangs, &stop, true),
+            ("a delete, Docker hung", hangs, &delete, true),
+            ("a stop, a slow container", slow, &stop, false),
+            ("a delete, a slow container", slow, &delete, true),
+        ] {
+            let _docker = crate::testutil::docker_stand_in(dir.join("docker"), docker);
+            std::fs::write(&kill, "").unwrap();
+            std::fs::create_dir_all(root.join("tree")).unwrap();
+            assert!(!script.contains("/sys/fs/cgroup"), "{script}");
+            let ended = std::process::Command::new("timeout")
+                .args(["30", "bash", "-c"])
+                .arg(format!(
+                    "sudo() {{ \"$@\"; }}\n\
+                     timeout() {{ [ \"$1\" = -k ] || return 99; shift 3; command timeout 1 \"$@\"; }}\n\
+                     {script}\n"
+                ))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert_eq!(ended.code(), Some(0), "{case}: it did not end by itself");
+            assert_eq!(
+                std::fs::read_to_string(&kill).unwrap().trim() == "1",
+                killed,
+                "{case}: whether the box's containers were killed"
+            );
+            assert_eq!(
+                root.exists(),
+                case.starts_with("a stop"),
+                "{case}: the box's files"
+            );
+        }
     }
 
     /// **A test that has not named a docker is refused, and one that has gets that docker**

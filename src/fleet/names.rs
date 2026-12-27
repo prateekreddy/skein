@@ -215,6 +215,10 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
         }
         held => held.map_err(Refused::Bad)?,
     };
+    // One asked for whose command has written nothing yet: this would take away what it was given.
+    if start_in_progress(key) {
+        return Err(Refused::Taken(format!("{key} is already starting.")));
+    }
     // A census that failed refuses the create: a box made over one skein could not see would share
     // its checkout and its state directory.
     let taken = name_taken(key).map_err(|why| {

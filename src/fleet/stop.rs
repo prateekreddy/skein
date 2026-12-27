@@ -253,16 +253,21 @@ const STILL_RUNNING: &str = "SKEIN_STILL_RUNNING";
 /// What it prints when the box's socket could not be asked, so the session may still be running.
 const CANNOT_TELL: &str = "SKEIN_CANNOT_TELL";
 
+/// How long a stop may take: the session's own ending, some ten seconds at the longest, and then
+/// every wait for a Docker that does not answer, two seconds over each, so that a stop that worked is
+/// never cut off and read as one that failed (SKEIN-2164): `box_containers_stop` asks it twice and
+/// has it stop them once, and `unattributed_containers` asks twice.
+const STOP_WITHIN: Duration = Duration::from_secs(
+    20 + 4 * (containers::DOCKER_ANSWERS_SECS as u64 + 2) + containers::DOCKER_ENDS_SECS as u64 + 2,
+);
+
 /// Run [`stop_script`] in the sandbox, failing when the session it was to end is still running.
 pub(crate) fn end_session(
     fleet: &Place,
     name: &str,
     rec: &crate::place::PlaceRecord,
 ) -> Result<(), String> {
-    ended(
-        name,
-        &fleet.exec(&stop_script(name, rec), Duration::from_secs(30))?,
-    )
+    ended(name, &fleet.exec(&stop_script(name, rec), STOP_WITHIN)?)
 }
 
 /// End the session of a box with **no placement record**: a start whose launch worked and which

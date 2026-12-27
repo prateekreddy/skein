@@ -124,7 +124,8 @@ const ADD_REPO_FOLDER_MAX_BYTES = 2147483648;
 const FOLDER_MAX_MB = ADD_REPO_FOLDER_MAX_BYTES / (1024 * 1024);
 
 // The longest first task the first box's agent can be given, in characters
-// (`sandbox::FIRST_TASK_MAX_CHARS`; a Rust test asks the bundle for it). The field stops there.
+// (never more than `sandbox::FIRST_TASK_MAX_BYTES`; a Rust test asks the bundle for it). The field
+// stops there.
 const ADD_REPO_FIRST_TASK_MAX = 2000;
 
 // The three things such a repo can start from, as the dialog offers them and the server takes them

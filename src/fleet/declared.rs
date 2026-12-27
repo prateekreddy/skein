@@ -538,6 +538,8 @@ mod tests {
             } else if all.contains("cgroup.kill") {
                 format!(": > {s}", s = stop_at.display())
             } else if all.contains("box-session") {
+                // As the launcher does once it has found nothing running (`boxstart::run`).
+                crate::fleet::forget_turn_state("wedged-box");
                 "echo 'SKEIN_ANCHOR 5001'".to_string()
             } else if all.contains("/proc/4242/stat") || all.contains("/proc/4243/stat") {
                 "echo 'boot-b 900'".to_string()
