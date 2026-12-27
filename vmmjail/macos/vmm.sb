@@ -3,7 +3,7 @@
 ;;
 ;; Checked with a stand-in by vmmjail/tests/seatbelt.rs on a hosted macOS runner. libkrun under it
 ;; is NOT tested: those runners have no nested virtualisation, so Hypervisor.framework and the VMM's
-;; real needs are the Mac trial's to check (own-the-vm.md §10). Applied by vmmjail/src/macos.rs
+;; real needs are the Mac trial's to check. Applied by vmmjail/src/macos.rs
 ;; through `sandbox-exec -p`, with these parameters:
 ;;   IMAGE    the image directory: the VMM, its libraries, the guest kernel and disks (read-only)
 ;;   SHARE    the one shared folder (read-write)

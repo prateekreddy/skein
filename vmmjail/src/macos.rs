@@ -2,8 +2,8 @@
 //! allows only the image, the share, the socket directory and what dyld loads it with.
 //!
 //! `tests/seatbelt.rs` checks it with a stand-in on a hosted macOS runner; libkrun under it is not
-//! tested, since those runners have no nested virtualisation, and is the Mac trial's to check
-//! (own-the-vm.md §10). It applies the profile through `sandbox-exec`, which is deprecated but still shipped; the host
+//! tested, since those runners have no nested virtualisation, and is the Mac trial's to check.
+//! It applies the profile through `sandbox-exec`, which is deprecated but still shipped; the host
 //! program will call `sandbox_init` with the same profile before it boots the guest, once it
 //! exists. Namespaces, Landlock, seccomp and cgroups have no macOS counterpart; Hypervisor.framework
 //! is reached through the binary's `com.apple.security.hypervisor` entitlement.

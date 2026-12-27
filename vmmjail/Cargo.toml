@@ -6,7 +6,7 @@ description = "Starts the VM's monitor process jailed: namespaces, a read-only r
 license = "MIT OR Apache-2.0"
 
 # A crate of its own rather than a module of `skein` or of the warden, because nothing yet decides
-# where the host program that will start the VM lives (own-the-vm.md §8 leaves the warden merge
+# where the host program that will start the VM lives (whether it merges with the warden is
 # open), and because a jail that shares a crate with what it confines shares its mistakes. It
 # depends on `libc` and nothing else: every mechanism here is a system call, and the fewer crates
 # run before the filter is in force, the fewer there are to trust.

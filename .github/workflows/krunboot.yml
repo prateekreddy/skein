@@ -10,7 +10,7 @@ name: krunboot
 #   macos   macos-15: the macOS path (Hypervisor.framework, gvproxy, the Seatbelt jail) builds,
 #           passes clippy and its unit tests, and signs ad hoc with only the hypervisor
 #           entitlement, as the install script will. It is NOT run: hosted macOS runners have no
-#           nested virtualisation, so the boot is the Mac trial's (own-the-vm.md §10).
+#           nested virtualisation, so the boot is the Mac trial's.
 #   boot    ubuntu-24.04, x86_64 with /dev/kvm: builds the image, the jail and skein-krun, then
 #           1. derives the jail's seccomp list again from a quick boot under `--seccomp log` and
 #              strace, and fails if libkrun called anything the list lacks;
@@ -91,7 +91,7 @@ jobs:
         run: cargo test --locked
       - working-directory: krunboot
         run: cargo build --locked --release
-      # Ad hoc, with the one entitlement, as the install script signs it (own-the-vm.md §12).
+      # Ad hoc, with the one entitlement, as the install script signs it.
       - run: |
           codesign -s - -f --entitlements krunboot/macos/entitlements.plist krunboot/target/release/skein-krun
           codesign -d --entitlements - --xml krunboot/target/release/skein-krun > "$RUNNER_TEMP/ent"

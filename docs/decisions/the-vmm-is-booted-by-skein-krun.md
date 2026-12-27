@@ -24,8 +24,8 @@ The VM gets:
 
 **Date.** 2026-12-21 (SKEIN-1999).
 
-**Decided by.** The design in own-the-vm.md §3, §4 and §5, which the owner agreed with the direction
-of (his answers are in its §12); this record is how it was built.
+**Decided by.** The design of the VM, which the owner keeps outside this repository and agreed with the direction
+of; this record is how it was built.
 
 **Why.**
 
@@ -36,7 +36,7 @@ of (his answers are in its §12); this record is how it was built.
   run time and copying its libraries into the jail. 1.19.x was the fallback, and was not needed;
   it also has no way to set virtio-fs cache timeouts, which only 2.0 exposes.
 - *Its own crate.* It compiles 88 packages (krunboot/Cargo.lock) that nothing else in the tree
-  needs, and where the host program that starts the VM finally lives is open (own-the-vm.md §8, the
+  needs, and where the host program that starts the VM finally lives is open (the
   warden merge), so it is a workspace of its own that can be moved whole.
 - *Static, with getrandom's system-call backend.* The jail holds no library directory and no
   `/dev/urandom`; getrandom's default finds getrandom(2) through the dynamic linker, which a static

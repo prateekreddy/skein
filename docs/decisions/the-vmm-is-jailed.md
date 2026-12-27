@@ -12,7 +12,7 @@ Seatbelt profile, `vmmjail/macos/vmm.sb`.
 
 **Date.** 2026-12-21 (SKEIN-2001).
 
-**Decided by.** The design in own-the-vm.md §5, which the owner agreed with the direction of; this
+**Decided by.** The design of the VM, which the owner keeps outside this repository and agreed with; this
 record is how it was built.
 
 **Why.** libkrun's own security model says the VMM acts for the guest with its own host
@@ -39,7 +39,7 @@ The layers are chosen so that each holds without the others:
 ends, however it ends. `skein-fleet stop` and the service still ask the guest to power off first.
 
 **Rootless, on purpose.** The jail runs as the person's own user, through a user namespace, with no
-setuid helper. own-the-vm.md §5 asks for "a dedicated unprivileged uid", which only root can create
+setuid helper. The design asks for "a dedicated unprivileged uid", which only root can create
 and switch to. What a separate uid would add is kept off by the namespaces instead: the jailed
 process sees no other process of the person's (PID namespace), no abstract socket of theirs
 (network namespace) and none of their files (mount namespace, Landlock). If the owner wants the
@@ -100,4 +100,4 @@ symlink swaps during open, rename races, hard links, device nodes). Both run in
 `.github/workflows/vmmjail.yml`, on x86_64 with KVM and on aarch64 without it. On macOS,
 `vmmjail/tests/seatbelt.rs` runs a stand-in under the profile on a hosted runner and shows it reads
 the share and not the person's files; **libkrun under the profile is untested**, because hosted
-macOS runners have no nested virtualisation, and is checked in the Mac trial (own-the-vm.md §10).
+macOS runners have no nested virtualisation, and is checked in the Mac trial.

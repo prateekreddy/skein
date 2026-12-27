@@ -323,7 +323,7 @@ The unit is a **connection**, and it is one card holding both halves:
 - **Gateway URL** — `https://plane.example.com`. This is what a box talks to.
 - **Plane personal token** — used **only here, on the host**, to mint each box its own tracker
   token. A box never receives this one, deliberately: a Plane token can set `assignees` directly,
-  which walks straight around the claim. It is stored in `~/.skein/tokens/<id>` at mode 0600, never
+  which walks straight around the claim. It is stored in `~/.skein/private/tokens/<id>` at mode 0600, never
   in `connections.json`, and there is no route that reads it back — the cockpit is only ever told
   *whether* one is set.
 
@@ -427,8 +427,9 @@ into skein's `config.json`, one setting for the whole fleet; each box
 picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
 is left alone either way.
 
-Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
-mounted shared store. `GET /api/health` exposes dependency/hook failures.
+Skein installs `jq` and mandates `tmux` as the minimal box substrate. Hooks and the
+start run skein's own scripts, read-only to every box; the repo's shared store holds a second copy
+for the agent's own use. `GET /api/health` exposes dependency/hook failures.
 
 ### Restarting every box after an update
 
@@ -485,18 +486,16 @@ skein: asked the fleet for apt (libnss3). Request 20260812-093132-560434 is pend
 skein: it installs for every box once approved in the cockpit; nothing is installed yet.
 ```
 
-Nothing is installed, and the command still fails. The ask lands in a queue in the fleet root
-(`$SKEIN_FLEET_ROOT/.skein/substrate/requests`), the cockpit's Inbox lists it, and the fleet's
-owner approves or denies it there. **Approve** installs it once, for every box, and records it in
+Nothing is installed, and the command still fails. The ask is filed in the box's own outbox, the
+cockpit's Inbox lists it, and the fleet's owner approves or denies it there. **Approve** installs it once, for every box, and records it in
 `~/.skein/substrate.json` on the **host** so a rebuilt sandbox reinstalls it; **Approve once**
 installs it now without recording it. A recorded package that cannot be installed when a box starts
 does not stop the others or the box: the health report names it and says what apt or npm said, and
 the next box start tries it again. Identical asks collapse into one
 decision however many boxes make them, or however often an agent retries.
 
-This is a chokepoint and an audit trail, not a security boundary: any box can already reach the
-fleet agent's token, and skein deliberately puts no wall between boxes. What it buys is that a
-package changing the toolchain under every box does not get installed because one agent decided to.
+This is a chokepoint and an audit trail, not a security boundary: what is approved is installed for
+every box, and skein does not judge what a package does. What it buys is that a package changing the toolchain under every box does not get installed because one agent decided to.
 Package names are validated on both sides of the wire, because a name approved here ends up on a
 command line running as root.
 
@@ -752,7 +751,6 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; a relative path resolves against the server's working directory. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
-| `SKEIN_RESUME_CMD` | one-click "continue" template — `{name}`/`{prompt}`/`{runtime}` substituted | runtime adapter's native headless resume |
 | `SKEIN_NO_API_AUTH` | `1`, `true`, `yes` or `on` turns off the API token check, so every route answers whoever reaches the port (`switch_set` and `authorised`, `src/apiauth.rs`). For a `skein-server` run outside a fleet, by an owner who has some other boundary. **Refused inside a fleet**: a server under the fleet's doorway or inside a box serves only the reason why, because every box shares the cockpit's network (`off_switch_refused`, `src/apiauth.rs`; [Opening the cockpit](../README.md#opening-the-cockpit)) | off |
 | `SKEIN_WARDEN` | `host:port` of the host warden. Set it when the warden was started on another port; the warden's own start line prints the export (`Warden::configured`, `src/warden_client.rs`) | `host.docker.internal:7879` |
 
