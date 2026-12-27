@@ -20,10 +20,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-/// The `sync` gateway a box talks to — its connection's, or empty when it isn't tracked. Trimmed of
-/// a trailing slash so `sync_mcp_url` can append `/mcp` without producing `//mcp`.
-pub fn sync_gateway_for_box(name: &str) -> String {
+/// The `sync` gateway a box talks to — its connection's, or empty when it isn't tracked.
+#[cfg(test)]
+fn sync_gateway_for_box(name: &str) -> String {
     connection_for_box(name)
+        .unwrap()
         .map(|c| c.gateway_url)
         .unwrap_or_default()
 }
@@ -235,7 +236,7 @@ pub fn upsert_connection(
     gateway_url: &str,
     token: Option<&str>,
 ) -> Result<SyncConnection, String> {
-    let url = gateway_url.trim().trim_end_matches('/').to_string();
+    let url = gateway_base(gateway_url).to_string();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("a gateway URL has to start with http:// or https://".into());
     }
@@ -360,17 +361,19 @@ pub fn connection_for_repo(repo: &Repo) -> Option<SyncConnection> {
 /// The repo-level setting is a *default*, and it was the only setting there was — so a box on a
 /// tracked repo was tracked whether or not that made sense for the work, and the only way to say
 /// otherwise was to change the setting for every box of that repo at once.
-pub fn connection_for_box(name: &str) -> Option<SyncConnection> {
-    // Asked about every box on the board's tick, by names read from directories, so the name is
-    // minted here: one that is not a box's has made no choice of its own.
-    if let Some(chosen) = Name::new(name).and_then(|name| box_tracking(&name)) {
+///
+/// `Err` while the box's own answer is there and cannot be read: its repo's would then be a guess.
+pub fn connection_for_box(name: &str) -> Result<Option<SyncConnection>, String> {
+    // By names read from directories too, so the name is minted here: one that is not a box's has
+    // made no choice of its own.
+    let own = Name::new(name).map_or(Ok(None), |name| box_tracking(&name))?;
+    Ok(match own {
         // An empty override is not a missing one: it is "this box does not claim work".
-        let chosen = chosen.trim().to_string();
-        return (!chosen.is_empty())
+        Some(chosen) => (!chosen.is_empty())
             .then(|| load_connections().into_iter().find(|c| c.id == chosen))
-            .flatten();
-    }
-    inherited_connection(name)
+            .flatten(),
+        None => inherited_connection(name),
+    })
 }
 
 /// The connection a box with no choice of its own claims through: its repo's, or the only one there
@@ -435,23 +438,63 @@ fn forget_minted(name: &str) {
     }
 }
 
-/// Every box holding a token minted at `connection`, by name and sorted — what a connection must
-/// not be forgotten under, because its Plane token is the only thing that can revoke theirs.
-/// `Err` while one box's record cannot be read, since that box may be one of them.
-fn boxes_holding_tokens_from(connection: &str) -> Result<Vec<String>, String> {
-    let Ok(entries) = fs::read_dir(crate::state::boxes::root(&skein_home())) else {
-        return Ok(Vec::new());
+/// What the record says of a box that holds no token by skein's own knowledge, read as none by
+/// [`minted_or_why`]. A box with no record at all may be one wired up before skein kept it, and its
+/// token is then looked for at its current connection ([`held_token`]).
+const HOLDS_NONE: &str = "\n";
+
+/// Record that skein knows of no token box `name` holds, so none is looked for: a box that came here
+/// with a repo moved from another machine, where its name may be in use, or whose token was dealt
+/// with when its repo moved away.
+pub(crate) fn record_holds_none(name: &str) {
+    if let Err(why) = record_minted(name, HOLDS_NONE) {
+        eprintln!("skein: could not note that {name} holds no work-tracking token: {why}");
+    }
+}
+
+/// Whether [`record_holds_none`] was the last word on `name`. A file a crash left empty is not.
+fn recorded_as_none(name: &str) -> bool {
+    box_minted_path(name)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|text| text == HOLDS_NONE)
+}
+
+/// Every box skein keeps something for, by name and sorted. `Err` when they cannot be listed, which
+/// is not that there are none.
+fn boxes_kept() -> Result<Vec<String>, String> {
+    let root = crate::state::boxes::root(&skein_home());
+    let cannot =
+        |e: std::io::Error| format!("skein cannot list its boxes ({}: {e})", root.display());
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(cannot(e)),
     };
     let mut names = Vec::new();
-    for name in entries
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-    {
+    for entry in entries {
+        names.extend(
+            entry
+                .map_err(cannot)?
+                .file_name()
+                .to_str()
+                .map(str::to_string),
+        );
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Every box holding a token minted at `connection`, by name and sorted — what a connection must
+/// not be forgotten under, because its Plane token is the only thing that can revoke theirs.
+/// `Err` while the boxes cannot be listed or one's record cannot be read, since that box may be one
+/// of them.
+fn boxes_holding_tokens_from(connection: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for name in boxes_kept().map_err(|why| format!("{why}, so nothing is changed. Try again"))? {
         if minted_to_change(&name)?.as_deref() == Some(connection) {
             names.push(name);
         }
     }
-    names.sort();
     Ok(names)
 }
 
@@ -476,7 +519,7 @@ fn refuse_while_held(id: &str, what: &str) -> Result<(), String> {
 /// token is from, so the revocation would go to the new address, and a gateway there that knows no
 /// such agent reads as nothing left to revoke.
 fn refuse_a_moved_gateway(now: &SyncConnection, url: &str) -> Result<(), String> {
-    let old = now.gateway_url.trim().trim_end_matches('/');
+    let old = gateway_base(&now.gateway_url);
     if old.is_empty() || old == url {
         return Ok(());
     }
@@ -588,6 +631,14 @@ fn drop_pending(name: &str, connection: &str) -> Result<(), String> {
     update_pending(|list| list.retain(|(b, c)| !(b == name && c == connection)))
 }
 
+/// Whether the token `connection` gave `name` is still in the queue. A queue that cannot be read is
+/// one nothing has been taken from.
+fn still_waiting(name: &str, connection: &str) -> bool {
+    pending_revocations().map_or(true, |list| {
+        list.iter().any(|(b, c)| b == name && c == connection)
+    })
+}
+
 /// Whether `name` holds a token on record from `connection`.
 fn holds_from(name: &str, connection: &str) -> bool {
     minted_or_why(name).is_ok_and(|at| at.as_deref() == Some(connection))
@@ -620,12 +671,19 @@ fn drop_pending_if_held(name: &str, connection: &str) -> Result<(), String> {
 /// its agent, and the revocation would retire the token the box is using now. One for a box whose
 /// record cannot be read is left for a later pass, for the same reason. `Err` while the queue cannot
 /// be read.
+///
+/// One for a box whose repo has moved to another machine is left, and never tried: the box there may
+/// be using that agent ([`moved_away`]). A gateway that did not answer is asked nothing more in this
+/// pass ([`Silent`]).
 pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut refused = std::collections::BTreeSet::new();
+    let mut silent = Silent::default();
     for (name, connection) in pending_revocations()? {
         // Not beside a wiring of the box, whose record says it was given a newer token.
-        let done = alone_with_token(&name, || retry_one(&name, &connection, &mut refused));
+        let done = alone_with_token(&name, || {
+            retry_one(&name, &connection, &mut refused, &mut silent)
+        });
         said.extend(done);
     }
     *lock_refused() = refused;
@@ -638,7 +696,13 @@ fn retry_one(
     name: &str,
     connection: &str,
     refused: &mut std::collections::BTreeSet<String>,
+    silent: &mut Silent,
 ) -> Option<String> {
+    // The pass listed the queue before it was alone with the box: a wiring since has settled this
+    // entry, and its token would be the one revoked.
+    if !still_waiting(name, connection) || moved_away(name) != Ok(false) {
+        return None;
+    }
     if minted_or_why(name).ok()?.as_deref() == Some(connection) {
         let _ = drop_pending_if_held(name, connection);
         return None;
@@ -649,7 +713,7 @@ fn retry_one(
     if refused.contains(connection) {
         return None;
     }
-    let done = match revoke_at(name, &conn, true) {
+    let done = match silent.revoke_at(name, &conn, true) {
         Ok(()) => format!("revoked the work-tracking token {connection} gave {name}, on a retry"),
         Err(NotRevoked::NoSuchAgent(_)) => format!(
             "stopped trying to revoke the work-tracking token {connection} gave {name}: that \
@@ -659,7 +723,7 @@ fn retry_one(
             refused.insert(connection.to_string());
             return None;
         }
-        Err(NotRevoked::NotNow(_)) => return None,
+        Err(NotRevoked::NoAnswer(_) | NotRevoked::NotNow(_)) => return None,
     };
     drop_pending(name, connection).ok().map(|()| done)
 }
@@ -749,7 +813,7 @@ fn connection_is_gone(id: &str) -> bool {
 
 /// A work-tracking token that was not revoked: whose it is and why.
 #[derive(Debug)]
-struct LeftToken {
+pub(crate) struct LeftToken {
     /// The connection to try again at; `None` when skein cannot tell, or no longer has it.
     connection: Option<String>,
     /// skein has a record of minting it. Without one the token is a guess from the box's current
@@ -814,7 +878,9 @@ enum NotRevoked {
     NoSuchAgent(String),
     /// The connection's own Plane token was refused, or it has none.
     TokenRefused(String),
-    /// Anything else: the gateway is down, busy, or answered as something other than a gateway.
+    /// The gateway could not be reached, or did not answer in time.
+    NoAnswer(String),
+    /// Anything else: the gateway is busy, or answered as something other than a gateway.
     NotNow(String),
 }
 
@@ -822,9 +888,227 @@ impl std::fmt::Display for NotRevoked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (NotRevoked::NoSuchAgent(why)
         | NotRevoked::TokenRefused(why)
+        | NotRevoked::NoAnswer(why)
         | NotRevoked::NotNow(why)) = self;
         f.write_str(why)
     }
+}
+
+/// The gateways that did not answer while several tokens are revoked one after another, each with
+/// why: one is asked once, not once a token, since each question waits to its time limit.
+#[derive(Default)]
+struct Silent(std::collections::BTreeMap<String, String>);
+
+impl Silent {
+    /// [`revoke_at`], unless its gateway has already not answered.
+    fn revoke_at(
+        &mut self,
+        agent: &str,
+        conn: &SyncConnection,
+        recorded: bool,
+    ) -> Result<(), NotRevoked> {
+        let gateway = gateway_base(&conn.gateway_url);
+        if let Some(why) = self.0.get(gateway) {
+            return Err(NotRevoked::NoAnswer(why.clone()));
+        }
+        let done = revoke_at(agent, conn, recorded);
+        if let Err(NotRevoked::NoAnswer(why)) = &done {
+            self.0.insert(gateway.to_string(), why.clone());
+        }
+        done
+    }
+}
+
+/// **Whether box `name`'s repo has moved to another machine and arrived there** (SKEIN-2169), from
+/// when on nothing of the box's is revoked here. The gateway names a token by its agent, which is the
+/// box's name, so the box there, wired up under the same account, holds the token a revocation from
+/// here would retire. `Err` while the repo list cannot be read, and then nothing is asked either.
+fn moved_away(name: &str) -> Result<bool, String> {
+    crate::repos::read_repos_or_why()?;
+    Ok(repo_for_box(name)
+        .and_then(|repo| repo.moving)
+        .is_some_and(|on| on.arrived))
+}
+
+/// Every box of repo `repo` that skein keeps something for, and every one gone that has a token in
+/// the queue.
+fn boxes_with_tokens(repo: &str) -> Result<Vec<String>, String> {
+    let mut names = boxes_kept()?;
+    names.extend(pending_revocations()?.into_iter().map(|(name, _)| name));
+    names.retain(|name| repo_for_box(name).is_some_and(|r| r.id == repo));
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Whether there is a box `name` here, not only what a deleted one leaves.
+fn is_here(name: &str) -> bool {
+    crate::place::shared_record(name).is_some() || PathBuf::from(fleet_root()).join(name).is_dir()
+}
+
+/// [`held_token`] for a box whose repo moved: a token skein has no record of is looked for only
+/// where there is a box.
+fn held_by_moved(name: &str) -> Result<Option<HeldToken>, LeftToken> {
+    let held = held_token(name)?;
+    Ok(held.filter(|held| held.recorded || is_here(name)))
+}
+
+/// **Revoke what the boxes of `repo` hold, as its arrival on another machine is recorded** and
+/// before that machine is told (`repos::record_arrival`): none of its boxes has started there, so
+/// none has a token there yet. Each is asked for once. One that could not be revoked stays on record
+/// or in the queue, where nothing asks for it again ([`moved_away`]), and [`left_by_move`] names it.
+pub(crate) fn revoke_for_arrival(repo: &str) {
+    let names = match boxes_with_tokens(repo) {
+        Ok(names) => names,
+        Err(why) => return eprintln!("skein: no work-tracking token of {repo} was revoked: {why}"),
+    };
+    let mut silent = Silent::default();
+    for name in names {
+        alone_with_token(&name, || revoke_all_of(&name, &mut silent));
+    }
+}
+
+/// Revoke the token box `name` holds and each of its own in the queue, for [`revoke_for_arrival`].
+fn revoke_all_of(name: &str, silent: &mut Silent) {
+    let none_left = match held_by_moved(name) {
+        Ok(None) => true,
+        Ok(Some(HeldToken { conn, recorded })) => match silent.revoke_at(name, &conn, recorded) {
+            Ok(()) => true,
+            // No record of one and none there: it never had one.
+            Err(NotRevoked::NoSuchAgent(_)) => !recorded,
+            Err(_) => false,
+        },
+        Err(_) => false,
+    };
+    if none_left && is_here(name) {
+        record_holds_none(name);
+    }
+    let conns = load_connections();
+    for (_, at) in pending_revocations()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(b, _)| b == name)
+    {
+        let Some(conn) = conns.iter().find(|c| c.id == at) else {
+            continue;
+        };
+        if let Ok(()) | Err(NotRevoked::NoSuchAgent(_)) = silent.revoke_at(name, conn, true) {
+            let _ = drop_pending(name, &at);
+        }
+    }
+}
+
+/// Whether box `name` may still hold a token given here, or have one in the queue.
+fn may_be_live(name: &str) -> bool {
+    pending_revocations().is_ok_and(|list| list.iter().any(|(b, _)| b == name))
+        || !matches!(held_by_moved(name), Ok(None))
+}
+
+/// What the person has to know of the tokens of `names`, which skein leaves as they are because
+/// their repo moved.
+fn if_not_wired_there(names: &[String]) -> String {
+    let all = crate::util::and_list(names);
+    match names {
+        [one] => format!(
+            "{one} may use that agent on the machine its repo moved to. If it is not wired up \
+             there, revoke the agent {one} at its tracker by hand"
+        ),
+        _ => format!(
+            "{all} may use those agents on the machine their repo moved to. Revoke by hand, at its \
+             tracker, the agent of each that is not wired up there"
+        ),
+    }
+}
+
+fn left_as_is(names: &[String]) -> String {
+    let (tokens, are) = match names {
+        [_] => ("token", "it is"),
+        _ => ("tokens", "they are"),
+    };
+    format!(
+        "skein left any work-tracking {tokens} given here to {} as {are}, since {}",
+        crate::util::and_list(names),
+        if_not_wired_there(names)
+    )
+}
+
+/// **What is left to say of the tokens of repo `repo`, which moved to another machine**: the boxes
+/// that may still hold one given here, which skein does not ask for again. `None` when none does.
+/// Read from the records each time, so it is as true of a move an earlier skein recorded and of one
+/// cut short while its tokens were being revoked.
+pub fn left_by_move(repo: &str) -> Option<String> {
+    let names = match boxes_with_tokens(repo) {
+        Ok(names) => names,
+        Err(why) => {
+            return Some(format!(
+                "skein cannot tell which boxes of {repo} still hold a work-tracking token given \
+                 here ({why})."
+            ))
+        }
+    };
+    let left: Vec<String> = names.into_iter().filter(|n| may_be_live(n)).collect();
+    (!left.is_empty()).then(|| format!("{}.", left_as_is(&left)))
+}
+
+/// Forget what skein holds of box `name`'s tokens and ask the gateway nothing, for a box whose repo
+/// moved away. Answers whether one may still be live.
+fn let_go(name: &str) -> bool {
+    let live = may_be_live(name);
+    record_holds_none(name);
+    if let Err(why) = update_pending(|list| list.retain(|(b, _)| b != name)) {
+        eprintln!("skein: {name}'s old work-tracking tokens stay queued to be revoked: {why}");
+    }
+    live
+}
+
+/// [`let_go`] for a box deleted with the copy a move left here, and what is left to say of it.
+pub(crate) fn let_go_of_deleted(name: &str) -> Option<String> {
+    let live = let_go(name);
+    forget_minted(name);
+    live.then(|| left_as_is(&[name.to_string()]))
+}
+
+/// The boxes of moved repo `repo` that may still have a token given here, `boxes` left out: deleted
+/// before it moved.
+pub(crate) fn others_with_tokens(repo: &str, boxes: &[String]) -> Vec<String> {
+    let mut names = boxes_with_tokens(repo).unwrap_or_default();
+    names.retain(|name| !boxes.contains(name) && may_be_live(name));
+    names
+}
+
+/// **The boxes of `repo`, brought back from the machine it moved to, hold no token skein knows of**
+/// (`repos::bring_back`): one given before the move is revoked, or replaced there, and its name may
+/// be in use there still. Answers what to say of it, when any of them claims work through a tracker.
+pub(crate) fn let_go_of_brought_back(repo: &str) -> Result<Option<String>, String> {
+    let (mut again, mut live) = (Vec::new(), Vec::new());
+    for name in boxes_with_tokens(repo)? {
+        let here = is_here(&name);
+        let tracked = !matches!(connection_for_box(&name), Ok(None));
+        if let_go(&name) {
+            live.push(name.clone());
+        }
+        if here && tracked {
+            again.push(name);
+        }
+    }
+    let mut said = Vec::new();
+    if !again.is_empty() {
+        let one = again.len() == 1;
+        said.push(format!(
+            "A work-tracking token given before the move may no longer work: wire {} up again in \
+             {} own settings to claim work here.",
+            crate::util::and_list(&again),
+            if one { "its" } else { "their" },
+        ));
+    }
+    if !live.is_empty() {
+        said.push(format!(
+            "skein did not revoke any given to {}: revoke the agent of each that is wired up on \
+             neither machine at its tracker by hand.",
+            crate::util::and_list(&live)
+        ));
+    }
+    Ok((!said.is_empty()).then(|| said.join(" ")))
 }
 
 /// Before a connection or its Plane token is forgotten, try the revocations still waiting there
@@ -846,11 +1130,22 @@ fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<St
     }
     let conn = load_connections().into_iter().find(|c| c.id == id);
     let (mut names, mut whys) = (Vec::new(), Vec::new());
+    let mut silent = Silent::default();
     for name in waiting {
-        let tried = match &conn {
-            Some(conn) => revoke_at(&name, conn, true).map_err(|why| why.to_string()),
-            None => Err("the connection is gone".to_string()),
-        };
+        let tried = alone_with_token(&name, || match (&conn, moved_away(&name)) {
+            // Settled by a wiring since the queue was listed.
+            _ if !still_waiting(&name, id) => Ok(()),
+            (None, _) => Err("the connection is gone".to_string()),
+            (_, Err(why)) => Err(why),
+            (_, Ok(true)) => Err(
+                "its repo moved to another machine, where the box may be using \
+                                  that agent: revoke it only if it is not wired up there"
+                    .to_string(),
+            ),
+            (Some(conn), Ok(false)) => silent
+                .revoke_at(&name, conn, true)
+                .map_err(|why| why.to_string()),
+        });
         if let Err(why) = tried {
             whys.push(format!("{name}: {why}"));
             names.push(name);
@@ -874,13 +1169,24 @@ fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<St
 
 /// Revoke the token `minted` gave `name`, or queue it to be tried again (SKEIN-1333, SKEIN-1753).
 ///
-/// `Ok(None)` when it was revoked, `Ok(Some(why))` when it could not be and is queued, the record
-/// of it dropped so the box no longer reads as holding it. `Err` only when it could not even be
-/// queued, since then nothing would try again; `unchanged` says what the caller then leaves alone.
-/// The one place a token is retired on a change, so a box's own choice, its repo's connection and a
-/// wiring at another connection cannot word or order it differently.
-fn retire_minted(name: &str, minted: &str, unchanged: &str) -> Result<Option<String>, String> {
-    let Err(why) = sync_revoke_token(name) else {
+/// `Ok(None)` when it was revoked. `Ok(Some(what))` when it was not, what became of it in words that
+/// follow "the token", and the record of it is dropped so the box no longer reads as holding it: it
+/// could not be, and is queued; or the box's repo moved away, and it is not asked for
+/// ([`moved_away`]). `Err` only when it could not even be queued, since then nothing would try again;
+/// `unchanged` says what the caller then leaves alone. The one place a token is retired on a change,
+/// so a box's own choice, its repo's connection and a wiring at another connection cannot word or
+/// order it differently.
+fn retire_minted(
+    name: &str,
+    minted: &str,
+    unchanged: &str,
+    silent: &mut Silent,
+) -> Result<Option<String>, String> {
+    if moved_away(name).map_err(|why| format!("{why}, so {unchanged}"))? {
+        let there = if_not_wired_there(&[name.to_string()]);
+        return Ok(let_go(name).then(|| format!("is left as it is, since {there}.")));
+    }
+    let Err(why) = revoke_held(name, silent) else {
         return Ok(None);
     };
     queue_revocation(name, minted).map_err(|e| {
@@ -890,7 +1196,10 @@ fn retire_minted(name: &str, minted: &str, unchanged: &str) -> Result<Option<Str
              tracker answers"
         )
     })?;
-    Ok(Some(why))
+    Ok(Some(format!(
+        "could not be revoked ({why}). skein will try again when that tracker answers; to be sure \
+         now, revoke the agent {name} there by hand."
+    )))
 }
 
 /// What became of the tokens a repo's boxes held when its connection changed (SKEIN-1753), in words
@@ -917,28 +1226,36 @@ pub struct TokensRetired {
 pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRetired, String> {
     let after = after.trim();
     let mut boxes: Vec<(String, String)> = Vec::new();
-    for name in fs::read_dir(crate::state::boxes::root(&skein_home()))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(Name::new))
-        .filter(|name| box_tracking(name).is_none())
+    for name in boxes_kept()?
+        .iter()
+        .filter_map(|name| Name::new(name))
         .filter(|name| repo_for_box(name).is_some_and(|r| r.id == repo))
     {
-        if let Some(minted) = minted_to_change(&name)?.filter(|m| m != after) {
+        let Some(minted) = minted_to_change(&name)?.filter(|m| m != after) else {
+            continue;
+        };
+        if box_tracking(&name)?.is_none() {
             boxes.push((name.to_string(), minted));
         }
     }
-    boxes.sort();
     let mut out = TokensRetired::default();
     let mut revoked = Vec::new();
+    let mut silent = Silent::default();
     for (name, minted) in boxes {
-        match retire_minted(&name, &minted, "the repo's work tracking was not changed")? {
-            None => revoked.push(name),
-            Some(why) => out.warnings.push(format!(
-                "{name}'s token from {minted} could not be revoked ({why}). skein will try again \
-                 when that tracker answers; to be sure now, revoke the agent {name} there by hand."
-            )),
+        let became = alone_with_token(&name, || {
+            // A wiring since the boxes were listed has dealt with that one.
+            if minted_to_change(&name)?.as_ref() != Some(&minted) {
+                return Ok(None);
+            }
+            let unchanged = "the repo's work tracking was not changed";
+            retire_minted(&name, &minted, unchanged, &mut silent).map(Some)
+        })?;
+        match became {
+            None => {}
+            Some(None) => revoked.push(name),
+            Some(Some(what)) => out
+                .warnings
+                .push(format!("{name}'s token from {minted} {what}")),
         }
     }
     if !revoked.is_empty() {
@@ -981,11 +1298,18 @@ fn box_tracking_path(name: &Name) -> PathBuf {
 }
 
 /// The box's own choice: `Some(id)` to claim through that connection, `Some("")` to claim through
-/// none, `None` when it never made one and inherits the repo's.
-pub fn box_tracking(name: &Name) -> Option<String> {
-    fs::read_to_string(box_tracking_path(name))
-        .ok()
-        .map(|s| s.trim().to_string())
+/// none, `None` when it never made one and inherits the repo's. `Err` when it made one that cannot be
+/// read.
+pub fn box_tracking(name: &Name) -> Result<Option<String>, String> {
+    let path = box_tracking_path(name);
+    match fs::read_to_string(&path) {
+        Ok(s) => Ok(Some(s.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "skein cannot read which tracker {name} was set to claim its work from ({}: {e})",
+            path.display()
+        )),
+    }
 }
 
 /// Whether `choice` may be recorded as a box's tracking choice: empty, meaning "this box claims no
@@ -1047,7 +1371,13 @@ pub fn check_box_tracking_choice(choice: &str) -> Result<(), String> {
 /// (the owner's decision of 2026-10-26, save and warn). The token is queued
 /// ([`queue_revocation`]) and [`retry_pending_revocations`] tries it again until that tracker
 /// answers. Only a failure to queue it refuses the change, since then nothing would try again.
+///
+/// Not beside a wiring of the box ([`alone_with_token`]).
 pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<String>, String> {
+    alone_with_token(name, || change_box_tracking(name, choice))
+}
+
+fn change_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<String>, String> {
     let path = box_tracking_path(name);
     if let Some(choice) = choice {
         check_box_tracking_choice(choice)?;
@@ -1059,11 +1389,10 @@ pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<Stri
             None => inherited_connection(name).map(|c| c.id),
         };
         if after.as_deref() != Some(minted.as_str()) {
-            if let Some(why) = retire_minted(name, &minted, "its work tracking was not changed")? {
+            let unchanged = "its work tracking was not changed";
+            if let Some(what) = retire_minted(name, &minted, unchanged, &mut Silent::default())? {
                 warning = Some(format!(
-                    "{name}'s work tracking is changed, but the token {minted} gave it could not \
-                     be revoked ({why}). skein will try again when that tracker answers; to be \
-                     sure now, revoke the agent {name} there by hand."
+                    "{name}'s work tracking is changed, but the token {minted} gave it {what}"
                 ));
             }
         }
@@ -1082,15 +1411,20 @@ pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<Stri
     Ok(warning)
 }
 
-/// The gateway's MCP endpoint for a configured base URL. Accepts either spelling, so a pasted
-/// `/mcp` endpoint does not silently become `/mcp/mcp`.
-pub fn sync_mcp_url(base: &str) -> String {
-    let base = base.trim().trim_end_matches('/');
-    if base.ends_with("/mcp") {
-        base.to_string()
-    } else {
-        format!("{base}/mcp")
+/// A gateway's own address, which its MCP endpoint and its `/v1` routes are both under, from either
+/// spelling a person pastes: the address, or its `/mcp` endpoint.
+pub(crate) fn gateway_base(url: &str) -> &str {
+    let url = url.trim().trim_end_matches('/');
+    match url.strip_suffix("/mcp") {
+        // A host called mcp, not an endpoint.
+        Some(rest) if !rest.ends_with('/') => rest,
+        _ => url,
     }
+}
+
+/// The gateway's MCP endpoint for a configured URL, in either spelling.
+pub fn sync_mcp_url(url: &str) -> String {
+    format!("{}/mcp", gateway_base(url))
 }
 
 /// Pull the project uuid out of whatever the user pasted — a full Plane project URL
@@ -1229,7 +1563,7 @@ pub fn sync_mint_token(
     // The whole connection, not a URL: the PAT that authorises the mint and the gateway that
     // performs it are one credential in two halves, and pairing half of one with half of another is
     // how a box ends up holding a token for a backlog it is not talking to.
-    let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
+    let base = gateway_base(&conn.gateway_url).to_string();
     if base.is_empty() {
         return Err(no_gateway_url(&conn.label));
     }
@@ -1319,7 +1653,7 @@ pub fn sync_provision_box(name: &Name) -> Result<String, String> {
     alone_with_token(name, || provision_box(name))
 }
 
-/// Run `f` with no other wiring of box `name`, and no retry of a revocation for it, going on in this
+/// Run `f` with no wiring of box `name`, and no other revocation of a token of its, going on in this
 /// process, which is the server, the only one that does either. The gateway names a token by its
 /// agent alone, so a revocation of one token that ran beside the mint of the next would retire the
 /// next.
@@ -1361,11 +1695,11 @@ fn take_back(name: &str, conn: &SyncConnection) -> String {
 fn provision_box(name: &Name) -> Result<String, String> {
     // Readiness is per BOX, not global: a repo on its own connection is ready even when the one
     // every other repo uses is not, which is exactly the "this product tracks somewhere else" case.
-    let conn = connection_for_box(name).ok_or(
+    let conn = connection_for_box(name)?.ok_or(
         "this box claims work from no tracker — choose a connection on its repo's page, under Work \
          tracking, or in its own settings",
     )?;
-    let gateway = conn.gateway_url.clone();
+    let gateway = gateway_base(&conn.gateway_url).to_string();
     if gateway.is_empty() {
         return Err(no_gateway_url(&conn.label));
     }
@@ -1439,14 +1773,12 @@ fn provision_box(name: &Name) -> Result<String, String> {
             })?;
             retired = format!(". The token {old} gave it before is revoked.");
         } else {
-            retired = match retire_minted(name, &old, "it was not wired up")? {
-                None => format!(". The token {old} gave it before is revoked."),
-                Some(why) => format!(
-                    ". The token {old} gave it before could not be revoked ({why}). skein will try \
-                     again when that tracker answers; to be sure now, revoke the agent {name} \
-                     there by hand."
-                ),
-            };
+            let unchanged = "it was not wired up";
+            let what = retire_minted(name, &old, unchanged, &mut Silent::default())?;
+            retired = format!(
+                ". The token {old} gave it before {}",
+                what.unwrap_or("is revoked.".into())
+            );
         }
     }
     let project = repo_for_box(name)
@@ -1507,8 +1839,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
 
 /// Whether two connections mint at one gateway, which names a token by its agent alone.
 fn same_gateway(a: &SyncConnection, b: &SyncConnection) -> bool {
-    let at = |c: &SyncConnection| c.gateway_url.trim().trim_end_matches('/').to_string();
-    at(a) == at(b)
+    gateway_base(&a.gateway_url) == gateway_base(&b.gateway_url)
 }
 
 /// The body of a box's `~/.config/sync/env`: the gateway and the token minted for the box. Sourced
@@ -1555,26 +1886,33 @@ pub(crate) fn sync_refresh_in_box(force: bool) -> String {
 /// Never fatal to a destroy: refusing to finish one over a failed revocation would leave a box
 /// nobody could remove while its tracker is down ([`LeftToken::hand_on`] says what becomes of it).
 pub fn sync_revoke_token(agent: &str) -> Result<(), String> {
+    revoke_held(agent, &mut Silent::default())
+}
+
+/// [`sync_revoke_token`], one of several.
+fn revoke_held(agent: &str, silent: &mut Silent) -> Result<(), String> {
     held_token(agent)
-        .and_then(|held| held.map_or(Ok(()), |held| held.revoke(agent)))
+        .and_then(|held| held.map_or(Ok(()), |held| held.revoke(agent, silent)))
         .map_err(|left| left.why.to_string())
 }
 
 /// The token a box holds: where it is revoked, and whether skein has a record of minting it.
 #[derive(Debug)]
-struct HeldToken {
+pub(crate) struct HeldToken {
     conn: SyncConnection,
     recorded: bool,
 }
 
 impl HeldToken {
-    fn revoke(self, agent: &str) -> Result<(), LeftToken> {
+    fn revoke(self, agent: &str, silent: &mut Silent) -> Result<(), LeftToken> {
         let HeldToken { conn, recorded } = self;
-        revoke_at(agent, &conn, recorded).map_err(|why| LeftToken {
-            connection: Some(conn.id.clone()),
-            recorded,
-            why,
-        })?;
+        silent
+            .revoke_at(agent, &conn, recorded)
+            .map_err(|why| LeftToken {
+                connection: Some(conn.id.clone()),
+                recorded,
+                why,
+            })?;
         forget_minted(agent);
         Ok(())
     }
@@ -1584,10 +1922,15 @@ impl HeldToken {
 /// box are gone ([`DestroyedToken::revoke`]).
 #[must_use]
 #[derive(Debug)]
-pub(crate) struct DestroyedToken {
-    held: Result<Option<HeldToken>, LeftToken>,
-    /// Whether it is waiting in the queue; `Ok` too when there is nothing to queue.
-    queued: Result<(), String>,
+pub(crate) enum DestroyedToken {
+    ToRevoke {
+        held: Result<Option<HeldToken>, LeftToken>,
+        /// Whether it is waiting in the queue; `Ok` too when there is nothing to queue.
+        queued: Result<(), String>,
+    },
+    /// The box's repo moved to another machine: nothing is asked, and what is left to say
+    /// ([`moved_away`]).
+    Moved(Option<String>),
 }
 
 /// Read which token a destroyed box held, while skein still knows the box, and queue it to be
@@ -1598,7 +1941,19 @@ pub(crate) struct DestroyedToken {
 /// leaves it to the next retry, whatever other boxes there are (SKEIN-2065), and nothing after this
 /// touches the record, which may by then be a new box's of the same name.
 pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
-    let held = held_token(name);
+    let held = match moved_away(name) {
+        Ok(true) => return DestroyedToken::Moved(let_go_of_deleted(name)),
+        Ok(false) => held_token(name),
+        // Not asked for while skein cannot tell: a retry asks once it can.
+        Err(why) => match minted_or_why(name) {
+            Ok(Some(at)) => Err(LeftToken {
+                connection: Some(at),
+                recorded: true,
+                why: NotRevoked::NotNow(why),
+            }),
+            _ => held_token(name),
+        },
+    };
     let queued = match &held {
         Ok(None) => Ok(()),
         // With no Plane token or gateway there is nothing to ask, and `revoke_at` asks nothing.
@@ -1619,7 +1974,7 @@ pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
             Ok(())
         }
     };
-    DestroyedToken { held, queued }
+    DestroyedToken::ToRevoke { held, queued }
 }
 
 /// Nothing is left to revoke of the token `at` gave the destroyed box `name`: its entry goes, or its
@@ -1635,10 +1990,30 @@ fn settled(name: &str, at: &str, queued: &Result<(), String>) {
 impl DestroyedToken {
     /// Revoke it, or leave it queued to be tried again. What is left to say to the person who
     /// destroyed the box, if anything.
+    ///
+    /// Not beside the wiring of a new box of the name, and not after one: it settled the entry
+    /// before it minted, and the gateway would retire the new box's token.
     pub(crate) fn revoke(self, name: &str) -> Option<String> {
-        let DestroyedToken { held, queued } = self;
+        match self {
+            DestroyedToken::Moved(said) => said,
+            DestroyedToken::ToRevoke { held, queued } => {
+                alone_with_token(name, || DestroyedToken::ask(name, held, queued))
+            }
+        }
+    }
+
+    fn ask(
+        name: &str,
+        held: Result<Option<HeldToken>, LeftToken>,
+        queued: Result<(), String>,
+    ) -> Option<String> {
         let left = match held {
             Ok(None) => return None,
+            Ok(Some(HeldToken { conn, .. }))
+                if queued.is_ok() && !still_waiting(name, &conn.id) =>
+            {
+                return None
+            }
             Ok(Some(HeldToken { conn, recorded })) => match revoke_at(name, &conn, recorded) {
                 Ok(()) => {
                     settled(name, &conn.id, &queued);
@@ -1684,9 +2059,11 @@ fn held_token(agent: &str) -> Result<Option<HeldToken>, LeftToken> {
                     left(None, NotRevoked::NotNow(why))
                 })?
         }
+        None if recorded_as_none(agent) => return Ok(None),
         None => match connection_for_box(agent) {
-            Some(conn) => conn,
-            None => return Ok(None),
+            Ok(Some(conn)) => conn,
+            Ok(None) => return Ok(None),
+            Err(why) => return Err(left(None, NotRevoked::NotNow(why))),
         },
     };
     Ok(Some(HeldToken {
@@ -1700,7 +2077,7 @@ fn held_token(agent: &str) -> Result<Option<HeldToken>, LeftToken> {
 /// `recorded` says skein knows a token was minted there: with no Plane token or gateway stored,
 /// that is a failure, and for a box never known to be tracked it is nothing to do.
 fn revoke_at(agent: &str, conn: &SyncConnection, recorded: bool) -> Result<(), NotRevoked> {
-    let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
+    let base = gateway_base(&conn.gateway_url).to_string();
     let token = connection_token(&conn.id);
     let (Some(token), false) = (token, base.is_empty()) else {
         return match recorded {
@@ -1723,10 +2100,10 @@ fn revoke_at(agent: &str, conn: &SyncConnection, recorded: bool) -> Result<(), N
         .arg(&script)
         .env("SKEIN_PLANE_TOKEN", token.expose());
     let out = bounded_output(&mut command, "curl", Duration::from_secs(30))
-        .map_err(NotRevoked::NotNow)?;
+        .map_err(NotRevoked::NoAnswer)?;
     let body = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        return Err(NotRevoked::NotNow(format!(
+        return Err(NotRevoked::NoAnswer(format!(
             "the gateway at {base} could not be reached ({})",
             out.status
         )));
@@ -1776,7 +2153,7 @@ pub const ANSWERS_AGENT: &str = ".skein-answers";
 pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), String> {
     static POSTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = POSTING.lock().unwrap_or_else(|e| e.into_inner());
-    let conn = connection_for_box(box_name)
+    let conn = connection_for_box(box_name)?
         .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
     let repo = repo_for_box(box_name).ok_or_else(|| {
         format!("{box_name} belongs to no repo skein knows, so it has no Plane project")
@@ -1821,7 +2198,7 @@ fn call_tool(
     name: &str,
     arguments: serde_json::Value,
 ) -> Result<(), String> {
-    let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
+    let base = gateway_base(&conn.gateway_url).to_string();
     let body = serde_json::json!({ "name": name, "arguments": arguments }).to_string();
     let script = format!(
         "curl -sS -m 30 -X POST {}/v1/tools/call \
@@ -1917,19 +2294,19 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            connection_for_box("web-main").map(|c| c.id),
+            connection_for_box("web-main").unwrap().map(|c| c.id),
             Some("team".to_string()),
             "no choice of its own means the repo's"
         );
 
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo")).unwrap();
         assert_eq!(
-            connection_for_box("web-main").map(|c| c.id),
+            connection_for_box("web-main").unwrap().map(|c| c.id),
             Some("solo".to_string()),
             "the box's own choice wins over its repo's"
         );
         assert_eq!(
-            connection_for_box("web-other").map(|c| c.id),
+            connection_for_box("web-other").unwrap().map(|c| c.id),
             Some("team".to_string()),
             "and it is one box's choice, not the repo's — its siblings are untouched"
         );
@@ -1945,7 +2322,9 @@ mod tests {
             "the library recorded a choice that is no connection id"
         );
         assert_eq!(
-            box_tracking(&crate::util::Name::new("web-main").unwrap()).as_deref(),
+            box_tracking(&crate::util::Name::new("web-main").unwrap())
+                .unwrap()
+                .as_deref(),
             Some("solo")
         );
 
@@ -1958,19 +2337,21 @@ mod tests {
             "the refusal does not name the value and the connections that exist: {why}"
         );
         assert_eq!(
-            box_tracking(&crate::util::Name::new("web-main").unwrap()).as_deref(),
+            box_tracking(&crate::util::Name::new("web-main").unwrap())
+                .unwrap()
+                .as_deref(),
             Some("solo")
         );
 
         // Empty is a decision, not an absence: this box claims nowhere.
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("")).unwrap();
-        assert!(connection_for_box("web-main").is_none());
+        assert!(connection_for_box("web-main").unwrap().is_none());
         assert_eq!(sync_gateway_for_box("web-main"), "");
 
         // Clearing hands the box back to its repo, rather than leaving it permanently untracked.
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
         assert_eq!(
-            connection_for_box("web-main").map(|c| c.id),
+            connection_for_box("web-main").unwrap().map(|c| c.id),
             Some("team".to_string())
         );
         // Idempotent: clearing a box that never chose is not an error.
@@ -2012,6 +2393,7 @@ mod tests {
         );
         assert_eq!(
             connection_for_box("web-main")
+                .unwrap()
                 .and_then(|c| connection_token(&c.id))
                 .map(|t| t.expose().to_string()),
             Some("pat_own".to_string()),
@@ -2023,7 +2405,7 @@ mod tests {
         );
         // Clearing means not tracked — an explicit setting, not a gap to be filled by a default.
         set_repo_settings("web", None, Some("")).unwrap();
-        assert!(connection_for_box("web-main").is_none());
+        assert!(connection_for_box("web-main").unwrap().is_none());
         assert_eq!(sync_gateway_for_box("web-main"), "");
         // A selection naming nothing would read as "tracked" and behave as "not tracked".
         assert!(set_repo_settings("web", None, Some("nope")).is_err());
@@ -2044,17 +2426,17 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
         assert!(
-            connection_for_box("stray-main").is_none(),
+            connection_for_box("stray-main").unwrap().is_none(),
             "none configured"
         );
         upsert_connection(Some("one"), "one", "https://one.example", None).unwrap();
         assert_eq!(
-            connection_for_box("stray-main").map(|c| c.id),
+            connection_for_box("stray-main").unwrap().map(|c| c.id),
             Some("one".into())
         );
         upsert_connection(Some("two"), "two", "https://two.example", None).unwrap();
         assert!(
-            connection_for_box("stray-main").is_none(),
+            connection_for_box("stray-main").unwrap().is_none(),
             "two backlogs and no repo to say which — refuse rather than guess"
         );
         // A *registered* repo with nothing picked is not a gap: it is "not tracked", and no number
@@ -2070,7 +2452,7 @@ mod tests {
         .unwrap();
         remove_connection("two").unwrap();
         assert!(
-            connection_for_box("stray-main").is_none(),
+            connection_for_box("stray-main").unwrap().is_none(),
             "an explicit 'not tracked' outranks a sole connection"
         );
     }
@@ -2144,7 +2526,7 @@ mod tests {
         let c = upsert_connection(None, "", "https://plane.example.com/mcp/", None).unwrap();
         assert_eq!(c.id, "plane-example-com", "mcp. stripped, dots to dashes");
         assert_eq!(c.label, "plane-example-com", "blank label ⇒ the host");
-        assert_eq!(c.gateway_url, "https://plane.example.com/mcp");
+        assert_eq!(c.gateway_url, "https://plane.example.com");
         let d = upsert_connection(None, "", "https://plane.example.com", None).unwrap();
         assert_eq!(
             d.id, "plane-example-com-2",
@@ -3986,7 +4368,9 @@ exit 0
                 "a revoked token is still recorded"
             );
             assert_eq!(
-                box_tracking(&crate::util::Name::new("worker").unwrap()).as_deref(),
+                box_tracking(&crate::util::Name::new("worker").unwrap())
+                    .unwrap()
+                    .as_deref(),
                 Some(choice)
             );
         }
@@ -4022,7 +4406,7 @@ exit 0
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
         assert_eq!(box_minted_at("worker").as_deref(), Some("old"));
-        assert_eq!(box_tracking(&worker), None, "the change went through");
+        assert_eq!(box_tracking(&worker), Ok(None), "the change went through");
     }
 
     /// **A box whose record of its token cannot be read keeps its tracking, and says which file.**
@@ -4040,7 +4424,7 @@ exit 0
         fs::create_dir_all(&record).unwrap();
         let why = set_box_tracking(&worker, Some("")).unwrap_err();
         assert!(why.contains(&record.display().to_string()), "{why}");
-        assert_eq!(box_tracking(&worker), None, "the change went through");
+        assert_eq!(box_tracking(&worker), Ok(None), "the change went through");
     }
 
     /// **Nothing that a box's token depends on goes while its record cannot be read**: the
@@ -4128,7 +4512,9 @@ exit 0
             "{warning}"
         );
         assert_eq!(
-            box_tracking(&crate::util::Name::new("worker").unwrap()).as_deref(),
+            box_tracking(&crate::util::Name::new("worker").unwrap())
+                .unwrap()
+                .as_deref(),
             Some("")
         );
         assert_eq!(box_minted_at("worker"), None);
@@ -4794,7 +5180,9 @@ exit 0
             "the ordinary write left no file, which would make every refusal below vacuous"
         );
         assert_eq!(
-            box_tracking(&crate::util::Name::new("web-main").unwrap()).as_deref(),
+            box_tracking(&crate::util::Name::new("web-main").unwrap())
+                .unwrap()
+                .as_deref(),
             Some("solo")
         );
 
@@ -5289,6 +5677,471 @@ exit 0
         );
         assert_eq!(box_minted_at("web-worker").as_deref(), Some("a"));
         assert!(pending_revocations().unwrap().is_empty());
+    }
+
+    /// A stand-in for a gateway that names a token by its agent alone: a mint replaces the agent's
+    /// token, a revocation retires whichever it has, and one of an agent with none is not found. One
+    /// that is `Mute` takes each request and never answers it.
+    struct StandIn {
+        url: String,
+        live: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        serving: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl StandIn {
+        fn new() -> StandIn {
+            StandIn::that(true)
+        }
+
+        fn mute() -> StandIn {
+            StandIn::that(false)
+        }
+
+        fn that(answers: bool) -> StandIn {
+            use std::io::{Read, Write};
+            use std::sync::atomic::Ordering;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (live, asked, over) = <(
+                std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+                std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+                std::sync::Arc<std::sync::atomic::AtomicBool>,
+            )>::default();
+            let (tokens, heard, stop) = (live.clone(), asked.clone(), over.clone());
+            let serving = std::thread::spawn(move || {
+                let mut given = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let (mut request, mut buf) = (Vec::new(), [0u8; 4096]);
+                    let text = loop {
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        request.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&request).into_owned();
+                        let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                            let length = head.lines().find_map(|line| {
+                                let (name, n) = line.split_once(": ")?;
+                                (name.eq_ignore_ascii_case("content-length"))
+                                    .then(|| n.parse::<usize>().ok())?
+                            });
+                            body.len() >= length.unwrap_or(0)
+                        });
+                        if n == 0 || whole {
+                            break text;
+                        }
+                    };
+                    let line = text.split(" HTTP/").next().unwrap_or("").to_string();
+                    heard.lock().unwrap().push(line.clone());
+                    if !answers {
+                        continue;
+                    }
+                    let mut tokens = tokens.lock().unwrap();
+                    let body = match line.split_once(" /v1/agent-tokens") {
+                        Some(("POST", "")) => {
+                            let sent = text.split_once("\r\n\r\n").unwrap().1;
+                            let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+                            let agent = sent["agent"].as_str().unwrap().to_string();
+                            given += 1;
+                            let token = format!("skein-test-fake-{given}");
+                            tokens.insert(agent.clone(), token.clone());
+                            serde_json::json!({ "token": token, "agent": agent })
+                        }
+                        Some(("DELETE", agent)) => match tokens.remove(&agent[1..]) {
+                            Some(_) => serde_json::json!({ "revoked": agent[1..] }),
+                            None => {
+                                serde_json::json!({ "error": "NOT_FOUND", "message": "no such agent" })
+                            }
+                        },
+                        _ => serde_json::json!({ "error": "NO_ROUTE", "message": line }),
+                    }
+                    .to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            StandIn {
+                url,
+                live,
+                asked,
+                over,
+                serving: Some(serving),
+            }
+        }
+
+        fn token_of(&self, agent: &str) -> Option<String> {
+            self.live.lock().unwrap().get(agent).cloned()
+        }
+
+        /// What was asked since this was last read.
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.asked.lock().unwrap())
+        }
+
+        /// Mint for `agent` as another machine of the same person does.
+        fn mint_elsewhere(&self, agent: &str) -> String {
+            let conn = SyncConnection {
+                id: "old".into(),
+                label: "there".into(),
+                gateway_url: self.url.clone(),
+            };
+            sync_mint_token(agent, None, &conn).unwrap().token
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            self.over.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.serving.take().map(|t| t.join());
+        }
+    }
+
+    /// The bundle of the move in [`moving_repo`].
+    const BUNDLE: &str = "0123456789abcdef0123456789abcdef";
+
+    /// Repo `web`, moving to another machine, with its box `web-one` placed here and wired up at the
+    /// connection `old` to `gateway`.
+    fn moving_repo(home: &Path, fleet: &Path, gateway: &StandIn, arrived: bool) {
+        upsert_connection(Some("old"), "Old", &gateway.url, Some("skein-test-plane")).unwrap();
+        save_repos(&[Repo {
+            id: "web".into(),
+            source: "/src/web".into(),
+            store: home.join("store").to_string_lossy().into_owned(),
+            sync_connection: "old".into(),
+            archived: true,
+            moving: Some(crate::repos::Move {
+                bundle: BUNDLE.into(),
+                at: "2026-12-11T10:00:00Z".into(),
+                arrived,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }])
+        .unwrap();
+        crate::testutil::placed("web-one");
+        fs::create_dir_all(fleet.join("web-one/tree")).unwrap();
+        gateway.mint_elsewhere("web-one");
+        record_minted("web-one", "old").unwrap();
+        gateway.asked();
+    }
+
+    fn arrives() -> String {
+        let code = crate::repos::arrival_code(BUNDLE);
+        crate::repos::confirm_arrival("web", &code).unwrap()
+    }
+
+    fn copy_deleted() -> Vec<String> {
+        let boxes = ["web-one".to_string()];
+        crate::sandbox::delete_copy_left_behind("web", &boxes, &[], Some("web"))
+            .unwrap()
+            .warnings
+    }
+
+    /// **The box a move brought to another machine keeps the tracker token it was given there,
+    /// whatever is done with the copy here** (SKEIN-2169), in each order: the arrival recorded with
+    /// the gateway up; with it down; and by a skein that revoked nothing then, with a revocation
+    /// waiting besides. One given here is revoked before the other machine is told, or named each time
+    /// it may still be live.
+    ///
+    /// What would make it fail: the delete, or a retry, asking the gateway for a token of a box whose
+    /// repo moved (the token there is retired); the arrival revoking nothing, or a second ask for its
+    /// code revoking again; or one left alive not said.
+    #[test]
+    fn a_moved_box_keeps_the_token_it_was_given_where_it_went() {
+        for case in ["up", "down", "an earlier skein"] {
+            let _g = env_lock();
+            let _warden = crate::testutil::no_warden();
+            let (home, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            destroyable(&mut env, &home, &fleet);
+            let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
+            let gateway = StandIn::new();
+            moving_repo(&home, &fleet, &gateway, case == "an earlier skein");
+            match case {
+                "up" => {
+                    arrives();
+                    assert_eq!(gateway.token_of("web-one"), None, "not revoked on arrival");
+                    assert_eq!(left_by_move("web"), None);
+                }
+                "down" => {
+                    moved_to("old", &format!("http://127.0.0.1:{}", nobody_listening()));
+                    arrives();
+                    moved_to("old", &gateway.url);
+                }
+                _ => queue_revocation_beside("web-one"),
+            }
+            let live = case != "up";
+            if live {
+                let left = left_by_move("web").expect("a live token was left unsaid");
+                assert!(left.contains("revoke the agent web-one"), "{case}: {left}");
+            }
+
+            let theirs = gateway.mint_elsewhere("web-one");
+            gateway.asked();
+            arrives();
+            assert_eq!(retry_pending_revocations(), Ok(Vec::new()), "{case}");
+            let said = copy_deleted();
+            assert_eq!(retry_pending_revocations(), Ok(Vec::new()), "{case}");
+            assert_eq!(gateway.asked(), Vec::<String>::new(), "{case}");
+            assert_eq!(gateway.token_of("web-one"), Some(theirs), "{case}");
+            assert_eq!(waiting(), [], "{case}");
+            assert_eq!(
+                said.iter()
+                    .filter(|s| s.contains("web-one at its tracker by hand"))
+                    .count(),
+                usize::from(live),
+                "{case}: {said:?}"
+            );
+        }
+    }
+
+    /// Queue a revocation for `name` at `old`, which has its token on record too.
+    fn queue_revocation_beside(name: &str) {
+        queue_revocation(name, "old").unwrap();
+        record_minted(name, "old").unwrap();
+    }
+
+    /// **A copy brought back holds no token skein would revoke**, since the machine it went to may be
+    /// using its name: its boxes are said to want wiring up again, and a tracking change or a delete of
+    /// one asks the gateway nothing until it is.
+    ///
+    /// What would make it fail: `bring_back` leaving the record, or removing it, so the box's token is
+    /// looked for at its connection; or the wiring up not said.
+    #[test]
+    fn a_box_brought_back_does_not_revoke_the_token_of_the_one_there() {
+        for up in [true, false] {
+            let _g = env_lock();
+            let _warden = crate::testutil::no_warden();
+            let (home, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            destroyable(&mut env, &home, &fleet);
+            let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
+            let gateway = StandIn::new();
+            moving_repo(&home, &fleet, &gateway, !up);
+            arrives();
+            let theirs = gateway.mint_elsewhere("web-one");
+            gateway.asked();
+            let said = crate::repos::bring_back("web", Some("web"))
+                .unwrap()
+                .warnings;
+            assert!(
+                said.len() == 1 && said[0].contains("wire web-one up again"),
+                "{said:?}"
+            );
+            assert_eq!(said[0].contains("on neither machine"), !up, "{said:?}");
+            let one = Name::new("web-one").unwrap();
+            assert_eq!(set_box_tracking(&one, Some("")), Ok(None));
+            set_box_tracking(&one, None).unwrap();
+            assert_eq!(destroy_box(&one), Ok(None));
+            assert_eq!(gateway.asked(), Vec::<String>::new());
+            assert_eq!(gateway.token_of("web-one"), Some(theirs));
+        }
+    }
+
+    /// **Nothing that revokes a box's token does so beside a wiring of the box** or after one it did
+    /// not know of: each waits, and then leaves the token minted meanwhile alone when the wiring
+    /// settled the one it was for.
+    ///
+    /// What would make it fail: `set_box_tracking`, `retire_tokens_for_repo_change`,
+    /// `DestroyedToken::revoke`, `settle_pending_before_forgetting` or a retry asking outside
+    /// `alone_with_token`, or on what it read before it was alone.
+    #[test]
+    fn no_revocation_goes_beside_a_wiring() {
+        type Act = fn();
+        let acts: [(&str, bool, Act); 5] = [
+            ("a tracking change", false, || {
+                let one = Name::new("web-one").unwrap();
+                set_box_tracking(&one, Some("")).unwrap();
+            }),
+            ("a repo's change", false, || {
+                retire_tokens_for_repo_change("web", "").unwrap();
+            }),
+            ("a delete", true, || {
+                record_minted("web-one", "old").unwrap();
+                destroyed_token("web-one").revoke("web-one");
+            }),
+            ("a retry", true, || {
+                retry_pending_revocations().unwrap();
+            }),
+            ("a removal", true, || {
+                settle_pending_before_forgetting("old", "it is removed").unwrap();
+            }),
+        ];
+        for (what, queued, act) in acts {
+            let _g = env_lock();
+            let (home, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &home);
+            env.set("SKEIN_FLEET_ROOT", &fleet);
+            let gateway = StandIn::new();
+            moving_repo(&home, &fleet, &gateway, false);
+            if queued {
+                queue_revocation("web-one", "old").unwrap();
+            }
+            let theirs = alone_with_token("web-one", || {
+                let acting = std::thread::spawn(act);
+                std::thread::sleep(Duration::from_millis(400));
+                assert_eq!(
+                    gateway.asked(),
+                    Vec::<String>::new(),
+                    "{what} went beside it"
+                );
+                assert!(!acting.is_finished(), "{what} did not wait");
+                // The wiring, through another connection to the same gateway.
+                drop_pending("web-one", "old").unwrap();
+                let theirs = gateway.mint_elsewhere("web-one");
+                record_minted("web-one", "other").unwrap();
+                gateway.asked();
+                (acting, theirs)
+            });
+            theirs.0.join().unwrap();
+            if queued {
+                assert_eq!(gateway.asked(), Vec::<String>::new(), "{what}");
+                assert_eq!(gateway.token_of("web-one"), Some(theirs.1), "{what}");
+            }
+        }
+    }
+
+    /// **A gateway that does not answer is asked once, however many tokens are to be revoked there**,
+    /// and each keeps its place in the queue.
+    ///
+    /// What would make it fail: a retry, a repo's change or a connection's removal asking it again for
+    /// the next box, each to its time limit.
+    #[test]
+    fn a_gateway_that_does_not_answer_is_asked_once() {
+        let _g = env_lock();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let gateway = StandIn::mute();
+        upsert_connection(Some("old"), "Old", &gateway.url, Some("skein-test-plane")).unwrap();
+        save_repos(&[Repo {
+            id: "web".into(),
+            source: "/src/web".into(),
+            store: "/s".into(),
+            sync_connection: "old".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let boxes = ["web-one", "web-three", "web-two"];
+        for name in boxes {
+            record_minted(name, "old").unwrap();
+        }
+        let retired = retire_tokens_for_repo_change("web", "").unwrap();
+        assert_eq!(gateway.asked().len(), 1, "a repo's change");
+        assert_eq!(retired.warnings.len(), 3, "{retired:?}");
+        assert_eq!(retry_pending_revocations(), Ok(Vec::new()));
+        assert_eq!(gateway.asked().len(), 1, "a retry");
+        assert_eq!(waiting(), boxes.map(|b| (b.to_string(), "old".to_string())));
+        let warning = forget_connection_token("old")
+            .unwrap()
+            .expect("nothing was said");
+        assert_eq!(gateway.asked().len(), 1, "its Plane token forgotten");
+        assert!(boxes.iter().all(|b| warning.contains(b)), "{warning}");
+    }
+
+    /// **A gateway given as its `/mcp` endpoint mints and revokes**, one saved now and one an earlier
+    /// skein saved so.
+    ///
+    /// What would make it fail: the address kept or asked as it was pasted, so `/mcp/v1/agent-tokens`
+    /// is what is asked.
+    #[test]
+    fn a_gateway_pasted_as_its_mcp_endpoint_can_mint() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let gateway = StandIn::new();
+        let pasted = format!("{}/mcp/", gateway.url);
+        for saved_before in [false, true] {
+            let mut conn =
+                upsert_connection(Some("old"), "Old", &pasted, Some("skein-test-plane")).unwrap();
+            assert_eq!(conn.gateway_url, gateway.url);
+            if saved_before {
+                conn.gateway_url = pasted.clone();
+            }
+            sync_mint_token("web-one", None, &conn).unwrap();
+            revoke_at("web-one", &conn, true).unwrap();
+        }
+        let once = ["POST /v1/agent-tokens", "DELETE /v1/agent-tokens/web-one"];
+        assert_eq!(gateway.asked(), [once, once].concat());
+        assert_eq!(sync_mcp_url("https://mcp"), "https://mcp/mcp");
+    }
+
+    /// **A connection stays while skein cannot list the boxes that may hold a token from it**, with its
+    /// address, its Plane token and its repo's choice of it.
+    ///
+    /// What would make it fail: a boxes' folder that cannot be listed read as no boxes.
+    #[test]
+    fn a_connection_stays_while_the_boxes_cannot_be_listed() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        upsert_connection(
+            Some("old"),
+            "Old",
+            "https://one.example",
+            Some("skein-test-plane"),
+        )
+        .unwrap();
+        // A file where the folder is: no user lists one, root included.
+        fs::write(crate::state::boxes::root(&home), "").unwrap();
+        for (what, refused) in [
+            ("its removal", remove_connection("old").map(drop)),
+            ("its Plane token", forget_connection_token("old").map(drop)),
+            (
+                "its address",
+                upsert_connection(Some("old"), "Old", "https://two.example", None).map(drop),
+            ),
+            (
+                "a repo's change",
+                retire_tokens_for_repo_change("web", "").map(drop),
+            ),
+        ] {
+            let why = refused.expect_err(what);
+            assert!(why.contains("cannot list its boxes"), "{what}: {why}");
+        }
+        assert_eq!(load_connections()[0].gateway_url, "https://one.example");
+        assert!(connection_token("old").is_some());
+    }
+
+    /// **A box whose own tracking choice cannot be read is not given its repo's**: it is not wired up,
+    /// and its repo's change of connection is refused, each naming the file.
+    ///
+    /// What would make it fail: `box_tracking` answering a failed read as "never chose".
+    #[test]
+    fn a_box_whose_choice_cannot_be_read_is_not_wired_as_its_repo() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let _crossing = into_the_box();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let gateway = StandIn::new();
+        upsert_connection(Some("old"), "Old", &gateway.url, Some("skein-test-plane")).unwrap();
+        let _running = running_box("web-worker", &fleet, "old");
+        let name = Name::new("web-worker").unwrap();
+        let choice = box_tracking_path(&name);
+        fs::create_dir_all(&choice).unwrap();
+        record_minted("web-worker", "old").unwrap();
+        for why in [
+            sync_provision_box(&name).unwrap_err(),
+            retire_tokens_for_repo_change("web", "").unwrap_err(),
+        ] {
+            assert!(why.contains(&choice.display().to_string()), "{why}");
+        }
+        assert_eq!(gateway.asked(), Vec::<String>::new());
     }
 
     /// The tracker project the fixture's repo names.

@@ -268,6 +268,17 @@ line of archived repos says where each went, from the same reading of the record
 mac-studio on 11 Dec", "moving to mac-studio", "waiting to start" for one moved here, and "moving by
 file" for a move by file, whose path is too long for it (SKEIN-1778).
 
+**The boxes' tracker tokens** (SKEIN-2169). A gateway names a token by its agent, which is the box's
+name, so a box wired up on the target takes over the token its copy here had, and a revocation from
+here after that would retire the one in use there. So the source revokes its boxes' tokens once, as it
+records the arrival and before it answers the code that lets the target start
+(`tracking::revoke_for_arrival`), and from then on asks the gateway nothing about them: not when the
+copy is deleted, not on a retry, not on a tracking change. A token it could not revoke then, or one of
+a move an earlier skein recorded, stays as it is and is named with the arrival and again when the copy
+is deleted, to be revoked by hand if the box is not wired up on the target. A copy brought back holds
+no token skein knows of, and its boxes are wired up again; the target writes the same of each box it
+imports, so deleting one there that was never wired up asks nothing either.
+
 ### Moving the current boxes and repos to this version
 
 No old format is read (no backwards compatibility, as long as current boxes and repos can move to

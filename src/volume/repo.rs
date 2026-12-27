@@ -320,7 +320,9 @@ pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
 
 /// What the manifest says of box `key` ([`BoxNote`]), for the import to write in that machine's
 /// terms ([`write_told`]).
-fn told_of(key: &str) -> BoxNote {
+///
+/// `Err` when its tracker choice cannot be read: left unsaid, it would arrive following its repo's.
+fn told_of(key: &str) -> Result<BoxNote, String> {
     // A connection that is not configured claims nothing, as none does.
     let gateway = |id: String| {
         crate::tracking::load_connections()
@@ -329,21 +331,21 @@ fn told_of(key: &str) -> BoxNote {
             .map(|c| c.gateway_url)
             .unwrap_or_default()
     };
-    BoxNote {
-        tracker: crate::util::Name::new(key)
-            .and_then(|name| crate::tracking::box_tracking(&name))
-            .map(gateway),
+    let own = crate::util::Name::new(key)
+        .map_or(Ok(None), |name| crate::tracking::box_tracking(&name))?;
+    Ok(BoxNote {
+        tracker: own.map(gateway),
         launch: crate::state::launch::read(&skein_home(), key),
         first_task: fs::read_to_string(crate::state::home::first_task(&skein_home(), key)).ok(),
-    }
+    })
 }
 
 /// The connection of this machine for the tracker at `gateway`, by id.
 fn connection_for(gateway: &str) -> Option<String> {
-    let bare = |url: &str| url.trim_end_matches('/').to_string();
+    use crate::tracking::gateway_base;
     crate::tracking::load_connections()
         .into_iter()
-        .find(|c| !gateway.is_empty() && bare(&c.gateway_url) == bare(gateway))
+        .find(|c| !gateway.is_empty() && gateway_base(&c.gateway_url) == gateway_base(gateway))
         .map(|c| c.id)
 }
 
@@ -452,6 +454,11 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         .find(|c| !repo.sync_connection.is_empty() && c.id == repo.sync_connection)
         .map(|c| c.gateway_url)
         .unwrap_or_default();
+    let told = boxes
+        .iter()
+        .map(|key| Ok((key.clone(), told_of(key)?)))
+        .collect::<Result<_, String>>()
+        .map_err(|why| format!("{why}. Nothing was written."))?;
     let mut row = repo.clone();
     // What an earlier pack of this move left is this machine's to say, and a skein that does not
     // know the field would refuse the bundle ([`said_and_not_known`]).
@@ -466,10 +473,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         gateway,
         home_spelled: skein_home().to_string_lossy().into_owned(),
         heads,
-        told: boxes
-            .iter()
-            .map(|key| (key.clone(), told_of(key)))
-            .collect(),
+        told,
     };
     let docker = DockerNote {
         included: false,
@@ -1314,6 +1318,12 @@ fn land<R: std::io::Read + std::io::Seek>(
         settled_said.push_str(&write_told(note, import)?);
     }
     record_row(row, registered, rerun)?;
+    if !registered {
+        // None was wired up here, and the token at its name is another machine's.
+        for key in &import.boxes {
+            crate::tracking::record_holds_none(key);
+        }
+    }
     // Registered now: what follows never takes back the repo's files.
     receipt.complete = true;
     import.save(receipt).map_err(Unlanded::Kept)?;

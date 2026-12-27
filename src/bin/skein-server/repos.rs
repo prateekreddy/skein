@@ -540,14 +540,17 @@ pub(super) struct MovedReq {
 
 /// On the machine a repo was moved from, record that it arrived (`docs/designs/move-a-repo.md`
 /// §6), given `{"code"}`, the code the import there ended with: [`skein::repos::confirm_arrival`],
-/// as `skein repo-arrived` does. Answers `{"answer"}`, the code that starts it there.
+/// as `skein repo-arrived` does. Answers `{"answer", "warnings"}`: the code that starts it there, and
+/// what is left to say of its boxes' tracker tokens ([`skein::tracking::left_by_move`]).
 pub(super) async fn api_record_arrival(
     Path(id): Path<String>,
     Json(req): Json<MovedReq>,
 ) -> Answer<serde_json::Value> {
     answered(bad, move || {
-        skein::repos::confirm_arrival(&id, &req.code)
-            .map(|answer| serde_json::json!({ "answer": answer }))
+        skein::repos::confirm_arrival(&id, &req.code).map(|answer| {
+            let left: Vec<String> = skein::tracking::left_by_move(&id).into_iter().collect();
+            serde_json::json!({ "answer": answer, "warnings": left })
+        })
     })
     .await
 }
@@ -597,7 +600,7 @@ pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Answer<serde
 
 /// Bring back the copy a move left here, given `{"name"}`, the repo's id typed again after the
 /// warning that both machines will work on it: [`skein::repos::bring_back`], as `skein bring-back
-/// <id> --confirm <id>` does. Answers the repo's record.
+/// <id> --confirm <id>` does. Answers `{repo, warnings}`.
 pub(super) async fn api_bring_back(
     Path(id): Path<String>,
     Json(req): Json<MovedReq>,

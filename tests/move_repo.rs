@@ -1188,7 +1188,7 @@ fn an_import_cut_off_after_the_repos_row_does_not_refuse_its_next_move() {
 /// What fails it: `permission` out of the bundle; the manifest not telling the rest, or the import
 /// not writing it; the connection's id carried as it was, which names nothing there or another
 /// tracker; a box whose tracker has no connection there left to claim its repo's work instead; or a
-/// row of `state::belongs` that stays and is not said.
+/// row of `state::belongs` that stays and is not said; or a box here not known to hold no token.
 #[test]
 fn what_was_decided_about_a_box_goes_with_its_repo() {
     let Some(fx) = fixture("decided") else { return };
@@ -1272,8 +1272,10 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
         has("first-tasks/web-two").as_deref(),
         Some("read the notes")
     );
+    // Not where that machine's token came from, but that none is held here: its name there is not
+    // asked after when the box here is deleted.
+    assert_eq!(has("boxes/web-one/tracking-minted").as_deref(), Some("\n"));
     for stays in [
-        "boxes/web-one/tracking-minted",
         "gitgate/web-one",
         "git-grants.json",
         "boxes/web-one/resize-1.tar",

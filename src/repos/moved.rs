@@ -179,15 +179,23 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
 ///
 /// Refused, with nothing changed, for a repo that is not moving from here, one whose pack never
 /// finished, and a code that is not its bundle's. Asked again with the same code it answers the same,
-/// so a person who lost the answer can ask for it again.
+/// so a person who lost the answer can ask for it again. What became of the boxes' tracker tokens is
+/// [`crate::tracking::left_by_move`]'s to say.
 pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
     record_arrival(id, given, Stage::Done)
 }
 
 /// [`confirm_arrival`], with what is left to do here: nothing when the person carries the answer,
 /// [`Stage::Start`] when skein does. Refused for a move that is being called off.
+///
+/// **The boxes' tracker tokens are revoked here, once, before the answer is given** (SKEIN-2169,
+/// [`crate::tracking::revoke_for_arrival`]): the boxes there start only with the answer, and one wired
+/// up there takes the token of its name over. So a second ask waits for the first, and revokes
+/// nothing.
 pub fn record_arrival(id: &str, given: &str, next: Stage) -> Result<String, String> {
-    let answer = update_repos(|repos| {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (answer, first) = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -217,13 +225,17 @@ pub fn record_arrival(id: &str, given: &str, next: Stage) -> Result<String, Stri
                  changed."
             ));
         }
-        if !moving.arrived {
+        let first = !moving.arrived;
+        if first {
             (moving.arrived, moving.stage) = (true, Some(next));
             moving.said.clear();
         }
         repo.archived = true;
-        Ok(arrived_code(&moving.bundle))
+        Ok((arrived_code(&moving.bundle), first))
     })?;
+    if first {
+        crate::tracking::revoke_for_arrival(id);
+    }
     // The copy is there and checked, so a sealed file of it here is a second copy (SKEIN-1806).
     sweep_moves();
     Ok(answer)
@@ -311,13 +323,21 @@ fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
     }
 }
 
+/// What bringing a repo back did: the record as it now stands, and what is left to do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BroughtBack {
+    pub repo: Repo,
+    pub warnings: Vec<String>,
+}
+
 /// **Bring back the copy a move left here** (design, "Never running on both"): the repo runs here
 /// again, its boxes stopped until started.
 ///
 /// Asking the machine it went to is not built, even for a move that went over the link (design,
 /// "As built (SKEIN-1749)"), so this is always the case the design leaves to the person: `typed` must be the repo's id, given again, after the warning that both machines will
-/// work on it if it runs there too. Taking over is never automatic.
-pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
+/// work on it if it runs there too. Taking over is never automatic. Its boxes are wired up to their
+/// tracker again by the person ([`crate::tracking::let_go_of_brought_back`]).
+pub fn bring_back(id: &str, typed: Option<&str>) -> Result<BroughtBack, String> {
     let (_, gone) = arrived_move(id)?;
     if typed.map(str::trim) != Some(id) {
         return Err(format!(
@@ -328,7 +348,10 @@ pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
             on_day(&gone.at)
         ));
     }
-    update_repos(|repos| {
+    // While it still reads as moved, so nothing revokes one of the tokens in between.
+    let tokens = crate::tracking::let_go_of_brought_back(id)
+        .map_err(|why| format!("{why}. Nothing was changed."))?;
+    let repo = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -336,6 +359,10 @@ pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
         repo.moving = None;
         repo.archived = false;
         Ok(repo.clone())
+    })?;
+    Ok(BroughtBack {
+        repo,
+        warnings: tokens.into_iter().collect(),
     })
 }
 
@@ -818,7 +845,9 @@ mod tests {
             );
             assert!(load_repos()[0].archived);
         }
-        let back = bring_back("acme", Some("acme")).expect("its name was refused");
+        let back = bring_back("acme", Some("acme"))
+            .expect("its name was refused")
+            .repo;
         assert!(!back.archived && back.moving.is_none());
     }
 

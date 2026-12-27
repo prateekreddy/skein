@@ -1345,19 +1345,26 @@ pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived,
 /// [`crate::repos::delete_copy`] over `boxes`, the repo's boxes on this fleet
 /// (`volume::repo_boxes`), each deleted as a box's own Delete deletes it ([`destroy_box`]). A box
 /// never placed here has nothing in the sandbox to tear down, and its files go with the rest of the
-/// copy. One function for `skein delete-copy` and the repo page's Delete the copy here.
+/// copy. No tracker token is revoked, since the boxes there may be using it, and what may be left of
+/// one is said ([`crate::tracking::left_by_move`]). One function for `skein delete-copy` and the repo page's Delete the copy here.
 pub fn delete_copy_left_behind(
     id: &str,
     boxes: &[String],
     only_here: &[String],
     typed: Option<&str>,
 ) -> Result<crate::repos::DeletedCopy, String> {
-    crate::repos::delete_copy(id, boxes, only_here, typed, |name| {
+    let gone = crate::tracking::others_with_tokens(id, boxes);
+    let mut deleted = crate::repos::delete_copy(id, boxes, only_here, typed, |name| {
         if shared_record(name).is_none() {
-            return Ok(None);
+            return Ok(crate::tracking::let_go_of_deleted(name));
         }
         destroy_box(&Name::checked(name)?)
-    })
+    })?;
+    let left = gone
+        .iter()
+        .filter_map(|name| crate::tracking::let_go_of_deleted(name));
+    deleted.warnings.extend(left);
+    Ok(deleted)
 }
 
 /// Restart a box's agent onto whatever CLI the sandbox now has, and **reopen its conversation

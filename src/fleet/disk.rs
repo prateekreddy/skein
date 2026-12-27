@@ -2578,7 +2578,7 @@ mod tests {
             );
             let rules = crate::box_rules::read_box_rules(&name).unwrap().rules;
             assert!(rules.is_empty(), "{what}: {rules:?}");
-            assert_eq!(crate::tracking::box_tracking(&name), None, "{what}");
+            assert_eq!(crate::tracking::box_tracking(&name), Ok(None), "{what}");
             assert!(talk.exists(), "{what}: the conversation went with them");
         }
     }

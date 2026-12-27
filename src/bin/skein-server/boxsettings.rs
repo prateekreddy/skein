@@ -108,7 +108,12 @@ static SETTINGS: &[Setting] = &[
                 let ready = if c.ready { "" } else { " (not ready)" };
                 options.push(json!({ "value": c.id, "label": format!("{}{ready}", c.label) }));
             }
-            let own = skein::tracking::box_tracking(name);
+            let own = match skein::tracking::box_tracking(name) {
+                Ok(own) => own,
+                Err(why) => {
+                    return Some(json!({ "kind": "fact", "value": "cannot be read", "hint": why }))
+                }
+            };
             let value = own.map_or(
                 "".into(),
                 |id| if id.is_empty() { "none".into() } else { id },
@@ -278,7 +283,7 @@ fn box_settings(name: &Name) -> Value {
         "name": name.as_str(),
         "settings": rows.collect::<Vec<_>>(),
         "agent": skein::repos::agent_for_box(name),
-        "effective_connection": skein::tracking::connection_for_box(name).map(|c| c.label).unwrap_or_default(),
+        "effective_connection": skein::tracking::connection_for_box(name).ok().flatten().map(|c| c.label).unwrap_or_default(),
         // Asked of the box, because nothing host-side records it: the token lands in the box's own
         // `~/.config/sync/env`. One round trip, and only when someone opens this panel.
         "wired": skein::place::located(name)
@@ -795,7 +800,9 @@ mod tests {
             "a configured connection was refused: {why}"
         );
         assert_eq!(
-            skein::tracking::box_tracking(&skein::util::Name::new("probe-a").unwrap()).as_deref(),
+            skein::tracking::box_tracking(&skein::util::Name::new("probe-a").unwrap())
+                .unwrap()
+                .as_deref(),
             Some("plane"),
             "a configured connection was not recorded as the box's choice"
         );
@@ -807,7 +814,9 @@ mod tests {
             "a box set to claim no work was refused: {why}"
         );
         assert_eq!(
-            skein::tracking::box_tracking(&skein::util::Name::new("probe-a").unwrap()).as_deref(),
+            skein::tracking::box_tracking(&skein::util::Name::new("probe-a").unwrap())
+                .unwrap()
+                .as_deref(),
             Some(""),
             "`none` did not record \"this box claims no work\""
         );
