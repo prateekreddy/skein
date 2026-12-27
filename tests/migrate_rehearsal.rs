@@ -1733,7 +1733,8 @@ mod linux {
 
         // Untouched since it arrived, so what came uncommitted is no change made here. What changed
         // where a rollback does not look is not passed over in silence.
-        write(&rig.new.join("box-one/home/notes.txt"), "from here\n");
+        let home = rig.new.join("box-one").join("home");
+        write(&home.join("notes.txt"), "from here\n");
         let calm = rig.must(NEW, &roll_back);
         assert!(
             calm.contains("Not looked at, and still on this fleet:")
