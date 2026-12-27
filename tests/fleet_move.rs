@@ -3566,6 +3566,8 @@ fn a_build_that_cannot_fit_is_said_before_it_starts() {
         said.contains("needs 700 MiB of free disk, and this sandbox has 500 MiB"),
         "{said}"
     );
+    // The words a VM's first install knows a full disk by, and answers with the resize to run.
+    assert!(said.contains("No space left on device"), "{said}");
     assert!(!built.exists(), "{said}");
     free(800);
     let (ok, said) = fleet.bootstrap("aaaa111", 20);

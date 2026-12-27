@@ -886,10 +886,12 @@ needs=700
 if [ -d "$src/target/release/deps" ] && [ "$new_rust" != yes ]; then needs=200; fi
 free=$(free_mib || true)
 if [ -n "$free" ] && [ "$free" -lt "$needs" ]; then
-  say "the build needs $needs MiB of free disk, and this $machine has $free MiB. $untouched"
+  # A VM's first install knows a full disk by the kernel's words for it, and gives its last line and
+  # the command that enlarges the disk (`failure_kind`, image/mkosi.extra/usr/lib/skein/skein-cockpit).
+  say "the build would end in \"No space left on device\": it needs $needs MiB of free disk, and this $machine has $free MiB. $untouched"
   if [ "$from" = update ]; then
     say "Make room, for instance by deleting a box you have finished with, then $again."
-  else
+  elif [ "$machine" != VM ]; then
     say "Make room or give this $machine a larger disk, then $again."
   fi
   exit 1
