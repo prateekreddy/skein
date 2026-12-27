@@ -3328,7 +3328,7 @@ mod tests {
     /// **A test that never had its answer is not a failed one** (SKEIN-2165), and a start tests a floor
     /// that failed again, so "starting the box again tries again" is true.
     ///
-    /// `bwrap` is a stand-in that ends as a killed check does, then as a failed one, then answers.
+    /// A stand-in for each check ends as a killed one does, then as a failed one, then answers.
     ///
     /// What would make it fail: [`test_cli`] recording a check that was ended (`ended`: the record is
     /// there), or [`ensure_claude`] believing the failed record (`again`: the last start is refused).
@@ -3336,20 +3336,17 @@ mod tests {
     fn a_test_that_was_cut_off_or_failed_is_made_again_by_the_next_start() {
         let _g = env_lock();
         let dir = tempdir();
-        let bin = dir.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
+        let check = dir.join("check").display().to_string();
         let floor = format!("claude@{}", pinned("claude").unwrap());
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_HOME", dir.join("home"))
-            .set(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            );
+            .set("SKEIN_HOME", dir.join("home"));
+        let ran = check.clone();
+        let _seam = crate::place::seam::install(Box::new(move |_| Some(vec![ran.clone()])));
         publish_fixture(&AGENT_CLI, &floor);
         publish_fixture(&TYPESCRIPT, &typescript_entry());
         let start = |body: &str| {
-            crate::testutil::write_executable(bin.join("bwrap"), format!("#!/bin/sh\n{body}\n"));
+            crate::testutil::write_executable(&check, format!("#!/bin/sh\n{body}\n"));
             ensure_claude(&crate::place::fleet_sandbox(), &|_| {})
         };
         let cut = start("exit 137").unwrap_err();

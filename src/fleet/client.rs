@@ -432,6 +432,11 @@ mod tests {
     /// (SKEIN-2165). What would make it fail: that answer read as a program that is not skein's.
     #[test]
     fn a_verb_says_that_skein_is_stopped_and_what_starts_it() {
+        use crate::testutil::{env_lock, env_pins, tempdir};
+        let _env = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &dir);
         let said = |body: &str| stopped(body).unwrap();
         let mut answer = serde_json::json!({
             "error": "The cockpit is not running.", "stopped": true, "ends": "",
