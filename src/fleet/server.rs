@@ -15,6 +15,72 @@ pub fn server_log_path() -> String {
         .into_owned()
 }
 
+/// Make the server's log, and the full one moved aside before it, their owner's alone, and take out
+/// of both any cockpit link's key. Run at each start by a server that owns the volume. A file that
+/// is not there is nothing to do; one that could not be done is said, and the start goes on.
+pub fn tidy_server_log() {
+    // The log before the one moved aside: its reader is running, and may move it between the two.
+    let log = server_log_path();
+    for path in [log.clone(), format!("{log}.1")] {
+        if let Err(e) = tidy_log(std::path::Path::new(&path)) {
+            eprintln!("skein-server: {path} could not be made private and cleared of links ({e})");
+        }
+    }
+}
+
+/// [`tidy_server_log`] for one file.
+///
+/// In place, each key written over with as many `x`s: the file is never shorter, renamed or half
+/// written, so its reader appends to it meanwhile and a start cut short leaves the rest of it as it
+/// was, for the next start to finish.
+fn tidy_log(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
+    // Opened once, since the log can be moved aside between two opens.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path);
+    let file = match opened {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let mut text = Vec::new();
+    std::io::Read::read_to_end(&mut &file, &mut text)?;
+    let keys = link_keys(&text);
+    if keys.is_empty() {
+        return Ok(());
+    }
+    for key in keys {
+        file.write_all_at(&vec![b'x'; key.len()], key.start as u64)?;
+    }
+    file.sync_all()
+}
+
+/// Where in `text` the keys of cockpit links are: what follows each `?t=` up to the end of the
+/// word. Not one already written over, nor a `$(cat …)` that names the key's file.
+fn link_keys(text: &[u8]) -> Vec<std::ops::Range<usize>> {
+    const BEFORE: &[u8] = b"?t=";
+    let mut keys = Vec::new();
+    let mut at = 0;
+    while let Some(i) = text[at..].windows(BEFORE.len()).position(|w| w == BEFORE) {
+        let start = at + i + BEFORE.len();
+        let len = text[start..]
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || b"\"'`<>".contains(b))
+            .unwrap_or(text.len() - start);
+        at = start + len;
+        let key = &text[start..at];
+        if key.first() != Some(&b'$') && key.iter().any(|b| *b != b'x') {
+            keys.push(start..at);
+        }
+    }
+    keys
+}
+
 // --- The move: skein-server runs inside the fleet it operates -------------------
 //
 // Everything below is the mover rather than the moved: it installs the door and the binary, and
@@ -643,6 +709,8 @@ mod tests {
         let pane = run("printf 'listening\\n'; printf 'giving up' >&2;");
         let kept = std::fs::read_to_string(&log).unwrap();
         assert_eq!(kept, "listening\ngiving up\n");
+        // SKEIN-2166: fails without the reader's `umask`.
+        assert_eq!(mode_of(&log), 0o600, "the log is its owner's alone");
         assert_eq!(pane, "listening\ngiving up\n");
 
         run("i=0; while [ $i -lt 20 ]; do echo line-$i; i=$((i+1)); done;");
@@ -661,6 +729,46 @@ mod tests {
             format!("{old}{now}").contains("line-19"),
             "the newest line is kept: {now}"
         );
+    }
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// **A start leaves each log its owner's alone, with no link's key in it and every other byte as
+    /// it was, and finishes what a start cut short left** (SKEIN-2166). The keys are made up.
+    ///
+    /// What fails it: the mode left as it was; the file written anew, so that a line its reader
+    /// appends meanwhile is lost (the line written through `reader`, opened before); a key half
+    /// written over taken for one that is done; the `$(cat …)` that names no key written over.
+    #[test]
+    fn a_log_is_private_and_holds_no_links_key_after_a_start() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::testutil::tempdir();
+        let log = crate::state::home::server_log(&dir);
+        let made_up = "0123456789abcdef".repeat(4);
+        let half = format!("{}{}", "x".repeat(20), &made_up[20..]);
+        let text = |a: &str, b: &str| {
+            format!(
+                "first \u{fffd} line\nskein-server → http://127.0.0.1:7878/?t={a}\nopen \
+                 \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"\nat \
+                 \"http://127.0.0.1:1/?t={b}\" too\nhttp://127.0.0.1:7878/?t={a}"
+            )
+        };
+        std::fs::write(&log, text(&made_up, &half)).unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut reader = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        tidy_log(&log).unwrap();
+        reader.write_all(b"\nappended\n").unwrap();
+        let gone = "x".repeat(64);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("{}\nappended\n", text(&gone, &gone))
+        );
+        assert_eq!(mode_of(&log), 0o600);
+        tidy_log(&dir.join("not-there")).unwrap();
     }
 
     use super::*;

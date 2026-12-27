@@ -119,7 +119,7 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     );
 }
 
-/// **The `?t=` the server prints is the real token, and it opens the API.**
+/// **The `?t=` the server prints to a terminal is the real token, and it opens the API.**
 ///
 /// This exists because of the shape of a near-miss rather than of a bug: `apiauth::token` returns a
 /// `secret::Secret`, whose whole purpose is that `{t}` prints `<secret>`. Converting the function
@@ -132,26 +132,26 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
 /// Then it spends the token, because a token that is printed correctly and does not authenticate is
 /// the same outcome for the person holding it.
 #[test]
-fn a_printed_cockpit_url_carries_a_token_that_opens_the_api() {
+fn a_cockpit_url_printed_to_a_terminal_carries_a_token_that_opens_the_api() {
     let home = token_home("printed");
     // The URL is printed with the address the socket is actually on, which with a handed socket is
     // the one this test opened rather than one `$SKEIN_ADDR` asked for (`src/bin/skein-server/main.rs`,
     // "the address printed below has to be the one a browser can reach"). So the line read below is
     // checked against the port the requests below go to, and not against a number both sides took
     // on trust.
-    let (mut child, addr) = serving(
+    let (mut out, theirs) = a_terminal();
+    let (child, addr) = serving(
         skein_server()
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env_remove("SKEIN_NO_API_AUTH")
-            .stdout(Stdio::piped())
+            .stdout(Stdio::from(theirs))
             .stderr(Stdio::null()),
     );
     // Taken after `serving` has seen a response, so the line is already written: the server prints
     // it as soon as it has the listener, which is before the accept loop it answered on.
-    let mut out = child.stdout.take().unwrap();
     // Read only what has been written; the process stays up, so `read_to_end` would block for ever.
     let mut buf = vec![0u8; 4096];
     let n = std::io::Read::read(&mut out, &mut buf).unwrap();
@@ -179,6 +179,85 @@ fn a_printed_cockpit_url_carries_a_token_that_opens_the_api() {
     );
     let (st, _) = send(&addr, "GET /api/boxes", raw.as_bytes());
     assert_eq!(st, 200, "the token in the printed URL was refused");
+}
+
+/// A terminal: the side a person reads, and the side a process is started on.
+fn a_terminal() -> (std::fs::File, std::os::fd::OwnedFd) {
+    use std::os::fd::FromRawFd;
+    let (mut ours, mut theirs) = (0, 0);
+    let null = std::ptr::null_mut();
+    // SAFETY: `openpty` writes the two descriptors and is given no name, modes or size to read.
+    let made = unsafe { libc::openpty(&mut ours, &mut theirs, null, null as _, null as _) };
+    assert_eq!(made, 0, "openpty: {}", std::io::Error::last_os_error());
+    // SAFETY: `openpty` has just made both, and nothing else owns them. Close-on-exec, so the
+    // server holds its own copy of one and no other.
+    unsafe {
+        libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(theirs, libc::F_SETFD, libc::FD_CLOEXEC);
+        (
+            std::fs::File::from_raw_fd(ours),
+            std::os::fd::OwnedFd::from_raw_fd(theirs),
+        )
+    }
+}
+
+/// **What a server prints when it is no terminal that reads it says where the cockpit is and how to
+/// open it, and never the key; and its start leaves the logs kept before it the same way**
+/// (SKEIN-2166). Under a doorway and without one. The key is this fixture's own.
+///
+/// What makes it fail: the link printed whatever reads it (the first assertion); a line that does
+/// not say how to open the cockpit; the start not calling `fleet::tidy_server_log`, or on one of the
+/// two files only.
+#[test]
+fn a_servers_log_never_holds_the_cockpits_key() {
+    use std::os::unix::fs::PermissionsExt;
+    for (pin, way_in) in [
+        (
+            TheDoorwaysPin::Set,
+            skein::apiauth::OPEN_FROM_THE_HOST.to_string(),
+        ),
+        (TheDoorwaysPin::Unset, "/private/api-token".to_string()),
+    ] {
+        let home = token_home("quiet-log");
+        let logs = ["server.log", "server.log.1"].map(|n| home.to_path_buf().join(n));
+        for log in &logs {
+            let line =
+                format!("before\nskein-server → http://127.0.0.1:7878/?t={API_TOKEN}\nafter\n");
+            std::fs::write(log, line).unwrap();
+            std::fs::set_permissions(log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let said = home.to_path_buf().join("said");
+        let out = std::fs::File::create(&said).unwrap();
+        let (child, addr) = serving_with(
+            skein_server()
+                .env("SKEIN_HOME", home.path())
+                .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+                .env("SKEIN_WARDEN", "127.0.0.1:1")
+                .env_remove("SKEIN_NO_API_AUTH")
+                .stdout(Stdio::from(out.try_clone().unwrap()))
+                .stderr(Stdio::from(out)),
+            pin,
+        );
+        let _kid = Kid(child);
+        let said = std::fs::read_to_string(said).unwrap();
+        assert!(!said.contains(API_TOKEN), "the key was printed");
+        assert!(
+            said.contains(&format!("http://{addr}")) && said.contains(&way_in),
+            "it does not say where the cockpit is and how to open it: {said}"
+        );
+        for log in &logs {
+            let now = std::fs::read_to_string(log).unwrap();
+            assert!(
+                !now.contains(API_TOKEN)
+                    && now.starts_with("before\n")
+                    && now.contains("\nafter\n"),
+                "{}: {now}",
+                log.display()
+            );
+            let mode = std::fs::metadata(log).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", log.display());
+        }
+    }
 }
 
 /// **`store` is refused over HTTP and from the CLI, and neither writes it** (SKEIN-535,

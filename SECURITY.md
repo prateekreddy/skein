@@ -122,9 +122,10 @@ what protects the host from everything in the fleet.
   **A known risk, kept on purpose (SKEIN-516):** the cockpit link skein prints ends in `?t=`
   followed by the long-lived `api-token` itself, which the page swaps for a browser session of a
   year (`src/bin/skein-server/door.rs`). So anyone who sees that link —
-  over a shoulder, in a screenshot, in shell history or a pasted log — can open the cockpit until
+  over a shoulder, in a screenshot or in shell history — can open the cockpit until
   the token is changed, and changing it means minting a new `api-token`, which signs out every
-  browser. Treat the link as you would the token. A way to use it without
+  browser. Treat the link as you would the token. The server prints it to a terminal only, and its
+  own log never holds it. A way to use it without
   having seen it is still in scope.
 
   **What a browser holds.** Not the token but two values made from it, and the API takes neither

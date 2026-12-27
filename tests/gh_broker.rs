@@ -250,6 +250,7 @@ fn rig(name: &str) -> Rig {
         github_at: Some(github_at),
         extra_roots: vec![fake_ca.der()],
         upstream_proxy: None,
+        limits: Default::default(),
     };
     let addr = rt.block_on(skein::ghbroker::start(config, None)).unwrap();
 
@@ -857,4 +858,219 @@ fn node_fetch_and_https_go_through_the_broker_with_the_key_in_the_proxy_url() {
         "the fake GitHub did not see both node requests with the token: {seen}"
     );
     assert!(!seen.contains(rig.placeholder.trim()), "{seen}");
+}
+
+/// A broker with `limits` in a home of its own, going through `upstream_proxy` and to `github_at`,
+/// and the `Proxy-Authorization` of the boxes `alpha` and `beta`.
+async fn small_broker(
+    home: &Path,
+    limits: skein::ghbroker::proxy::Limits,
+    github_at: std::net::SocketAddr,
+    upstream_proxy: Option<String>,
+) -> (std::net::SocketAddr, [String; 2]) {
+    use base64::Engine as _;
+    let config = skein::ghbroker::proxy::Config {
+        home: home.to_path_buf(),
+        github_at: Some(github_at),
+        extra_roots: Vec::new(),
+        upstream_proxy,
+        limits,
+    };
+    let at = skein::ghbroker::start(config, None).await.unwrap();
+    let auth = ["alpha", "beta"].map(|name| {
+        let box_name = skein::util::Name::new(name).unwrap();
+        let key = skein::ghbroker::book::box_key(home, &box_name).unwrap();
+        base64::engine::general_purpose::STANDARD.encode(format!("{name}:{}", key.expose()))
+    });
+    (at, auth)
+}
+
+/// A connection to the broker that asks for `host` as the box `auth` names, and the status it is
+/// answered with.
+async fn asked(
+    at: std::net::SocketAddr,
+    auth: &str,
+    host: &str,
+) -> (tokio::net::TcpStream, String) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut s = tokio::net::TcpStream::connect(at).await.unwrap();
+    let ask = format!(
+        "CONNECT {host} HTTP/1.1\r\nHost: {host}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"
+    );
+    s.write_all(ask.as_bytes()).await.unwrap();
+    let mut said = vec![0; 4096];
+    let n = s.read(&mut said).await.unwrap();
+    let said = String::from_utf8_lossy(&said[..n]).into_owned();
+    (s, said.split(' ').nth(1).unwrap_or("nothing").to_string())
+}
+
+/// Whether the other end closes `s` within ten seconds.
+async fn closed(s: &mut tokio::net::TcpStream) -> bool {
+    use tokio::io::AsyncReadExt as _;
+    let end = async {
+        let mut rest = [0; 512];
+        while matches!(s.read(&mut rest).await, Ok(n) if n > 0) {}
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), end)
+        .await
+        .is_ok()
+}
+
+/// A listener that takes connections and never says a word on them.
+async fn silent() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let held = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((s, _)) = listener.accept().await {
+            open.push(s);
+        }
+    });
+    (at, held)
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("skein-ghbroker-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// **A box has its number of connections and no more, another box has its own, and one that closes
+/// makes room** (SKEIN-2166).
+///
+/// Fails without `Broker::room_for` in `proxy::front` (the third is answered 200), with one room for
+/// every box (`beta` is refused), or with a place not given back when its connection ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boxs_connections_are_capped_and_no_other_boxs() {
+    let home = scratch("cap");
+    let (there, held) = silent().await;
+    let limits = skein::ghbroker::proxy::Limits {
+        per_box: 2,
+        ..Default::default()
+    };
+    let (at, [alpha, beta]) = small_broker(&home, limits, there, None).await;
+    let host = there.to_string();
+    let (one, first) = asked(at, &alpha, &host).await;
+    let (_two, second) = asked(at, &alpha, &host).await;
+    assert_eq!([first, second], ["200", "200"]);
+    let (mut over, third) = asked(at, &alpha, &host).await;
+    assert_eq!(
+        third, "503",
+        "a third connection of a box that may have two"
+    );
+    assert!(closed(&mut over).await, "the refused connection stays open");
+    assert_eq!(asked(at, &beta, &host).await.1, "200", "another box's");
+    drop(one);
+    // Both ends of a tunnel have to close; the silent end does when its task ends.
+    held.abort();
+    let mut again = String::new();
+    for _ in 0..100 {
+        // A brokered host, which is answered before anything is reached.
+        again = asked(at, &alpha, "github.com:443").await.1;
+        if again == "200" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(again, "200", "a closed connection gave no place back");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// **Connections that do not say whose they are take no other's place, and are closed in time; one
+/// that has said it stays** (SKEIN-2166).
+///
+/// Fails without `Broker::unnamed` closing the oldest past the number (`oldest` stays open), without
+/// the wait on the rest (`newest` does), or with the wait on a connection that is in use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_does_not_say_whose_it_is_does_not_stay() {
+    let home = scratch("unnamed");
+    let (there, _held) = silent().await;
+    let limits = |wait| skein::ghbroker::proxy::Limits {
+        unnamed: 2,
+        wait: std::time::Duration::from_secs(wait),
+        ..Default::default()
+    };
+    // A wait this test does not reach, so what closes the oldest is the number.
+    let (at, _) = small_broker(&home, limits(600), there, None).await;
+    let mut oldest = tokio::net::TcpStream::connect(at).await.unwrap();
+    let mut rest = Vec::new();
+    for _ in 0..2 {
+        rest.push(tokio::net::TcpStream::connect(at).await.unwrap());
+    }
+    assert!(closed(&mut oldest).await, "the oldest stays open");
+
+    let (at, [alpha, _]) = small_broker(&home, limits(1), there, None).await;
+    let (mut used, said) = asked(at, &alpha, &there.to_string()).await;
+    assert_eq!(said, "200");
+    let mut newest = tokio::net::TcpStream::connect(at).await.unwrap();
+    assert!(closed(&mut newest).await, "it stays open past the wait");
+    let mut byte = [0];
+    let still = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        tokio::io::AsyncReadExt::read(&mut used, &mut byte),
+    );
+    assert!(still.await.is_err(), "a connection in use was closed");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// **A host that takes the connection and then says nothing is given up in time**: GitHub at its TLS
+/// handshake, and the upstream proxy at its `CONNECT` (SKEIN-2166).
+///
+/// Fails with either `in_time` in `src/ghbroker/proxy.rs` taken out: that ask is never answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_never_finishes_connecting_is_given_up() {
+    if !common::have("curl") {
+        common::skip("curl is not installed");
+        return;
+    }
+    let home = scratch("silent");
+    let (there, _held) = silent().await;
+    let limits = skein::ghbroker::proxy::Limits {
+        wait: std::time::Duration::from_secs(1),
+        ..Default::default()
+    };
+    let (at, [alpha, _]) = small_broker(&home, limits, there, Some(there.to_string())).await;
+    let limit = std::time::Duration::from_secs(20);
+    let through = tokio::time::timeout(limit, asked(at, &alpha, "example.test:443")).await;
+    assert_eq!(through.expect("the upstream proxy is waited for").1, "502");
+
+    let ca = home.join("ca.pem");
+    std::fs::copy(
+        skein::ghbroker::ca::cert_path(&skein::ghbroker::book::dir(&home)),
+        &ca,
+    )
+    .unwrap();
+    let answered = tokio::process::Command::new("curl")
+        .args([
+            "-q",
+            "-sS",
+            "-m",
+            "20",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+        ])
+        .arg("--cacert")
+        .arg(&ca)
+        .args(["-x", &format!("http://{at}")])
+        .args([
+            "--proxy-header",
+            &format!("Proxy-Authorization: Basic {alpha}"),
+        ])
+        .arg("https://github.com/")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .await
+        .unwrap();
+    let said = String::from_utf8_lossy(&answered.stdout);
+    assert_eq!(
+        said,
+        "502",
+        "GitHub's handshake is waited for: {}",
+        text(&answered)
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }

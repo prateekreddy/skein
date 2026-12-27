@@ -103,6 +103,7 @@ fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
             github_at: Some(github),
             extra_roots: vec![ca.der()],
             upstream_proxy: None,
+            limits: Default::default(),
         },
         None,
     ))

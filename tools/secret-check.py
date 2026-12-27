@@ -91,6 +91,15 @@ FIXTURE_PREFIX = "skein-test-"
 # `path::fn` (or `path` for a script) -> (how many, why). A 0600 write that cannot go through
 # `crate::secret` because it does not happen in this process.
 WRITERS = {
+    "src/door.sh": (
+        1,
+        "the server's log, made private by the shell that keeps it. It holds no credential",
+    ),
+    "src/fleet/server.rs::tidy_log": (
+        1,
+        "the server's log, made private when an earlier skein made it. It writes no credential: it "
+        "writes over any it finds",
+    ),
     "src/volume/bundle.rs::write_entry_header": (
         1,
         "the mode recorded in a tar pax header inside a backup. It writes no file, and the entry "
@@ -165,7 +174,7 @@ EXPOSED = {
     "src/github.rs::config": "curl's config, fed to curl over stdin so the header never reaches argv",
     "src/apiauth.rs::stored": "handed to `skein doctor` as a String to print the cockpit URL. The "
     "?t= URL is Rule 4's open question (SKEIN-516), and this door closes when that is decided",
-    "src/bin/skein-server/main.rs::announced": "the cockpit URL, `?t=`, printed at start — the delivery "
+    "src/bin/skein-server/main.rs::announced": "the cockpit URL, `?t=`, printed at start to a terminal only — the delivery "
     "channel Rule 4 says becomes a one-time exchange. That changes what a person opens, so it "
     "waits for the owner (SKEIN-516)",
     "src/gitgate/credentials.rs::gh_login": "the remembered `gh` login copied into a fresh Secret "

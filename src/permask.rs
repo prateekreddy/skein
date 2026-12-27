@@ -303,32 +303,77 @@ impl Prompt {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         };
-        let what = field("command")
-            .or_else(|| field("file_path"))
-            .or_else(|| field("url"))
-            .or_else(|| field("path"))
-            .or_else(|| field("pattern"))
+        let what = LEADS
+            .iter()
+            .find_map(|k| field(k))
             .unwrap_or_else(|| match &self.input {
                 Value::Object(m) if m.is_empty() => String::new(),
                 Value::Null => String::new(),
                 other => other.to_string(),
             });
-        let what: String = what.lines().next().unwrap_or_default().to_string();
-        let what = clip(&what, 200);
+        // What the line leaves out is counted, so it is never taken for all that is asked. The
+        // agent's description is no part of what is done.
+        let lines = what.lines().count().saturating_sub(1);
+        let fields = match (&self.input, LEADS.iter().any(|k| field(k).is_some())) {
+            (Value::Object(m), true) => m.keys().filter(|k| *k != "description").count() - 1,
+            _ => 0,
+        };
+        let many = |n: usize, what: &str| match n {
+            0 => None,
+            1 => Some(format!("1 more {what}")),
+            n => Some(format!("{n} more {what}s")),
+        };
+        let more: Vec<String> = [many(lines, "line"), many(fields, "field")]
+            .into_iter()
+            .flatten()
+            .collect();
+        let more = match more.is_empty() {
+            true => String::new(),
+            false => format!(" (and {})", more.join(", ")),
+        };
+        let what = clip(what.lines().next().unwrap_or_default(), 200);
         match what.is_empty() {
-            true => self.tool.clone(),
-            false => format!("{}: {what}", self.tool),
+            true => format!("{}{more}", self.tool),
+            false => format!("{}: {what}{more}", self.tool),
         }
     }
 
     /// The rules "always allow" would save, each as settings spell one (`Bash(git push:*)`), or
-    /// as what it does for a suggestion that is not a rule.
+    /// as what it does for a suggestion that is not a rule, and how far it reaches ([`reach`]).
     pub fn rule_lines(&self) -> Vec<String> {
         self.rules.iter().flat_map(rule_line).collect()
     }
 }
 
+/// The fields of an input that say most of what a tool does, the first of them there leading the
+/// headline. `inboxPermission` (cockpit/src/inbox.mjs) leads its panel with the same.
+const LEADS: [&str; 5] = ["command", "file_path", "url", "path", "pattern"];
+
+/// How far a saved change reaches: the settings the engine keeps it in, as `destination` names them.
+fn reach(update: &Value) -> String {
+    match update.get("destination").and_then(Value::as_str) {
+        Some("session") => "for this session only".into(),
+        Some("localSettings") => {
+            "for every session in this box's checkout, in .claude/settings.local.json".into()
+        }
+        Some("projectSettings") => {
+            "for everyone who works in this repo once it is committed, in .claude/settings.json"
+                .into()
+        }
+        Some("userSettings") => "for every session in this box, in ~/.claude/settings.json".into(),
+        Some(other) => format!("in a place skein does not know ({other})"),
+        None => "in a place it does not name".into(),
+    }
+}
+
 fn rule_line(update: &Value) -> Vec<String> {
+    rule_words(update)
+        .into_iter()
+        .map(|line| format!("{line}, {}", reach(update)))
+        .collect()
+}
+
+fn rule_words(update: &Value) -> Vec<String> {
     let s = |k: &str| update.get(k).and_then(Value::as_str).unwrap_or_default();
     match s("type") {
         "addRules" | "replaceRules" => update
@@ -344,9 +389,10 @@ fn rule_line(update: &Value) -> Vec<String> {
                             None => format!("{} {tool}", s("behavior")),
                         }
                     })
-                    .collect()
+                    .collect::<Vec<_>>()
             })
-            .unwrap_or_default(),
+            .filter(|lines| !lines.is_empty())
+            .unwrap_or_else(|| vec![format!("{} with no rule in it", s("type"))]),
         "addDirectories" => vec![format!(
             "add directories {}",
             update
@@ -1390,10 +1436,54 @@ mod tests {
     fn a_prompt_reads_as_its_tool_and_what_it_will_do() {
         let p = prompt("web-main", "toolu_1", "");
         assert_eq!(p.headline(), "Bash: git push origin main");
-        assert_eq!(p.rule_lines(), ["allow Bash(git push:*)"]);
+        assert_eq!(
+            p.rule_lines(),
+            [
+                "allow Bash(git push:*), for every session in this box's checkout, in \
+              .claude/settings.local.json"
+            ]
+        );
         let mut edit = p.clone();
         edit.tool = "Edit".into();
         edit.input = json!({"file_path": "/w/src/main.rs", "old_string": "a"});
-        assert_eq!(edit.headline(), "Edit: /w/src/main.rs");
+        assert_eq!(edit.headline(), "Edit: /w/src/main.rs (and 1 more field)");
+        edit.tool = "Bash".into();
+        edit.input = json!({"command": "cd /w\nmake\nmake test", "timeout": 5, "x": 1});
+        assert_eq!(
+            edit.headline(),
+            "Bash: cd /w (and 2 more lines, 2 more fields)"
+        );
+    }
+
+    /// **"Always allow" says how far each rule reaches** (SKEIN-2166).
+    ///
+    /// What fails it: a rule's line without its destination, or a destination skein does not know
+    /// passed over.
+    #[test]
+    fn a_rule_to_save_says_how_far_it_reaches() {
+        let mut p = prompt("web-main", "toolu_1", "");
+        for (destination, says) in [
+            (json!("session"), "for this session only"),
+            (json!("localSettings"), "in .claude/settings.local.json"),
+            (json!("projectSettings"), "in .claude/settings.json"),
+            (json!("userSettings"), "in ~/.claude/settings.json"),
+            (json!("moon"), "in a place skein does not know (moon)"),
+            (Value::Null, "in a place it does not name"),
+        ] {
+            for change in [
+                json!({"type": "addRules", "behavior": "allow", "rules": [{"toolName": "Bash"}]}),
+                json!({"type": "addDirectories", "directories": ["/w"]}),
+                json!({"type": "setMode", "mode": "acceptEdits"}),
+            ] {
+                let mut change = change;
+                change["destination"] = destination.clone();
+                p.rules = vec![change];
+                let lines = p.rule_lines();
+                assert!(
+                    lines.len() == 1 && lines[0].ends_with(says),
+                    "{destination}: {lines:?}"
+                );
+            }
+        }
     }
 }

@@ -86,6 +86,7 @@ skein_door_reload() {
 # supervisor must not hang on that. If the FIFO cannot be made, COMMAND runs unlogged.
 # While the file `$SKEIN_LOG_HOLD` names exists, lines are printed and not kept: a fleet that does
 # not own the volume must not write to it.
+# The files are made for their owner alone; `fleet::tidy_server_log` makes one from before so.
 # `PYTHONUNBUFFERED`, because the doorway is python and would otherwise hold its lines back.
 skein_logged() {
   _log_file=$1
@@ -93,6 +94,7 @@ skein_logged() {
   shift 2
   if _log_dir=$(mktemp -d 2>/dev/null) && mkfifo "$_log_dir/out" 2>/dev/null; then
     {
+      umask 077
       _log_n=$(($(cat "$_log_file" 2>/dev/null | wc -c) + 0))
       while IFS= read -r _log_line || [ -n "$_log_line" ]; do
         printf '%s\n' "$_log_line"

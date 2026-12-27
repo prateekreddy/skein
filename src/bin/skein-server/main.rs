@@ -226,6 +226,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
+    skein::fleet::tidy_server_log();
     // **The port answers from here on, and nothing it is asked is done until the last repair below
     // has ended** (SKEIN-2120, `starting.rs`). Not sooner: a volume refused above is not served at
     // all. Each step says what a request let in before it could have done:
@@ -776,7 +777,8 @@ async fn take_socket(
     (listener, addr)
 }
 
-/// Say on stdout where the cockpit is, record what this start came to, and hand back what to serve:
+/// Say on stdout where the cockpit is, with its key only to a terminal, record what this start came
+/// to, and hand back what to serve:
 /// `app`, or only the refusal where auth is switched off and may not be.
 fn announced(app: Router, addr: &str) -> Router {
     // **architecture §7's "the switch is refused" happens here** (SKEIN-962): served, the switch
@@ -805,11 +807,27 @@ fn announced(app: Router, addr: &str) -> Router {
                  API AUTH OFF ($SKEIN_NO_API_AUTH) — anything that can reach this port drives the \
                  fleet, boxes included"
             ),
-            // The token is printed, not just stored: this URL is how a browser gets a session, and
-            // a secret nobody is shown is a secret nobody can use.
+            // This URL is how a browser gets a session, so a person who starts the server in a
+            // terminal is shown it whole. Anything else that reads what a server prints keeps it,
+            // as the doorway's log does, so there the line says how to make the link instead.
             false => match skein::apiauth::token() {
                 // `expose()` — see the note on `apiauth::token`. The URL is the delivery channel.
-                Ok(t) => println!("skein-server → http://{addr}/?t={}", t.expose()),
+                Ok(t) if std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+                    println!("skein-server → http://{addr}/?t={}", t.expose())
+                }
+                Ok(_) => {
+                    // No doorway started this one, so its address and its token file are its own.
+                    let here = || {
+                        let file = skein::apiauth::token_path();
+                        let file = skein::util::sh_quote(&file.to_string_lossy());
+                        format!("open \"http://{addr}/?t=$(cat {file})\"")
+                    };
+                    let way_in = match skein::doorway::inherited_only() {
+                        true => skein::apiauth::OPEN_FROM_THE_HOST.to_string(),
+                        false => here(),
+                    };
+                    println!("skein-server → http://{addr}\n  open it with its token: {way_in}")
+                }
                 Err(e) => println!(
                     "skein-server → http://{addr}\n  \
                      no API token could be created ({e}) — every API call will be refused until \

@@ -2280,7 +2280,11 @@ mod tests {
                 tool: p.tool,
                 input: p.input,
                 rules: p.rules,
-                rule_lines: vec!["allow Bash(git push:*)".into()],
+                rule_lines: vec![
+                    "allow Bash(git push:*), for every session in this box's checkout, \
+                                  in .claude/settings.local.json"
+                        .into()
+                ],
                 agent: String::new(),
             })
         );
