@@ -191,12 +191,17 @@ impl Machines {
 
     /// `skein-job run --on mini-01 --id <id> -- sh -c <script>`, from `sub/` of the checkout.
     fn job(&self, id: &str, script: &str) -> Job {
+        self.job_in("sub", id, script)
+    }
+
+    /// [`Machines::job`], from `folder` of the checkout.
+    fn job_in(&self, folder: &str, id: &str, script: &str) -> Job {
         let mut child = Command::new("python3")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugin/bin/skein-job"))
             .args([
                 "run", "--on", "mini-01", "--id", id, "--", "sh", "-c", script,
             ])
-            .current_dir(self.web().join("sub"))
+            .current_dir(self.web().join(folder))
             .env("SKEIN_BOX", "web-main")
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&self.max_home))
             .env("SKEIN_HOME", self.max_home.path())
@@ -371,6 +376,25 @@ fn a_job_on_the_other_machine_outlives_a_cut_link() {
         "{}",
         head_of(&said)
     );
+}
+
+/// **A job asked from a folder that is not on the other machine runs here, and says why**
+/// (SKEIN-2142): git lists no file of an empty folder, so it does not cross.
+///
+/// What would make it fail: the other machine running it at the top of its checkout instead.
+#[test]
+fn a_job_from_a_folder_the_other_machine_lacks_runs_here_and_says_why() {
+    let Some(m) = machines("folder") else { return };
+    std::fs::create_dir(m.web().join("made")).unwrap();
+    let (status, said) = m.job_in("made", "j-made", "pwd; exit 7").ended(60);
+    let here = m.web().join("made").canonicalize().unwrap();
+    assert!(
+        said.contains(
+            "not sent to mini-01: the folder it was started in, made, is not in its checkout"
+        ) && said.contains(&format!("{}\n", here.display())),
+        "{said}"
+    );
+    assert_eq!(status, Some(7), "{said}");
 }
 
 /// **Stopped from the machine that asked, a job is stopped where it runs**: by the owner's Stop on

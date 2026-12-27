@@ -324,6 +324,44 @@ fn two_machines_pair_once_and_each_records_the_other() {
     }
 }
 
+/// **A second machine of a name already paired here is not paired, on either side, until one of them
+/// has another name** (SKEIN-2142). This machine learns the other's name only once the other has
+/// recorded it, so it tells it to forget.
+///
+/// What would make it fail: the join recording it (two rows of one name, and `--on` reaching only
+/// the first), or leaving the other machine with a pairing this one does not have.
+#[test]
+fn a_second_machine_of_one_name_is_not_paired_on_either_side() {
+    let homes = ["one", "two", "max"].map(|t| token_home(&format!("pair-name-{t}")));
+    let (_one, one) = machine(&homes[0], "mini", Some("127.0.0.1:0"));
+    let (_two, two) = machine(&homes[1], "Mini", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&homes[2], "m3-max", None);
+    pair_through_the_pages(&one, &max, &machine_port(&homes[0]));
+    let port = machine_port(&homes[1]);
+    let (_, offered) = post_json(
+        &two,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": port }),
+    );
+    let (status, said) = post_json(
+        &max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": port, "code": json_body(&offered)["code"] }),
+    );
+    assert_ne!(status, 200, "{said}");
+    assert!(
+        said.contains("already paired with another machine called Mini")
+            && !said.contains("could not be told"),
+        "{said}"
+    );
+    assert_eq!(
+        peers_on(&two),
+        serde_json::json!([]),
+        "half a pairing is left"
+    );
+    assert_eq!(peers_on(&max).as_array().unwrap().len(), 1);
+}
+
 /// **A pairing made while each machine kept a secret beside it goes on working once both are
 /// updated, and the secrets are removed at the first start** (SKEIN-2096): what a peer is known by is
 /// the certificate it paired with. The files are planted as that version left them, one per peer

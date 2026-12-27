@@ -307,6 +307,8 @@ pub enum Refusal {
     NotThisCode,
     /// The caller is this machine's own fleet.
     Itself,
+    /// Another machine paired here has the caller's name; in words, for the page there.
+    NameTaken(String),
     /// This machine could not read or write its own records.
     Failed(String),
 }
@@ -317,6 +319,7 @@ impl Refusal {
             Refusal::Malformed(_) => 400,
             Refusal::NotThisCode => 403,
             Refusal::Itself => 409,
+            Refusal::NameTaken(_) => 422,
             Refusal::Failed(_) => 500,
         }
     }
@@ -326,7 +329,7 @@ impl Refusal {
             Refusal::Malformed(why) => why.clone(),
             Refusal::NotThisCode => "that pairing code is not open on this machine".to_string(),
             Refusal::Itself => "a machine cannot pair with its own fleet".to_string(),
-            Refusal::Failed(why) => why.clone(),
+            Refusal::NameTaken(why) | Refusal::Failed(why) => why.clone(),
         }
     }
 }
@@ -567,8 +570,12 @@ fn may_record(dir: &Path) -> Result<(), String> {
 fn record(dir: &Path, peer: Peer) -> Result<(), String> {
     let fleet_id = peer.fleet_id.clone();
     crate::state::locks::update_json(&peers_path(dir), |peers: &mut Vec<Peer>| {
-        peers.retain(|p| p.fleet_id != peer.fleet_id);
-        peers.push(peer);
+        // In its place, since of two machines of one name the first is the one the bare name means
+        // ([`told_apart`]).
+        match peers.iter_mut().find(|p| p.fleet_id == peer.fleet_id) {
+            Some(before) => *before = peer,
+            None => peers.push(peer),
+        }
         Ok(())
     })?;
     // Paired again: a note that this fleet forgot this machine is over. The pairing is made by now,
@@ -585,9 +592,42 @@ fn record(dir: &Path, peer: Peer) -> Result<(), String> {
     Ok(())
 }
 
-/// The machines this one is paired with.
+/// The machines this one is paired with, each under a name of its own ([`told_apart`]).
 pub fn peers(home: &Path) -> Vec<Peer> {
-    read_peers(&dir(home))
+    told_apart(read_peers(&dir(home)))
+}
+
+/// `peers` with a name each: two paired under one name before that was refused ([`name_taken`]) are
+/// told apart, the first by the name it paired with, which goes on meaning it, and any other by
+/// [`with_its_fleet`] (SKEIN-2142).
+fn told_apart(mut peers: Vec<Peer>) -> Vec<Peer> {
+    for i in 1..peers.len() {
+        let (before, rest) = peers.split_at_mut(i);
+        if before
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&rest[0].name))
+        {
+            rest[0].name = with_its_fleet(&rest[0].name, &rest[0].fleet_id);
+        }
+    }
+    peers
+}
+
+/// The name of a machine whose own another paired machine has: with the start of its fleet's id.
+pub(super) fn with_its_fleet(name: &str, fleet_id: &str) -> String {
+    let short: String = fleet_id.chars().take(8).collect();
+    format!("{name}-{short}")
+}
+
+/// Whether a machine already paired, other than `fleet_id` itself, is called `name`: asked before a
+/// pairing is recorded, since a job or a repo is sent to a machine by its name.
+fn name_taken(dir: &Path, fleet_id: &str, name: &str) -> bool {
+    let all = read_peers(dir);
+    // Paired already under this very name, before that was refused: pairing again changes nothing.
+    !all.iter().any(|p| p.fleet_id == fleet_id && p.name == name)
+        && all
+            .iter()
+            .any(|p| p.fleet_id != fleet_id && p.name.eq_ignore_ascii_case(name))
 }
 
 /// Why [`peers`] cannot be read, and `None` when they can, none at all included: the page says
@@ -680,9 +720,11 @@ pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
     if !fleet_id_ok(fleet_id) {
         return Ok(None);
     }
-    let Some(peer) = forget_here(home, fleet_id)? else {
+    let called = peers(home).into_iter().find(|p| p.fleet_id == fleet_id);
+    let Some(mut peer) = forget_here(home, fleet_id)? else {
         return Ok(None);
     };
+    peer.name = called.map_or(peer.name, |p| p.name);
     let told = tell_forgotten(home, &peer);
     // Then the tunnel, which the notice above travelled through: closed first, the other machine
     // would only ever hear it was forgotten when it next looked (SKEIN-1794).
@@ -782,7 +824,7 @@ pub fn was_forgotten_by(home: &Path, peer: &Peer, now: u64) -> Result<Option<For
         };
         let note = ForgottenBy {
             fleet_id: gone.fleet_id,
-            name: gone.name,
+            name: peer.name.clone(),
             at: now,
         };
         // The pairing is over by now, so a note that cannot be kept is said and that stands.
@@ -895,6 +937,15 @@ pub fn answer(
             return Ok(Err(Refusal::NotThisCode));
         }
         may_record(dir)?;
+        // The code stays open, so the same line works once that machine has another name.
+        if name_taken(dir, &asked.fleet_id, &asked.machine) {
+            return Ok(Err(Refusal::NameTaken(format!(
+                "{} is already paired with another machine called {}, and could not tell the two \
+                 apart. Nothing was paired. Give this machine another name on its Fleet page, then \
+                 pair again; the same line works until it runs out",
+                here.machine, asked.machine
+            ))));
+        }
         // One pairing per code: it is gone before anything is recorded, so a second caller with the
         // same proof finds nothing open.
         withdraw(dir);
@@ -974,6 +1025,7 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
                 "{at} is this machine's own fleet; pair with another machine"
             ))
         }
+        422 => return Err(reply.said()),
         n => return Err(format!("{at} refused the pairing ({n}): {}", reply.said())),
     }
     let answer: Answer = reply
@@ -999,7 +1051,28 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         fingerprint: seen.offerer,
         ssh,
     };
-    locked(&here.home, |dir| record(dir, peer.clone()))?;
+    let taken = locked(&here.home, |dir| {
+        let taken = name_taken(dir, &peer.fleet_id, &peer.name);
+        if !taken {
+            record(dir, peer.clone())?;
+        }
+        Ok(taken)
+    })?;
+    if taken {
+        // It has recorded this machine by now, so it is told to forget it.
+        let left = match tell_forgotten(&here.home, &peer) {
+            Told::Yes | Told::Already => String::new(),
+            _ => format!(
+                " {at} could not be told, and still lists this machine: forget it there first."
+            ),
+        };
+        return Err(format!(
+            "This machine is already paired with another machine called {}, and could not tell the \
+             two apart. Nothing was paired. Give that machine another name on its Fleet page, then \
+             make a new line there and paste it here.{left}",
+            peer.name
+        ));
+    }
     Ok(peer)
 }
 
@@ -1656,6 +1729,66 @@ mod tests {
         let left: Vec<String> = peers(&a).into_iter().map(|p| p.fleet_id).collect();
         assert_eq!(left, ["fleet-cccc"], "the wrong records are left");
         assert_eq!(forget(&a, "fleet-bbbb").unwrap(), None, "forgotten twice");
+    }
+
+    /// **A machine is not paired under a name another paired machine has, and two paired so before
+    /// both stay reachable, each under a name of its own** (SKEIN-2142). The one that paired first
+    /// keeps the bare name, also after it pairs again. The code outlives the refusal.
+    ///
+    /// What would make it fail: `answer` not asking `name_taken` (both are recorded, and a job for
+    /// the second goes to the first), the code spent by the refusal, `peers` handing out one name
+    /// twice, or `record` moving a machine paired again to the end (the names change hands).
+    #[test]
+    fn two_machines_of_one_name_are_told_apart_and_a_third_is_refused() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let pair = |fleet: &str, name: &str, code: &str, at: u64| {
+            let (asked, _) = asked_for(&here(&a, fleet, name), code);
+            answer(&mini, &asked, &seen(), at)
+        };
+        let code = |at: u64| {
+            let offered = offer(&mini, "127.0.0.1", at).unwrap();
+            offered.code_for_the_page()
+        };
+        pair("bbbb1111-x", "air", &code(1_000), 1_001).unwrap();
+        let open = code(1_100);
+        let refused = pair("cccc2222-x", "Air", &open, 1_101).unwrap_err();
+        assert_eq!(refused.status(), 422);
+        assert!(
+            refused
+                .said()
+                .starts_with("mini-01 is already paired with another machine called Air"),
+            "{}",
+            refused.said()
+        );
+        assert_eq!(peers(&a).len(), 1);
+        pair("cccc2222-x", "studio", &open, 1_102).expect("the same line, under another name");
+
+        // As a skein that did not refuse it left them.
+        let dir = dir(&a);
+        let mut both = read_peers(&dir);
+        both[1].name = "air".into();
+        write_json(&dir, &peers_path(&dir), &both).unwrap();
+        let called =
+            |name: &str| super::super::call::peer_named(&a, name).map(|p| (p.fleet_id, p.name));
+        let first = Some(("bbbb1111-x".to_string(), "air".to_string()));
+        let second = Some(("cccc2222-x".to_string(), "air-cccc2222".to_string()));
+        for _ in 0..2 {
+            assert_eq!(called("air"), first);
+            assert_eq!(called("air-cccc2222"), second);
+            assert_eq!(called("cccc2222-x"), second);
+            pair("bbbb1111-x", "air", &code(1_200), 1_201).expect("paired again");
+        }
+        let gone = forget(&a, "bbbb1111-x").unwrap().unwrap();
+        assert_eq!(gone.peer.name, "air");
+        let left = Some(("cccc2222-x".to_string(), "air".to_string()));
+        assert_eq!(called("air"), left);
+        assert_eq!(
+            called("air-cccc2222"),
+            left,
+            "a job sent under that name is lost"
+        );
     }
 
     /// **A peer that forgot this machine is forgotten here too, with a note, and only the pairing
