@@ -181,8 +181,9 @@ pub(crate) struct Places<'a> {
 }
 
 /// Write every member's view of its repo. `repo_of` names a box's repo, `None` for a box in none,
-/// whose file is removed; the file of one whose repo cannot be told stays as it is. `procs` is the tick's process table; its queue jobs are not used here,
-/// since the queue is read whole from `queue`, `None` while it cannot be read.
+/// whose file is removed; the file of one whose repo cannot be told stays as it is. `procs` is the
+/// tick's process table; its queue jobs are not used here, since the queue is read whole from
+/// `queue`, `None` while it cannot be read.
 pub(crate) fn write_views(
     members: &[Member],
     repo_of: &dyn Fn(&str) -> Result<Option<String>, String>,
