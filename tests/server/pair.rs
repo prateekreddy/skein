@@ -1106,14 +1106,15 @@ fn a_job_and_a_repos_first_question_go_through_the_tunnel() {
     );
 
     let fleet = fleet_root_in(&max_home);
-    std::fs::create_dir_all(fleet.join("web-main/tree")).unwrap();
-    std::fs::write(fleet.join("web-main/tree/a.rs"), "\n").unwrap();
+    let tree = fleet.join("web-main/tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("a.rs"), "\n").unwrap();
     let drop = fleet.join(".skein/jobs/requests/web-main");
     std::fs::create_dir_all(&drop).unwrap();
     std::fs::write(drop.join("j-1.files"), b"a.rs\0").unwrap();
     // Its wrapper is this test's process, so the job stays while the test runs.
     let request = serde_json::json!({
-        "id": "j-1", "argv": ["true"], "cwd": "/", "pid": std::process::id(),
+        "id": "j-1", "argv": ["true"], "cwd": tree, "top": tree, "pid": std::process::id(),
         "state": "waiting", "on": "mini-01",
     });
     std::fs::write(drop.join("j-1.json"), request.to_string()).unwrap();

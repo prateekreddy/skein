@@ -181,11 +181,12 @@ impl Beneath {
         .map(|_| ())
     }
 
-    pub(crate) fn set_mtime(&self, name: &str, mtime: u64) -> io::Result<()> {
+    /// Date `name` here: seconds and the nanoseconds past them.
+    pub(crate) fn set_mtime(&self, name: &str, mtime: u64, nanos: u32) -> io::Result<()> {
         let c = cstr(name)?;
         let stamp = libc::timespec {
             tv_sec: mtime as libc::time_t,
-            tv_nsec: 0,
+            tv_nsec: nanos as libc::c_long,
         };
         let times = [stamp, stamp];
         // SAFETY: `times` holds the two entries utimensat reads.
@@ -284,6 +285,13 @@ impl Beneath {
         // SAFETY: `c` is NUL-terminated.
         check(unsafe { libc::unlinkat(self.0.as_raw_fd(), c.as_ptr(), libc::AT_REMOVEDIR) })
             .map(|_| ())
+    }
+
+    /// Remove the directory `name` here and all it holds. A link is never followed, `name` itself
+    /// included.
+    pub(crate) fn remove_tree(&self, name: &str) -> io::Result<()> {
+        cstr(name)?;
+        std::fs::remove_dir_all(super::by_descriptor(&self.0).join(name))
     }
 
     /// Everything the regular file `name` holds, and its own status: `None` when it is not there,

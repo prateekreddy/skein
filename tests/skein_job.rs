@@ -1539,6 +1539,70 @@ fn a_finished_job_says_the_status_its_command_exited_with() {
     );
 }
 
+/// **A waiting job stays in the queue when the computer it is on has slept**: the first look after it
+/// finds a view as old as the sleep, which skein, asleep too, has had no time to write again.
+///
+/// What would make it fail: the view's age by the clock on the wall taken for how long skein has not
+/// answered. Every waiting job then starts at once, beside those that hold the cores.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_waiting_job_keeps_its_place_after_the_computer_slept() {
+    let mut fleet = Fleet::new(
+        "skein-job-slept",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    let go = fleet.dir.path().join("go");
+    let holder = fleet
+        .wrapper()
+        .args(["run", "--cores", "1", "--", "sh", "-c"])
+        .arg(format!(
+            "until [ -e '{}' ]; do sleep 0.1; done",
+            go.display()
+        ))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let waiter = fleet
+        .wrapper()
+        .env("SKEIN_JOB_LOCK", fleet.dir.path().join("second.lock"))
+        .env("SKEIN_JOB_UNANSWERED_SECONDS", "15")
+        .args(["run", "--cores", "1", "--", "echo", "second-ran"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = job_in(&fleet, "waiting").id;
+    // From here the test is skein: a view from before the sleep, and then one from after it.
+    fleet.stop_ticking();
+    let path = (fleet.places.states.join(&fleet.name)).join("signals/jobs.json");
+    let view = |at: chrono::DateTime<chrono::Utc>, state: &str| {
+        let mut view: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        view["at"] = at.to_rfc3339().into();
+        for job in view["jobs"].as_array_mut().unwrap() {
+            if job["id"] == *id {
+                job["state"] = state.into();
+            }
+        }
+        let new = path.with_extension("new");
+        fs::write(&new, view.to_string()).unwrap();
+        fs::rename(&new, &path).unwrap();
+    };
+    view(chrono::Utc::now() - chrono::Duration::hours(1), "waiting");
+    // Three of the wrapper's looks.
+    std::thread::sleep(Duration::from_secs(3));
+    view(chrono::Utc::now(), "granted");
+    let (out, err) = finish_within(waiter, Duration::from_secs(40)).unwrap();
+    assert_eq!(out, "second-ran\n", "{err}");
+    assert!(
+        !err.contains("has not answered") && err.contains("; starting"),
+        "it left the queue:\n{err}"
+    );
+    fs::write(&go, "").unwrap();
+    finish_within(holder, Duration::from_secs(40)).unwrap();
+}
+
 /// Play the sending half of skein for one job asked onto another machine: wait for the queue to
 /// hold it as `sending` with the box's list of its files beside its request, then leave `outcome`
 /// where the tick reads it. Answers the job's id and the list the box wrote.
@@ -1647,6 +1711,14 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
         ..Default::default()
     };
     let (id, list) = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Sent(sent));
+    let request = fleet.places.requests.join(&fleet.name);
+    let request = fs::read_to_string(request.join(format!("{id}.json"))).unwrap();
+    let request: skein::jobs::Request = serde_json::from_str(&request).unwrap();
+    assert_eq!(
+        Path::new(&request.top),
+        tree.canonicalize().unwrap(),
+        "it does not say which checkout the list is of"
+    );
     let output = b"skein-job: 1st in the fleet's heavy-work queue: waiting for 4 cores (2 free)\n\
                    compiling skein\nskein-job: granted 4 cores; starting\nhello, no newline";
     bring_back(

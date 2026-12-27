@@ -27,7 +27,7 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The cap for a hook's JSON signal (a box's reports, `boot/`). They are a few
 /// hundred bytes; a megabyte is room for any real one and nothing a poll should ever hold.
@@ -252,6 +252,29 @@ fn names(dir: &Dir) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
+/// Where skein reads a path box `box_dir` spells `seen`: its own spelling under the box's
+/// directory, which the box sees at the same path; `/var/tmp`, the box's `vartmp`; and its HOME,
+/// the box's `home`. `None` for anything else, or a path with `.` or `..` in it.
+pub(crate) fn fleet_path(box_dir: &Path, home: Option<&str>, seen: &str) -> Option<PathBuf> {
+    let p = Path::new(seen);
+    if !p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+    {
+        return None;
+    }
+    if p.starts_with(box_dir) {
+        return Some(p.to_path_buf());
+    }
+    if let Ok(rest) = p.strip_prefix("/var/tmp") {
+        return Some(box_dir.join("vartmp").join(rest));
+    }
+    let home = home.filter(|h| h.starts_with('/') && *h != "/")?;
+    p.strip_prefix(home)
+        .ok()
+        .map(|rest| box_dir.join("home").join(rest))
+}
+
 /// Make a FIFO at `path`, for a test that plants one where a box could.
 #[cfg(test)]
 pub(crate) fn plant_fifo(path: &Path) {
@@ -395,6 +418,30 @@ mod tests {
             Dir::open(&projects).is_err(),
             "a link at a directory's path was opened as the directory"
         );
+    }
+
+    /// **A path the box spells under `/var/tmp` or its HOME is read in the box's own directory**,
+    /// where `skein_lane` makes its worktrees (`/var/tmp/skein-lanes`). Fails if those spellings
+    /// are read at the sandbox's own `/var/tmp` or HOME, or a `..` is let through.
+    #[test]
+    fn a_boxs_own_spellings_are_read_in_its_directory() {
+        let b = Path::new("/fleet/web-a");
+        let home = Some("/home/agent");
+        assert_eq!(
+            fleet_path(b, home, "/var/tmp/skein-lanes/pay"),
+            Some(PathBuf::from("/fleet/web-a/vartmp/skein-lanes/pay"))
+        );
+        assert_eq!(
+            fleet_path(b, home, "/home/agent/wt"),
+            Some(b.join("home").join("wt"))
+        );
+        assert_eq!(
+            fleet_path(b, home, "/fleet/web-a/tree/.worktrees/x"),
+            Some(PathBuf::from("/fleet/web-a/tree/.worktrees/x"))
+        );
+        assert_eq!(fleet_path(b, home, "/fleet/web-a/../api-a/tree"), None);
+        assert_eq!(fleet_path(b, home, "/fleet/api-a/tree"), None);
+        assert_eq!(fleet_path(b, None, "/home/agent/wt"), None);
     }
 
     // ─────────────── a box's drop-box (SKEIN-1406) ───────────────

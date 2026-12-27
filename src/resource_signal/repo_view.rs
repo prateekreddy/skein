@@ -43,12 +43,12 @@
 //! (`build`, `test`, `ci`, `webkit`, `train`) is the box's own label for it.
 
 use super::Signals;
-use crate::boxfile::Beneath;
+use crate::boxfile::{fleet_path, Beneath};
 use crate::util::Name;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// The file's format. A reader refuses a higher one.
 pub const SCHEMA: u32 = 1;
@@ -455,29 +455,6 @@ fn lanes(box_dir: &Path) -> HashMap<String, (String, String)> {
         }
     }
     out
-}
-
-/// Where skein reads a path box `box_dir` spells `seen`: its own spelling under the box's
-/// directory, which the box sees at the same path; `/var/tmp`, the box's `vartmp`; and its HOME,
-/// the box's `home`. `None` for anything else, or a path with `.` or `..` in it.
-fn fleet_path(box_dir: &Path, home: Option<&str>, seen: &str) -> Option<PathBuf> {
-    let p = Path::new(seen);
-    if !p.is_absolute()
-        || p.components()
-            .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
-    {
-        return None;
-    }
-    if p.starts_with(box_dir) {
-        return Some(p.to_path_buf());
-    }
-    if let Ok(rest) = p.strip_prefix("/var/tmp") {
-        return Some(box_dir.join("vartmp").join(rest));
-    }
-    let home = home.filter(|h| h.starts_with('/') && *h != "/")?;
-    p.strip_prefix(home)
-        .ok()
-        .map(|rest| box_dir.join("home").join(rest))
 }
 
 /// The directory at `path`, held open, when it is under `box_dir` with every component from there
@@ -936,30 +913,6 @@ mod tests {
         assert_eq!(v.boxes[0].worktrees.len(), 1, "{text}");
         assert!(!text.contains("secret"), "{text}");
         assert!(!text.contains("API-9"), "{text}");
-    }
-
-    /// **A path the box spells under `/var/tmp` or its HOME is read in the box's own directory**,
-    /// where `skein_lane` makes its worktrees (`/var/tmp/skein-lanes`). Fails if those spellings
-    /// are read at the sandbox's own `/var/tmp` or HOME, or a `..` is let through.
-    #[test]
-    fn a_boxs_own_spellings_are_read_in_its_directory() {
-        let b = Path::new("/fleet/web-a");
-        let home = Some("/home/agent");
-        assert_eq!(
-            fleet_path(b, home, "/var/tmp/skein-lanes/pay"),
-            Some(PathBuf::from("/fleet/web-a/vartmp/skein-lanes/pay"))
-        );
-        assert_eq!(
-            fleet_path(b, home, "/home/agent/wt"),
-            Some(b.join("home").join("wt"))
-        );
-        assert_eq!(
-            fleet_path(b, home, "/fleet/web-a/tree/.worktrees/x"),
-            Some(PathBuf::from("/fleet/web-a/tree/.worktrees/x"))
-        );
-        assert_eq!(fleet_path(b, home, "/fleet/web-a/../api-a/tree"), None);
-        assert_eq!(fleet_path(b, home, "/fleet/api-a/tree"), None);
-        assert_eq!(fleet_path(b, None, "/home/agent/wt"), None);
     }
 
     /// **The real tick, over a registry of two repos, shows each box its own repo's boxes only**

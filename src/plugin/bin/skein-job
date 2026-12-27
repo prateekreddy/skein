@@ -72,11 +72,12 @@
 # every core.
 #
 # **`--on MACHINE` asks for the job to run on a paired machine** (SKEIN-1743). The wrapper lists
-# this checkout's files with `git ls-files -co --exclude-standard -z` beside its request, and
-# skein sends only the files that machine lacks and starts the job there, in this box's visiting
+# the files of the checkout or git worktree it was started in with `git ls-files -co
+# --exclude-standard -z` beside its request, and says which that is; skein reads them there and sends only the files that machine lacks and starts the job there, in this box's visiting
 # box. When it cannot (the repo's switch is off, the machine is not paired, does not answer, takes
-# no jobs, is another architecture, has no room for the files, or lacks the folder the job was
-# started in) the job runs here, in this machine's queue, and the wrapper says why first. This box's own lock is taken only then: a job
+# no jobs, is another architecture, has no room for the files, lacks the folder the job was
+# started in, or still runs a job whose files these would change; or the checkout is neither this
+# box's own, nor inside it, nor in its /var/tmp) the job runs here, in this machine's queue, and the wrapper says why first. This box's own lock is taken only then: a job
 # that runs elsewhere does not wait for this box's own. Once the job runs there, the wrapper says what
 # crossed and where, then prints the job's output as skein brings it back
 # (`$SKEIN_STATE/signals/remote/<id>.out`, which skein writes and the box can only read), its own
@@ -437,6 +438,9 @@ def wait_for_grant(path, body, first=False):
     last, kinds = None, {}
     # When skein first said it cannot read the queue, since it last could.
     unread_since = None
+    # Since when the view has been too old. Its age is by the clock on the wall, which moves on while
+    # the computer sleeps and skein, asleep too, could not write it.
+    stale_since = None
     while True:
         view = read_view()
         job = None
@@ -476,8 +480,12 @@ def wait_for_grant(path, body, first=False):
             say("skein ended this job before it started (%s)" % job.get("state"))
             return None
         age = view_age(view) if isinstance(view, dict) else None
-        stale = age is None or age > UNANSWERED_SECONDS
-        if (job is None and time.monotonic() - filed > UNANSWERED_SECONDS) or (job is not None and stale):
+        if job is None or (age is not None and age <= UNANSWERED_SECONDS):
+            stale_since = None
+        elif stale_since is None:
+            stale_since = time.monotonic()
+        quiet_since = filed if job is None else stale_since
+        if quiet_since is not None and time.monotonic() - quiet_since > UNANSWERED_SECONDS:
             say("skein has not answered for %ds, so the fleet queue is not running; "
                 "running under this box's lock alone" % UNANSWERED_SECONDS)
             return False
@@ -649,24 +657,26 @@ def said_used(asked, got, used, own_cpu, own_secs):
 
 
 def list_files(path):
-    """Write this checkout's files, as git lists them, NUL-separated, to `path` beside the
-    request; None when written, else why the job cannot be sent."""
+    """Write the files of the checkout or worktree this runs in, as git lists them, NUL-separated,
+    to `path` beside the request: its top and None when written, else None and why the job cannot
+    be sent."""
     try:
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                              timeout=60)
         if top.returncode != 0:
-            return "this is not a git checkout, so its files cannot be listed"
+            return None, "this is not a git checkout, so its files cannot be listed"
+        top = os.fsdecode(top.stdout[:-1])
         listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"],
-                                cwd=top.stdout.decode().strip(), capture_output=True, timeout=300)
+                                cwd=top, capture_output=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as e:
-        return "git could not list this checkout's files (%s)" % e
+        return None, "git could not list this checkout's files (%s)" % e
     if listed.returncode != 0:
-        return "git could not list this checkout's files"
+        return None, "git could not list this checkout's files"
     try:
         write_request(path, None, raw=listed.stdout)
     except OSError as e:
-        return "the list of files could not be filed (%s)" % e.strerror
-    return None
+        return None, "the list of files could not be filed (%s)" % e.strerror
+    return top, None
 
 
 def said_sent(job):
@@ -1041,11 +1051,11 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     if on and drop is None:
         say("not sent to %s: %s; running here" % (on, unqueued))
     elif on:
-        listed = list_files(os.path.join(drop, job_id + ".files"))
-        if listed is None:
+        top, unlisted = list_files(os.path.join(drop, job_id + ".files"))
+        if unlisted is None:
             # Before this box's own lock, which a job that runs elsewhere does not wait for.
             try:
-                answer = wait_for_send(request, dict(body, on=on))
+                answer = wait_for_send(request, dict(body, on=on, top=top))
             except KeyboardInterrupt:
                 cancel(request, body)
                 raise
@@ -1062,7 +1072,7 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
                 # runs here if it answers later.
                 refile(request, dict(body, box_lock=True))
         else:
-            say("not sent to %s: %s; running here" % (on, listed))
+            say("not sent to %s: %s; running here" % (on, unlisted))
 
     def behind():
         # Filed before the wait on the box's own lock, so the queue shows it behind this box's own
