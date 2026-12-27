@@ -82,6 +82,28 @@ says so with the same answers as above, and starts it again every `TRY_AGAIN_SEC
 stop while it does, since the server accepts on the same socket. So a cause that passes ends the
 page by itself, and a reload ends it at once.
 
+## A server that has stopped answering
+
+A server can hang with its process alive, and then nothing ends it and a browser waits for ever. So
+the wait for the server's end also asks it something (`watch`), and one that is hung is ended, which
+is then a crash like any other: started again, and said to its owner when it keeps happening. A
+healthy server that is ended is worse than a hung one found late, so all of this is needed:
+
+  * **It had answered since this start**, and not that it is starting. A start has no limit here.
+  * **The question needs nothing but the server's own loop**: a line that is no HTTP, which is refused
+    before any route, token or file is looked at (`QUESTION`). A connection the server closes is an
+    answer too. So the number of boxes and a slow disk do not make it late.
+  * **`SILENT_ANSWERS` questions in a row, `ASK_SECONDS` each, with not one byte**: five minutes.
+  * **It was doing nothing all that time.** While it is silent its threads are looked at (`threads`).
+    One that runs or waits for a processor is a server that is busy, or a machine that is; one that
+    waits for a disk, or for a folder of the computer skein runs on, would wait there again after a
+    restart; one that is stopped is in somebody's debugger. Seen in half of the looks at one question,
+    any of these starts the count again.
+  * **No update is under way** (`updating`), and **this process ran on time**: a question that took half
+    as long again as it may was asked on a machine that slept, or that gives nobody a turn.
+
+What its threads stood in goes to the log before it is ended, since the next server has none of it.
+
 ## The stamp
 
 After acquiring the socket — bound or inherited — the doorway writes `<pid> <port>` to the stamp
@@ -134,6 +156,19 @@ CALLER_SECONDS = 2
 
 # The header on every answer of a server that is still starting (src/bin/skein-server/starting.rs).
 STARTING = "X-Skein-Starting"
+
+# "A server that has stopped answering" above: how long each question waits, how many in a row must
+# have no answer, and how often a server that answers is asked. The seam is for tests.
+ASK_SECONDS = float(os.environ.get("SKEIN_DOORWAY_ASK_SECONDS") or 30)
+SILENT_ANSWERS = 10
+
+# What is asked until the server has started, for what the answer says of that, and from then on.
+FIRST_QUESTION = b"HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+QUESTION = b"?\r\n\r\n"
+
+# An update's log is written to as it goes, and one that has said nothing for this long is over,
+# whatever became of its end (`updating`).
+UPDATE_QUIET_SECONDS = 30 * 60
 
 # doorway.rs::KNOWS_STARTING: said to every server started here, which answers while it starts only
 # to a doorway that reads `STARTING`.
@@ -472,13 +507,18 @@ def ended(status: int) -> str:
 
 class Crashes:
     """The server's last exits that no reload asked for, and whether it keeps crashing. A reload
-    starts the count again, as it replaces this process."""
+    starts the count again, as it replaces this process.
+
+    The time a server said nothing before it was ended is left out of when: three that each hang soon
+    after they start are as far apart as the time each worked."""
 
     def __init__(self) -> None:
         self.exits = []  # (when, why), the last `CRASHES` of them
+        self.silent = 0.0
 
-    def add(self, status: int) -> None:
-        self.exits = (self.exits + [(time.monotonic(), ended(status))])[-CRASHES:]
+    def add(self, why: str, silent: float) -> None:
+        self.silent += silent
+        self.exits = (self.exits + [(time.monotonic() - self.silent, why)])[-CRASHES:]
 
     def keep_on(self) -> bool:
         return len(self.exits) == CRASHES and (
@@ -505,6 +545,132 @@ def stop_child(pid: int) -> None:
         os.waitpid(pid, 0)
     except OSError:
         pass
+
+
+def threads(pid: int) -> list:
+    """(name, state, where in the kernel, system call) of each thread of `pid`."""
+    seen = []
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return seen
+    for tid in tids:
+        said = {}
+        for file in ("stat", "wchan", "syscall"):
+            try:
+                with open(f"/proc/{pid}/task/{tid}/{file}", errors="replace") as f:
+                    said[file] = f.read().strip()
+            except OSError:
+                said[file] = ""
+        name, _, rest = said["stat"].partition("(")[2].rpartition(")")
+        if rest:
+            seen.append((name, rest.split()[0], said["wchan"], (said["syscall"].split() or ["?"])[0]))
+    return seen
+
+
+def at_work(seen: list) -> bool:
+    """Whether a server with these threads is more than waiting: see "A server that has stopped
+    answering". Where the kernel does not say what its threads wait in, nobody can tell, so it is.
+
+    Linux waits for a folder shared from the computer (virtiofs is FUSE) in a sleep that can be
+    interrupted, so that wait is known by its name and not by its state."""
+    asleep = [where for _, state, where, _ in seen if state == "S"]
+    return (
+        any(state in "RDTt" for _, state, _, _ in seen)
+        or any("fuse" in where or where == "request_wait_answer" for where in asleep)
+        or all(where in ("", "0") for where in asleep)
+    )
+
+
+def updating() -> bool:
+    """Whether an update is under way, by its log and the file that says it has ended (`update::running`)."""
+    home = os.environ.get("SKEIN_HOME", "")
+    try:
+        written = os.stat(os.path.join(home, "update.log")).st_mtime
+    except OSError:
+        return False
+    if os.path.exists(os.path.join(home, "update.done")):
+        return False
+    return time.time() - written < UPDATE_QUIET_SECONDS
+
+
+def ask(gone: int, child: int, port: int, question: bytes):
+    """What came of one question: "answered", "starting", "silent", or "gone" when the server ended
+    (`gone` is its pidfd). With it, its threads at each look while it said nothing."""
+    import select
+
+    seen, got, asked = [], b"", False
+    until = time.monotonic() + ASK_SECONDS
+    with socket.socket() as line:
+        line.setblocking(False)
+        try:
+            line.connect_ex(("127.0.0.1", port))
+            while time.monotonic() < until:
+                ready, takes, _ = select.select([gone, line], [] if asked else [line], [], ASK_SECONDS / 10)
+                if gone in ready:
+                    return "gone", seen
+                if takes:
+                    line.sendall(question)
+                    asked = True
+                elif ready:
+                    more = line.recv(4096)
+                    got += more
+                    if not more or b"\r\n\r\n" in got:
+                        return ("starting" if STARTING.lower().encode() in got.lower() else "answered"), seen
+                else:
+                    seen.append(threads(child))
+        except OSError:
+            return "answered", seen  # closed on us, by a server that is there to do it
+    return "silent", seen
+
+
+def watch(state: dict, port: int):
+    """Wait for the server to end, and end it if it has hung. (why it ended, how long it was silent)"""
+    import select
+
+    child = state["child"]
+    try:
+        gone = os.pidfd_open(child)
+    except (AttributeError, OSError):
+        return ended(os.waitpid(child, 0)[1]), 0.0
+    try:
+        started, silent, since, said = False, 0, None, False
+        while True:
+            if since is None and select.select([gone], [], [], ASK_SECONDS)[0]:
+                break
+            began, wall = time.monotonic(), time.time()
+            answer, seen = ask(gone, child, port, QUESTION if started else FIRST_QUESTION)
+            if answer == "gone":
+                break
+            if answer != "silent" or not started:
+                started = started or answer == "answered"
+                silent, since, said = 0, None, False
+                continue
+            since = since or began
+            # Both clocks: which of them stands still while a machine sleeps is not the same on all.
+            late = max(time.monotonic() - began, time.time() - wall) > ASK_SECONDS * 1.5
+            busy = sum(at_work(look) for look in seen) * 2 >= len(seen)
+            silent = 0 if late or busy or updating() else silent + 1
+            minutes = f"{(time.monotonic() - since) / 60:.0f} minutes"
+            if silent >= SILENT_ANSWERS and not state["reload"]:
+                sys.stderr.write(
+                    f"server-doorway: skein-server has not answered for {minutes} and was doing nothing, "
+                    "so it is ended and started again. Your boxes go on running. Its threads, by name, "
+                    "state, where in the kernel and system call:\n"
+                )
+                for thread in sorted(set(seen[-1])):
+                    sys.stderr.write(f"server-doorway:   {seen[-1].count(thread)} x {' '.join(thread)}\n")
+                stop_child(child)
+                return "it stopped answering, and skein ended it", time.monotonic() - since
+            if not said and time.monotonic() - since > ASK_SECONDS * SILENT_ANSWERS:
+                said = True
+                sys.stderr.write(
+                    f"server-doorway: skein-server has not answered for {minutes}. It is left running: it is "
+                    "busy, or waits for the disk, or an update is under way, or the machine was asleep\n"
+                )
+        return ended(os.waitpid(child, 0)[1]), 0.0
+    finally:
+        os.close(gone)
 
 
 def why_starting(said: bytes) -> str:
@@ -821,7 +987,7 @@ def main() -> None:
     BROKER = broker_listener()
     stamp(stamp_path, port)
 
-    # A handler rather than a flag alone, because the doorway spends its life in `waitpid`: the
+    # A handler rather than a flag alone, because the doorway spends its life in `watch`: the
     # signal has to end the wait, and the only thing that ends it is the child going away.
     state = {"child": 0, "reload": False}
 
@@ -859,20 +1025,20 @@ def main() -> None:
         said_missing = False
         if not start_with_fallback(door, server, port, state):
             continue  # a reload, at the top; or the stopped page, which only a reload ends
-        _, status = os.waitpid(state["child"], 0)
+        why, silent = watch(state, port)
         state["child"] = 0
         if state["reload"]:
             continue  # straight to the re-exec at the top, with no restart delay in between
-        crashes.add(status)
+        crashes.add(why, silent)
         if crashes.keep_on():
             sys.stderr.write(
-                f"server-doorway: skein-server keeps crashing: {ended(status)}; trying it again in "
+                f"server-doorway: skein-server keeps crashing: {why}; trying it again in "
                 f"{TRY_AGAIN_SECONDS:g} seconds\n"
             )
             say_crashes(door, server, crashes, state)
             continue
         sys.stderr.write(
-            f"server-doorway: skein-server exited: {ended(status)}; restarting behind the same socket\n"
+            f"server-doorway: skein-server exited: {why}; restarting behind the same socket\n"
         )
         time.sleep(2)
 

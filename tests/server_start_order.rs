@@ -512,3 +512,41 @@ fn a_start_makes_a_disk_share_of_0_none() {
     until("the held repair", || home.join("held").exists());
     assert_eq!(std::fs::read_to_string(&share).unwrap(), "");
 }
+
+/// **What the doorway asks to see whether a server still answers, the real one answers at once and with
+/// no look at a file** (SKEIN-2151): its first question with whether it is still starting, and the one
+/// after it with a refusal that no route and no token came into.
+///
+/// The questions are the doorway's own (`src/server-doorway.py`). What would make it fail: a question
+/// the server waits for more of, so that a healthy one is silent; or one that reads the token.
+#[test]
+fn the_doorways_questions_are_answered() {
+    let (home, shims) = fixture("skein-doorways-question-it");
+    let (mut server, addr) = behind_a_doorway(&home, &shims, |_| {});
+    until_it_answers(&mut server.0, &addr);
+    let asked = |name: &str| {
+        let doorway = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server-doorway.py");
+        let script =
+            "import runpy, sys; sys.stdout.buffer.write(runpy.run_path(sys.argv[1])[sys.argv[2]])";
+        let out = Command::new("python3")
+            .args(["-c", script, doorway, name])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut s = TcpStream::connect(&addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(&out.stdout).unwrap();
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        said
+    };
+    let first = asked("FIRST_QUESTION");
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    assert!(!first.contains("x-skein-starting"), "{first}");
+    // Read by a request's token check, and by nothing else asked here: a reader waits in it for ever.
+    let token = home.join("private/api-token");
+    std::fs::remove_file(&token).unwrap();
+    let made = Command::new("mkfifo").arg(&token).status().unwrap();
+    assert!(made.success());
+    assert!(asked("QUESTION").starts_with("HTTP/1.1 400"));
+}
