@@ -19,7 +19,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The vsock port the guest says it is ready on. The image's `skein-ready` connects to it.
@@ -56,7 +56,8 @@ impl Request {
 pub struct State {
     start: Instant,
     ready_ms: Mutex<Option<u128>>,
-    guest: Mutex<Option<UnixStream>>,
+    /// Every open connection that said `ready`: a stop asks each to power the guest off.
+    guests: Mutex<Vec<Arc<UnixStream>>>,
 }
 
 /// What the control thread does after it has replied.
@@ -71,17 +72,25 @@ impl State {
         State {
             start,
             ready_ms: Mutex::new(None),
-            guest: Mutex::new(None),
+            guests: Mutex::new(Vec::new()),
         }
     }
 
-    /// The guest said it is ready on `stream`; keep the stream, to ask it to power off later.
-    pub fn guest_ready(&self, stream: UnixStream) {
+    /// The guest said it is ready on `stream`; keep the stream, to ask it to power off later, until
+    /// [`State::guest_gone`].
+    fn guest_ready(&self, stream: &Arc<UnixStream>) {
         let mut ready = self.ready_ms.lock().unwrap();
         if ready.is_none() {
             *ready = Some(self.start.elapsed().as_millis());
         }
-        *self.guest.lock().unwrap() = Some(stream);
+        let mut guests = self.guests.lock().unwrap();
+        if !guests.iter().any(|g| Arc::ptr_eq(g, stream)) {
+            guests.push(stream.clone());
+        }
+    }
+
+    fn guest_gone(&self, stream: &Arc<UnixStream>) {
+        (self.guests.lock().unwrap()).retain(|g| !Arc::ptr_eq(g, stream));
     }
 
     /// Answer one request.
@@ -97,26 +106,23 @@ impl State {
                 (s, After::Nothing)
             }
             Request::Stop => {
-                let mut guest = self.guest.lock().unwrap();
-                match guest.as_mut().map(|g| g.write_all(b"poweroff\n")) {
-                    Some(Ok(())) => ("ok the guest was asked to power off".into(), After::Nothing),
-                    Some(Err(e)) => {
-                        *guest = None;
-                        (
-                            format!(
-                                "error the guest's ready connection is gone ({e}); \
-                                 `skein-krun stop --force` ends the VM now"
-                            ),
-                            After::Nothing,
-                        )
+                let guests = self.guests.lock().unwrap().clone();
+                let mut asked = false;
+                for guest in &guests {
+                    asked |= (&**guest).write_all(b"poweroff\n").is_ok();
+                }
+                let said = match (asked, *self.ready_ms.lock().unwrap()) {
+                    (true, _) => "ok the guest was asked to power off",
+                    (false, Some(_)) => {
+                        "error the guest's ready connection is gone; \
+                         `skein-krun stop --force` ends the VM now"
                     }
-                    None => (
+                    (false, None) => {
                         "error the guest has not said it is ready, so it cannot be asked to \
                          power off; `skein-krun stop --force` ends the VM now"
-                            .into(),
-                        After::Nothing,
-                    ),
-                }
+                    }
+                };
+                (said.into(), After::Nothing)
             }
             Request::Kill => ("ok ending the VM now".into(), After::Exit),
         }
@@ -174,26 +180,31 @@ pub fn serve_guest(l: UnixListener, state: &State) {
 }
 
 /// Answer the lines of one connection until it closes, or sends what is no line of ours.
-fn serve_one_guest(mut conn: UnixStream, state: &State) {
-    let Ok(reader) = conn.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(reader);
+fn serve_one_guest(conn: UnixStream, state: &State) {
+    // One that reads nothing keeps no stop waiting.
+    let _ = conn.set_write_timeout(Some(Duration::from_millis(100)));
+    let conn = Arc::new(conn);
+    answer_guest(&conn, state);
+    state.guest_gone(&conn);
+}
+
+fn answer_guest(conn: &Arc<UnixStream>, state: &State) {
+    let mut reader = BufReader::new(&**conn);
     loop {
         let mut line = String::new();
         // No line of the protocol is longer, and a guest may send anything.
         let _ = (&mut reader).take(64).read_line(&mut line);
         match line.as_str() {
-            "ready\n" => {
-                let Ok(kept) = conn.try_clone() else { return };
-                state.guest_ready(kept);
-            }
+            "ready\n" => state.guest_ready(conn),
             "time\n" => {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos();
-                if conn.write_all(format!("time {now}\n").as_bytes()).is_err() {
+                if (&**conn)
+                    .write_all(format!("time {now}\n").as_bytes())
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -301,7 +312,6 @@ pub fn ask(path: &Path, req: Request) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("skein-krun-ctl-{name}-{}", std::process::id()));
@@ -447,6 +457,43 @@ mod tests {
         line.clear();
         lines.read_line(&mut line).unwrap();
         assert_eq!(line, "poweroff\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// **A stop reaches each connection that said it is ready, whichever said so last**, and one that
+    /// reads nothing keeps it from none.
+    ///
+    /// What would make it fail: only the last to say `ready` kept; a write that waits for ever for a
+    /// connection that does not read.
+    #[test]
+    fn a_stop_asks_every_connection_that_said_it_is_ready() {
+        let d = dir("each");
+        serve(&d);
+        let ready = || {
+            let mut guest = UnixStream::connect(d.join(READY)).unwrap();
+            guest
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            guest.write_all(b"ready\ntime\n").unwrap();
+            // Its answer to `time` says that its `ready` was read.
+            let mut lines = BufReader::new(guest.try_clone().unwrap());
+            lines.read_line(&mut String::new()).unwrap();
+            (guest, lines)
+        };
+        let (_first, mut heard) = ready();
+        let (mut deaf, _unread) = ready();
+        // Until what it is answered fills the way to it, and the host gives up on it.
+        deaf.set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        while deaf.write_all(&b"time\n".repeat(1000)).is_ok() {}
+        let (_last, mut last) = ready();
+        let r = ask(&d.join(CONTROL), Request::Stop).unwrap();
+        assert!(r.starts_with("ok"), "{r}");
+        for lines in [&mut heard, &mut last] {
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            assert_eq!(line, "poweroff\n");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 
