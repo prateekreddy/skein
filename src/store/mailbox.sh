@@ -229,6 +229,20 @@ marked_copy() { # $1 = message file
   printf '%s\n' "$tmp"
 }
 
+# The files of this box's unread shared mail, a line each. One `jq` reads them all; it stops at a file
+# it cannot read, and then each is read by itself.
+unread_shared() {
+  local f found
+  if found="$(jq -r --arg v "$vmid" "select($for_me_unseen) | input_filename" "$box"/*.json 2>/dev/null)"; then
+    [ -z "$found" ] || printf '%s\n' "$found" | uniq
+    return 0
+  fi
+  for f in "$box"/*.json; do
+    [ -e "$f" ] || continue
+    jq -e --arg v "$vmid" "$for_me_unseen" "$f" >/dev/null 2>&1 && printf '%s\n' "$f"
+  done
+}
+
 # Takes this box's unread shared mail, at most `$2` messages: each is added to `out` as the jq filter
 # `$1` renders it, a line each, and none is marked. `mark_taken`, called once `out` is printed, marks
 # them. In that order because the session a hook runs for can end while this script does, and mail
@@ -237,12 +251,16 @@ marked_copy() { # $1 = message file
 # Fails when it cannot be had.
 files=(); copies=(); out=""
 take_shared() { # $1 = jq filter rendering a message, $2 = the most to take
-  local f copy line
+  local f copy line unread=()
   lock_ready || return 1
+  # Looked for before the lock is taken, which every box of the repo waits on: a mailbox holds a
+  # month of messages. `marked_copy` asks again of each under it.
+  mapfile -t unread < <(unread_shared)
+  [ "${#unread[@]}" -gt 0 ] || return 0
   { exec 8<"$lock"; } 2>/dev/null || return 1
   flock -w 5 8 || return 1
   trap '[ "${#copies[@]}" -eq 0 ] || rm -f "${copies[@]}"' EXIT
-  for f in "$box"/*.json; do
+  for f in "${unread[@]}"; do
     [ "${#files[@]}" -lt "$2" ] || break
     [ -e "$f" ] || continue
     copy="$(marked_copy "$f")" || continue
