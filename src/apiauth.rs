@@ -57,7 +57,7 @@ pub const COOKIE: &str = "skein_api";
 pub const PAGE_HEADER: &str = "x-skein-page";
 
 /// `$SKEIN_HOME/private/api-token` (SKEIN-1152; at the top of `$SKEIN_HOME` before it).
-fn token_path() -> std::path::PathBuf {
+pub fn token_path() -> std::path::PathBuf {
     token_path_in(&crate::config::skein_home())
 }
 
@@ -193,7 +193,8 @@ pub fn off_switch_refusal() -> &'static str {
 /// **The one way to open the cockpit with its token**, from the host (SKEIN-1185).
 ///
 /// On the documented install nothing prints a URL anywhere a person is looking: `skein-server`
-/// runs under the fleet's doorway inside the sandbox. So every place that tells a person how to get
+/// runs under the fleet's doorway inside the sandbox, where what it prints is kept in a log and so
+/// holds no key. So every place that tells a person how to get
 /// in gives this line, which works from the host: this refusal, the off-switch refusal above, the
 /// cockpit's own 401 wall and the end of `bootstrap.sh`.
 /// `the_way_in_is_one_line_everywhere_it_is_given` names the tests that hold each to it.
@@ -271,7 +272,7 @@ pub fn made() -> bool {
 /// The failure that made this worth saying out loud, from `secrets` Rule 2's own notes: converting
 /// this without converting the two printers compiles clean and ships a cockpit URL that cannot open
 /// the cockpit, because `{t}` becomes `<secret>` silently.
-/// `a_printed_cockpit_url_carries_a_token_that_opens_the_api` in `tests/server/requests.rs` is the assertion
+/// `a_cockpit_url_printed_to_a_terminal_carries_a_token_that_opens_the_api` in `tests/server/requests.rs` is the assertion
 /// that would have caught it, and it compares the printed value with the bytes on disk rather than
 /// with a shape.
 pub fn token() -> Result<crate::secret::Secret, String> {
