@@ -312,7 +312,7 @@ pub fn set_repo_settings_and(
     // A selection that names nothing would read on screen as "tracked" and behave as "not tracked",
     // which is the silent-wrong-result this whole surface exists to avoid.
     if let Some(conn) = sync_connection.map(str::trim) {
-        if !conn.is_empty() && !load_connections().iter().any(|c| c.id == conn) {
+        if !conn.is_empty() && !load_connections()?.iter().any(|c| c.id == conn) {
             return Err(format!("no work-tracking connection called {conn:?}"));
         }
     }

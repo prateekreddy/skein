@@ -22,7 +22,7 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
     // Before its record is read: a delete of the box may be under way, and its machine forgotten
     // with it. A box deleted by itself is made again, since the job needs one.
     let _one = super::start::hold_start(name, &mut say_on_stderr);
-    if crate::repos::visiting::for_box(name).as_ref() != Some(v) {
+    if crate::repos::visiting::for_box(name)?.as_ref() != Some(v) {
         return Err(not_one());
     }
     Start {

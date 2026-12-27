@@ -438,7 +438,8 @@ fn only_the_owner_chooses(own: &str) -> String {
 /// access, with where one is given. A box visiting from another machine is said to be one: its
 /// repository has no page here. `None` for a box of any other repository.
 fn local_without_identity(box_name: &str) -> Option<String> {
-    if crate::repos::visiting::for_box(box_name).is_some() {
+    // While that cannot be read, neither can its repo below, so nothing is said of it.
+    if matches!(crate::repos::visiting::for_box(box_name), Ok(Some(_))) {
         return Some(
             "it is visiting from another machine, and a visiting box gets no GitHub access here"
                 .into(),

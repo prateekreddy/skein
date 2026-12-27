@@ -168,7 +168,7 @@ the pass ends.
 | `grants` (`substrate::install_granted`) | every granted package installed |
 | `logins` (`fleet::heal_logins`, carrying out `state::login::reconcile`), each minute | a working agent login in every place that has none |
 | `tokens` (`gitgate::refresh_tokens`, carrying out `state::access::reconcile`), every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
-| `pairs` (`gitgate::answer_by_pairs`, `gitgate::close_unanswerable`), every thirty seconds | a write request a standing pair grant covers, granted, and one that could only be denied, closed with the reason |
+| `pairs` (`gitgate::answer_by_pairs`, `gitgate::close_unanswerable`, `gitgate::finish_revokes`), every thirty seconds | a write request a standing pair grant covers, granted, one that could only be denied, closed with the reason, and a revoke that was cut short, finished |
 | `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
 | `disk-asks` (`diskask::settle_covered`, carrying out `state::disk::reconcile`), each minute | no disk ask left waiting once the allowance covers it |
 | `moves` (`drive_moves` in `src/bin/skein-server/repomove.rs`), every thirty seconds | each repo's move going on from its record, or called off; the file of one that is over removed |

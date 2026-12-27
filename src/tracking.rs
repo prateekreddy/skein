@@ -103,28 +103,28 @@ pub fn set_connection_token(id: &str, token: &str) -> Result<(), String> {
     crate::secret::write(&path, &crate::secret::Secret::new(token))
 }
 
-/// Every configured connection, in the order they were added.
+/// Every configured connection, in the order they were added: none when none was added yet, or a
+/// sentence saying the list cannot be read.
 ///
-/// A file nobody has written yet is an empty list. One that will not parse is also empty here, but
-/// it is reported, and [`save_connections`] refuses to write over it (SKEIN-347).
-pub fn load_connections() -> Vec<SyncConnection> {
-    match read_connections() {
-        Ok(Some(list)) => list,
-        Ok(None) => Vec::new(),
-        Err(why) => {
-            // Once per process — this is on the path of every board render, and a line per call
-            // buries the one line that matters. Same shape as `config::load_config`'s warning.
-            static TOLD: std::sync::Once = std::sync::Once::new();
-            TOLD.call_once(|| {
-                eprintln!(
-                    "skein: cannot read your work-tracking connections ({why}) — every repo will \
-                     read as untracked until that file parses, and skein will refuse to write over \
-                     it. Fix or move the file."
-                );
-            });
-            Vec::new()
-        }
-    }
+/// **An unreadable list is an error and never "no connections"**, as [`load_repos`] has it: read as
+/// empty, it took the tracker's address out of every repo's boxes and gave a new connection the id,
+/// and so the token file, of one already there. A caller that acts refuses with the reason or leaves
+/// what is there; one for which "none" is right says so where it asks.
+pub fn load_connections() -> Result<Vec<SyncConnection>, String> {
+    let list = read_connections().map_err(|why| {
+        // Once per process: this is on the path of every board render, and a line per call buries
+        // the one line that matters. Same shape as `config::load_config`'s warning.
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            eprintln!(
+                "skein: cannot read your work-tracking connections ({why}) — nothing that needs \
+                 them goes on until that file reads, and skein will refuse to write over it. Fix \
+                 or move the file."
+            );
+        });
+        format!("skein cannot read your work-tracking connections ({why})")
+    })?;
+    Ok(list.unwrap_or_default())
 }
 
 /// The connection list, saying which of the three things it is: `Ok(None)` for a file nobody has
@@ -240,7 +240,8 @@ pub fn upsert_connection(
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("a gateway URL has to start with http:// or https://".into());
     }
-    let list = load_connections();
+    // Before the token is saved: an id taken for free would put it over another connection's.
+    let list = load_connections()?;
     let id = match id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
             if !valid_connection_id(id) {
@@ -289,7 +290,7 @@ pub fn upsert_connection(
 /// typed. Checked by each route before [`remove_connection`] or [`forget_connection_token`], so a
 /// call that did not carry it changes nothing. `act` is what the press does ("remove it").
 pub fn connection_confirm_refused(id: &str, typed: Option<&str>, act: &str) -> Result<(), String> {
-    let name = load_connections()
+    let name = load_connections()?
         .into_iter()
         .find(|c| c.id == id)
         .map(|c| c.label.trim().to_string())
@@ -322,7 +323,7 @@ pub fn remove_connection(id: &str) -> Result<Option<String>, String> {
             },
         ));
     }
-    if !load_connections().iter().any(|c| c.id == id) {
+    if !load_connections()?.iter().any(|c| c.id == id) {
         return Err(format!("no work-tracking connection called {id:?}"));
     }
     let warning = settle_pending_before_forgetting(id, "the connection is removed")?;
@@ -339,13 +340,16 @@ pub fn remove_connection(id: &str) -> Result<Option<String>, String> {
 }
 
 /// The connection a repo claims work through, if it has one.
-pub fn connection_for_repo(repo: &Repo) -> Option<SyncConnection> {
-    let list = load_connections();
-    let chosen = repo.sync_connection.trim();
-    if chosen.is_empty() {
-        return None;
+pub fn connection_for_repo(repo: &Repo) -> Result<Option<SyncConnection>, String> {
+    connection_called(repo.sync_connection.trim())
+}
+
+/// The connection `id`, if there is one. An empty id is none, whatever the list says.
+pub(crate) fn connection_called(id: &str) -> Result<Option<SyncConnection>, String> {
+    if id.is_empty() {
+        return Ok(None);
     }
-    list.into_iter().find(|c| c.id == chosen)
+    Ok(load_connections()?.into_iter().find(|c| c.id == id))
 }
 
 /// The connection a box claims work through.
@@ -363,16 +367,14 @@ pub fn connection_for_repo(repo: &Repo) -> Option<SyncConnection> {
 /// otherwise was to change the setting for every box of that repo at once.
 ///
 /// `Err` when its repo cannot be told and it has no answer of its own, or while that answer is there
-/// and cannot be read: its repo's would then be a guess.
+/// and cannot be read: its repo's would then be a guess. And while the connections cannot be read.
 pub fn connection_for_box(name: &str) -> Result<Option<SyncConnection>, String> {
     // By names read from directories too, so the name is minted here: one that is not a box's has
     // made no choice of its own.
     let own = Name::new(name).map_or(Ok(None), |name| box_tracking(&name))?;
     match own {
         // An empty override is not a missing one: it is "this box does not claim work".
-        Some(chosen) => Ok((!chosen.is_empty())
-            .then(|| load_connections().into_iter().find(|c| c.id == chosen))
-            .flatten()),
+        Some(chosen) => connection_called(&chosen),
         None => inherited_connection(name),
     }
 }
@@ -380,13 +382,13 @@ pub fn connection_for_box(name: &str) -> Result<Option<SyncConnection>, String> 
 /// The connection a box with no choice of its own claims through: its repo's, or the only one there
 /// is when it has no repo, which a repo that cannot be told is not.
 fn inherited_connection(name: &str) -> Result<Option<SyncConnection>, String> {
-    Ok(match repo_for_box(name)? {
+    match repo_for_box(name)? {
         Some(repo) => connection_for_repo(&repo),
         None => {
-            let mut list = load_connections();
-            (list.len() == 1).then(|| list.remove(0))
+            let mut list = load_connections()?;
+            Ok((list.len() == 1).then(|| list.remove(0)))
         }
-    })
+    }
 }
 
 /// Where skein records which connection minted the work-tracking token a box holds (SKEIN-1333).
@@ -708,9 +710,8 @@ fn retry_one(
         let _ = drop_pending_if_held(name, connection);
         return None;
     }
-    let conn = load_connections()
-        .into_iter()
-        .find(|c| c.id == connection)?;
+    // A list that cannot be read leaves the entry waiting, as a tracker that does not answer does.
+    let conn = connection_called(connection).ok()??;
     if refused.contains(connection) {
         return None;
     }
@@ -756,7 +757,9 @@ pub fn refused_revocations() -> Vec<RefusedRevocations> {
     }
     // A queue that cannot be read fails the `revocations` reconciler, which says so.
     let pending = pending_revocations().unwrap_or_default();
+    // Nor can one that cannot be read be given a new token, which is what this asks for.
     load_connections()
+        .unwrap_or_default()
         .into_iter()
         .filter(|c| refused.contains(&c.id))
         .filter_map(|c| {
@@ -987,7 +990,8 @@ fn revoke_all_of(name: &str, silent: &mut Silent) {
     if none_left && is_here(name) {
         record_holds_none(name);
     }
-    let conns = load_connections();
+    // Best effort: what cannot be revoked now stays queued.
+    let conns = load_connections().unwrap_or_default();
     for (_, at) in pending_revocations()
         .unwrap_or_default()
         .into_iter()
@@ -1132,7 +1136,7 @@ fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<St
     if waiting.is_empty() {
         return Ok(None);
     }
-    let conn = load_connections().into_iter().find(|c| c.id == id);
+    let conn = connection_called(id)?;
     let (mut names, mut whys) = (Vec::new(), Vec::new());
     let mut silent = Silent::default();
     for name in waiting {
@@ -1263,10 +1267,8 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
     }
     if !revoked.is_empty() {
         let one = revoked.len() == 1;
-        let label = load_connections()
-            .into_iter()
-            .find(|c| c.id == after)
-            .map(|c| c.label);
+        // Each was revoked through that list just now, so it reads.
+        let label = connection_called(after).ok().flatten().map(|c| c.label);
         out.said = format!(
             "Revoked the old work-tracking {} of {}. {}",
             if one { "token" } else { "tokens" },
@@ -1336,17 +1338,9 @@ pub fn check_box_tracking_choice(choice: &str) -> Result<(), String> {
              and an empty one means this box claims no work"
         ));
     }
-    // `read_connections` first, so a file that will not parse is reported as that rather than as
-    // "you have no connections", which is what `load_connections` hands back for it.
-    let list = match read_connections() {
-        Err(why) => {
-            return Err(format!(
-                "cannot check {choice:?} against your work-tracking connections ({why}) — fix or \
-                 move that file, then try again"
-            ))
-        }
-        Ok(_) => load_connections(),
-    };
+    let list = load_connections().map_err(|why| {
+        format!("cannot check {choice:?}: {why}. Fix or move that file, then try again")
+    })?;
     if list.iter().any(|c| c.id == choice) {
         return Ok(());
     }
@@ -1511,10 +1505,12 @@ fn tried_since_saved(connection: &str) -> bool {
 }
 
 pub fn sync_status() -> SyncStatus {
+    // A page's list: none is shown while they cannot be read, and every change to them is refused.
     // The connections are shown without the repos that use them while those cannot be read: the
     // repo list's own readers say that, and removing one is refused ([`remove_connection`]).
     let repos = load_repos().unwrap_or_default();
     let connections: Vec<SyncConnectionView> = load_connections()
+        .unwrap_or_default()
         .into_iter()
         .map(|c| {
             let token_set = connection_token(&c.id).is_some();
@@ -1738,7 +1734,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
         .into_iter()
         .filter(|(b, _)| b == name.as_str())
     {
-        let Some(old) = load_connections().into_iter().find(|c| c.id == queued) else {
+        let Some(old) = connection_called(&queued)? else {
             continue;
         };
         if !same_gateway(&old, &conn) {
@@ -1764,10 +1760,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
     // connection names this gateway, since the retry would then retire the token minted now.
     let mut retired = String::new();
     if let Some(old) = minted_to_change(name)?.filter(|m| *m != conn.id) {
-        let at_this_gateway = load_connections()
-            .into_iter()
-            .find(|c| c.id == old)
-            .is_some_and(|c| same_gateway(&c, &conn));
+        let at_this_gateway = connection_called(&old)?.is_some_and(|c| same_gateway(&c, &conn));
         if at_this_gateway {
             sync_revoke_token(name).map_err(|why| {
                 format!(
@@ -2472,7 +2465,7 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        assert!(load_connections().is_empty());
+        assert!(load_connections().unwrap().is_empty());
         assert!(
             !crate::state::home::connections(&dir).exists(),
             "reading no connections invents no file"
@@ -2508,7 +2501,7 @@ mod tests {
         assert!(remove_connection("ghost").is_err());
         set_repo_settings("web", None, Some("")).unwrap();
         remove_connection("shared").unwrap();
-        assert!(load_connections().is_empty());
+        assert!(load_connections().unwrap().is_empty());
         assert!(
             connection_token("shared").is_none(),
             "the credential goes with the connection — a token nothing points at is one nobody rotates"
@@ -4479,7 +4472,7 @@ exit 0
             let why = refused.expect_err(what);
             assert!(why.contains(&record.display().to_string()), "{what}: {why}");
         }
-        assert_eq!(load_connections().len(), 1);
+        assert_eq!(load_connections().unwrap().len(), 1);
         assert!(connection_token("old").is_some());
         assert_eq!(retry_pending_revocations().unwrap(), Vec::<String>::new());
         assert_eq!(
@@ -4584,7 +4577,7 @@ exit 0
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
         let save = |label: &str, url: &str, token| upsert_connection(Some("a"), label, url, token);
-        let is_at = || load_connections().remove(0).gateway_url;
+        let is_at = || load_connections().unwrap().remove(0).gateway_url;
         save("A", "https://one.example", Some("skein-test-plane")).unwrap();
         for held in [true, false] {
             match held {
@@ -4650,7 +4643,7 @@ exit 0
                 && warning.contains("revoke the agent worker there by hand"),
             "{warning}"
         );
-        assert!(!load_connections().iter().any(|c| c.id == "down"));
+        assert!(!load_connections().unwrap().iter().any(|c| c.id == "down"));
         assert!(pending_revocations().unwrap().is_empty());
     }
 
@@ -4678,7 +4671,7 @@ exit 0
                 "{why}"
             );
         }
-        assert!(load_connections().iter().any(|c| c.id == "old"));
+        assert!(load_connections().unwrap().iter().any(|c| c.id == "old"));
         assert!(connection_token("old").is_some());
         // And with nothing held, both go as before.
         forget_minted("worker");
@@ -4727,7 +4720,7 @@ exit 0
 
     fn old_connection(port: u16, token: &str) {
         let url = format!("http://127.0.0.1:{port}");
-        if load_connections().iter().any(|c| c.id == "old") {
+        if load_connections().unwrap().iter().any(|c| c.id == "old") {
             moved_to("old", &url);
         }
         upsert_connection(Some("old"), "Old tracker", &url, Some(token)).unwrap();
@@ -5121,8 +5114,8 @@ exit 0
         std::fs::write(&path, b"").unwrap();
 
         assert!(
-            load_connections().is_empty(),
-            "an unreadable file cannot be reported as a list of connections"
+            load_connections().is_err(),
+            "an unreadable file was reported as a list of connections"
         );
         assert_eq!(
             std::fs::read(&path).unwrap(),
@@ -5130,7 +5123,11 @@ exit 0
             "reading an unreadable connections file changed it"
         );
 
-        let added = upsert_connection(None, "new", "https://mcp.new.example", None);
+        // Its token is the one a new connection of the same address would be filed under.
+        let id = connection_slug("https://mcp.new.example");
+        set_connection_token(&id, "kept").unwrap();
+        let added = upsert_connection(None, "new", "https://mcp.new.example", Some("typed"));
+        assert_eq!(connection_token(&id).unwrap().expose(), "kept");
         assert!(
             added.is_err(),
             "adding a connection over an unreadable list reported success"
@@ -6115,7 +6112,10 @@ exit 0
             let why = refused.expect_err(what);
             assert!(why.contains("cannot list its boxes"), "{what}: {why}");
         }
-        assert_eq!(load_connections()[0].gateway_url, "https://one.example");
+        assert_eq!(
+            load_connections().unwrap()[0].gateway_url,
+            "https://one.example"
+        );
         assert!(connection_token("old").is_some());
     }
 

@@ -327,32 +327,33 @@ pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
 /// What the manifest says of box `key` ([`BoxNote`]), for the import to write in that machine's
 /// terms ([`write_told`]).
 ///
-/// `Err` when its tracker choice cannot be read: left unsaid, it would arrive following its repo's.
+/// `Err` when its tracker choice, or the connection it names, cannot be read: left unsaid, it would arrive following its repo's.
 fn told_of(key: &str) -> Result<BoxNote, String> {
     // A connection that is not configured claims nothing, as none does.
     let gateway = |id: String| {
-        crate::tracking::load_connections()
-            .into_iter()
-            .find(|c| c.id == id)
-            .map(|c| c.gateway_url)
-            .unwrap_or_default()
+        let found = crate::tracking::connection_called(&id)?;
+        Ok::<_, String>(found.map(|c| c.gateway_url).unwrap_or_default())
     };
     let own = crate::util::Name::new(key)
         .map_or(Ok(None), |name| crate::tracking::box_tracking(&name))?;
     Ok(BoxNote {
-        tracker: own.map(gateway),
+        tracker: own.map(gateway).transpose()?,
         launch: crate::state::launch::read(&skein_home(), key),
         first_task: fs::read_to_string(crate::state::home::first_task(&skein_home(), key)).ok(),
     })
 }
 
-/// The connection of this machine for the tracker at `gateway`, by id.
-fn connection_for(gateway: &str) -> Option<String> {
+/// The connection of this machine for the tracker at `gateway`, by id. `Err` while this machine's
+/// cannot be read: arriving as one with none, the repo would claim no work here.
+fn connection_for(gateway: &str) -> Result<Option<String>, String> {
     use crate::tracking::gateway_base;
-    crate::tracking::load_connections()
+    if gateway.is_empty() {
+        return Ok(None);
+    }
+    Ok(crate::tracking::load_connections()?
         .into_iter()
-        .find(|c| !gateway.is_empty() && gateway_base(&c.gateway_url) == gateway_base(gateway))
-        .map(|c| c.id)
+        .find(|c| gateway_base(&c.gateway_url) == gateway_base(gateway))
+        .map(|c| c.id))
 }
 
 /// Write what the manifest told of each box ([`told_of`]). The answer is what to say of a box set to
@@ -369,7 +370,7 @@ fn write_told(note: &RepoNote, import: &Import) -> Result<String, String> {
             continue;
         }
         if let Some(gateway) = &told.tracker {
-            let here = connection_for(gateway);
+            let here = connection_for(gateway)?;
             if here.is_none() && !gateway.is_empty() {
                 said.push_str(&format!(
                     " {key} claimed its work at {} there and no connection here is for that \
@@ -455,9 +456,8 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         .collect();
     let mut planned = LeftOut::default();
     let units = plan_repo_units(&repo, &boxes, options, &mut planned);
-    let gateway = crate::tracking::load_connections()
-        .into_iter()
-        .find(|c| !repo.sync_connection.is_empty() && c.id == repo.sync_connection)
+    let gateway = crate::tracking::connection_called(&repo.sync_connection)
+        .map_err(|why| format!("{why}. Nothing was written."))?
         .map(|c| c.gateway_url)
         .unwrap_or_default();
     let told = boxes
@@ -968,7 +968,7 @@ fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {
 /// it left rewritten for this one, the identity here that reaches it, if exactly one does
 /// ([`crate::gitgate::identity_on_arrival`]), and the tracker connection this machine has for the
 /// same gateway, or that gateway kept for its page to offer when it has none. Asks GitHub.
-fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
+fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Result<Repo, String> {
     let mut row = note.row.clone();
     row.archived = true;
     row.moving = None;
@@ -993,13 +993,13 @@ fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
     }
     // Its identity there is that machine's: chosen here as an add chooses one (SKEIN-1751).
     crate::gitgate::identity_on_arrival(&mut row);
-    row.sync_connection = connection_for(&note.gateway).unwrap_or_default();
+    row.sync_connection = connection_for(&note.gateway)?.unwrap_or_default();
     // Tracked there at a gateway no connection here is for: kept, so its page offers to connect one.
     row.tracker_gateway = match row.sync_connection.is_empty() {
         true => note.gateway.clone(),
         false => String::new(),
     };
-    row
+    Ok(row)
 }
 
 /// **Import the repo in the bundle at `file` into this running skein, archived until it is
@@ -1316,7 +1316,7 @@ fn land<R: std::io::Read + std::io::Seek>(
 
     // Last, and archived: nothing of the repo can start before every unit is here and checked,
     // nor before the machine it left has recorded the arrival (`crate::repos::finish_arrival`).
-    let row = row_for_here(note, &import.home, &receipt.bundle);
+    let row = row_for_here(note, &import.home, &receipt.bundle)?;
     let code = arrival_code(&receipt.bundle);
     let start_said = match row.arrival.as_ref().map(|a| a.start.as_slice()) {
         Some([]) | None => "None of its boxes was running there, so none is started.".to_string(),
@@ -1760,7 +1760,7 @@ mod tests {
             boxes: vec!["web-one".into()],
         };
         let here = home.join("skein");
-        let landed = row_for_here(&note(&row), &here, "b");
+        let landed = row_for_here(&note(&row), &here, "b").unwrap();
         assert_eq!(
             landed.store,
             format!("{}/repos/web/store/data", here.display())
@@ -1778,7 +1778,7 @@ mod tests {
 
         row.store = "/somewhere/else/store".into();
         assert_eq!(
-            row_for_here(&note(&row), &here, "b").store,
+            row_for_here(&note(&row), &here, "b").unwrap().store,
             "/somewhere/else/store"
         );
     }
@@ -1819,7 +1819,7 @@ mod tests {
         };
         let here = home.join("skein");
 
-        let matched = row_for_here(&note("https://plane.example"), &here, "b");
+        let matched = row_for_here(&note("https://plane.example"), &here, "b").unwrap();
         assert_eq!(
             (
                 matched.sync_connection.as_str(),
@@ -1830,7 +1830,7 @@ mod tests {
         assert_eq!(matched.identity, None);
         assert_eq!(matched.identity_note, "No identity here can reach web.");
 
-        let unmatched = row_for_here(&note("https://elsewhere.example"), &here, "b");
+        let unmatched = row_for_here(&note("https://elsewhere.example"), &here, "b").unwrap();
         assert_eq!(
             (
                 unmatched.sync_connection.as_str(),
@@ -1844,7 +1844,7 @@ mod tests {
             "{said}"
         );
 
-        let untracked = row_for_here(&note(""), &here, "b");
+        let untracked = row_for_here(&note(""), &here, "b").unwrap();
         assert_eq!(
             (
                 untracked.sync_connection.as_str(),
@@ -1852,6 +1852,12 @@ mod tests {
             ),
             ("", "")
         );
+
+        // Connections that cannot be read are not none, but a repo tracked nowhere needs none.
+        std::fs::write(crate::tracking::connections_json(), "[{").unwrap();
+        let why = row_for_here(&note("https://plane.example"), &here, "b").unwrap_err();
+        assert!(why.contains("cannot read your work-tracking"), "{why}");
+        assert!(row_for_here(&note(""), &here, "b").is_ok());
     }
 
     /// **Only a remote that names the old home's mirror or master copy of this repo is rewritten,

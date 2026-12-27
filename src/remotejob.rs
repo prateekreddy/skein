@@ -815,16 +815,23 @@ fn send_files(far: &mut Paired, ready: &Ready, crossing: &[Entry], ended: Vec<St
         return Went::No("the job could not be written".into());
     };
     let mut all_went = false;
+    let mut shrank = None;
     let len = 8 + head.len() as u64 + jobfiles::tar_len(crossing);
     let reply = far.link.send(&SEND, len, &mut |w| {
         w.write_all(&(head.len() as u64).to_be_bytes())?;
         w.write_all(&head)?;
         let written = jobfiles::write_tar(&ready.root, crossing, w);
         all_went = written.is_ok();
+        let why = written.as_ref().err().and_then(|e| e.get_ref());
+        shrank = why
+            .filter(|e| e.is::<jobfiles::Shrank>())
+            .map(|e| e.to_string());
         written
     });
     let machine = &far.link.peer.name;
     match reply {
+        // Its own reason: the other machine did nothing wrong.
+        Err(_) if shrank.is_some() => Went::No(shrank.unwrap_or_default()),
         Err(why) if all_went => Went::Unknown(format!("sending to {machine} failed: {why}")),
         Err(why) => Went::No(format!("sending to {machine} failed: {why}")),
         Ok(r) if r.status == 200 => match r.read() {
@@ -3021,7 +3028,11 @@ mod tests {
         let answer = offer(&home, &peer, &ask).unwrap();
         assert_eq!(answer.arch, std::env::consts::ARCH);
         assert_eq!(answer.lacking, ["Cargo.toml"]);
-        assert!(crate::repos::visiting::for_box("visiting-f1ee7abc-synapse-amber").is_some());
+        assert!(
+            crate::repos::visiting::for_box("visiting-f1ee7abc-synapse-amber")
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// A box `demo-one` with a checkout of one file, a job of it asked onto `mini-01`, and leave for
@@ -3319,6 +3330,51 @@ mod tests {
                 "the person is not told: {kept:?}"
             );
         }
+    }
+
+    /// **A job one of whose files is cut shorter while it is on its way runs here and says so**, and
+    /// not there on a file nobody wrote. The other machine is a stand-in that lacks the file, which is
+    /// written again, shorter, once it is listed.
+    ///
+    /// What would make it fail: the file sent padded to the size it was listed with, so the other
+    /// machine gets every byte it was told of and takes the job; or that machine blamed for it.
+    #[test]
+    fn a_job_whose_file_shrinks_on_its_way_runs_here_and_says_why() {
+        let (_g, _env, home) = pinned();
+        let (places, job) = one_to_send(&home);
+        let file = home.join("fleet/demo-one/tree/Cargo.toml");
+        assert!(file.exists());
+        crate::machine::call::tests::stand_in(
+            &home,
+            Some(crate::machine::pair::PROTOCOL),
+            Box::new(move |path, _| {
+                if path == SEND_PATH {
+                    let took = serde_json::to_vec(&FarJob::default()).unwrap();
+                    return Some((200, took));
+                }
+                std::fs::write(&file, "[").unwrap();
+                let lacks = OfferAnswer {
+                    machine: "mini-01".into(),
+                    arch: std::env::consts::ARCH.into(),
+                    takes_jobs: true,
+                    lacking: vec!["Cargo.toml".into()],
+                    worktrees: vec![],
+                    job: None,
+                };
+                Some((200, serde_json::to_vec(&lacks).unwrap()))
+            }),
+        );
+        let from = home.to_path_buf();
+        let find = move |job: &ToSend| {
+            let peer = crate::machine::call::peer_named(&from, &job.on)?;
+            Some(Box::new(Paired::new(&from, &peer, job)) as Box<dyn Runner>)
+        };
+        assert_eq!(
+            super::send(&places, &find, &job),
+            Outcome::Here(
+                "Cargo.toml changed while this job's files were being sent; running here".into()
+            )
+        );
     }
 
     /// **This machine starts a job once and answers for it the same way each time it is asked: with

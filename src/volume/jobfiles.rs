@@ -204,9 +204,27 @@ pub fn tar_len(entries: &[Entry]) -> u64 {
         + 1024
 }
 
-/// Write `entries` of the checkout `root` as a tar, each file at the size its entry says: a
-/// file that grew is cut there and one that shrank is padded with zeros, so the length is the one
-/// [`tar_len`] said; the far side's next comparison sends it again.
+/// A listed file has fewer bytes than its entry says by the time it is sent, or cannot be read any
+/// more: what [`write_tar`] stops at, since no job may run on a file nobody wrote.
+#[derive(Debug)]
+pub(crate) struct Shrank(String);
+
+impl std::fmt::Display for Shrank {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} changed while this job's files were being sent",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Shrank {}
+
+/// Write `entries` of the checkout `root` as a tar, each file at the size its entry says, so the
+/// length is the one [`tar_len`] said. A file that grew is cut there, which is what one written on
+/// at its end was when it was listed. One that shrank stops it with [`Shrank`], before the tar's
+/// end, so the far side starts nothing on what it has.
 pub(crate) fn write_tar(root: &Beneath, entries: &[Entry], out: &mut dyn Write) -> io::Result<()> {
     for e in entries {
         let parts = names(&e.path).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -238,7 +256,9 @@ pub(crate) fn write_tar(root: &Beneath, entries: &[Entry], out: &mut dyn Write) 
                     }
                     _ => 0,
                 };
-                zeros(out, e.size - copied)?;
+                if copied < e.size {
+                    return Err(io::Error::other(Shrank(e.path.clone())));
+                }
                 zeros(out, e.size.next_multiple_of(512) - e.size)?;
             }
         }

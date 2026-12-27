@@ -533,14 +533,18 @@ fn refresh_store_settings(store: &Path, root: &Beneath) -> Result<(), String> {
 /// No connection ⇒ the file is *removed*: a repo unwired from its tracker must stop pointing boxes
 /// at it, and a stale URL here would outlive the decision to disconnect.
 ///
-/// `Err` while the repo list cannot be read, which leaves the file as it is.
+/// `Err` while the repo list or the connections cannot be read, which leaves the file as it is.
 fn sync_gateway(store: &Path) -> Result<Option<String>, String> {
     // The repo is found from the store rather than passed in, because every caller of this already
     // has the store and only some of them have the repo.
-    Ok(load_repos()?
+    let repo = load_repos()?
         .into_iter()
-        .find(|r| Path::new(&r.store) == store)
-        .and_then(|r| crate::tracking::connection_for_repo(&r))
+        .find(|r| Path::new(&r.store) == store);
+    let connection = match repo {
+        Some(repo) => crate::tracking::connection_for_repo(&repo)?,
+        None => None,
+    };
+    Ok(connection
         .map(|c| c.gateway_url)
         .filter(|u| !u.trim().is_empty())
         .map(|u| crate::tracking::sync_mcp_url(&u)))
@@ -1220,6 +1224,39 @@ mod tests {
         );
 
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **Connections skein cannot read leave a repo's boxes the tracker address they have**: they are
+    /// not a repo that claims no work, whose address is taken out.
+    ///
+    /// What would make it fail: `sync_gateway` reading a list it cannot read as one with no
+    /// connections, which removes the file.
+    #[test]
+    fn a_store_keeps_its_tracker_address_while_the_connections_cannot_be_read() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store/data");
+        fs::create_dir_all(&store).unwrap();
+        crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example", None)
+            .unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            store: store.display().to_string(),
+            sync_connection: "ours".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        ensure_probe_in(&store).unwrap();
+        let file = store.join("skein/sync/gateway");
+        let had = fs::read_to_string(&file).unwrap();
+        assert!(had.contains("plane.example"), "{had}");
+
+        fs::write(crate::tracking::connections_json(), "[{").unwrap();
+        let why = ensure_probe_in(&store).unwrap_err();
+        assert!(why.contains("work-tracking connections"), "{why}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), had);
     }
 
     /// A box that failed to install its plugins tries again; a box that succeeded does not.
