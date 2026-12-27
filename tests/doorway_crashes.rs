@@ -393,6 +393,7 @@ fn is_left_alone(name: &str, how: &str, let_go: impl FnOnce(&Door)) {
     let first = door.serving().unwrap();
     door.hold(how);
     door.until("said to be left", 60, || {
+        assert_eq!(door.starts(), 1, "it was ended: {}", door.said());
         door.said().contains("It is left running")
     });
     // As long again as it had: the count begins anew each time.
@@ -436,6 +437,7 @@ fn no_server_is_ended_while_an_update_is_under_way() {
     fs::write(door.home.join("update.log"), "skein: building\n").unwrap();
     door.hold("lock");
     door.until("said to be left", 60, || {
+        assert_eq!(door.starts(), 1, "it was ended: {}", door.said());
         door.said().contains("It is left running")
     });
     std::thread::sleep(Duration::from_secs(12));
