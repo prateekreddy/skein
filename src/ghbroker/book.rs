@@ -53,6 +53,14 @@ pub enum Within {
 }
 
 impl Scope {
+    /// The scope by the name its repository has now.
+    pub fn now(&self, names: &crate::state::github_names::Names) -> Scope {
+        match self {
+            Scope::Repo(slug) => Scope::Repo(names.present(slug).to_ascii_lowercase()),
+            other => other.clone(),
+        }
+    }
+
     /// Whether a request about `about` (from [`super::hosts::about`]) is within this scope: its path
     /// names a repository in it, or is an endpoint listed as naming none, which GitHub bounds by the
     /// token's own reach. A path that does not read as either is outside every scope but
@@ -178,6 +186,22 @@ pub fn place(
         None => format!("{PREFIX}{}", random_hex(32)?),
     };
     crate::secret::write_for_box(box_file, &Secret::new(placeholder))
+}
+
+/// Rename a file under box `box_name`'s token directory, and the token kept behind it.
+pub fn rename(
+    home: &Path,
+    box_name: &crate::util::Name,
+    from: &Path,
+    to: &Path,
+) -> Result<(), String> {
+    let real = real_tokens(home, box_name);
+    let behind = |file: &Path| relative(home, box_name, file).map(|rel| real.join(rel));
+    let (was, now) = (behind(from)?, behind(to)?);
+    if was.is_file() {
+        std::fs::rename(&was, &now).map_err(|e| format!("{}: {e}", was.display()))?;
+    }
+    std::fs::rename(from, to).map_err(|e| format!("{}: {e}", from.display()))
 }
 
 /// The token `box_file` in `box_name`'s token directory gives it: the one in it, or the one behind

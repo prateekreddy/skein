@@ -179,6 +179,9 @@ fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
         Ok(whose) => whose,
         Err(blocked) => return Some(blocked),
     };
+    if let Some(why) = taken(slug) {
+        return Some(Blocked::Credential(why));
+    }
     if tokens_ticked_for(slug, &whose)
         .iter()
         .any(|c| credential_has_token(&c.id))
@@ -756,6 +759,9 @@ fn token_to_read(
             }
         }
     }
+    if let Some(why) = taken(slug) {
+        return ToRead::None(format!("{why}."));
+    }
     let mut unsaid: Vec<String> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
     // The token it has stays only where GitHub was asked about that very one and did not answer.
@@ -866,22 +872,14 @@ pub fn shown_access(
         };
         return derive(repo, &record, now);
     }
-    // A stored token is placed as it is and has no lifetime skein knows; anything else is an App
-    // token, good for an hour from when it was written. Asked of the descriptions, so no stored
-    // token is read to answer it.
-    // When the descriptions cannot be read, the refresher's own record of an App token says it.
-    let described = write_credentials_or_why();
-    let from_app = match &described {
-        Ok(all) => !all
-            .iter()
-            .any(|c| c.covers(repo) && credential_has_token(&c.id)),
-        Err(_) => crate::util::Name::new(box_name)
-            .is_some_and(|name| app_minted(&box_tokens_dir(&name), repo).is_file()),
-    };
-    let stored = described
-        .unwrap_or_default()
+    // The refresher's own record says where the token in the box came from: the App's is good for an
+    // hour from when it was written, and a stored one has no lifetime skein knows. A stored token
+    // that is ticked for the repo and is not the one placed says nothing about this box.
+    let from_app = crate::util::Name::new(box_name)
+        .is_some_and(|name| app_minted(&box_tokens_dir(&name), repo).is_file());
+    let stored = write_credentials()
         .into_iter()
-        .find(|c| c.covers(repo) && credential_has_token(&c.id));
+        .find(|c| !from_app && c.covers(repo) && credential_has_token(&c.id));
     let lifetime = from_app.then_some(APP_TOKEN_LIFE);
     let record = Record {
         declared,
@@ -1039,6 +1037,9 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
         return Err(format!("{slug:?} is not a repository"));
     }
     let stored = credential_of(slug, whose);
+    if let Some(why) = taken(slug) {
+        return Err(why);
+    }
     match whose {
         RepoIdentity::Declined => Err(format!(
             "{slug} is set to No identity, so skein gives out no token for it"
@@ -1193,11 +1194,8 @@ fn mint_app_read_token(slug: &str) -> Result<Secret, String> {
     }
     let (app_id, key_path) = app_credentials()?;
     let (jwt, id) = installation_of(slug, &app_id, &key_path)?;
-    let name = slug.split_once('/').map(|(_, n)| n).unwrap_or(slug);
-    let body = serde_json::json!({
-        "repositories": [name],
-        "permissions": { "contents": "read", "metadata": "read" },
-    });
+    let mut body = only_this_repository(slug);
+    body["permissions"] = serde_json::json!({ "contents": "read", "metadata": "read" });
     crate::github::installation_token(id, &jwt, &body)
         .map_err(|e| app_unreachable(slug, e, |e| e))?
         .get("token")
@@ -1206,9 +1204,20 @@ fn mint_app_read_token(slug: &str) -> Result<Secret, String> {
         .ok_or_else(|| format!("GitHub returned no token for {slug}"))
 }
 
+/// A token request for `slug` alone: by GitHub's number for it once skein has learned that, so a name
+/// another repository has taken gives no token, and by its name until then.
+fn only_this_repository(slug: &str) -> serde_json::Value {
+    match number_of(slug) {
+        Some(id) => serde_json::json!({ "repository_ids": [id] }),
+        None => {
+            let name = slug.split_once('/').map_or(slug, |(_, name)| name);
+            serde_json::json!({ "repositories": [name] })
+        }
+    }
+}
+
 fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secret, String> {
     let (jwt, id) = installation_of(slug, app_id, key_path)?;
-    let name = slug.split_once('/').map(|(_, n)| n).unwrap_or(slug);
 
     // `issues: write` alongside `pull_requests: write`, because a comment on a PR is posted through
     // the *issues* endpoint — `POST /repos/{o}/{r}/issues/{n}/comments`. Without it `gh pr comment`
@@ -1232,7 +1241,8 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
         for (key, _) in reads {
             permissions[*key] = "read".into();
         }
-        let body = serde_json::json!({ "repositories": [name], "permissions": permissions });
+        let mut body = only_this_repository(slug);
+        body["permissions"] = permissions;
         match crate::github::installation_token(id, &jwt, &body) {
             Ok(token) => {
                 let missing: Vec<&str> = APP_READS
@@ -1331,6 +1341,18 @@ fn note_app_reads(slug: &str, missing: &[&str]) -> Result<(), String> {
             Ok(())
         },
     )
+}
+
+/// What the App could not read on `was` is what it cannot read on `now`, the name it has since.
+pub(super) fn rename_app_reads(was: &str, now: &str) -> Result<(), String> {
+    match app_cannot_read().get(&was.to_ascii_lowercase()) {
+        None => Ok(()),
+        Some(missing) => {
+            let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+            note_app_reads(now, &missing)?;
+            note_app_reads(was, &[])
+        }
+    }
 }
 
 /// Each repository the GitHub App's last token for could not read, with the permissions to grant
@@ -1474,8 +1496,10 @@ fn withdraw_unheld(
         .flatten()
         .filter_map(|e| Some((slug_in(&e.file_name())?, e.path())))
         .collect();
+    // A file named for a name the repository had before is that repository's still.
+    let names = crate::state::github_names::read(&crate::config::skein_home());
     let named = |files: &[(String, std::path::PathBuf)]| -> Vec<String> {
-        files.iter().map(|(slug, _)| slug.clone()).collect()
+        files.iter().map(|(slug, _)| names.present(slug)).collect()
     };
     let placed = crate::state::access::Tokens {
         push: named(&files),
@@ -1490,7 +1514,7 @@ fn withdraw_unheld(
             let take = |files: &[(String, std::path::PathBuf)], remove: &[String]| -> Vec<String> {
                 files
                     .iter()
-                    .filter(|(slug, _)| remove.contains(slug))
+                    .filter(|(slug, _)| remove.contains(&names.present(slug)))
                     .filter(|(_, path)| std::fs::remove_file(path).is_ok())
                     .map(|(slug, _)| slug.clone())
                     .collect()
@@ -1538,6 +1562,57 @@ fn linked_away(box_name: &str, dir: &std::path::Path) -> Option<String> {
         })
 }
 
+/// Name each file in box `name`'s token directory `dir` as the repository it is for is spelled in
+/// `want` now. GitHub's names are one whatever their case, so a file in another case is that
+/// repository's: beside one placed under the new spelling it would be a second token that nothing
+/// refreshes or withdraws.
+fn spell_as_wanted(
+    home: &std::path::Path,
+    name: &crate::util::Name,
+    dir: &std::path::Path,
+    want: &crate::state::access::Tokens,
+    names: &crate::state::github_names::Names,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (under, want) in [
+        ("", &want.push),
+        ("app", &want.push),
+        ("why", &want.push),
+        ("read", &want.read),
+        ("app/read", &want.read),
+        ("why/read", &want.read),
+    ] {
+        let there = dir.join(under);
+        // Listed rather than asked about: on a disk that takes no notice of case, each spelling
+        // answers for the other.
+        let listed: Vec<String> = std::fs::read_dir(&there)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| slug_in(&e.file_name()).is_some())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let before = want.iter().flat_map(|slug| names.before(slug));
+        for slug in want.iter().cloned().chain(before) {
+            let wanted = slug.replace('/', "%2F");
+            let other = |file: &&String| **file != wanted && file.eq_ignore_ascii_case(&wanted);
+            let mut placed = listed.contains(&wanted);
+            for file in listed.iter().filter(other) {
+                let (from, to) = (there.join(file), there.join(&wanted));
+                let done = match placed {
+                    true => crate::secret::forget(&from),
+                    false => crate::ghbroker::book::rename(home, name, &from, &to),
+                };
+                placed = true;
+                if let Err(e) = done {
+                    problems.push(format!("{slug}: {}: {e}", from.display()));
+                }
+            }
+        }
+    }
+    problems
+}
+
 /// Put the tokens a box may hold into its state directory, and take away the ones it may not.
 ///
 /// Called on the server's tick, well inside the hour an installation token lives. Both halves matter
@@ -1549,7 +1624,17 @@ fn linked_away(box_name: &str, dir: &std::path::Path) -> Option<String> {
 /// on must not stop a box's own token being placed — that failure mode would take a box from
 /// "cannot push to one repo" to "cannot push at all", which is the same outage the switch exists to
 /// avoid causing.
+///
+/// A repository GitHub says has another name now is followed there, and the box refreshed again.
 pub fn refresh_tokens(box_name: &str) -> Vec<String> {
+    let problems = refresh_once(box_name);
+    match follow_moved(box_name, &problems) {
+        true => refresh_once(box_name),
+        false => problems,
+    }
+}
+
+fn refresh_once(box_name: &str) -> Vec<String> {
     // The token directory is joined onto the name, so the name is checked before anything is
     // written under it (SKEIN-1841).
     let Some(name) = crate::util::Name::new(box_name) else {
@@ -1620,6 +1705,8 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // A reason left for a repository this box no longer wants goes with it, so a revoked grant does
     // not leave git explaining why a token it should not want is missing. The same for the record
     // that a token came from the App ([`app_minted`]).
+    let names = crate::state::github_names::read(&home);
+    problems.extend(spell_as_wanted(&home, name, &dir, &want, &names));
     let why_dir = dir.join("why");
     let app_dir = dir.join("app");
     for (kept_beside, want) in [
@@ -1634,7 +1721,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             .flatten()
         {
             let kept = slug_in(&entry.file_name())
-                .is_none_or(|slug| want.iter().any(|w| same_repo(w, &slug)));
+                .is_none_or(|slug| want.iter().any(|w| same_repo(w, &names.present(&slug))));
             if !kept {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -1814,6 +1901,52 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
 
+    // **And beside each, the same token under every name its repository had before**, while GitHub
+    // sends that name on to it. git asks for a token by the name in the address it was given, and a
+    // clone, a submodule or a command under way in the box may have the old one.
+    let under_former = |slug: &str, reads: bool| -> Vec<String> {
+        let mut problems = Vec::new();
+        let (tokens, record): (_, fn(&std::path::Path, &str) -> std::path::PathBuf) = match reads {
+            true => (dir.join("read"), app_minted_to_read),
+            false => (dir.clone(), app_minted),
+        };
+        let path = crate::state::access::token_path(&tokens, slug);
+        for was in names.before(slug) {
+            let beside = crate::state::access::token_path(&tokens, &was);
+            let done = match crate::ghbroker::book::token_behind(&home, name, &path) {
+                None => crate::secret::forget(&record(&dir, &was))
+                    .and_then(|()| crate::secret::forget(&beside)),
+                Some(token) => {
+                    let from_app = record(&dir, slug).is_file();
+                    let to = match reads {
+                        true => Placing::Read(slug),
+                        false => Placing::Push(slug),
+                    };
+                    let cleared = match from_app {
+                        true => Ok(()),
+                        false => crate::secret::forget(&record(&dir, &was)),
+                    };
+                    cleared
+                        .and_then(|()| write(to, &beside, &token))
+                        .and_then(|written| match (written && from_app, modified(&path)) {
+                            (true, Some(at)) => {
+                                set_modified(&beside, at)?;
+                                write_app_record(&record(&dir, &was))
+                            }
+                            _ => Ok(()),
+                        })
+                }
+            };
+            if let Err(e) = done {
+                problems.push(format!("{slug}, by its name before, {was}: {e}"));
+            }
+        }
+        problems
+    };
+    for slug in &want.push {
+        problems.extend(under_former(slug, false));
+    }
+
     // Reads: one token per installation, keyed by the owner it belongs to, plus the optional PAT.
     //
     // Failing to mint a read token is reported and never fatal. Reads degrade to what a box can
@@ -1967,6 +2100,9 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
     report(box_name, "read", &granted, &withdrawn);
+    for slug in &want.read {
+        problems.extend(under_former(slug, true));
+    }
     // A token kept while GitHub is out of reach was not written above, and may be in the kind the
     // box's last route took.
     problems.extend(fit_held(&home, name, &dir, brokered));
@@ -2002,7 +2138,8 @@ fn stored_tokens_held(
                 Ok(_) => return None,
                 Err(_) => {
                     let slug = slug_in(rel.as_os_str())?;
-                    if app_minted(dir, &slug).is_file() {
+                    // The same token as is under the name the repository has now.
+                    if app_minted(dir, &slug).is_file() || present_name(&slug) != slug {
                         return None;
                     }
                     Some(slug)
@@ -2103,10 +2240,11 @@ fn gives_now(
         Some("_any") => reads.read_token && read_pat().is_some_and(|pat| pat.is(held)),
         Some(one) if one.contains("%2F") => {
             let slug = one.replace("%2F", "/");
-            grant_identity_for(name, &slug, true).is_ok_and(|whose| {
+            let now = present_name(&slug);
+            grant_identity_for(name, &now, true).is_ok_and(|whose| {
                 match app_minted_to_read(dir, &slug).is_file() {
                     true => whose.owns_app() && of_the_app(),
-                    false => tokens_to_read(&slug, &whose)
+                    false => tokens_to_read(&now, &whose)
                         .iter()
                         .any(|(_, _, token)| token.is(held)),
                 }
@@ -2115,9 +2253,10 @@ fn gives_now(
         Some(_) => reads.app && of_the_app(),
         None => {
             let slug = file.replace("%2F", "/");
-            grant_identity(name, &slug).is_ok_and(|whose| match app_minted(dir, &slug).is_file() {
+            let now = present_name(&slug);
+            grant_identity(name, &now).is_ok_and(|whose| match app_minted(dir, &slug).is_file() {
                 true => whose.owns_app() && of_the_app(),
-                false => credential_of(&slug, &whose).is_some_and(|(_, token)| token.is(held)),
+                false => credential_of(&now, &whose).is_some_and(|(_, token)| token.is(held)),
             })
         }
     }
@@ -2142,10 +2281,12 @@ fn set_modified(path: &std::path::Path, at: std::time::SystemTime) -> Result<(),
 /// is forgotten the mint fails with the App's error, which is transient if GitHub happened to be
 /// unreachable on that tick — so Forget would leave the token in every box. A stored token does not
 /// expire on its own, so the file going is its whole revocation, and it must go whatever the error.
+/// GitHub saying the repository has another name now says nothing against the token either: it is
+/// for that same repository, and skein follows the name ([`super::names`]).
 /// An installation token is the one kind GitHub itself expires within the hour, so keeping it
 /// through an outage can extend nothing past that hour.
 fn keeps_through(why: &str, from_app: &std::path::Path) -> bool {
-    crate::github::unreachable_for_now(why) && from_app.is_file()
+    (crate::github::unreachable_for_now(why) || crate::github::has_moved(why)) && from_app.is_file()
 }
 
 /// Whether the token at `path` in box `name`'s directory is still one skein gives out, asked while

@@ -272,3 +272,12 @@ before it sees no grant, and never one to push.
   `fleet_launch::environment::gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about`,
   and
   `repos::add::tests::a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked`.
+
+**A repository renamed on GitHub stays the same one** (SKEIN-2161). skein files what it holds about a
+repository under its GitHub name, and records GitHub's number for each name in use
+(`src/gitgate/names.rs`). At each token pass, and when an App token is refused because the name has
+moved, it asks GitHub what the repository with that number is called and moves everything filed
+under the old name at once, adding nothing: a token is ticked for what it was. A name that is
+another repository's now is given no credential until the owner adds it again or stores a token for
+it. Rules out: following a GitHub redirect with a credential, and following a name rather than a
+number.

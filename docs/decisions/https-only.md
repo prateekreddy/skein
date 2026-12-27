@@ -33,7 +33,7 @@ another host was left and named by the `repairs` health check, with adding it ag
 address as the way out. The move went once no repo on the fleet had an SSH address in its record
 or on its mirror (SKEIN-1513), and with it the add warning's sentence about an SSH origin (the warning itself went later, once no repo's
 source was a path) and the
-add path's reading of a held SSH address as its https form. Box checkouts were never re-pointed: their `origin` stays as it was cloned, and the box gitconfig's
+add path's reading of a held SSH address as its https form. Box checkouts were not re-pointed for it: their `origin` stays spelled as it was cloned, and the box gitconfig's
   `insteadOf` pair, which fleet-side git now sets as well, carries a GitHub SSH origin over HTTPS.
 
 **Rules out.**

@@ -597,7 +597,13 @@ pub fn swap(
         );
     };
     let about = super::hosts::about(host, path);
-    let within = resolved.scope.allows(&about);
+    // A checkout that still has the address a repository had before is asked for a credential by
+    // that name, and GitHub sends the request on to the present one: both are the one repository.
+    let names = crate::state::github_names::read(home);
+    let within = resolved.scope.now(&names).allows(&match &about {
+        About::Repo(repo) => About::Repo(names.present(repo).to_ascii_lowercase()),
+        other => other.clone(),
+    });
     if within == book::Within::No {
         return match no_identity() {
             Some(why) => Swap::Refused(403, why),
@@ -615,7 +621,7 @@ pub fn swap(
     match within {
         book::Within::IfRepository(id) => Swap::IfRepository {
             header,
-            scope: resolved.scope,
+            scope: resolved.scope.now(&names),
             id,
         },
         _ => Swap::With(header),

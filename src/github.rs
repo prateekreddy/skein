@@ -788,6 +788,44 @@ pub(crate) fn get_json(
     get_json_within(path, token, Duration::from_secs(30))
 }
 
+/// What GitHub answered a question whose path names a repository.
+pub(crate) enum About {
+    Is(serde_json::Value),
+    /// The name is one the repository had before: GitHub redirects to the repository by its number.
+    MovedTo(u64),
+    /// There is none, or not one this credential can see.
+    None,
+}
+
+/// `GET path`, telling a repository that has moved from one that is not there. The redirect is read
+/// and not followed: only the number is taken from it, so where the next question goes is skein's.
+pub(crate) fn get_about(path: &str, token: &crate::secret::Secret) -> Result<About, String> {
+    let url = format!("{}{path}", api_base());
+    let (status, body) = ask_twice(|| {
+        call(
+            "GET",
+            &url,
+            token,
+            None,
+            "application/vnd.github+json",
+            Duration::from_secs(15),
+        )
+    })?;
+    match status {
+        404 => Ok(About::None),
+        301 | 302 | 307 | 308 => serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| {
+                let url = v.get("url")?.as_str()?;
+                let id = url.split_once("/repositories/")?.1;
+                id.split(['/', '?']).next()?.parse().ok()
+            })
+            .map(About::MovedTo)
+            .ok_or_else(|| complaint(status, &body)),
+        _ => json((status, body)).map(About::Is),
+    }
+}
+
 /// **When GitHub says this credential stops working** — the one question no response body answers.
 ///
 /// GitHub returns `github-authentication-token-expiration` on an authenticated REST call made with
@@ -1210,6 +1248,13 @@ pub fn unreachable_for_now(why: &str) -> bool {
         || why.contains("GitHub is rate limiting skein")
         || why.contains("GitHub asked skein to slow down")
         || server_error
+}
+
+/// Is `why` GitHub saying that the repository asked about has another name now?
+pub fn has_moved(why: &str) -> bool {
+    ["GitHub said 301", "GitHub answered 301"]
+        .iter()
+        .any(|said| why.contains(said))
 }
 
 /// Ask an **idempotent** call again, once, when the connection died rather than GitHub answering.

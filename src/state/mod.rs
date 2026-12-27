@@ -19,6 +19,7 @@ pub mod boxes;
 pub mod connections;
 pub mod declared;
 pub mod disk;
+pub mod github_names;
 pub mod home;
 pub mod identities;
 pub mod launch;

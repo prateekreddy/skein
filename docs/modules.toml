@@ -1134,7 +1134,8 @@ depends_on = ["state"]
 # placeholder, each box's proxy key and the CA's key, all written by the one credential writer and
 # carried as `Secret`. `state` for the two paths it reads, its own `private/ghbroker/`
 # (`state::home::ghbroker`) and a box's token directory (`state::boxes::git_tokens`), where the
-# placeholder that says a token is still granted lives. `util` for a box's checked `Name` and the
+# placeholder that says a token is still granted lives, and for the names a repository had before
+# (`state::github_names`). `util` for a box's checked `Name` and the
 # atomic write of its listen file. Nothing of gitgate: which files a box gets is decided there, and
 # the broker only reads what was placed.
 depends_on = ["secret", "state", "util"]

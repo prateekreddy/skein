@@ -233,7 +233,7 @@ pub struct GitconfigOf<'a> {
 /// **The credential helper, wired into the box's own `~/.gitconfig`.** `useHttpPath` is what makes
 /// an answer per repository possible at all: without it git sends only the host. The two
 /// `insteadOf`s rewrite a GitHub SSH address onto HTTPS, because a checkout cloned before skein
-/// spoke only HTTPS has `git@github.com:…` as its origin and skein does not re-point box origins
+/// spoke only HTTPS has `git@github.com:…` as its origin and skein does not respell box origins
 /// (docs/decisions/https-only.md). Fleet-side git sets the same pair (`repos::fleetgit`).
 ///
 /// A link at the name that stays inside the box's own home is a dotfiles setup and is honoured: the

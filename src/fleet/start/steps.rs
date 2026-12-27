@@ -612,6 +612,9 @@ fn clone(s: &mut Start) -> Result<(), String> {
                 eprintln!("skein: {did}");
             }
         }
+        if let Some(why) = crate::gitgate::follow_checkout(name) {
+            eprintln!("skein: {why}");
+        }
         return Ok(());
     }
     let base = s.base(repo)?;

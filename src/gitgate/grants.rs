@@ -180,6 +180,7 @@ pub(super) fn record_pair(from: &str, repo: &str) -> Result<(), String> {
 /// Refuses when no such pair is on record, so a withdrawal that changed nothing says so rather
 /// than reading as done, and on a file it cannot read, as [`record_pair`] does.
 pub fn withdraw_pair(from: &str, repo: &str) -> Result<(), String> {
+    let (from, repo) = (&*present_name(from), &*present_name(repo));
     crate::state::locks::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
         let before = all.len();
         all.retain(|p| !pair_covers(p, from, repo));
@@ -219,6 +220,8 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
 /// can tell its own give-back, which tells the agent only what it did, from the owner's revoke,
 /// which it cannot know until told (one-outbox.md §2.7).
 pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<(), String> {
+    // A page or a withdrawal from before a rename names it as it was.
+    let repo = &present_name(repo);
     let from = box_repo_slug(box_name);
     // Pairs that cannot be read may hold this one, which would grant the box again once they can.
     // The box's own grant is still ended below, and the caller told the rest.

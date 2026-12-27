@@ -114,6 +114,9 @@ mod host;
 mod identities;
 mod listing;
 mod mint;
+mod names;
+#[cfg(test)]
+mod names_tests;
 #[cfg(test)]
 mod reading_tests;
 mod request;
@@ -129,5 +132,6 @@ pub use host::*;
 pub use identities::*;
 pub use listing::*;
 pub use mint::*;
+pub use names::*;
 pub use request::*;
 pub use scope::*;

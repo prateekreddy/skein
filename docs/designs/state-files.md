@@ -173,6 +173,7 @@ which takes the lock beside the file.
 | `substrate/<name>/<id>.json` | the owner's decision on one package request | `substrate` |
 | `outbox/` | each box's envelopes, as copied | `outbox`, which the queue reads |
 | `private/machine/` | the pairing records (`Peer`, `OfferRecord`), and `visiting.json` as `Vec<Visiting>` | `machine::pair`, `repos::visiting`, `remotejob` |
+| `private/github-names.json` | `Names`: GitHub's number for each repository name in use, and the names each had before; asked of GitHub again when it is gone | `state::github_names`, for `gitgate::names` and the broker |
 | `private/tokens/<id>` | a connection's token, a secret | `tracking` |
 | `warden/secret` | the secret skein and the warden share | `warden_client` |
 | `repos/<id>/moved-back.json` | `MovedBack` | `repos::backwards` |
