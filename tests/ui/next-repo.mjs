@@ -1473,10 +1473,12 @@ const moveSaid = () => text('#repopage [data-said="move"]');
 // as long as `f` runs.
 const wiredUp = async (box, f) => {
   const put = [["connections.json", JSON.stringify([{ id: "old", label: "Old", gateway_url: "http://127.0.0.1:1" }])],
-    ["private/tokens/old", "skein-test-plane"], [`boxes/${box}/tracking`, "old"], [`boxes/${box}/tracking-minted`, "old"]].map(([at, body]) => [path.join(home, at), body]);
-  for (const [at, body] of put) { if (fs.existsSync(at)) throw new Error(`the fixture has ${at}`); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, body); }
+    ["private/tokens/old", "skein-test-plane"], [`boxes/${box}/tracking`, "old"], [`boxes/${box}/tracking-minted`, "old"]]
+    .map(([at, body]) => [path.join(home, at), body]);
+  const was = put.map(([at]) => [at, fs.existsSync(at) ? fs.readFileSync(at) : null]);
+  for (const [at, body] of put) { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, body); }
   fs.mkdirSync(path.join(fleet, box), { recursive: true });
-  try { await f(); } finally { for (const [at] of put) fs.rmSync(at, { force: true }); }
+  try { await f(); } finally { for (const [at, body] of was) body === null ? fs.rmSync(at, { force: true }) : fs.writeFileSync(at, body); }
 };
 // Broken by: repo.js dropping the `warnings` of either answer.
 // Broken by: the rail's archived line drawing "archived" for every repo, or reading where a repo

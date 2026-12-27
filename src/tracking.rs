@@ -5681,7 +5681,7 @@ exit 0
 
     /// A stand-in for a gateway that names a token by its agent alone: a mint replaces the agent's
     /// token, a revocation retires whichever it has, and one of an agent with none is not found. One
-    /// that is `Mute` takes each request and never answers it.
+    /// that is mute takes each request and never answers it.
     struct StandIn {
         url: String,
         live: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
@@ -5847,8 +5847,8 @@ exit 0
 
     /// **The box a move brought to another machine keeps the tracker token it was given there,
     /// whatever is done with the copy here** (SKEIN-2169), in each order: the arrival recorded with
-    /// the gateway up; with it down; and by a skein that revoked nothing then, with a revocation
-    /// waiting besides. One given here is revoked before the other machine is told, or named each time
+    /// the gateway up; with it down; and by a skein that revoked nothing then, with the revocation
+    /// waiting in the queue. One given here is revoked before the other machine is told, or named each time
     /// it may still be live.
     ///
     /// What would make it fail: the delete, or a retry, asking the gateway for a token of a box whose
@@ -5876,7 +5876,7 @@ exit 0
                     arrives();
                     moved_to("old", &gateway.url);
                 }
-                _ => queue_revocation_beside("web-one"),
+                _ => queue_revocation("web-one", "old").unwrap(),
             }
             let live = case != "up";
             if live {
@@ -5901,12 +5901,6 @@ exit 0
                 "{case}: {said:?}"
             );
         }
-    }
-
-    /// Queue a revocation for `name` at `old`, which has its token on record too.
-    fn queue_revocation_beside(name: &str) {
-        queue_revocation(name, "old").unwrap();
-        record_minted(name, "old").unwrap();
     }
 
     /// **A copy brought back holds no token skein would revoke**, since the machine it went to may be
