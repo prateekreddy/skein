@@ -450,12 +450,6 @@ struct AddedRepo {
     repo: skein::repos::Repo,
 }
 
-/// What `POST /api/repos/:id/record-arrival` answers: the code that starts the repo where it went.
-#[derive(serde::Deserialize)]
-struct Answered {
-    answer: String,
-}
-
 /// `skein add <git-url> [--id <id>]` — register a repo so skein can launch + observe boxes for it
 /// with zero repo-side setup. skein makes and manages the repo's store, under its own home.
 fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
@@ -809,24 +803,25 @@ fn cmd_unarchive(id: &str) -> Result<(), String> {
 /// given the code the import there ended with, and say the code that starts it there
 /// (`docs/designs/move-a-repo.md` §6).
 fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
-    let answer = match skein::fleet::server_for("repo-arrived")? {
-        Some(server) => {
-            let said: Answered = server.call(
-                "POST",
-                &format!(
-                    "/api/repos/{}/record-arrival",
-                    skein::fleet::path_segment(id)
-                ),
-                serde_json::json!({ "code": code }),
-            )?;
-            said.answer
-        }
+    let said: skein::repos::RecordedArrival = match skein::fleet::server_for("repo-arrived")? {
+        Some(server) => server.call(
+            "POST",
+            &format!(
+                "/api/repos/{}/record-arrival",
+                skein::fleet::path_segment(id)
+            ),
+            serde_json::json!({ "code": code }),
+        )?,
         None => skein::repos::confirm_arrival(id, code)?,
     };
     println!(
         "{BOLD}recorded{RESET} {CYAN}{id}{RESET} as moved: it is not unarchived here from now on.\n\
-         On the machine it went to, run:\n  skein unarchive {id} --arrived {answer}"
+         On the machine it went to, run:\n  skein unarchive {id} --arrived {}",
+        said.answer
     );
+    for warning in &said.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
     Ok(())
 }
 
@@ -857,21 +852,20 @@ fn cmd_finish_arrival(id: &str, code: &str) -> Result<(), String> {
 
 /// `skein bring-back <repo> [--confirm <repo>]`: run the copy a move left here again.
 fn cmd_bring_back(id: &str, confirm: Option<&str>) -> Result<(), String> {
-    match skein::fleet::server_for("bring-back")? {
-        Some(server) => {
-            server.call::<skein::repos::Repo>(
-                "POST",
-                &format!("/api/repos/{}/bring-back", skein::fleet::path_segment(id)),
-                serde_json::json!({ "name": confirm.unwrap_or_default() }),
-            )?;
-        }
-        None => {
-            skein::repos::bring_back(id, confirm)?;
-        }
-    }
+    let back: skein::repos::BroughtBack = match skein::fleet::server_for("bring-back")? {
+        Some(server) => server.call(
+            "POST",
+            &format!("/api/repos/{}/bring-back", skein::fleet::path_segment(id)),
+            serde_json::json!({ "name": confirm.unwrap_or_default() }),
+        )?,
+        None => skein::repos::bring_back(id, confirm)?,
+    };
     println!(
         "{BOLD}brought back{RESET} {CYAN}{id}{RESET} {DIM}(its boxes start again when started){RESET}"
     );
+    for warning in &back.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
     Ok(())
 }
 

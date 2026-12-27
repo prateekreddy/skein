@@ -410,17 +410,25 @@ fn lock_path() -> crate::state::locks::Lock {
     crate::state::locks::rules(&crate::config::skein_home())
 }
 
+/// The text of a record, nothing when it cannot be read. A line cut off inside a character spoils
+/// itself and not the rest.
+fn read_record(path: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+}
+
 fn read_lines(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
+    read_record(path)
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(str::to_string)
         .collect()
 }
 
+/// Add `lines` to a record, whole or not at all: what of them got in before a full disk refused the
+/// rest is taken out again. A line cut off by a crash is ended first, so the next is not joined to it.
 fn append(path: &Path, lines: &[String]) -> Result<(), String> {
     use std::io::Write;
+    use std::os::unix::fs::FileExt;
     if lines.is_empty() {
         return Ok(());
     }
@@ -429,13 +437,22 @@ fn append(path: &Path, lines: &[String]) -> Result<(), String> {
     }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(path)
         .map_err(|e| format!("opening {}: {e}", path.display()))?;
-    let mut text = lines.join("\n");
-    text.push('\n');
-    f.write_all(text.as_bytes())
-        .map_err(|e| format!("writing {}: {e}", path.display()))
+    let cannot = |e: std::io::Error| format!("writing {}: {e}", path.display());
+    let len = f.metadata().map_err(cannot)?.len();
+    let mut last = *b"\n";
+    if len > 0 {
+        f.read_exact_at(&mut last, len - 1).map_err(cannot)?;
+    }
+    let cut = if &last == b"\n" { "" } else { "\n" };
+    let text = format!("{cut}{}\n", lines.join("\n"));
+    f.write_all(text.as_bytes()).map_err(|e| {
+        let _ = f.set_len(len);
+        cannot(e)
+    })
 }
 
 /// The repo a box belongs to, `None` for a box in none, or why that cannot be told.
@@ -1315,8 +1332,8 @@ fn known_repo(repo: &str) -> Result<(), String> {
 /// The rules that reach every box, and every box of `repo`, as their own records hold them.
 pub fn read_shared_rules(repo: &str) -> Result<SharedRules, String> {
     known_repo(repo)?;
-    let person = parse_log(&std::fs::read_to_string(person_record()).unwrap_or_default());
-    let of_repo = parse_log(&std::fs::read_to_string(repo_record(repo)).unwrap_or_default());
+    let person = parse_log(&read_record(&person_record()));
+    let of_repo = parse_log(&read_record(&repo_record(repo)));
     // Folded together, the repo's first, so a repo rule widened to every box (a `person` record
     // naming it) reads as replaced, then split by reach.
     let (all, _) = fold(&[], &[of_repo, person].concat());
@@ -1378,6 +1395,65 @@ mod tests {
             .filter(|r| r.state == "active")
             .map(|r| (r.id.as_str(), r.text.as_str(), r.set_by.as_str()))
             .collect()
+    }
+
+    /// **A rule added after a write that was cut off is kept, and so is every rule before it**: a cut
+    /// by a full disk leaves nothing of itself, and one by a crash, inside a character even, spoils its
+    /// own line alone.
+    ///
+    /// What would make it fail: `append` joining the new line to the cut one, or leaving what got in;
+    /// or `read_record` reading a file with half a character as empty.
+    #[test]
+    fn a_line_cut_off_does_not_take_the_next_rule_with_it() {
+        const FULL_DISK: &str = "SKEIN_TEST_RULES_ON_A_FULL_DISK";
+        let line = |id: &str| serde_json::to_string(&rec("add", id, "keep \u{e9}", "t")).unwrap();
+        // Run again as the process whose files cannot grow past a few bytes more.
+        if let Some(path) = std::env::var_os(FULL_DISK) {
+            append(Path::new(&path), &[line("b")]).expect_err("the disk was not full");
+            return;
+        }
+        let dir = crate::testutil::tempdir();
+        let path = dir.join("rules.jsonl");
+        let ids = || -> Vec<String> {
+            let kept = parse_log(&read_record(&path));
+            kept.into_iter().map(|r| r.id).collect()
+        };
+        append(&path, &[line("a")]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let limit = before.len() as libc::rlim_t + 9;
+        let mut full = std::process::Command::new(std::env::current_exe().unwrap());
+        full.args([
+            "--exact",
+            "box_rules::tests::a_line_cut_off_does_not_take_the_next_rule_with_it",
+        ])
+        .env(FULL_DISK, &path)
+        .stdout(std::process::Stdio::null());
+        // SAFETY: signal(2) and setrlimit(2) between fork and exec, on the child alone.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            full.pre_exec(move || {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let to = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &to) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        assert!(full.status().unwrap().success());
+        assert_eq!(std::fs::read(&path).unwrap(), before, "part of it stayed");
+
+        let cut = line("cut");
+        let half = cut.find('\u{e9}').unwrap() + 1;
+        let crashed = [&before[..], &cut.as_bytes()[..half]].concat();
+        std::fs::write(&path, crashed).unwrap();
+        assert_eq!(ids(), ["a"]);
+        append(&path, &[line("c")]).unwrap();
+        assert_eq!(ids(), ["a", "c"]);
     }
 
     /// The box's own script, run by a real shell with a HOME of its own: the box's record read

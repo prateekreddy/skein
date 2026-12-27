@@ -165,10 +165,14 @@ fn start_producing() {
             if let Some(held) = gauges.then(|| skein::util::Held::take(&GAUGING)).flatten() {
                 tokio::task::spawn_blocking(move || {
                     let _held = held;
-                    skein::stream::publish_gauges(skein::stream::Gauges {
+                    let gauges = skein::stream::Gauges {
                         resources: skein::fleet::fleet_resources(),
                         limits: skein::fleet::claude_limits(),
-                    });
+                    };
+                    // A reading the last page did not wait for is not kept for the next one.
+                    if skein::stream::listeners() > 0 {
+                        skein::stream::publish_gauges(gauges);
+                    }
                 });
             }
         }

@@ -1555,6 +1555,18 @@ const openArchived = async id => {
   }
 };
 const moveSaid = () => text('#repopage [data-said="move"]');
+// Box `box` wired up at a tracker that refuses every connection, on disk as the server reads it, for
+// as long as `f` runs.
+const wiredUp = async (box, f) => {
+  const put = [["connections.json", JSON.stringify([{ id: "old", label: "Old", gateway_url: "http://127.0.0.1:1" }])],
+    ["private/tokens/old", "skein-test-plane"], [`boxes/${box}/tracking`, "old"], [`boxes/${box}/tracking-minted`, "old"]]
+    .map(([at, body]) => [path.join(home, at), body]);
+  const was = put.map(([at]) => [at, fs.existsSync(at) ? fs.readFileSync(at) : null]);
+  for (const [at, body] of put) { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, body); }
+  fs.mkdirSync(path.join(fleet, box), { recursive: true });
+  try { await f(); } finally { for (const [at, body] of was) body === null ? fs.rmSync(at, { force: true }) : fs.writeFileSync(at, body); }
+};
+// Broken by: repo.js dropping the `warnings` of either answer.
 // Broken by: the rail's archived line drawing "archived" for every repo, or reading where a repo
 // went from anything but its record's move (SKEIN-1778).
 await check("the rail says where each repo in a move went, and archived only for one archived by hand", async () => {
@@ -1611,9 +1623,12 @@ await check("a repo moving away records the arrival only with the import's code,
   await page.locator("#rpmvgo").click();
   if (!(await until(async () => (await moveSaid()).startsWith("Not recorded:")))) throw new Error(`a wrong code says ${JSON.stringify(await moveSaid())}`);
   if ((await record("gamma")).moving.arrived) throw new Error("a wrong code recorded the arrival");
-  await page.locator("#rpmvcode").fill(carried);
-  await page.locator("#rpmvgo").click();
-  if (!(await until(async () => (await page.locator("#rpmvanswered").count()) > 0))) throw new Error(`no answer shown: ${JSON.stringify(await moveSaid())}`);
+  await wiredUp("gamma-old", async () => {
+    await page.locator("#rpmvcode").fill(carried);
+    await page.locator("#rpmvgo").click();
+    if (!(await until(async () => (await page.locator("#rpmvanswered").count()) > 0))) throw new Error(`no answer shown: ${JSON.stringify(await moveSaid())}`);
+    if (!(await moveSaid()).includes("revoke the agent gamma-old at its tracker by hand")) throw new Error(`the token left alive is not said: ${JSON.stringify(await moveSaid())}`);
+  });
   answer = await text("#rpmvanswered");
   if (!/^[0-9a-f]{16}$/.test(answer) || answer === carried) throw new Error(`the answer is ${JSON.stringify(answer)}`);
   if (/\bskein unarchive\b/.test(await text("[data-row=move]"))) throw new Error(`a skein command is shown: ${JSON.stringify(await text("[data-row=move]"))}`);
@@ -1660,11 +1675,13 @@ await check("Bring it back here warns both machines may work on it, keeps it as 
   await page.locator("#rpmvback").click();
   await page.locator("#rpmvtyped").fill("eps");
   const pressed = Date.now();
-  await page.locator("#rpmvboxgo").click();
-  if (!(await until(async () => { const r = await record("eps"); return !r.archived && !r.moving; }))) throw new Error(`the server has ${JSON.stringify(await record("eps"))}`);
+  await wiredUp("eps-one", async () => {
+    await page.locator("#rpmvboxgo").click();
+    if (!(await until(async () => { const r = await record("eps"); return !r.archived && !r.moving; }))) throw new Error(`the server has ${JSON.stringify(await record("eps"))}`);
+  });
   const sent = movePosts.filter(p => p.repo === "eps" && p.route === "bring-back").at(-1);
   if (!sent || sent.method !== "POST" || sent.body !== JSON.stringify({ name: "eps" })) throw new Error(`it sent ${JSON.stringify(sent)}`);
-  if (!(await until(async () => (await moveSaid().catch(() => "")) === "eps is back here. Its boxes start again when started." && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
+  if (!(await until(async () => (await moveSaid().catch(() => "")).startsWith("eps is back here. Its boxes start again when started. A work-tracking token given before the move may no longer work: wire eps-one up again") && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
 });
 await check("Delete the copy here lists each path and its size, goes only by the name, and leaves the repo on the other machine and every other repo alone", async () => {
   await openArchived("gamma");

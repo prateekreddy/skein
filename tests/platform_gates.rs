@@ -1180,12 +1180,20 @@ fn noskip_check_asks_this_machine_what_the_guards_ask() {
 ///
 /// Its one entry is not a test at all: the heal test re-runs this binary as it to play
 /// `skein box-start`, and run any other way it has nothing to prove.
-const UNREFUSABLE: &[(&str, &str, &str)] = &[(
-    "fleet/login.rs",
-    "box_start_stand_in",
-    "a stand-in for `skein box-start` that the heal test runs; with no arguments handed to it there \
-     is no verb to run, which is not a skip",
-)];
+const UNREFUSABLE: &[(&str, &str, &str)] = &[
+    (
+        "fleet/login.rs",
+        "box_start_stand_in",
+        "a stand-in for `skein box-start` that the heal test runs; with no arguments handed to it \
+         there is no verb to run, which is not a skip",
+    ),
+    (
+        "box_rules.rs",
+        "a_line_cut_off_does_not_take_the_next_rule_with_it",
+        "it runs itself again as the process whose files cannot grow, and that run returns once it \
+         has asserted its own write was refused, which is not a skip",
+    ),
+];
 
 /// One `#[test]` in the library: where it is, and the text of its body.
 struct LibTest {

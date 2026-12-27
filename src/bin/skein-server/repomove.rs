@@ -387,6 +387,11 @@ fn advance(driver: &Driver, pass: &mut Option<String>, found: bool) -> Result<bo
             }
         }
         Some(Stage::Start) => {
+            // With what is left to say of its boxes' tracker tokens, revoked as it was recorded.
+            let done = |said: String| {
+                let left = skein::tracking::left_by_move(id).map(|left| format!("\n{left}"));
+                set(Stage::Done, said + &left.unwrap_or_default())
+            };
             let there = if found {
                 became().map(|b| b.waiting)
             } else {
@@ -395,19 +400,16 @@ fn advance(driver: &Driver, pass: &mut Option<String>, found: bool) -> Result<bo
             let started = match there {
                 Ok(true) => start(),
                 Ok(false) => {
-                    return set(
-                        Stage::Done,
-                        format!(
-                            "{id} is on {to}, checked and started there. The copy here stays, \
+                    return done(format!(
+                        "{id} is on {to}, checked and started there. The copy here stays, \
                              switched off."
-                        ),
-                    )
+                    ))
                 }
                 Err(why) => Err(why),
             };
             let answer = skein::repos::arrived_code(&on.bundle);
             match started {
-                Ok(Some(started)) => set(Stage::Done, started_there(id, to, &started)),
+                Ok(Some(started)) => done(started_there(id, to, &started)),
                 Ok(None) => {
                     let said = format!(
                         "{id} is on {to} and checked, and recorded here as moved. skein is still \
@@ -430,8 +432,7 @@ fn advance(driver: &Driver, pass: &mut Option<String>, found: bool) -> Result<bo
                     ),
                 )
                 .map(|_| false),
-                Err(why) => set(
-                    Stage::Done,
+                Err(why) => done(
                     format!(
                         "{id} is on {to} and checked, and recorded here as moved, but {to} did not \
                          start it: {why}\nOn {id}'s page there, type this code to start it: {answer}"

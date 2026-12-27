@@ -674,13 +674,18 @@ pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
     (opening, rest)
 }
 
-/// Forget the board and the Inbox, as the producer stops: nothing keeps them current from here, and
-/// a page that opened hours later was sent them as the fleet of that moment. It hears the
+/// Forget all that a page is sent as it opens, as the producer stops: nothing keeps it current from
+/// here, and a page that opened hours later was sent it as the fleet of that moment. It hears the
 /// producer's first turn instead ([`subscribe`]).
 pub fn forget() {
     let producer = producer();
     *producer.latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *producer.queue.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *producer.gauges.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *producer
+        .reconcilers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// How many clients are listening. The producer loop stops when this reaches zero.
@@ -1280,6 +1285,27 @@ mod tests {
             opening.contains(&Tick::Gauges(moved)),
             "a page that opens is handed the gauges last sent: {opening:?}"
         );
+    }
+
+    /// **A page that opens after the producer stopped is handed nothing of that moment**, gauges and
+    /// reconcilers included, and the producer's first turn reads both.
+    ///
+    /// Made to fail by: `forget` leaving either, which is then sent as current and not due.
+    #[test]
+    fn what_was_last_sent_is_forgotten_when_the_producer_stops() {
+        let _board = board_lock();
+        publish(vec![view("forgotten", "live")]);
+        publish_gauges(gauges_reading("forgotten", 1));
+        publish_reconcilers(vec![loop_status("forgotten", 1)]);
+        let held = subscribe().0;
+        assert!(
+            held.iter().any(|t| matches!(t, Tick::Gauges(_)))
+                && held.iter().any(|t| matches!(t, Tick::Reconcilers { .. })),
+            "{held:?}"
+        );
+        forget();
+        assert_eq!(subscribe().0, []);
+        assert!(gauges_due() && reconcilers_due());
     }
 
     /// A reconciler whose last pass ended at `turn`.

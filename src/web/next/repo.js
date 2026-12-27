@@ -516,8 +516,9 @@ async function repoMoveCode() {
     const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
     rp.move.said = { text: `${id} runs here now.${started}${warn}`, tone: warn ? "bad" : "ok" };
   } else {
+    const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
     rp.move.said = {
-      text: `Recorded: ${id} is moved, and the copy here is not started from now on.`, tone: "ok",
+      text: `Recorded: ${id} is moved, and the copy here is not started from now on.${warn}`, tone: warn ? "bad" : "ok",
       where: mv.to, code: d.answer,
     };
   }
@@ -588,7 +589,7 @@ async function repoMoveBoxGo() {
     notice(`The copy of ${id} left here is deleted: ${(d.removed || []).length} place${(d.removed || []).length === 1 ? "" : "s"} removed. ${id} on the machine it went to is not touched.${warn}`, warn ? "warn" : "");
     return;
   }
-  rp.move.said = { text: `${id} is back here. Its boxes start again when started.`, tone: "ok" };
+  rp.move.said = { text: [`${id} is back here. Its boxes start again when started.`, ...(d.warnings || [])].join(" "), tone: "ok" };
   await repoReadAgain(rp);
 }
 document.addEventListener("click", e => {
