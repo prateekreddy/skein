@@ -203,24 +203,28 @@ mod tests {
         }])
         .unwrap();
         assert_eq!(
-            load_repos()[0].kinds,
+            load_repos().unwrap()[0].kinds,
             None,
             "a new repo has chosen no kinds"
         );
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(set_repo_kinds("web", Some(&words(&["ruby"]))).is_err());
-        assert_eq!(load_repos()[0].kinds, None, "a refused choice was stored");
+        assert_eq!(
+            load_repos().unwrap()[0].kinds,
+            None,
+            "a refused choice was stored"
+        );
         set_repo_kinds("web", Some(&words(&["node", "rust", "node"]))).unwrap();
         assert_eq!(
-            load_repos()[0].kinds,
+            load_repos().unwrap()[0].kinds,
             Some(words(&["rust", "node"])),
             "a choice of kinds did not survive a reload in order and once each"
         );
         set_repo_kinds("web", Some(&[])).unwrap();
-        assert_eq!(load_repos()[0].kinds, Some(Vec::new()));
+        assert_eq!(load_repos().unwrap()[0].kinds, Some(Vec::new()));
         set_repo_kinds("web", None).unwrap();
         assert_eq!(
-            load_repos()[0].kinds,
+            load_repos().unwrap()[0].kinds,
             None,
             "clearing did not go back to detection"
         );

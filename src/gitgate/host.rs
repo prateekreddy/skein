@@ -238,7 +238,10 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
     // token was stored, a `gh` login GitHub refused was never asked about here, and the repositories
     // reading with it failed 401 with no line naming the credential. Asked once per credential, not
     // per repository; a stored token is listed above under its own name.
+    //
+    // None while the repo list cannot be read: what the host itself holds is above.
     for slug in crate::repos::load_repos()
+        .unwrap_or_default()
         .iter()
         .filter_map(crate::gitgate::repo_slug)
     {

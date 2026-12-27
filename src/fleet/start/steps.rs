@@ -365,11 +365,11 @@ impl<'a> Start<'a> {
         //
         // A name with no record and no box is a box `skein start` is making, so it begins with
         // nothing an earlier box of the name was given, as an admitted one does.
-        if names::recorded_repo(self.name).is_none() {
+        if names::recorded_repo(self.name)?.is_none() {
             if names::name_taken(self.name) == Ok(false) {
                 disk::begin_new_box(self.name)?;
             }
-            if repo_for_box(self.name).is_some_and(|by_name| by_name.id == repo.id) {
+            if repo_for_box(self.name)?.is_some_and(|by_name| by_name.id == repo.id) {
                 names::record_repo(self.name, &repo.id)?;
             }
         }
@@ -730,7 +730,7 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
         eprintln!("skein: starting {name}'s session and its isolation…");
     }
     let fleet = s.fleet();
-    let spec = BoxSpec::for_box(name, s.tell);
+    let spec = BoxSpec::for_box(name, s.tell)?;
     let script = spec.render(name, "skein-shell", s.agent_command);
     let said = match fleet.exec(&script, step_limit(Duration::from_secs(120))) {
         Ok(said) => said,

@@ -326,8 +326,11 @@ pub fn say_stopped(name: &Name, why: crate::reports::StopReason) {
         );
     }
     // A visiting box's repo is another machine's, with no store and no directory here.
-    let repo = crate::repos::repo_for_box(name.as_str()).filter(|r| !r.store.is_empty());
-    if let Some(repo) = repo {
+    let repo = crate::repos::repo_for_box(name.as_str()).unwrap_or_else(|why| {
+        eprintln!("skein: {name} was stopped, and its run could not be filed, so it stays in its reports: {why}");
+        None
+    });
+    if let Some(repo) = repo.filter(|r| !r.store.is_empty()) {
         if let Err(e) = crate::reports::file_run(&skein_home(), &repo.id, name) {
             eprintln!("skein: {name} was stopped, and its run could not be filed, so it stays in its reports: {e}");
         }

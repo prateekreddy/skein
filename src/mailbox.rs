@@ -208,7 +208,8 @@ pub fn load_mailbox() -> Vec<Message> {
     // Every box's own registry entry, never a store's `sandboxes.json`, which any box of the repo
     // can write (SKEIN-1948).
     let registry = crate::registry::all_sandboxes();
-    for store in all_stores() {
+    // What skein wrote is still shown while the repos, and so their stores, cannot be read.
+    for store in all_stores().unwrap_or_default() {
         let mut found = Vec::new();
         read_into(&store.join("mailbox"), "box", &mut found);
         mark_recipients_gone(&mut found, &registry);
@@ -266,7 +267,7 @@ pub fn mark() -> u64 {
             seen.push((dir.join(e.file_name()), meta.len(), at));
         }
     };
-    for store in all_stores() {
+    for store in all_stores().unwrap_or_default() {
         look(&store.join("mailbox"));
     }
     if let Ok(boxes) = fs::read_dir(crate::state::boxes::root(&crate::config::skein_home())) {

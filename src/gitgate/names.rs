@@ -243,29 +243,34 @@ fn note_reuse(asker: &Asker, was: &str, id: u64) -> Result<(), String> {
 }
 
 /// Every GitHub name skein holds something under: the repos', the ticks', the grants' and the
-/// pairs', each once whatever its case.
-fn names_in_use() -> Vec<String> {
-    let mut all: Vec<String> = crate::repos::load_repos()
+/// pairs', each once whatever its case. `Err` when one of those lists cannot be read, since what is
+/// not named here is forgotten ([`follow_names`]).
+fn names_in_use() -> Result<Vec<String>, String> {
+    let mut all: Vec<String> = crate::repos::load_repos()?
         .iter()
         .filter_map(repo_slug)
         .collect();
-    let ticked = load_identities()
-        .map(|ids| flat_stored_tokens(&ids))
-        .unwrap_or_default();
+    let ticked = flat_stored_tokens(&load_identities()?);
     all.extend(ticked.into_iter().flat_map(|c| c.repos));
+    if let Some(unread) = grants_unread().or_else(pair_grants_unread) {
+        return Err(unread.says);
+    }
     all.extend(grants().into_iter().map(|g| g.repo));
     all.extend(pair_grants().into_iter().flat_map(|p| [p.from, p.repo]));
     all.retain(|slug| slug_is_nameable(slug));
     all.sort_by_key(|slug| slug.to_ascii_lowercase());
     all.dedup_by(|a, b| same_repo(a, b));
-    all
+    Ok(all)
 }
 
 /// **Learn what each repository skein uses is called now, and follow the ones that were renamed**:
 /// the start of the server's twenty-minute token pass. A line for its log per thing that changed or
 /// could not be done.
 pub fn follow_names() -> Vec<String> {
-    let in_use = names_in_use();
+    let in_use = match names_in_use() {
+        Ok(in_use) => in_use,
+        Err(why) => return vec![format!("no renamed repository was looked for: {why}")],
+    };
     let mut said = Vec::new();
     // What is not in use any more is forgotten, so using the name again starts from what is there.
     let unused = |key: &String| !in_use.iter().any(|slug| slug.eq_ignore_ascii_case(key));
@@ -294,7 +299,8 @@ pub(super) fn follow_moved(box_name: &str, problems: &[String]) -> bool {
             .filter_map(|p| p.strip_prefix(slug.as_str()))
             .any(|rest| rest.starts_with([':', ',']))
     };
-    let mut held = vec![box_repo_slug(box_name)];
+    // One that cannot be told has no token that a refusal could name.
+    let mut held = vec![box_repo_slug(box_name).unwrap_or_default()];
     held.extend(
         live_grants_for(box_name, chrono::Utc::now())
             .into_iter()
@@ -450,12 +456,13 @@ fn in_the_way(moves: &[(String, Found)], found: &Found) -> Option<String> {
 /// The record comes first, so what a stop in the middle leaves undone is done by the next pass.
 /// `Ok` with what could not be moved yet.
 fn record_rename(asker: &Asker, was: &str, found: &Found) -> Result<Vec<String>, String> {
+    let repos = crate::repos::load_repos()?;
     let identity = |slug: &str| {
-        let repos = crate::repos::load_repos();
         let row = repos
-            .into_iter()
+            .iter()
             .find(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))?;
-        Some((row.id, row.identity.unwrap_or_default(), row.no_identity))
+        let identity = row.identity.clone().unwrap_or_default();
+        Some((row.id.clone(), identity, row.no_identity))
     };
     if let (Some(old), Some(new)) = (identity(was), identity(&found.name)) {
         if (&old.1, old.2) != (&new.1, new.2) {
@@ -634,7 +641,10 @@ pub fn follow_checkout(name: &crate::util::Name) -> Option<String> {
     if names.former.is_empty() {
         return None;
     }
-    let own = box_repo_slug(name);
+    let own = match box_repo_slug(name) {
+        Ok(own) => own,
+        Err(why) => return Some(format!("{name}'s checkout was not looked at: {why}")),
+    };
     let present = |remote: &str, was: &str| {
         // The box's own remote is its own repository's, whoever has the old name now.
         let its_own = names

@@ -14,8 +14,11 @@ use super::*;
 /// would read the file before the write and cache it for a second, and a page that read the list
 /// once after its own write would draw the state from before it (the repo page's moved repo
 /// staying "moved to" after Bring it back here).
-pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<Repo>)>> =
+pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, ReadRepos)>> =
     std::sync::Mutex::new(None);
+
+/// The repo list as [`load_repos`] answers it.
+type ReadRepos = Result<Vec<Repo>, String>;
 
 /// The refusal of a repo id this machine holds no repo by, and where the ids it does hold are
 /// listed. Every lookup of a repo by id says this one sentence, so none of them stops at the
@@ -24,9 +27,14 @@ pub fn no_such_repo(id: &str) -> String {
     format!("no repo with id {id:?}: the rail lists the ones this machine holds")
 }
 
-/// Every repo skein manages (empty if none added yet / file absent or malformed). Micro-cached —
-/// see REPOS_CACHE.
-pub fn load_repos() -> Vec<Repo> {
+/// Every repo skein manages, none when none was added yet, or a sentence saying the list cannot be
+/// read. Micro-cached — see REPOS_CACHE.
+///
+/// **An unreadable list is an error and never "no repos"** (SKEIN-2174). Read as empty, it took the
+/// tokens out of every box, dropped what was known of each repo's CI and told the page its repos
+/// were gone. A caller that acts refuses with the reason or leaves what is there; one for which
+/// "none" is right says so where it asks.
+pub fn load_repos() -> ReadRepos {
     // cfg!(test): unit tests point $SKEIN_HOME at per-test temp dirs and run in parallel — a
     // process-wide cache would leak one test's repo list into the next. Prod (server/CLI) keeps it.
     let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -37,14 +45,26 @@ pub fn load_repos() -> Vec<Repo> {
             }
         }
     }
-    let repos = read_repos_uncached();
+    let repos = read_repos_or_why().map_err(|why| {
+        // Once per process, for `load_config`'s reason: this is on the path of nearly every
+        // request, and a line per call buries the one line that matters under thousands of copies
+        // of itself.
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            eprintln!(
+                "skein: cannot read your repo list ({why}) — nothing that needs it goes on until \
+                 that file reads, and skein will refuse to write over it. Fix or move the file."
+            );
+        });
+        format!("skein cannot read your repo list ({why})")
+    });
     *cache = Some((std::time::Instant::now(), repos.clone()));
     repos
 }
 
 /// The repo list read again from disk, for a caller that knows another process has just written it
 /// (the cockpit, after a `skein` command it ran): the micro-cache is dropped and refilled.
-pub fn reread_repos() -> Vec<Repo> {
+pub fn reread_repos() -> ReadRepos {
     *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     load_repos()
 }
@@ -59,33 +79,6 @@ pub fn list_mark() -> u64 {
         .unwrap_or_default()
         .hash(&mut mark);
     mark.finish()
-}
-
-/// The repo list straight off disk. For the writers, which must see what another writer just put
-/// down rather than what this process read a moment ago.
-///
-/// Lossy on purpose, and only safe because every caller of it is a **reader**: a fleet whose
-/// `repos.json` will not parse shows an empty board, which is wrong but is not destructive. The
-/// writers ask [`read_repos_or_why`] instead — see [`update_repos`] for what happens when they do
-/// not.
-fn read_repos_uncached() -> Vec<Repo> {
-    match read_repos_or_why() {
-        Ok(repos) => repos,
-        Err(why) => {
-            // Once per process, for `load_config`'s reason: this is on the path of nearly every
-            // request, and a line per call buries the one line that matters under thousands of
-            // copies of itself.
-            static TOLD: std::sync::Once = std::sync::Once::new();
-            TOLD.call_once(|| {
-                eprintln!(
-                    "skein: cannot read your repo list ({why}) — every surface will show no repos \
-                     until that file parses, and skein will refuse to write over it. Fix or move \
-                     the file."
-                );
-            });
-            Vec::new()
-        }
-    }
 }
 
 /// The repo list, or why it could not be read — the distinction the writers cannot do without.
@@ -107,9 +100,8 @@ pub fn read_repos_or_why() -> Result<Vec<Repo>, String> {
 /// Persist the repo list to `~/.skein/repos.json` (pretty, atomic).
 ///
 /// **Refuses over a file skein cannot read**, exactly as `config::save_config` does and for the
-/// same reason one line up from it: the caller has just been handed an empty list by
-/// [`load_repos`] for a file that is unparseable rather than absent, so writing that list back
-/// replaces every repo in it with nothing. One dropdown would have been enough.
+/// same reason one line up from it: the caller may hold a list that is
+/// not what an unparseable file has in it, and writing that back replaces every repo in it.
 ///
 /// The refusal is not the same guarantee as [`update_repos`]'s, and the difference is the reason
 /// nothing new should call this: the caller's *read* happened outside the lock, so a whole-list
@@ -167,7 +159,7 @@ fn write_repos(repos: &[Repo]) -> Result<(), String> {
     let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *cache = None;
     crate::state::repos::write(&skein_home(), repos)?;
-    *cache = Some((std::time::Instant::now(), repos.to_vec()));
+    *cache = Some((std::time::Instant::now(), Ok(repos.to_vec())));
     crate::reconcile::happened(crate::reconcile::Happened::Repos);
     Ok(())
 }
@@ -192,8 +184,7 @@ pub fn update_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> Result<T, String>) -> R
     crate::state::locks::hold(&repos_lock(), || {
         // Straight off disk, not through the micro-cache: the cache exists to spare a per-tick read
         // and is exactly the wrong thing here, where the point is to see what another writer just
-        // put down. And `_or_why`, not `_uncached`: a writer is the one caller that may not read
-        // "unreadable" as "empty".
+        // put down.
         let mut current = read_repos_or_why().map_err(unreadable_refusal)?;
         let out = f(&mut current)?;
         write_repos(&current)?;
@@ -262,7 +253,7 @@ pub fn follow_rename(was: &str, now: &str) -> Result<(), String> {
     let at = |repo: &Repo, slug: &str| {
         crate::gitgate::repo_slug(repo).is_some_and(|s| crate::gitgate::same_repo(&s, slug))
     };
-    if load_repos().iter().any(|r| at(r, was)) {
+    if load_repos()?.iter().any(|r| at(r, was)) {
         update_repos(|repos| {
             for repo in repos.iter_mut().filter(|r| at(r, was)) {
                 if let Some(moved) = crate::gitgate::readdressed(&repo.source, was, now) {
@@ -272,7 +263,7 @@ pub fn follow_rename(was: &str, now: &str) -> Result<(), String> {
             Ok(())
         })?;
     }
-    for repo in load_repos().iter().filter(|r| at(r, now)) {
+    for repo in load_repos()?.iter().filter(|r| at(r, now)) {
         let mirror = mirror_path(&repo.id);
         if !repo.machine_only && mirror_is_made(&mirror) {
             point_mirror(&mirror, repo.source.trim())
@@ -325,7 +316,7 @@ pub fn set_repo_settings_and(
             return Err(format!("no work-tracking connection called {conn:?}"));
         }
     }
-    let mut tried = load_repos()
+    let mut tried = load_repos()?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| no_such_repo(id))?;
@@ -546,7 +537,8 @@ pub fn remove_repo_and_boxes(
     how: Confirm,
     mut destroy: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<RemovedRepo, RemoveRefused> {
-    if !load_repos().iter().any(|r| r.id == id) {
+    let repos = load_repos().map_err(RemoveRefused::Unwritten)?;
+    if !repos.iter().any(|r| r.id == id) {
         return Err(RemoveRefused::NotFound(no_such_repo(id)));
     }
     if let Some(why) = removal_refused(id, boxes, typed, how) {
@@ -587,7 +579,7 @@ pub fn remove_repo_and_boxes(
 /// route's admission, `sandbox::start_target` (so a restart refuses before it stops anything),
 /// `fleet::start_box` and `fleet::ensure_box_session` — so every way of starting meets one wall.
 pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {
-    if !load_repos().iter().any(|r| r.id == id && r.archived) {
+    if !load_repos()?.iter().any(|r| r.id == id && r.archived) {
         return Ok(());
     }
     Err(format!(
@@ -896,7 +888,7 @@ mod tests {
             "{stayed:?}"
         );
         assert_eq!(
-            load_repos().len(),
+            load_repos().unwrap().len(),
             1,
             "unregistered while a box of it stayed"
         );
@@ -911,7 +903,7 @@ mod tests {
             ["acme-three is deleted, but its clone may be left"]
         );
         assert!(
-            load_repos().is_empty(),
+            load_repos().unwrap().is_empty(),
             "still registered after its boxes went"
         );
         assert!(matches!(
@@ -939,7 +931,7 @@ mod tests {
         let running = vec!["acme-one".to_string(), "acme-two".to_string()];
         let mut flag_at_stop: Vec<bool> = Vec::new();
         let out = archive_repo("acme", &running, &running, |n| {
-            flag_at_stop.push(load_repos()[0].archived);
+            flag_at_stop.push(load_repos().unwrap()[0].archived);
             match n {
                 "acme-two" => Err("no answer".into()),
                 _ => Ok(()),
@@ -957,7 +949,11 @@ mod tests {
             out.warnings[0].starts_with("acme-two did not stop (no answer)"),
             "{out:?}"
         );
-        assert_eq!(load_repos().len(), 1, "archiving lost the registration");
+        assert_eq!(
+            load_repos().unwrap().len(),
+            1,
+            "archiving lost the registration"
+        );
 
         let why =
             refuse_if_archived("acme", "acme-one").expect_err("an archived repo's box started");
@@ -992,14 +988,14 @@ mod tests {
         let running = vec!["acme-one".to_string()];
         let mut seen_at_stop = Vec::new();
         let out = archive_for_move("acme", to.clone(), &[], &running, |_| {
-            let repo = load_repos().remove(0);
+            let repo = load_repos().unwrap().remove(0);
             seen_at_stop.push((repo.archived, repo.moving.map(|m| m.to)));
             Ok(())
         })
         .unwrap();
         assert_eq!(seen_at_stop, [(true, Some(to.clone()))]);
         assert_eq!(out.stopped, ["acme-one"]);
-        let first = load_repos().remove(0).moving.unwrap();
+        let first = load_repos().unwrap().remove(0).moving.unwrap();
         assert!(!first.arrived);
         assert_eq!(
             first.running,
@@ -1021,7 +1017,7 @@ mod tests {
         );
         archive_for_move("acme", to.clone(), &[], &[], |_| Ok(())).expect("the same move refused");
         assert_eq!(
-            load_repos().remove(0).moving.unwrap(),
+            load_repos().unwrap().remove(0).moving.unwrap(),
             first,
             "a retry restamped the move"
         );
@@ -1051,7 +1047,7 @@ mod tests {
             set_archived("acme", false).is_err(),
             "a moved repo was unarchived"
         );
-        let kept = load_repos().remove(0);
+        let kept = load_repos().unwrap().remove(0);
         assert!(kept.archived && kept.moving.is_some_and(|m| m.arrived));
     }
 
@@ -1170,7 +1166,7 @@ mod tests {
             assert!(set_base_branch("thing", bad).is_err(), "refused: {bad:?}");
         }
         assert_eq!(
-            load_repos()[0].base_branch,
+            load_repos().unwrap()[0].base_branch,
             "feat/x",
             "a refusal wrote nothing"
         );
@@ -1223,7 +1219,7 @@ mod tests {
             h.join().unwrap();
         }
 
-        let end = read_repos_uncached();
+        let end = read_repos_or_why().unwrap();
         assert_eq!(
             end.len(),
             EACH * 2,
@@ -1248,7 +1244,7 @@ mod tests {
         .unwrap();
         assert!(set_repo_settings("web", Some("the backlog one"), None).is_err());
         assert_eq!(
-            load_repos()[0].plane_project,
+            load_repos().unwrap()[0].plane_project,
             "",
             "a refusal stores nothing"
         );
@@ -1256,9 +1252,13 @@ mod tests {
         let url =
             "https://plane.example.net/acme/projects/1e2a3b4c-5d6e-4f70-8912-abcdefabcdef/issues";
         set_repo_settings("web", Some(url), None).unwrap();
-        assert_eq!(load_repos()[0].plane_project, url);
+        assert_eq!(load_repos().unwrap()[0].plane_project, url);
         set_repo_settings("web", Some(""), None).unwrap();
-        assert_eq!(load_repos()[0].plane_project, "", "empty clears it");
+        assert_eq!(
+            load_repos().unwrap()[0].plane_project,
+            "",
+            "empty clears it"
+        );
     }
 
     /// **Choosing a connection for a repo moved here answers the offer its page made**
@@ -1282,13 +1282,16 @@ mod tests {
         }])
         .unwrap();
         set_repo_settings("web", None, Some("")).unwrap();
-        assert_eq!(load_repos()[0].tracker_gateway, "https://elsewhere.example");
+        assert_eq!(
+            load_repos().unwrap()[0].tracker_gateway,
+            "https://elsewhere.example"
+        );
         let (repo, _) = set_repo_settings("web", None, Some("ours")).unwrap();
         assert_eq!(
             (repo.sync_connection.as_str(), repo.tracker_gateway.as_str()),
             ("ours", "")
         );
-        assert_eq!(load_repos()[0].tracker_gateway, "");
+        assert_eq!(load_repos().unwrap()[0].tracker_gateway, "");
     }
 
     /// **An unreadable `repos.json` is not an empty one, and a write must not turn it into one.**
@@ -1392,7 +1395,11 @@ mod tests {
         })
         .expect("the first repo of a fresh install could not be added");
         assert_eq!(
-            load_repos().into_iter().map(|r| r.id).collect::<Vec<_>>(),
+            load_repos()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
             vec!["first".to_string()]
         );
     }
@@ -1478,7 +1485,7 @@ mod tests {
             .unwrap()
             .expect("the switch itself failed, so it proves nothing about the add");
 
-        let after = load_repos();
+        let after = load_repos().unwrap();
         let ids: Vec<&str> = after.iter().map(|r| r.id.as_str()).collect();
         assert!(
             ids.contains(&"beta"),

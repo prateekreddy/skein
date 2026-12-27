@@ -26,14 +26,15 @@ use std::path::PathBuf;
 /// The store to read a *specific box's* per-box signals from: its repo's own
 /// (`~/.skein/repos/<id>/store/data`, mounted into its boxes), so turn-state / task / session /
 /// journal for a box come from ITS repo's store. A box that matches no registered repo has no store
-/// (SKEIN-1950): there is no single-repo store to fall back to.
+/// (SKEIN-1950): there is no single-repo store to fall back to. Nor does one whose repo cannot be told,
+/// for as long as it cannot.
 ///
 /// **A repo whose store is not there says so.** The box HAS a repo, the repo names a store, and the
 /// store is missing or is not a directory — so every per-box read for it answers nothing. Once per
 /// box per process, for `load_config`'s reason: this is on the path of every board row on every
 /// tick, and a line per call buries itself.
 pub(crate) fn store_for_box(name: &Name) -> Option<PathBuf> {
-    let repo = repo_for_box(name)?;
+    let repo = repo_for_box(name).ok().flatten()?;
     let p = PathBuf::from(&repo.store);
     if p.is_dir() {
         return Some(p);
@@ -72,8 +73,10 @@ fn said_once_about(subject: &str) -> bool {
 /// whatever directory the process was standing in. [`crate::kit::ensure_store`] refuses such a path
 /// too, and the two are not redundant: that stops the scaffold, this stops the reads, which never
 /// went through it (SKEIN-551).
-pub(crate) fn all_stores() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = load_repos()
+///
+/// `Err` when the repo list cannot be read.
+pub(crate) fn all_stores() -> Result<Vec<PathBuf>, String> {
+    let mut out: Vec<PathBuf> = load_repos()?
         .into_iter()
         .filter_map(|r| {
             let p = PathBuf::from(&r.store);
@@ -94,7 +97,7 @@ pub(crate) fn all_stores() -> Vec<PathBuf> {
         .collect();
     out.sort();
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// Every box's registry entry, one per box that has reports ([`crate::reports::box_reports_dir`]):
@@ -267,7 +270,7 @@ mod tests {
             },
         ])
         .unwrap();
-        let stores = all_stores();
+        let stores = all_stores().unwrap();
         env::remove_var("SKEIN_HOME");
         env::remove_var("SKEIN_FLEET_ROOT");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -318,7 +321,7 @@ mod tests {
             "a box of no repo was given a store the environment named"
         );
         assert_eq!(
-            all_stores(),
+            all_stores().unwrap(),
             vec![own],
             "a store the environment named joined the stores skein reads"
         );

@@ -285,7 +285,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     })
     .await
     {
-        Ok(cleared) => {
+        Ok(Err(why)) => {
+            eprintln!("skein: no record was moved out of the repos' stores: {why}")
+        }
+        Ok(Ok(cleared)) => {
             if cleared.moved > 0 {
                 eprintln!(
                     "skein: {} record(s) moved out of the repos' stores",

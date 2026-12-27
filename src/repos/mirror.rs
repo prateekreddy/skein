@@ -31,7 +31,19 @@ pub fn mirror_path(id: &str) -> PathBuf {
 /// to it once it is whole ([`clone_mirror`]). One a clone cut off before SKEIN-2075 left at the path
 /// itself is still taken for made; the next fetch brings its branches and [`settle_head`] its HEAD.
 pub(super) fn mirror_is_made(path: &Path) -> bool {
-    path.join("HEAD").is_file() && path.join("objects").is_dir()
+    mirror_or_why(path).unwrap_or(false)
+}
+
+/// [`mirror_is_made`], with one that is there and cannot be looked at as an `Err`: nothing may be
+/// made in its place.
+pub(super) fn mirror_or_why(path: &Path) -> Result<bool, String> {
+    let look = |part: &str| match fs::metadata(path.join(part)) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} cannot be read: {e}", path.join(part).display())),
+    };
+    let (head, objects) = (look("HEAD")?, look("objects")?);
+    Ok(head.is_some_and(|m| m.is_file()) && objects.is_some_and(|m| m.is_dir()))
 }
 
 /// Make sure this repo has a mirror, cloning one if it has none. Returns its path.
@@ -73,10 +85,10 @@ pub(super) fn ensure_mirror_at_add(
     // notes pane offered no modules. Found by `tests/ui/review.mjs`, which read as flaky because a
     // later call, alone, made the mirror and the checks after it passed.
     //
-    // The half-made-mirror repair below made it sharper rather than safer: on a second attempt one
-    // caller `remove_dir_all`s the directory another is mid-clone into.
+    // The half-made-mirror repair below makes it sharper rather than safer: one caller clears the
+    // directory another is mid-clone into.
     //
-    // The lock file sits BESIDE the mirror, not in it, because the repair deletes the directory.
+    // The lock file sits BESIDE the mirror, not in it, because the repair replaces the directory.
     let guard = crate::state::locks::repo_mirror(&skein_home(), &repo.id);
     crate::state::locks::hold(&guard, || {
         clone_mirror(repo, &mirror, given, adding, git_env)
@@ -121,7 +133,15 @@ fn clone_mirror(
 ) -> Result<PathBuf, String> {
     // Asked again under the lock. The caller that held it may have been making exactly this mirror,
     // and cloning over a finished one is the collision this function exists to stop.
-    if mirror_is_made(mirror) {
+    let made = mirror_or_why(mirror).map_err(|why| {
+        format!(
+            "{}'s mirror could not be used: {why}. It was left as it is, and is read again at the \
+             next try. If it stays so, move {} away and skein clones another",
+            repo.id,
+            mirror.display()
+        )
+    })?;
+    if made {
         return Ok(mirror.to_path_buf());
     }
     // The remote, and only ever the remote: `source` is a URL by construction (see [`add_repo`]).
@@ -149,15 +169,13 @@ fn clone_mirror(
         ));
     }
     // Cloned beside its path and renamed there once it is whole, so what is at the path is never a
-    // clone cut off part-way (SKEIN-2075). What an earlier try left is removed first: git refuses
-    // to clone into a non-empty directory, and nothing in it is anybody's only copy, since it is
-    // objects that exist in the remote it was made from. The lock is held, so nobody is writing it.
+    // clone cut off part-way (SKEIN-2075). What an earlier try left beside it is removed first:
+    // git refuses to clone into a non-empty directory, and nothing in it is anybody's only copy,
+    // since it is objects that exist in the remote it was made from. The lock is held, so nobody is
+    // writing it. What is at the path itself stays until the new one is whole, since a mirror can
+    // read as half-made for a moment and the clone may fail.
     let making = mirror.with_extension("new");
-    for left in [making.as_path(), mirror] {
-        if left.exists() {
-            fs::remove_dir_all(left).map_err(|e| format!("clearing a half-made mirror: {e}"))?;
-        }
-    }
+    clear_part_made_mirror(&making)?;
     fs::create_dir_all(mirror.parent().unwrap()).map_err(|e| format!("mkdir: {e}"))?;
     let mut command = Command::new("git");
     // Never a terminal, and the fleet's own credential if it has one (SKEIN-951) — or, when a repo
@@ -219,7 +237,7 @@ fn clone_mirror(
     //
     // **This is the fix instead of `--shared` or `--reference`, and the measurement is why.** On a
     // packed mirror `--shared` saves nothing at all (36 ms either way) while making every box's
-    // objects depend on this directory surviving — and `ensure_mirror` DELETES it above to repair a
+    // objects depend on this directory surviving — and `ensure_mirror` replaces it to repair a
     // half-made clone. `--reference … --dissociate` measured 68 ms, nearly twice a plain clone.
     // Neither risk buys anything once the loose objects are gone.
     //
@@ -228,8 +246,31 @@ fn clone_mirror(
     let mut pack = Command::new("git");
     pack.arg("-C").arg(&making).args(["gc", "--quiet"]);
     let _ = bounded_output(&mut pack, "git gc", Duration::from_secs(300));
-    fs::rename(&making, mirror).map_err(|e| format!("moving the mirror into place: {e}"))?;
+    let old = mirror.with_extension("old");
+    clear_part_made_mirror(&old)?;
+    let had_one = mirror.exists();
+    if had_one {
+        fs::rename(mirror, &old).map_err(|e| format!("moving the old mirror aside: {e}"))?;
+    }
+    if let Err(e) = fs::rename(&making, mirror) {
+        if had_one {
+            let _ = fs::rename(&old, mirror);
+        }
+        return Err(format!("moving the mirror into place: {e}"));
+    }
+    // One that will not go is cleared by the next clone.
+    let _ = clear_part_made_mirror(&old);
     Ok(mirror.to_path_buf())
+}
+
+/// Remove what a clone left at `left`, beside the mirror.
+fn clear_part_made_mirror(left: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(left) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("clearing {}: {e}", left.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Fetch the mirror from its origin, pruning **branches and tags** the origin no longer has.
@@ -1132,5 +1173,50 @@ mod tests {
                 m = mirror.display()
             )
         );
+    }
+
+    /// **A mirror that cannot be read is left as it is, and one that reads as half-made is replaced
+    /// only by a whole one** (SKEIN-2174).
+    ///
+    /// What would make it fail: any error on `HEAD` read as no mirror; or what is at the path removed
+    /// before the clone that replaces it has worked.
+    #[test]
+    fn a_mirror_is_never_removed_for_a_clone_that_may_fail() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        no_host_credential(&home, &mut env);
+        let upstream = home.join("upstream");
+        origin_repo(&upstream);
+        let mut repo = registered("web", &upstream);
+        let (mirror, head) = (mirror_path("web"), mirror_path("web").join("HEAD"));
+
+        // A link to itself: there, and an error to look at, whoever asks.
+        let was = fs::read_to_string(&head).unwrap();
+        fs::remove_file(&head).unwrap();
+        std::os::unix::fs::symlink("HEAD", &head).unwrap();
+        let why = ensure_mirror(&repo).expect_err("an unreadable mirror was taken for none");
+        assert!(why.contains("cannot be read"), "{why}");
+        assert!(fs::symlink_metadata(&head).is_ok(), "it was replaced");
+
+        // No HEAD for now, and the remote cannot be reached.
+        fs::remove_file(&head).unwrap();
+        repo.source = home.join("nowhere").to_string_lossy().into_owned();
+        ensure_mirror(&repo).expect_err("there is nothing to clone");
+        fs::write(&head, was).unwrap();
+        assert!(mirror_is_made(&mirror), "the failed clone took the mirror");
+
+        // And with the remote back, a half-made one is replaced, with nothing left beside it.
+        fs::remove_file(&head).unwrap();
+        repo.source = upstream.to_string_lossy().into_owned();
+        ensure_mirror(&repo).unwrap();
+        assert!(!git(&mirror, &["rev-parse", "HEAD"]).is_empty());
+        for beside in ["new", "old"] {
+            assert!(
+                !mirror.with_extension(beside).exists(),
+                "mirror.{beside} left"
+            );
+        }
     }
 }

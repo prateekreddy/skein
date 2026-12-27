@@ -47,8 +47,9 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     match (&record.born, &checked) {
         (Some(born), _) => {
             updated |= remade(name, born, &|n| std::env::var_os(n).is_some());
-            if let Some(name) = &checked {
-                spec = respecified(&born.spec, &BoxSpec::now(name));
+            // One skein cannot make now, the repo list being unreadable, says nothing of the box.
+            if let Some(Ok(now)) = checked.as_ref().map(BoxSpec::now) {
+                spec = respecified(&born.spec, &now);
             }
         }
         (None, checked) => {
@@ -339,10 +340,9 @@ fn respecified_unrecorded(
     if record.scoped == Some(false) {
         stale.push("scope");
     }
-    let Some(name) = name else {
+    let Some(Ok(now)) = name.map(BoxSpec::now) else {
         return stale;
     };
-    let now = BoxSpec::now(name);
     let covers = record
         .exposure
         .as_deref()
@@ -1435,7 +1435,7 @@ mod tests {
         .unwrap();
         let name = Name::new("web-main").unwrap();
         std::fs::create_dir_all(std::path::Path::new(&box_root(&name)).join("tree")).unwrap();
-        let record = record_of(&BoxSpec::for_box(&name, &mut |_| {}));
+        let record = record_of(&BoxSpec::for_box(&name, &mut |_| {}).unwrap());
         (name, record)
     }
 
@@ -1475,11 +1475,11 @@ mod tests {
         assert_eq!(stale(), none, "nothing changed");
 
         let set = |change: &dyn Fn(&mut crate::repos::Repo)| {
-            let mut repos = load_repos();
+            let mut repos = load_repos().unwrap();
             change(&mut repos[0]);
             crate::repos::save_repos(&repos).unwrap();
         };
-        let before = load_repos();
+        let before = load_repos().unwrap();
         set(&|r| r.source = "https://github.com/acme/renamed.git".into());
         assert_eq!(stale(), vec!["scope"]);
         set(&|r| {
@@ -1494,7 +1494,7 @@ mod tests {
 
         // What a person changes elsewhere, on the spec itself.
         let born = record.born.clone().unwrap().spec;
-        let now = BoxSpec::now(&name);
+        let now = BoxSpec::now(&name).unwrap();
         let against = |change: &dyn Fn(&mut BoxSpec)| {
             let mut now = now.clone();
             change(&mut now);
@@ -1597,7 +1597,7 @@ mod tests {
         std::fs::write(tree.join("package.json"), "{}").unwrap();
         assert_eq!(why_cover_is_stale("web-main", &record), Vec::<&str>::new());
 
-        let next = BoxSpec::for_box(&name, &mut |_| {});
+        let next = BoxSpec::for_box(&name, &mut |_| {}).unwrap();
         let start = next.render(&name, "skein-shell", "exec bash -l");
         assert!(start.contains(" SKEIN_BOX_KINDS='node' "), "{start}");
         let restarted = record_of(&next);
@@ -1809,7 +1809,7 @@ mod tests {
             .set("PROXY_CA_CERT_B64", CANARY)
             .set("SSH_AUTH_SOCK_GATEWAY", CANARY);
         let (name, _) = started_now(&home);
-        let mut repos = load_repos();
+        let mut repos = load_repos().unwrap();
         repos[0].source = format!("https://me:{CANARY}@github.com/acme/web.git");
         crate::repos::save_repos(&repos).unwrap();
         let private = crate::state::home::private(&home);
@@ -1820,7 +1820,7 @@ mod tests {
             let at = crate::state::places::record(&home, &name);
             std::fs::read_to_string(at).unwrap()
         };
-        let direct = written(&BoxSpec::for_box(&name, &mut |_| {}));
+        let direct = written(&BoxSpec::for_box(&name, &mut |_| {}).unwrap());
         assert!(direct.contains("\"GH_TOKEN\""), "{direct}");
         assert!(!direct.contains(CANARY), "{direct}");
 
@@ -1828,7 +1828,7 @@ mod tests {
         let listen = crate::ghbroker::listen_path(&home);
         std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
         std::fs::write(&listen, format!("4321 {}\n", std::process::id())).unwrap();
-        let spec = BoxSpec::for_box(&name, &mut |_| {});
+        let spec = BoxSpec::for_box(&name, &mut |_| {}).unwrap();
         assert!(spec.gh_broker.starts_with("4321 "), "{:?}", spec.gh_broker);
         let key = crate::ghbroker::book::box_key(&home, &name).unwrap();
         let brokered = written(&spec);

@@ -37,7 +37,7 @@ const SHARED_HOME_INVENTORY: &str = r####"set -o pipefail; command -v jq >/dev/n
 /// Inspect a source box's private `$HOME` without copying anything. Hidden state, workspaces,
 /// repositories, dependencies/build outputs, symlinks, and special files are explicitly ineligible.
 pub fn shared_home_inventory(name: &Name) -> Result<Vec<SharedHomeCandidate>, String> {
-    let repo = repo_for_box(name).ok_or_else(|| format!("no registered repo for box {name}"))?;
+    let repo = repo_for_box(name)?.ok_or_else(|| format!("no registered repo for box {name}"))?;
     ensure_store(Path::new(&repo.store))?;
     let raw = located(name)?.exec(SHARED_HOME_INVENTORY, Duration::from_secs(120))?;
     raw.lines()
@@ -140,7 +140,7 @@ pub fn import_shared_home(name: &Name, selected: &[String]) -> Result<String, St
         return Err("choose at least one inventory entry to import".into());
     }
     let inventory = shared_home_inventory(name)?;
-    let repo = repo_for_box(name).ok_or_else(|| format!("no registered repo for box {name}"))?;
+    let repo = repo_for_box(name)?.ok_or_else(|| format!("no registered repo for box {name}"))?;
     let canonical = crate::kit::shared_home_dir(Path::new(&repo.store));
     let mut unique = BTreeSet::new();
     for entry in selected {

@@ -223,11 +223,20 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
 pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<(), String> {
     // A page or a withdrawal from before a rename names it as it was.
     let repo = &present_name(repo);
-    let from = box_repo_slug(box_name);
-    // Pairs that cannot be read may hold this one, which would grant the box again once they can.
-    // The box's own grant is still ended below, and the caller told the rest.
+    // Pairs that cannot be read, or whose half that is the box's own repo cannot be told, may hold
+    // this one, which would grant the box again once they can. The box's own grant is still ended
+    // below, and the caller told the rest.
     let pairs = crate::util::read_json_or_why::<Vec<PairGrant>>(&pairs_path());
-    let pairs_unread = pairs.as_ref().err().cloned().filter(|_| !from.is_empty());
+    let (from, pairs_unread) = match box_repo_slug(box_name) {
+        Err(why) => (String::new(), Some(why)),
+        Ok(from) if from.is_empty() => (from, None),
+        Ok(from) => {
+            let unread = pairs.as_ref().err();
+            let why = unread
+                .map(|why| format!("skein cannot read the grants for pairs of repos ({why})"));
+            (from, why)
+        }
+    };
     let pairs = pairs.ok().flatten().unwrap_or_default();
     if !from.is_empty() && pairs.iter().any(|p| pair_covers(p, &from, repo)) {
         crate::state::locks::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
@@ -248,9 +257,9 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
     match pairs_unread {
         None => Ok(()),
         Some(why) => Err(format!(
-            "{box_name}'s access to {repo} is ended, but skein cannot read the grants for pairs of \
-             repos ({why}), so if one covers it, {box_name} is granted it again when it next asks. \
-             Mend that file, then revoke this again"
+            "{box_name}'s access to {repo} is ended, but {why}, so if a grant for a pair of repos \
+             covers it, {box_name} is granted it again when it next asks. Mend that file, then \
+             revoke this again"
         )),
     }
 }

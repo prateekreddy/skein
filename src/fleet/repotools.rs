@@ -543,7 +543,8 @@ pub fn prune_tool_caches(last: &mut HashMap<String, std::time::Instant>) {
     running.sort();
     let now = std::time::Instant::now();
     let plan = prune_plan(&running, last, now, &|n| {
-        crate::repos::repo_for_box(n).map(|r| r.id)
+        // One whose repo cannot be told prunes only what is its own.
+        crate::repos::repo_for_box(n).ok().flatten().map(|r| r.id)
     });
     for (name, uv) in plan {
         let script = format!(

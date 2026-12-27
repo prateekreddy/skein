@@ -711,7 +711,7 @@ fn ready(places: &Places, job: &ToSend, known: bool) -> Result<Ready, String> {
         .join(&job.box_name)
         .join(format!("{}.files", job.id));
     let req = request_of(places, job).ok_or("its request could not be read again")?;
-    let repo = crate::repos::repo_for_box(&job.box_name);
+    let repo = crate::repos::repo_for_box(&job.box_name)?;
     let repo_id = repo
         .as_ref()
         .map(|r| r.id.clone())
@@ -2096,8 +2096,12 @@ pub fn write_offers(places: &Places, machines: &[Offer], at: chrono::DateTime<ch
         let signals = b.path().join("signals");
         let path = signals.join("machines.json");
         // The names are the box states skein made; `repo_for_box` only compares them.
-        let leaves = !machines.is_empty()
-            && crate::repos::repo_for_box(&name).is_some_and(|r| r.jobs_may_leave);
+        // While that cannot be told its offer stays as it was: the switch is asked again when a job
+        // is sent ([`ready`]).
+        let Ok(repo) = crate::repos::repo_for_box(&name) else {
+            continue;
+        };
+        let leaves = !machines.is_empty() && repo.is_some_and(|r| r.jobs_may_leave);
         if leaves && signals.is_dir() {
             let _ = crate::jobs::write_json(&path, &said);
         } else {

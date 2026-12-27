@@ -1111,6 +1111,8 @@ fn with_facts(name: &Name, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem
     // The kinds whose caches the launcher moved into the repo's tools area: none without an area,
     // else the kinds it was handed for the box (SKEIN-1897). A node repo's cargo cache is in use.
     let moved = match crate::repos::repo_for_box(name)
+        .ok()
+        .flatten()
         .is_some_and(|repo| crate::fleet::repo_tools_dir(&repo.id).is_dir())
     {
         true => crate::fleet::cache_kinds(name),
@@ -2305,6 +2307,8 @@ pub(crate) fn clean_list(
                         .and_then(|c| c.none_running_at.clone()),
                 }),
                 repo_tools: crate::repos::repo_for_box(name)
+                    .ok()
+                    .flatten()
                     .and_then(|repo| {
                         repo_tools
                             .entry(repo.id.clone())
@@ -2333,8 +2337,12 @@ pub(crate) fn clean_list(
     };
     drop_gone(&mut list);
     mark_live(&mut list, name, procs);
-    if let Some(rc) = list.repo_cache.as_mut() {
-        let (running, unknown) = crate::fleet::others_of_box(name, liveness);
+    // The repo's cache is offered only when the boxes sharing it are known.
+    let others = crate::fleet::others_of_box(name, liveness);
+    if others.is_err() {
+        list.repo_cache = None;
+    }
+    if let (Some(rc), Ok((running, unknown))) = (list.repo_cache.as_mut(), others) {
         rc.others_running = running.len();
         rc.others_unknown = unknown.len();
         if running.is_empty() && unknown.is_empty() {
@@ -2615,7 +2623,7 @@ pub fn write_every_box() -> Result<usize, String> {
     let home = |n: &Name| crate::fleet::unstopped_record(n).map(|r| r.home);
     if let Err(e) = repo_view::write_views(
         &views,
-        &|n| crate::repos::repo_for_box(n).map(|r| r.id),
+        &|n| Ok(crate::repos::repo_for_box(n)?.map(|r| r.id)),
         &repo_view::Places {
             destroyed: &destroyed,
             box_dir: &box_dir,

@@ -835,7 +835,7 @@ mod tests {
 
         assert!(config_error().is_none(), "{:?}", config_error());
         assert!(!load_config().box_plugin, "the config's settings were lost");
-        let repos = crate::repos::load_repos();
+        let repos = crate::repos::load_repos().unwrap();
         assert_eq!(repos.len(), 1, "the repo list was read as empty");
         assert_eq!(repos[0].sync_connection, "kept");
 

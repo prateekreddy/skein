@@ -23,7 +23,10 @@ use std::time::Duration;
 /// The `sync` gateway a box talks to — its connection's, or empty when it isn't tracked. Trimmed of
 /// a trailing slash so `sync_mcp_url` can append `/mcp` without producing `//mcp`.
 pub fn sync_gateway_for_box(name: &str) -> String {
+    // Only to show: a token is minted by [`connection_for_box`]'s own answer.
     connection_for_box(name)
+        .ok()
+        .flatten()
         .map(|c| c.gateway_url)
         .unwrap_or_default()
 }
@@ -304,7 +307,7 @@ pub fn connection_confirm_refused(id: &str, typed: Option<&str>, act: &str) -> R
 /// to be revoked at it could not be, and skein stops trying ([`settle_pending_before_forgetting`]).
 pub fn remove_connection(id: &str) -> Result<Option<String>, String> {
     refuse_while_held(id, "removing the connection")?;
-    let users: Vec<String> = load_repos()
+    let users: Vec<String> = load_repos()?
         .into_iter()
         .filter(|r| r.sync_connection == id)
         .map(|r| r.id)
@@ -360,29 +363,31 @@ pub fn connection_for_repo(repo: &Repo) -> Option<SyncConnection> {
 /// The repo-level setting is a *default*, and it was the only setting there was — so a box on a
 /// tracked repo was tracked whether or not that made sense for the work, and the only way to say
 /// otherwise was to change the setting for every box of that repo at once.
-pub fn connection_for_box(name: &str) -> Option<SyncConnection> {
+///
+/// `Err` when its repo cannot be told and it has no answer of its own.
+pub fn connection_for_box(name: &str) -> Result<Option<SyncConnection>, String> {
     // Asked about every box on the board's tick, by names read from directories, so the name is
     // minted here: one that is not a box's has made no choice of its own.
     if let Some(chosen) = Name::new(name).and_then(|name| box_tracking(&name)) {
         // An empty override is not a missing one: it is "this box does not claim work".
         let chosen = chosen.trim().to_string();
-        return (!chosen.is_empty())
+        return Ok((!chosen.is_empty())
             .then(|| load_connections().into_iter().find(|c| c.id == chosen))
-            .flatten();
+            .flatten());
     }
     inherited_connection(name)
 }
 
 /// The connection a box with no choice of its own claims through: its repo's, or the only one there
-/// is when it has no repo.
-fn inherited_connection(name: &str) -> Option<SyncConnection> {
-    match repo_for_box(name) {
+/// is when it has no repo, which a repo that cannot be told is not.
+fn inherited_connection(name: &str) -> Result<Option<SyncConnection>, String> {
+    Ok(match repo_for_box(name)? {
         Some(repo) => connection_for_repo(&repo),
         None => {
             let mut list = load_connections();
             (list.len() == 1).then(|| list.remove(0))
         }
-    }
+    })
 }
 
 /// Where skein records which connection minted the work-tracking token a box holds (SKEIN-1333).
@@ -923,8 +928,10 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
         .flatten()
         .filter_map(|e| e.file_name().to_str().and_then(Name::new))
         .filter(|name| box_tracking(name).is_none())
-        .filter(|name| repo_for_box(name).is_some_and(|r| r.id == repo))
     {
+        if !repo_for_box(&name)?.is_some_and(|r| r.id == repo) {
+            continue;
+        }
         if let Some(minted) = minted_to_change(&name)?.filter(|m| m != after) {
             boxes.push((name.to_string(), minted));
         }
@@ -1056,7 +1063,7 @@ pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<Stri
     if let Some(minted) = minted_to_change(name)? {
         let after = match choice {
             Some(chosen) => Some(chosen.trim().to_string()).filter(|c| !c.is_empty()),
-            None => inherited_connection(name).map(|c| c.id),
+            None => inherited_connection(name)?.map(|c| c.id),
         };
         if after.as_deref() != Some(minted.as_str()) {
             if let Some(why) = retire_minted(name, &minted, "its work tracking was not changed")? {
@@ -1174,7 +1181,9 @@ fn tried_since_saved(connection: &str) -> bool {
 }
 
 pub fn sync_status() -> SyncStatus {
-    let repos = load_repos();
+    // The connections are shown without the repos that use them while those cannot be read: the
+    // repo list's own readers say that, and removing one is refused ([`remove_connection`]).
+    let repos = load_repos().unwrap_or_default();
     let connections: Vec<SyncConnectionView> = load_connections()
         .into_iter()
         .map(|c| {
@@ -1361,7 +1370,7 @@ fn take_back(name: &str, conn: &SyncConnection) -> String {
 fn provision_box(name: &Name) -> Result<String, String> {
     // Readiness is per BOX, not global: a repo on its own connection is ready even when the one
     // every other repo uses is not, which is exactly the "this product tracks somewhere else" case.
-    let conn = connection_for_box(name).ok_or(
+    let conn = connection_for_box(name)?.ok_or(
         "this box claims work from no tracker — choose a connection on its repo's page, under Work \
          tracking, or in its own settings",
     )?;
@@ -1449,7 +1458,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
             };
         }
     }
-    let project = repo_for_box(name)
+    let project = repo_for_box(name)?
         .map(|r| r.plane_project)
         .and_then(|p| plane_project_id(&p));
     let minted = sync_mint_token(name, project.as_deref(), &conn)?;
@@ -1685,8 +1694,9 @@ fn held_token(agent: &str) -> Result<Option<HeldToken>, LeftToken> {
                 })?
         }
         None => match connection_for_box(agent) {
-            Some(conn) => conn,
-            None => return Ok(None),
+            Ok(Some(conn)) => conn,
+            Ok(None) => return Ok(None),
+            Err(why) => return Err(left(None, NotRevoked::NotNow(why))),
         },
     };
     Ok(Some(HeldToken {
@@ -1776,9 +1786,9 @@ pub const ANSWERS_AGENT: &str = ".skein-answers";
 pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), String> {
     static POSTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = POSTING.lock().unwrap_or_else(|e| e.into_inner());
-    let conn = connection_for_box(box_name)
+    let conn = connection_for_box(box_name)?
         .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
-    let repo = repo_for_box(box_name).ok_or_else(|| {
+    let repo = repo_for_box(box_name)?.ok_or_else(|| {
         format!("{box_name} belongs to no repo skein knows, so it has no Plane project")
     })?;
     // Said where the owner reads it, the Inbox, so it names the setting on the repo's page that
@@ -1917,19 +1927,19 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            connection_for_box("web-main").map(|c| c.id),
+            connection_for_box("web-main").unwrap().map(|c| c.id),
             Some("team".to_string()),
             "no choice of its own means the repo's"
         );
 
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo")).unwrap();
         assert_eq!(
-            connection_for_box("web-main").map(|c| c.id),
+            connection_for_box("web-main").unwrap().map(|c| c.id),
             Some("solo".to_string()),
             "the box's own choice wins over its repo's"
         );
         assert_eq!(
-            connection_for_box("web-other").map(|c| c.id),
+            connection_for_box("web-other").unwrap().map(|c| c.id),
             Some("team".to_string()),
             "and it is one box's choice, not the repo's — its siblings are untouched"
         );
@@ -1964,13 +1974,13 @@ mod tests {
 
         // Empty is a decision, not an absence: this box claims nowhere.
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("")).unwrap();
-        assert!(connection_for_box("web-main").is_none());
+        assert!(connection_for_box("web-main").unwrap().is_none());
         assert_eq!(sync_gateway_for_box("web-main"), "");
 
         // Clearing hands the box back to its repo, rather than leaving it permanently untracked.
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
         assert_eq!(
-            connection_for_box("web-main").map(|c| c.id),
+            connection_for_box("web-main").unwrap().map(|c| c.id),
             Some("team".to_string())
         );
         // Idempotent: clearing a box that never chose is not an error.
@@ -2012,6 +2022,7 @@ mod tests {
         );
         assert_eq!(
             connection_for_box("web-main")
+                .unwrap()
                 .and_then(|c| connection_token(&c.id))
                 .map(|t| t.expose().to_string()),
             Some("pat_own".to_string()),
@@ -2023,13 +2034,17 @@ mod tests {
         );
         // Clearing means not tracked — an explicit setting, not a gap to be filled by a default.
         set_repo_settings("web", None, Some("")).unwrap();
-        assert!(connection_for_box("web-main").is_none());
+        assert!(connection_for_box("web-main").unwrap().is_none());
         assert_eq!(sync_gateway_for_box("web-main"), "");
         // A selection naming nothing would read as "tracked" and behave as "not tracked".
         assert!(set_repo_settings("web", None, Some("nope")).is_err());
         // One call can carry every field, and the fields don't disturb each other.
         set_repo_settings("web", None, Some("own")).unwrap();
-        let saved = load_repos().into_iter().find(|r| r.id == "web").unwrap();
+        let saved = load_repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == "web")
+            .unwrap();
         assert_eq!(saved.sync_connection, "own");
         assert_eq!(saved.plane_project, "", "a field left None is left alone");
     }
@@ -2044,17 +2059,17 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
         assert!(
-            connection_for_box("stray-main").is_none(),
+            connection_for_box("stray-main").unwrap().is_none(),
             "none configured"
         );
         upsert_connection(Some("one"), "one", "https://one.example", None).unwrap();
         assert_eq!(
-            connection_for_box("stray-main").map(|c| c.id),
+            connection_for_box("stray-main").unwrap().map(|c| c.id),
             Some("one".into())
         );
         upsert_connection(Some("two"), "two", "https://two.example", None).unwrap();
         assert!(
-            connection_for_box("stray-main").is_none(),
+            connection_for_box("stray-main").unwrap().is_none(),
             "two backlogs and no repo to say which — refuse rather than guess"
         );
         // A *registered* repo with nothing picked is not a gap: it is "not tracked", and no number
@@ -2070,7 +2085,7 @@ mod tests {
         .unwrap();
         remove_connection("two").unwrap();
         assert!(
-            connection_for_box("stray-main").is_none(),
+            connection_for_box("stray-main").unwrap().is_none(),
             "an explicit 'not tracked' outranks a sole connection"
         );
     }
@@ -5414,7 +5429,7 @@ exit 0
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let (port, seen) = gateway_in_turn(vec![r#"{}"#]);
         tracked_box(port);
-        let mut repos = load_repos();
+        let mut repos = load_repos().unwrap();
         repos[0].plane_project = String::new();
         save_repos(&repos).unwrap();
         assert_eq!(

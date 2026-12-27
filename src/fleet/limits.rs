@@ -1016,7 +1016,8 @@ mod tests {
         let _ = crate::fleet::BoxSpec::for_box(
             &crate::util::Name::new("web-main").unwrap(),
             &mut |w| told.push(w.to_string()),
-        );
+        )
+        .unwrap();
         assert!(
             told.iter().any(|w| w.contains("\"lots\" is not a size")
                 && w.contains("web-main starts with skein's own share")),

@@ -182,6 +182,16 @@ pub fn may_be_running(names: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// [`may_be_running`] of every box of this fleet, for an act on the whole of it (a move, a rollback).
+/// A box whose placement record cannot be read is one of them, since it may be this fleet's and
+/// working. `Err` when the records cannot be listed at all.
+pub fn fleet_may_be_running() -> Result<Vec<String>, String> {
+    let mut names: std::collections::BTreeSet<String> = fleet_liveness().into_keys().collect();
+    let placed = crate::place::placed_boxes(&crate::place::fleet_sandbox())?;
+    names.extend(placed.names().map(|name| name.to_string()));
+    Ok(may_be_running(names))
+}
+
 /// Whether a box was placed, started or removed at `since` or later, by the records kept of each.
 pub fn placed_or_started_since(since: std::time::SystemTime) -> bool {
     let written = |dir: std::path::PathBuf| crate::util::written_since(&dir, since);
@@ -230,5 +240,30 @@ mod tests {
 
         let asked = ["barred", "stopped", "never-placed"].map(String::from);
         assert_eq!(may_be_running(asked), ["barred"]);
+    }
+
+    /// **A move or rollback of the whole fleet stops a box whose placement record cannot be read, and
+    /// goes no further when no record can be listed** (SKEIN-2174).
+    ///
+    /// What would make it fail: only the boxes with a readable record listed, or a `places` that
+    /// cannot be listed read as a fleet of none.
+    #[test]
+    fn a_box_with_an_unreadable_record_is_one_a_fleet_move_stops() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        let home = dir.join("skein");
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        // No directory of its own, so the sweep has no answer about it.
+        std::fs::create_dir_all(dir.join("fleet")).unwrap();
+        let places = crate::state::places::dir(&home);
+        std::fs::create_dir_all(&places).unwrap();
+        std::fs::write(crate::state::places::record(&home, "web-main"), "{ \"sandb").unwrap();
+        assert_eq!(fleet_may_be_running().unwrap(), ["web-main"]);
+
+        std::fs::remove_dir_all(&places).unwrap();
+        std::fs::write(&places, "not a directory").unwrap();
+        assert!(fleet_may_be_running().is_err());
     }
 }

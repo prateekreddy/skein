@@ -256,15 +256,30 @@ fn fleet_dir() -> Option<PathBuf> {
     (pinned || !in_test()).then(|| PathBuf::from(fleet_root()).join(".skein"))
 }
 
-fn fleet_id_in(dot: &Path) -> Option<String> {
-    let text = fs::read_to_string(dot.join(FLEET_ID_FILE)).ok()?;
-    let id = text.trim();
-    token_ok(id).then(|| id.to_string())
+/// The id kept in `dot`, `None` when there is none yet. One that is there and cannot be read is an
+/// `Err`: this fleet has an id, and may be the volume's owner by it.
+fn fleet_id_in(dot: &Path) -> Result<Option<String>, String> {
+    let path = dot.join(FLEET_ID_FILE);
+    let why = match fs::read_to_string(&path) {
+        Ok(text) if token_ok(text.trim()) => return Ok(Some(text.trim().to_string())),
+        Ok(_) => "it holds no id".to_string(),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => e.to_string(),
+    };
+    Err(format!(
+        "this fleet's own id at {} cannot be read: {why}",
+        path.display()
+    ))
+}
+
+/// Whether the fleet of `dot` is `owner`.
+fn is_ours(dot: &Path, owner: &Owner) -> Result<bool, String> {
+    Ok(fleet_id_in(dot)?.as_deref() == Some(owner.fleet_id.as_str()))
 }
 
 /// This fleet's id, minted once. Linked into place, so two first starts agree on one.
 fn ensure_fleet_id(dot: &Path) -> Result<String, String> {
-    if let Some(id) = fleet_id_in(dot) {
+    if let Some(id) = fleet_id_in(dot)? {
         return Ok(id);
     }
     let id = format!("fleet-{:016x}", crate::util::unguessable());
@@ -274,7 +289,7 @@ fn ensure_fleet_id(dot: &Path) -> Result<String, String> {
     let _ = fs::remove_file(&temp);
     match linked {
         Ok(()) => Ok(id),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => fleet_id_in(dot)
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => fleet_id_in(dot)?
             .ok_or_else(|| format!("{} is unreadable", dot.join(FLEET_ID_FILE).display())),
         Err(e) => Err(format!("recording this fleet's id: {e}")),
     }
@@ -393,7 +408,8 @@ pub fn name_machine(home: &Path, name: &str) -> Result<Option<Owner>, String> {
     Ok(read_owner(home).ok().flatten())
 }
 
-fn fenced(home: &Path, dot: &Path, owner: &Owner) -> String {
+/// `mine` is this fleet's id, `None` when it has none yet.
+fn fenced(home: &Path, dot: &Path, owner: &Owner, mine: Option<String>) -> String {
     format!(
         "this fleet does not own the volume at {home}.\n\
          It belongs to fleet {id} on {machine} (epoch {epoch}); this fleet is {mine}. Two fleets \
@@ -406,7 +422,7 @@ fn fenced(home: &Path, dot: &Path, owner: &Owner) -> String {
         id = owner.fleet_id,
         machine = owner.machine,
         epoch = owner.epoch,
-        mine = fleet_id_in(dot).unwrap_or_else(|| "new and has no id yet".to_string()),
+        mine = mine.unwrap_or_else(|| "new and has no id yet".to_string()),
         skein = dot.join("skein").display(),
     )
 }
@@ -418,6 +434,17 @@ fn receiving(home: &Path, dot: &Path) -> String {
          If you meant it to be a normal install, remove {} and run bootstrap.sh again.",
         home.display(),
         dot.join(RECEIVE_MARKER).display()
+    )
+}
+
+/// A refusal for this fleet's id, `why` it cannot be read ([`fleet_id_in`]).
+fn id_unreadable(home: &Path, why: &str) -> String {
+    format!(
+        "cannot tell whether this fleet owns the volume at {}: {why}.\n\
+         Nothing was started and nothing was changed. Make that file readable by the user skein \
+         runs as, then start skein again. The volume's own record, {OWNER_FILE}, names the fleet \
+         that owns it.",
+        home.display()
     )
 }
 
@@ -456,12 +483,15 @@ fn check(home: &Path, dot: &Path, adopt: bool) -> Result<(), String> {
             }
             Ok(())
         }
-        Some(owner) if fleet_id_in(dot).as_deref() == Some(owner.fleet_id.as_str()) => {
+        Some(owner) => {
+            let mine = fleet_id_in(dot).map_err(|why| id_unreadable(home, &why))?;
+            if mine.as_deref() != Some(owner.fleet_id.as_str()) {
+                return Err(fenced(home, dot, &owner, mine));
+            }
             heal_record(home, &owner);
             let _ = fs::remove_file(dot.join(RECEIVE_MARKER));
             Ok(())
         }
-        Some(owner) => Err(fenced(home, dot, &owner)),
     }
 }
 
@@ -475,7 +505,7 @@ fn adopt_volume(home: &Path, dot: &Path) -> Result<(), String> {
     };
     match flip(home, None, &id, &machine_name()) {
         Ok(_) => Ok(()),
-        Err(FlipError::Lost(Some(owner))) => Err(fenced(home, dot, &owner)),
+        Err(FlipError::Lost(Some(owner))) => Err(fenced(home, dot, &owner, Some(id))),
         Err(FlipError::Lost(None)) => Ok(()),
         Err(FlipError::Failed(why)) => {
             eprintln!("skein: this fleet did not adopt its volume yet ({why})");
@@ -518,7 +548,7 @@ pub fn claim(
         })?;
     // A claim killed after its commit point left this fleet the owner, so running it again finds
     // the job done. It takes nothing from anyone, which is why the id named no longer matters.
-    if fleet_id_in(&dot).as_deref() == Some(owner.fleet_id.as_str()) {
+    if is_ours(&dot, &owner)? {
         heal_record(home, &owner);
         let _ = fs::remove_file(dot.join(RECEIVE_MARKER));
         return Ok((
@@ -613,14 +643,17 @@ pub fn standing(home: &Path) -> Standing {
     if !home.is_dir() {
         return Standing::Free;
     }
+    let receiving = || dot.join(RECEIVE_MARKER).exists();
     match read_owner(home) {
         Err(why) => Standing::Unreadable(why),
-        Ok(Some(owner)) if fleet_id_in(&dot).as_deref() == Some(owner.fleet_id.as_str()) => {
-            Standing::Owner(owner)
-        }
-        Ok(_) if dot.join(RECEIVE_MARKER).exists() => Standing::Receiving,
-        Ok(Some(owner)) => Standing::Fenced(owner),
+        Ok(None) if receiving() => Standing::Receiving,
         Ok(None) => Standing::Free,
+        Ok(Some(owner)) => match is_ours(&dot, &owner) {
+            Err(why) => Standing::Unreadable(why),
+            Ok(true) => Standing::Owner(owner),
+            Ok(false) if receiving() => Standing::Receiving,
+            Ok(false) => Standing::Fenced(owner),
+        },
     }
 }
 
@@ -635,9 +668,9 @@ pub fn fleet_id_minted() -> Result<String, String> {
     ensure_fleet_id(&dot)
 }
 
-/// This fleet's id, if it has one. Never mints.
-pub fn fleet_id_here() -> Option<String> {
-    fleet_id_in(&fleet_dir()?)
+/// This fleet's id, if it has one. Never mints. An `Err` when it has one that cannot be read.
+pub fn fleet_id_here() -> Result<Option<String>, String> {
+    fleet_dir().map_or(Ok(None), |dot| fleet_id_in(&dot))
 }
 
 /// Refuse a box start: on a fleet that is not the volume's owner ([`ensure_owner`]), on one that
@@ -651,7 +684,8 @@ pub fn ensure_may_start(home: &Path) -> Result<(), String> {
         return Ok(());
     };
     if let (Some(out), Ok(Some(owner))) = (moving_out(home), read_owner(home)) {
-        if fleet_id_in(&dot).as_deref() == Some(out.fleet_id.as_str()) && out.epoch == owner.epoch {
+        let mine = fleet_id_in(&dot)?;
+        if mine.as_deref() == Some(out.fleet_id.as_str()) && out.epoch == owner.epoch {
             return Err(format!(
                 "this fleet stopped its boxes for a move (`skein migrate send --stop`), so no box \
                  starts here until the fleet it moves to takes the volume over. To call the move \
@@ -679,7 +713,7 @@ pub fn ensure_may_start(home: &Path) -> Result<(), String> {
 /// volume's owner, which has nothing to take over.
 pub fn mark_receiving(home: &Path) -> Result<(), String> {
     let dot = fleet_dir().ok_or("no fleet root is set")?;
-    let mine = fleet_id_in(&dot);
+    let mine = fleet_id_in(&dot)?;
     if let Some(owner) = read_owner(home)? {
         if mine.as_deref() == Some(owner.fleet_id.as_str()) {
             return Err(format!(
@@ -744,7 +778,7 @@ pub fn moving_out_path(home: &Path) -> PathBuf {
 
 /// This fleet's id, when it owns the volume and so has something to move.
 pub fn may_move_out(home: &Path) -> Result<(String, Owner), String> {
-    let mine = fleet_id_here().ok_or(
+    let mine = fleet_id_here()?.ok_or(
         "this fleet has no id, so it has not run a box on this volume and has nothing to move. \
          Nothing changed.",
     )?;
@@ -980,7 +1014,7 @@ pub fn take_over(home: &Path, fleet_id: &str, epoch: u64) -> Result<Took, TakeOv
     let Some(owner) = current else {
         return Err(TakeOverError::Stale(None));
     };
-    if fleet_id_in(&dot).as_deref() == Some(owner.fleet_id.as_str()) {
+    if is_ours(&dot, &owner).map_err(TakeOverError::Failed)? {
         return Ok(Took::Already(owner));
     }
     if owner.fleet_id != fleet_id || owner.epoch != epoch {
@@ -1014,7 +1048,10 @@ pub fn mark_restored(home: &Path) -> Result<(), String> {
 
 /// One line for `skein doctor` and `skein fleet-owner`.
 pub fn describe(home: &Path) -> String {
-    let mine = fleet_dir().and_then(|dot| fleet_id_in(&dot));
+    let mine = match fleet_id_here() {
+        Ok(mine) => mine,
+        Err(why) => return format!("unreadable: {why}"),
+    };
     match read_owner(home) {
         Err(why) => format!("unreadable: {why}"),
         Ok(None) => "no owner yet; the next fleet to start adopts this volume".to_string(),

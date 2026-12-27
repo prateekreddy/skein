@@ -63,6 +63,20 @@ probes = unsatisfied: app: its store does not exist at <dir>/skein/repos/app/sto
     inbox: same words
     doctor: ✗ same words
 ok = false for 13
+== a repo's store cannot be looked at
+probes = unsatisfied: app: its store at <dir>/skein/repos/app/store/data cannot be read: Too many levels of symbolic links (os error 40)
+    clears: restart skein's server, which recreates every repo's store and reinstalls the probes into it; a box that is missing tmux or jq then needs a whole start: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again
+    costs: the boxes these name report nothing to the cockpit: their questions, permission prompts and finished turns never reach the Inbox, and each looks idle whatever it is doing, until the server is restarted
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
+== the repo list cannot be read
+probes = unsatisfied: skein cannot read your repo list (parsing <dir>/skein/repos.json: EOF while parsing an object at line 1 column 3). Nothing about your repos has changed: skein leaves the file as it is
+    clears: make that file readable by the user skein runs as, or if its contents are damaged, repair them or put back a copy. skein reads it again by itself, with no restart. Do not delete it: it is the only record of your repos and their settings
+    costs: no box starts and no GitHub token is renewed until it reads. Boxes that are running go on, with the tokens they have
+    inbox: same words
+    doctor: ✗ same words
+ok = false for 13
 == a repo's store is missing a probe and its mailbox
 probes = unsatisfied: app missing skein/bin/box-status.sh
     clears: restart skein's server, which recreates every repo's store and reinstalls the probes into it; a box that is missing tmux or jq then needs a whole start: stop <box> with Stop, in Settings on its page, then open its Agent tab, which starts it again

@@ -351,18 +351,18 @@ pub(crate) fn probe_revision() -> String {
 /// ([`crate::reports::clear_stores`]). `placed` says which boxes have a placement record: only
 /// theirs keep what they last said. A repo whose store is not an absolute path that is there is
 /// passed over, as `all_stores` passes over the first.
-pub fn clear_stores(placed: impl Fn(&str) -> bool) -> crate::reports::Cleared {
-    let stores: Vec<(String, std::path::PathBuf)> = load_repos()
+pub fn clear_stores(placed: impl Fn(&str) -> bool) -> Result<crate::reports::Cleared, String> {
+    let stores: Vec<(String, std::path::PathBuf)> = load_repos()?
         .into_iter()
         .map(|r| (r.id, std::path::PathBuf::from(r.store)))
         .filter(|(_, store)| store.is_absolute() && store.is_dir())
         .collect();
-    crate::reports::clear_stores(
+    Ok(crate::reports::clear_stores(
         &crate::config::skein_home(),
         &stores,
         placed,
         crate::repos::kept_in,
-    )
+    ))
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
@@ -376,7 +376,7 @@ pub fn clear_stores(placed: impl Fn(&str) -> bool) -> crate::reports::Cleared {
 /// fleets all report turn-state. Best-effort: errors are collected, not fatal.
 pub fn ensure_probe_all() -> Result<(), String> {
     let mut errs = Vec::new();
-    for store in all_stores() {
+    for store in all_stores()? {
         // Existing repos must receive newly-required store directories as Skein evolves, not just
         // refreshed scripts. `ensure_store` is idempotent and delegates back to `ensure_probe_in`.
         if let Err(e) = ensure_store(&store) {
@@ -448,7 +448,7 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
         put(&sync, &sync_shown, file, body, None)?;
     }
     refresh_store_settings(store, &root)?;
-    match sync_gateway(store) {
+    match sync_gateway(store)? {
         Some(url) => put(&sync, &sync_shown, "gateway", &format!("{url}\n"), None)?,
         None => {
             let path = sync_shown.join("gateway");
@@ -532,16 +532,18 @@ fn refresh_store_settings(store: &Path, root: &Beneath) -> Result<(), String> {
 ///
 /// No connection ⇒ the file is *removed*: a repo unwired from its tracker must stop pointing boxes
 /// at it, and a stale URL here would outlive the decision to disconnect.
-fn sync_gateway(store: &Path) -> Option<String> {
+///
+/// `Err` while the repo list cannot be read, which leaves the file as it is.
+fn sync_gateway(store: &Path) -> Result<Option<String>, String> {
     // The repo is found from the store rather than passed in, because every caller of this already
     // has the store and only some of them have the repo.
-    load_repos()
+    Ok(load_repos()?
         .into_iter()
         .find(|r| Path::new(&r.store) == store)
         .and_then(|r| crate::tracking::connection_for_repo(&r))
         .map(|c| c.gateway_url)
         .filter(|u| !u.trim().is_empty())
-        .map(|u| crate::tracking::sync_mcp_url(&u))
+        .map(|u| crate::tracking::sync_mcp_url(&u)))
 }
 
 /// skein's 21 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each

@@ -186,17 +186,18 @@ fn watches() -> Watches {
         .unwrap_or_default()
 }
 
-/// Every registered repository with a GitHub remote, as `(repo id, owner/name)`, each slug once.
-fn watched() -> Vec<(String, String)> {
+/// Every registered repository with a GitHub remote, as `(repo id, owner/name)`, each slug once, or
+/// why the repo list cannot be read.
+fn watched() -> Result<Vec<(String, String)>, String> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for repo in crate::repos::load_repos() {
+    for repo in crate::repos::load_repos()? {
         if let Some(slug) = crate::gitgate::repo_slug(&repo) {
             if !out.iter().any(|(_, s)| s.eq_ignore_ascii_case(&slug)) {
                 out.push((repo.id, slug));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Which credential `slug` is read with, in [`credential_words`]' words.
@@ -320,9 +321,10 @@ fn apply(
 }
 
 /// One pass: every GitHub repository's default branch read, what changed kept, and a sentence for
-/// the server's log per change. A repository no longer registered is forgotten.
-pub fn watch_pass() -> Vec<String> {
-    let readings: Vec<(String, String, String, Reading, String)> = watched()
+/// the server's log per change. A repository no longer registered is forgotten, and none is while the
+/// repo list cannot be read: that pass does nothing, and is an error.
+pub fn watch_pass() -> Result<Vec<String>, String> {
+    let readings: Vec<(String, String, String, Reading, String)> = watched()?
         .into_iter()
         .map(|(repo, slug)| {
             let (branch, reading) = read(&slug);
@@ -351,7 +353,7 @@ pub fn watch_pass() -> Vec<String> {
         }
         Ok(said)
     });
-    said.unwrap_or_else(|why| vec![format!("could not keep what CI said: {why}")])
+    said.map_err(|why| format!("could not keep what CI said: {why}"))
 }
 
 /// What the Inbox is told about one repository's CI: a red commit. `queue::ci_rows` makes each a
@@ -586,7 +588,7 @@ mod tests {
             ]),
         );
 
-        let said = watch_pass();
+        let said = watch_pass().unwrap();
         let red: Vec<Alert> = alerts();
         assert_eq!(red.len(), 1, "one red commit is one row: {red:?}");
         assert_eq!(red[0].slug, "acme/web");
@@ -602,7 +604,7 @@ mod tests {
         );
 
         // The same red commit, read again: still one row, and nothing new said.
-        let again = watch_pass();
+        let again = watch_pass().unwrap();
         assert_eq!(
             alerts().len(),
             1,
@@ -621,7 +623,7 @@ mod tests {
                 run("clippy", GREEN, "completed", Some("success")),
             ]),
         );
-        let cleared = watch_pass();
+        let cleared = watch_pass().unwrap();
         assert!(
             alerts().is_empty(),
             "a passing commit leaves a row: {:?}",
@@ -649,7 +651,7 @@ mod tests {
         let (_lock, _home, _env) = fleet(&api);
 
         api.answer_with(CHECKS, 200, &runs(&[]));
-        watch_pass();
+        watch_pass().unwrap();
         assert!(alerts().is_empty(), "a repository with no CI shows a row");
 
         api.answer_with(
@@ -657,7 +659,7 @@ mod tests {
             200,
             &runs(&[run("test", RED, "completed", Some("failure"))]),
         );
-        watch_pass();
+        watch_pass().unwrap();
         api.answer_with(
             CHECKS,
             200,
@@ -666,14 +668,14 @@ mod tests {
                 run("lint", GREEN, "completed", Some("success")),
             ]),
         );
-        watch_pass();
+        watch_pass().unwrap();
         assert_eq!(
             alerts().iter().map(|a| a.slug.as_str()).collect::<Vec<_>>(),
             ["acme/web"],
             "a commit still running cleared the red one"
         );
         api.answer_with(CHECKS, 200, &runs(&[]));
-        watch_pass();
+        watch_pass().unwrap();
         assert_eq!(
             alerts().len(),
             1,
@@ -697,8 +699,8 @@ mod tests {
 
         // Unreadable on its own: no row at all.
         api.answer_with(CHECKS, 401, r#"{"message":"Bad credentials"}"#);
-        let first = watch_pass();
-        let second = watch_pass();
+        let first = watch_pass().unwrap();
+        let second = watch_pass().unwrap();
         assert!(
             alerts().is_empty(),
             "unreadable CI made a row: {:?}",
@@ -713,13 +715,13 @@ mod tests {
             200,
             &runs(&[run("test", RED, "completed", Some("failure"))]),
         );
-        watch_pass();
+        watch_pass().unwrap();
         api.answer_with(
             CHECKS,
             403,
             r#"{"message":"Resource not accessible by personal access token"}"#,
         );
-        watch_pass();
+        watch_pass().unwrap();
         let now = alerts();
         assert_eq!(
             now.iter().map(|a| a.headline.as_str()).collect::<Vec<_>>(),
@@ -742,7 +744,7 @@ mod tests {
             200,
             &runs(&[run("test", GREEN, "completed", Some("success"))]),
         );
-        watch_pass();
+        watch_pass().unwrap();
         assert!(alerts().is_empty(), "{:?}", alerts());
         assert!(not_watched().is_empty(), "{:?}", not_watched());
     }
@@ -878,9 +880,32 @@ mod tests {
         };
         let kept = Watches::from([("acme/web".to_string(), red)]);
         std::fs::write(watch_path(), serde_json::to_vec(&kept).unwrap()).unwrap();
-        watch_pass();
+        watch_pass().unwrap();
         let now = watches();
         assert_eq!(now.keys().collect::<Vec<_>>(), ["acme/site"]);
         assert_eq!(now["acme/site"].failing.as_ref().unwrap().sha, "abc");
+    }
+
+    /// **A repo list that cannot be read clears no red commit** (SKEIN-2174): the row stays, nothing
+    /// is asked, and the pass says why.
+    ///
+    /// What would make it fail: the list read as no repos, whose watches are dropped.
+    #[test]
+    fn a_repo_list_that_cannot_be_read_keeps_the_red_row() {
+        let _hold = crate::github::HoldClear::new();
+        let api = github();
+        let (_lock, home, _env) = fleet(&api);
+        api.answer_with(
+            CHECKS,
+            200,
+            &runs(&[run("clippy", RED, "completed", Some("failure"))]),
+        );
+        watch_pass().unwrap();
+        assert_eq!(alerts().len(), 1);
+
+        std::fs::write(crate::state::home::repos(&home), "[ {").unwrap();
+        let why = watch_pass().expect_err("a pass over a list nobody could read");
+        assert!(why.contains("cannot read your repo list"), "{why}");
+        assert_eq!(alerts().len(), 1, "the red commit's row went away");
     }
 }

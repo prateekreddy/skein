@@ -44,8 +44,11 @@ pub(crate) fn forget_turn_state(name: &str) {
 ///
 /// What building it has to say about the box's mount cover goes to this process's stderr; see
 /// [`session_script_telling`] for a caller whose stderr is nobody's screen.
+///
+/// For the tests that launch a box by hand; a start keeps the refusal ([`BoxSpec::for_box`]).
 pub fn session_script(name: &Name, session: &str, agent_command: &str) -> String {
     session_script_telling(name, session, agent_command, &mut say_on_stderr)
+        .unwrap_or_else(|why| panic!("{name} cannot be started: {why}"))
 }
 
 /// [`session_script`], handing what [`mount_manifest`] has to say to `tell` (SKEIN-1837): the
@@ -55,8 +58,8 @@ pub fn session_script_telling(
     session: &str,
     agent_command: &str,
     tell: &mut dyn FnMut(&str),
-) -> String {
-    BoxSpec::for_box(name, tell).render(name, session, agent_command)
+) -> Result<String, String> {
+    Ok(BoxSpec::for_box(name, tell)?.render(name, session, agent_command))
 }
 
 /// The fleet's mount set, one host path per line, for the launcher to cover.
@@ -93,13 +96,16 @@ pub fn session_script_telling(
 /// narrower than "everything" and much worse than "nothing", and a message that overstates it is
 /// one a reader learns to discount. `tests/isolation_bwrap/` asserts both halves against real
 /// bwrap rather than leaving this paragraph to be believed.
-pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {
-    if repo_for_box(name).is_none() {
+///
+/// **`Err` when the box's repo cannot be told** (SKEIN-2174): an empty manifest is a box with no
+/// cover, which nobody chose for it.
+pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> Result<String, String> {
+    if repo_for_box(name)?.is_none() {
         tell(&uncovered_box(name));
-        return String::new();
+        return Ok(String::new());
     }
     let mut out = String::new();
-    for mount in fleet_serve_mounts_telling(tell) {
+    for mount in fleet_serve_mounts_telling(tell)? {
         if mount.contains('\n') {
             tell(&unmountable_path(&mount));
             continue;
@@ -107,7 +113,7 @@ pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {
         out.push_str(&mount);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 /// What a box's mount cover amounts to — the one fact `box-session.sh` announces at start.
@@ -160,14 +166,16 @@ impl Exposure {
 /// way to guarantee that and is the wrong one here — `mount_manifest` narrates, deliberately, and
 /// this is read every time somebody opens a settings panel. So the agreement is asserted instead,
 /// in both directions, by `what_a_panel_is_told_about_a_cover_is_what_the_launcher_will_do`.
-pub fn box_exposure(name: &Name) -> Exposure {
+///
+/// `Err` when its repo cannot be told: it is then neither, and no start of it goes on.
+pub fn box_exposure(name: &Name) -> Result<Exposure, String> {
     if box_is_privileged(name) {
-        return Exposure::Workshop;
+        return Ok(Exposure::Workshop);
     }
-    match repo_for_box(name).is_none() {
+    Ok(match repo_for_box(name)?.is_none() {
         true => Exposure::Uncovered,
         false => Exposure::Covered,
-    }
+    })
 }
 
 /// Refuse to start a box that would come up with no mount cover, unless somebody has said to.
@@ -191,7 +199,13 @@ pub fn box_exposure(name: &Name) -> Exposure {
 /// flag to un-set, because [`uncovered_is_allowed`] is only ever read for a box that is still
 /// uncovered.
 pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
-    if box_exposure(name) != Exposure::Uncovered || uncovered_is_allowed(name) {
+    let exposure = box_exposure(name).map_err(|why| {
+        format!(
+            "{why}, so skein cannot tell which mounts are {name}'s own and has not started it. Its \
+             files are as they were. Start it again once that is mended"
+        )
+    })?;
+    if exposure != Exposure::Uncovered || uncovered_is_allowed(name) {
         return Ok(());
     }
     Err(format!(
@@ -1362,6 +1376,9 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     if start_in_progress(name) {
         return Some(being_made(name));
     }
+    if let Some(why) = crate::place::record_unread(name) {
+        return Some(format!("{why}.\r\n"));
+    }
     // Only speak when sbx has answered at least once. `None` is "cannot tell", and refusing a
     // terminal on that would be worse than letting sbx speak for itself.
     //
@@ -1564,7 +1581,7 @@ pub fn ensure_box_session_telling(
     if !has_tree {
         return start_without_checkout(name, &record, tell).map(|()| Opened::AsItWas);
     }
-    let repo = repo_for_box(name);
+    let repo = repo_for_box(name)?;
     Start {
         purpose: record.purpose,
         sandbox: record.sandbox.clone(),
@@ -1743,7 +1760,7 @@ fn start_without_checkout(
     // Kept as a failed start, as `start_box` keeps its own.
     let kept = |why: &String| remember_start_failure(name, why);
     refuse_if_uncovered(name).inspect_err(kept)?;
-    let repo = repo_for_box(name).ok_or_else(|| {
+    let repo = repo_for_box(name).inspect_err(kept)?.ok_or_else(|| {
         format!(
             "box {name} has no checkout in {} and belongs to no registered repository, so there \
              is nothing to start it from. Add a repo registers its repository; opening this tab \
@@ -1848,7 +1865,9 @@ fn box_progress_script(name: &Name) -> String {
 /// The box's checkout and not the repo's mirror: a branch is what the box builds, and a branch that
 /// adds a `package.json` is a node project in that box before it is one on the default branch.
 pub fn box_kinds(name: &Name) -> Option<Vec<String>> {
-    if let Some(chosen) = crate::repos::repo_for_box(name).and_then(|r| r.kinds) {
+    // When its repo cannot be told, by the checkout, as with no choice made.
+    let repo = crate::repos::repo_for_box(name).ok().flatten();
+    if let Some(chosen) = repo.and_then(|r| r.kinds) {
         return Some(chosen);
     }
     crate::repos::kinds_in_dir(&std::path::Path::new(&box_root(name)).join("tree"))
@@ -2981,24 +3000,26 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            box_exposure(&crate::util::Name::new("web-main").unwrap()),
+            box_exposure(&crate::util::Name::new("web-main").unwrap()).unwrap(),
             Exposure::Covered,
             "a box whose name matches a registered repo reads as uncovered, so the cockpit would \
              warn about every ordinary box and the warning would stop meaning anything"
         );
         assert!(
-            !mount_manifest("web-main", &mut |_| {}).is_empty(),
+            !mount_manifest("web-main", &mut |_| {}).unwrap().is_empty(),
             "the panel and the launcher disagree: `covered`, over an empty manifest"
         );
 
         assert_eq!(
-            box_exposure(&crate::util::Name::new("adrift-main").unwrap()),
+            box_exposure(&crate::util::Name::new("adrift-main").unwrap()).unwrap(),
             Exposure::Uncovered,
             "a box matching no repository reads as covered — which is the state SKEIN-836 found, \
              where nothing anywhere distinguished it from a covered box"
         );
         assert!(
-            mount_manifest("adrift-main", &mut |_| {}).is_empty(),
+            mount_manifest("adrift-main", &mut |_| {})
+                .unwrap()
+                .is_empty(),
             "the panel and the launcher disagree: `uncovered`, over a manifest with mounts in it"
         );
 
@@ -3006,13 +3027,15 @@ mod tests {
         // `set_box_privileged`, so this also proves the two read the same declared file.
         set_box_privileged(&crate::util::Name::new("adrift-main").unwrap(), true).unwrap();
         assert_eq!(
-            box_exposure(&crate::util::Name::new("adrift-main").unwrap()),
+            box_exposure(&crate::util::Name::new("adrift-main").unwrap()).unwrap(),
             Exposure::Workshop,
             "the workshop box is reported as an accident, which is the one distinction the two \
              banners exist to keep"
         );
         assert_eq!(
-            box_exposure(&crate::util::Name::new("adrift-main").unwrap()).spelled(),
+            box_exposure(&crate::util::Name::new("adrift-main").unwrap())
+                .unwrap()
+                .spelled(),
             "workshop"
         );
     }

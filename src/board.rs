@@ -165,8 +165,13 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
             let dir = crate::place::shared_record(&name)
                 .map(|p| p.tree)
                 .unwrap_or_default();
-            // The repo this box belongs to (if any), used for grouping + branch fallback.
-            let repo = repo_for_box(&name);
+            // The repo this box belongs to (if any), used for grouping + branch fallback. While the
+            // repo list cannot be read, the one the box's own record names, so that the box stays
+            // under its repo.
+            let repo = match repo_for_box(&name) {
+                Ok(repo) => repo.map(|repo| repo.id),
+                Err(_) => crate::fleet::made_in_repo(&name),
+            };
             // Runtime resolution mirrors branch resolution: the launch spec records the per-box
             // pick, and the fleet's default is the rest. sbx used to lead this list with the agent
             // that created the box's own sandbox — a box does not have one.
@@ -351,7 +356,7 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
                 waiting_since,
                 working_since,
                 dir: shorten(&dir),
-                repo: repo.as_ref().map(|rp| rp.id.clone()).unwrap_or_default(),
+                repo: repo.clone().unwrap_or_default(),
                 agent,
                 diff: said.diff.clone(),
                 headline,
@@ -1622,7 +1627,7 @@ mod tests {
         .unwrap();
         let name = crate::util::Name::new("demo-task").unwrap();
         assert!(
-            crate::repos::repo_for_box("demo-task").is_some(),
+            crate::repos::repo_for_box("demo-task").unwrap().is_some(),
             "the box has no repository, so the relaunch would not provision it"
         );
         fs::create_dir_all(root.join("demo-task")).unwrap();

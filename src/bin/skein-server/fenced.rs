@@ -39,7 +39,7 @@ pub(super) async fn api_fleet_owner() -> Json<serde_json::Value> {
         Standing::Fenced(owner) => serde_json::json!({
             "fenced": true,
             "claim": fence::claim_command(&owner),
-            "this_fleet": fence::fleet_id_here(),
+            "this_fleet": fence::fleet_id_here().ok().flatten(),
             "heard_secs_ago": fence::last_heard(&home, &owner),
             "heard_every_secs": fence::BEAT_EVERY.as_secs(),
             "stepped_back_at": fence::stepped_back_at(),

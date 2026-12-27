@@ -23,7 +23,8 @@ use serde::Serialize;
 pub struct Status {
     /// What the take-over page calls this machine ([`crate::fence::machine_name`]).
     pub machine: String,
-    /// The fleet's id, absent until the fleet has one ([`crate::fence::fleet_id_here`]).
+    /// The fleet's id, absent until the fleet has one that can be read
+    /// ([`crate::fence::fleet_id_here`]).
     pub fleet_id: Option<String>,
     /// `std::env::consts::ARCH`: a job built for one architecture is not sent to another.
     pub arch: &'static str,
@@ -38,7 +39,7 @@ pub fn status() -> Status {
     let config = crate::config::load_config();
     Status {
         machine: crate::fence::machine_name(),
-        fleet_id: crate::fence::fleet_id_here(),
+        fleet_id: crate::fence::fleet_id_here().ok().flatten(),
         arch: std::env::consts::ARCH,
         holds_repos: config.holds_repos,
         takes_jobs: config.takes_jobs,

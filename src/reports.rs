@@ -1523,7 +1523,7 @@ mod tests {
         }
         put("api", "status/api-main.json");
 
-        let done = crate::probes::clear_stores(|_| true);
+        let done = crate::probes::clear_stores(|_| true).unwrap();
         assert_eq!(done.moved, 1, "{done:?}");
         let said = done.left.iter().filter(|s| s.contains("another repo"));
         assert_eq!(said.count(), others.len(), "{done:?}");
@@ -1573,7 +1573,7 @@ mod tests {
                 symlink(beside.join("file"), own.join(linked)).unwrap();
             }
             let before = crate::boxfile::swap::tree(&beside);
-            crate::probes::clear_stores(|_| true);
+            crate::probes::clear_stores(|_| true).unwrap();
             assert_eq!(crate::boxfile::swap::tree(&beside), before, "{linked:?}");
         }
     }

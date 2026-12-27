@@ -206,9 +206,10 @@ pub(super) struct CreateBox {
 /// get wrong. A suggestion reserves nothing: two dialogs offered the same name meet the create's
 /// 409 rather than one box.
 pub(super) async fn api_suggest_box_name(Path(id): Path<String>) -> Answer<serde_json::Value> {
-    answered(missing, move || {
-        if !skein::repos::load_repos().iter().any(|r| r.id == id) {
-            return Err("no registered repo by that id");
+    answered(std::convert::identity, move || {
+        let repos = skein::repos::load_repos().map_err(failed)?;
+        if !repos.iter().any(|r| r.id == id) {
+            return Err(missing("no registered repo by that id"));
         }
         let short = skein::fleet::suggest_short_name(&id);
         let key = skein::fleet::box_key(&id, &short);

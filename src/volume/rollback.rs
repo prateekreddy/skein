@@ -306,7 +306,7 @@ fn hold_of(home: &Path, mine: &str) -> Result<(Owner, Option<Owner>), String> {
 /// supplies the fleet's own, as it supplies `send-repo` its stop (`repos::archive_for_move`).
 pub trait Boxes {
     /// The boxes running now.
-    fn running(&self) -> Vec<String>;
+    fn running(&self) -> Result<Vec<String>, String>;
     /// Whether `name` is between turns with nothing open (`fleet::idle::idle`).
     fn idle(&self, name: &str) -> Idle;
     /// End every process in `name`, as a box's own Stop does (`sandbox::stop_box`).
@@ -357,7 +357,7 @@ pub(super) fn quiesce(
         let mut told = Vec::new();
         loop {
             let busy: Vec<String> = boxes
-                .running()
+                .running()?
                 .into_iter()
                 .filter(|name| boxes.idle(name) != Idle::Idle)
                 .collect();
@@ -379,7 +379,7 @@ pub(super) fn quiesce(
         }
     }
     boxes.hold_starts(words.hold)?;
-    let running = boxes.running();
+    let running = boxes.running()?;
     for name in &running {
         boxes.stop(name).map_err(|why| {
             format!(
@@ -388,7 +388,7 @@ pub(super) fn quiesce(
             )
         })?;
     }
-    let still = boxes.running();
+    let still = boxes.running()?;
     if !still.is_empty() {
         return Err(format!(
             "{} still running after being stopped, so {}. Stop {}, then run this again.",
@@ -528,7 +528,7 @@ pub fn migrate_rollback(
 ) -> Result<String, String> {
     let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
-    let mine = fence::fleet_id_here().ok_or_else(|| {
+    let mine = fence::fleet_id_here()?.ok_or_else(|| {
         "this fleet has no id, so no move arrived at it and there is nothing to roll back. \
          Nothing changed."
             .to_string()
@@ -677,8 +677,13 @@ fn file_runs(home: &Path) -> Vec<String> {
             continue;
         };
         // A visiting box's repo is another machine's, and has no directory here.
-        let repo = crate::repos::repo_for_box(name.as_str()).filter(|r| !r.store.is_empty());
-        if let Some(Err(why)) = repo.map(|r| crate::reports::file_run(home, &r.id, &name)) {
+        let filed = crate::repos::repo_for_box(name.as_str()).and_then(|repo| {
+            match repo.filter(|r| !r.store.is_empty()) {
+                Some(r) => crate::reports::file_run(home, &r.id, &name),
+                None => Ok(()),
+            }
+        });
+        if let Err(why) = filed {
             failed.push(format!("{name}: {why}"));
         }
     }
@@ -734,8 +739,8 @@ mod tests {
     }
 
     impl Boxes for Fake {
-        fn running(&self) -> Vec<String> {
-            self.up.borrow().clone()
+        fn running(&self) -> Result<Vec<String>, String> {
+            Ok(self.up.borrow().clone())
         }
         fn idle(&self, name: &str) -> Idle {
             let mut busy = self.busy_for.borrow_mut();
@@ -796,7 +801,7 @@ mod tests {
             log.contains(&"stop busy-one".to_string())
                 && log.contains(&"stop calm-one".to_string())
         );
-        assert!(fake.running().is_empty());
+        assert!(fake.running().unwrap().is_empty());
         assert_eq!(
             said,
             ["Stopped boxes busy-one and calm-one, so nothing writes here while the work is set aside."]

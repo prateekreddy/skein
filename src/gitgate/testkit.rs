@@ -50,7 +50,7 @@ pub(super) fn repo_has_an_identity(repo_id: &str, slug: &str) {
         Ok(ids.identities[0].id.clone())
     })
     .expect("an identity");
-    let mut repos = crate::repos::load_repos();
+    let mut repos = crate::repos::load_repos().unwrap();
     repos.retain(|r| r.id != repo_id);
     repos.push(crate::repos::Repo {
         id: repo_id.into(),

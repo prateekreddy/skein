@@ -19,7 +19,8 @@ pub(super) fn box_goes_without_identity(box_name: &str) -> bool {
     match box_own_identity(box_name) {
         RepoIdentity::Declined => true,
         RepoIdentity::Assigned(_) | RepoIdentity::Unread(_) => false,
-        _ => crate::repos::repo_for_box(box_name).is_some_and(|r| r.machine_only),
+        // The list was read just now, for the answer above.
+        _ => crate::repos::repo_for_box(box_name).is_ok_and(|r| r.is_some_and(|r| r.machine_only)),
     }
 }
 
@@ -51,11 +52,12 @@ pub fn repo_slug(repo: &crate::repos::Repo) -> Option<String> {
 ///
 /// Empty is not "everything": [`crate::fleet::session_script`] passes it through to the launcher,
 /// which places no own-repo token when it is empty, so an unknown repo is a box with no write
-/// credential of its own. That is the right failure for a repo with no GitHub remote.
-pub fn box_repo_slug(box_name: &str) -> String {
-    crate::repos::repo_for_box(box_name)
+/// credential of its own. That is the right failure for a repo with no GitHub remote. It is not one
+/// for a repo that cannot be told, which is `Err`: such a box keeps what it has ([`refresh_tokens`]).
+pub fn box_repo_slug(box_name: &str) -> Result<String, String> {
+    Ok(crate::repos::repo_for_box(box_name)?
         .and_then(|r| repo_slug(&r))
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// What scoping is actually doing, as this module understands it.
