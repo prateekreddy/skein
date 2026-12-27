@@ -459,7 +459,7 @@ function repoMoveRows(mv) {
   } else {
     const c = m.copy;
     const disk = !c ? "Measuring the copy here…" : c.error ? `Could not list the copy here: ${c.error}` : `The copy here takes ${c.size} of disk, in ${c.paths.length} place${c.paths.length === 1 ? "" : "s"}.`;
-    html += `<span class="rpwhen" id="rpmvdisk">${esc(disk)}</span>`
+    html += `<span class="rpwhen" id="rpmvdisk">${esc(disk)}</span>` + repoMoveLeftHtml(c && c.only_here, "rpmvleft")
       + `<div class="rpmvbtns"><button type="button" class="btn" id="rpmvback">${esc(mv.back.button)}…</button>`
       + `<button type="button" class="btn danger" id="rpmvdel">${esc(mv.del.button)}…</button></div>`
       + `<span class="rpwhen">${esc(mv.again)}</span>`
@@ -535,7 +535,7 @@ function renderRepoMoveBox() {
     body += !c ? `<div class="dim">Listing the copy here…</div>`
       : c.error ? `<div class="rpsaid bad">Could not list the copy here: ${esc(c.error)}</div>`
       : `<div class="rplose" id="rpmvpaths">${c.paths.map(p => `<div class="rplrow" data-path="${esc(p.path)}"><span class="mono rpmvpath">${esc(p.path)}</span><span class="mono dim">${esc(p.size)}</span></div>`).join("")}</div>`
-        + `<div id="rpmvtotal">${esc(c.size)} in all. ${esc(a.kept)}</div>`;
+        + `<div id="rpmvtotal">${esc(c.size)} in all. ${esc(a.kept)}</div>` + repoMoveLeftHtml(c.only_here, "rpmvonly");
   } else {
     body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
   }

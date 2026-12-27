@@ -27,18 +27,20 @@ use super::bundle::{
     hex, BoxNote, BundleReader, DockerNote, LeftOut, Manifest, RepoNote, Stop, FORMAT,
     KIND_MANIFEST,
 };
-use super::plan::plain;
+use super::plan::{never_moves, plain};
 use super::receive::{clear_stage, parse, walk_units, write_receipt, Landing, Receipt};
 use super::send::{
-    box_build_output, box_caches, box_reports, check_destination, left_out_text, real_dir,
-    sorted_names, tar_path, write_bundle, Root, Unit, Written,
+    box_build_output, box_caches, box_reports, check_destination, is_git_dir, left_out_text,
+    of_the_work, real_dir, sorted_names, tar_path, write_bundle, Root, Unit, Written, GIT_NAMED,
 };
 use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
 use crate::boxgit::{rewrite_config, CHECKOUT_CONFIG};
 use crate::config::skein_home;
-use crate::repos::{arrival_code, load_repos, repo_for_box, update_repos, Arrival, Repo};
+use crate::repos::{
+    arrival_code, cut_short, load_repos, repo_for_box, update_repos, Arrival, Repo,
+};
 use crate::state::belongs::{self, Moves, Part, Whose};
-use crate::util::{bounded_output, fleet_root, resolved, valid_name, write_atomic};
+use crate::util::{fleet_root, output_while_heard, resolved, valid_name, write_atomic};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -450,10 +452,16 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         .find(|c| !repo.sync_connection.is_empty() && c.id == repo.sync_connection)
         .map(|c| c.gateway_url)
         .unwrap_or_default();
+    let mut row = repo.clone();
+    // What an earlier pack of this move left is this machine's to say, and a skein that does not
+    // know the field would refuse the bundle ([`said_and_not_known`]).
+    if let Some(on) = row.moving.as_mut() {
+        on.left = None;
+    }
     let note = RepoNote {
-        row: repo.clone(),
+        row,
         boxes: boxes.clone(),
-        home,
+        home: home.clone(),
         fleet_root: resolved(&fleet_root()),
         gateway,
         home_spelled: skein_home().to_string_lossy().into_owned(),
@@ -487,7 +495,12 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     // (`crate::repos::confirm_arrival`).
     let bundle = bundle_id_of(&target)?;
     let at = repo.moving.map(|m| m.at).unwrap_or_default();
-    crate::repos::update_move(id, &at, |on| on.bundle = bundle)?;
+    let left = of_the_work(&closing.left_out);
+    let left = left
+        .iter()
+        .map(|tar| path_here(&home, tar).display().to_string());
+    let left = cut_short(left.collect());
+    crate::repos::update_move(id, &at, |on| (on.bundle, on.left) = (bundle, Some(left)))?;
     let boxes_said = match boxes.len() {
         0 => "no boxes".to_string(),
         n => format!("{n} box(es): {}", boxes.join(", ")),
@@ -505,6 +518,58 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         closing.units.len(),
         left_out_text(&closing.left_out),
     ))
+}
+
+/// Where what a bundle names `tar` is on this machine, whose home is `home`.
+fn path_here(home: &str, tar: &str) -> PathBuf {
+    match tar.split_once('/') {
+        Some(("fleet", rest)) => Path::new(&fleet_root()).join(rest),
+        Some(("home", rest)) => Path::new(home).join(rest),
+        _ => PathBuf::from(tar),
+    }
+}
+
+/// **What of the work of `id`, a repo moved from here, did not go with it**, by its path here
+/// ([`crate::repos::Move::left`]), so that the person has it before the copy here is deleted. A skein
+/// that did not write that left behind, in silence, whatever [`never_moves`] names: that is looked
+/// for in each of `boxes`' checkouts and in the repo's store.
+pub fn only_here(id: &str, boxes: &[String]) -> Result<Vec<String>, String> {
+    let fleet = PathBuf::from(fleet_root());
+    let Some(repo) = load_repos().into_iter().find(|r| r.id == id) else {
+        return Ok(Vec::new());
+    };
+    let left = match repo.moving.and_then(|on| on.left) {
+        Some(left) => left,
+        None => {
+            let mut found = Vec::new();
+            for key in boxes {
+                named_as_credentials(&fleet.join(key).join("tree"), false, &mut found);
+            }
+            named_as_credentials(Path::new(&repo.store), false, &mut found);
+            cut_short(found)
+        }
+    };
+    // A deletion that stopped partway took whole boxes.
+    let stands = |path: &String| match Path::new(path).strip_prefix(&fleet) {
+        Ok(rest) => (rest.components().next()).is_none_or(|key| fleet.join(key).exists()),
+        Err(_) => true,
+    };
+    Ok(left.into_iter().filter(stands).collect())
+}
+
+/// Every path under `dir` that [`never_moves`] names, but for what the person names in git's own
+/// directories.
+fn named_as_credentials(dir: &Path, by_git: bool, found: &mut Vec<String>) {
+    let git_dir = is_git_dir(dir);
+    for name in sorted_names(dir).unwrap_or_default() {
+        let path = dir.join(&name);
+        let by_git = by_git || (git_dir && GIT_NAMED.iter().any(|dir| name == OsStr::new(dir)));
+        if !by_git && never_moves(&name, dir) {
+            found.push(plain(&path.to_string_lossy()));
+        } else if real_dir(&path) {
+            named_as_credentials(&path, by_git, found);
+        }
+    }
 }
 
 /// **What the manifest `payload` says of its repo and boxes that `note`, read from it, does not
@@ -710,12 +775,13 @@ impl Landing for Import {
 
 /// **Why this machine would refuse to import repo `id` with `boxes`, before a byte of it is sent**
 /// (`docs/designs/move-a-repo.md` §1): its Holds repos and boxes switch is off, it already has the
-/// repo or files of it or its boxes, or the disk either half lands on has less free than that half
-/// needs. The same checks [`receive_repo`] makes once the bundle is here, asked by the machine it
+/// repo or files of it or its boxes, its boxes cannot land here ([`cannot_land`], `their_root` their
+/// fleet root), or the disk either half lands on has less free than that half needs. The same checks [`receive_repo`] makes once the bundle is here, asked by the machine it
 /// leaves so that a refusal stops nothing there. `None` when it would go ahead.
 pub fn import_refusal(
     id: &str,
     boxes: &[String],
+    their_root: &str,
     home_bytes: u64,
     fleet_bytes: u64,
 ) -> Option<String> {
@@ -727,6 +793,12 @@ pub fn import_refusal(
         return Some(format!(
             "{machine} was asked to take a repo whose name it cannot use."
         ));
+    }
+    // A machine that does not say its fleet root is refused by the import, as it was.
+    if !their_root.is_empty() {
+        if let Some(why) = cannot_land(id, boxes, their_root) {
+            return Some(format!("{why} So {id} was not moved to {machine}."));
+        }
     }
     if load_repos().iter().any(|r| r.id == id) {
         return Some(format!(
@@ -775,6 +847,29 @@ pub fn import_refusal(
         }
     }
     None
+}
+
+/// Why `boxes`, which ran under the fleet root `their_root`, can never be boxes of `id` here, however
+/// they are carried: one that is not named as a box of `id`, or a fleet root that is not this one's.
+fn cannot_land(id: &str, boxes: &[String], their_root: &str) -> Option<String> {
+    let of_id = |key: &str| valid_name(key) && key.starts_with(&format!("{id}-"));
+    if let Some(key) = boxes.iter().find(|key| !of_id(key)) {
+        return Some(format!(
+            "{:?} is not the name of a box of {id}, which begins with {id}-.",
+            plain(key)
+        ));
+    }
+    let fleet = fleet_root();
+    // A repo with no boxes places nothing under the fleet root, so where the two machines keep
+    // their boxes does not matter to it.
+    (!boxes.is_empty() && resolved(&fleet) != resolved(their_root)).then(|| {
+        format!(
+            "{id}'s boxes ran under {} and this machine's boxes run under {fleet}. A box's checkout \
+             must land at the path it had, or its git worktrees point at nothing. Run both \
+             machines with the same fleet root.",
+            plain(their_root)
+        )
+    })
 }
 
 /// What of repo `id` or its boxes is already on this machine, said as the refusal says it.
@@ -1032,28 +1127,8 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             plain(&id)
         ));
     }
-    if let Some(key) = note
-        .boxes
-        .iter()
-        .find(|key| !valid_name(key) || !key.starts_with(&format!("{id}-")))
-    {
-        return Err(format!(
-            "{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \
-             {id} again on the machine it left, with Move to another machine… on its page, and \
-             import that file.",
-            plain(key)
-        ));
-    }
-    let fleet = fleet_root();
-    // A repo with no boxes places nothing under the fleet root, so where the two machines keep
-    // their boxes does not matter to it.
-    if !note.boxes.is_empty() && resolved(&fleet) != resolved(&note.fleet_root) {
-        return Err(format!(
-            "{id}'s boxes ran under {} and this machine's boxes run under {fleet}. A box's checkout \
-             must land at the path it had, or its git worktrees point at nothing, so nothing was \
-             imported. Run both machines with the same fleet root.",
-            plain(&note.fleet_root)
-        ));
+    if let Some(why) = cannot_land(&id, &note.boxes, &note.fleet_root) {
+        return Err(format!("{file}: {why} Nothing was imported."));
     }
     let import = Import::here(&id, &note.boxes);
     let bundle_id = hex(&digest);
@@ -1405,28 +1480,37 @@ fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
 }
 
 /// **Check the copy here before it is registered** (`docs/designs/move-a-repo.md` §6): every unit
-/// was checked by its hash as it landed; then `git fsck` of the mirror, which is skein's own
-/// repository, and every box's branch heads against those the bundle recorded. Answers what was
+/// was checked by its hash as it landed; then every object of the mirror, which is skein's own
+/// repository, read by git, and every box's branch heads against those the bundle recorded. Answers what was
 /// checked, as the import's report says it.
 fn check_copy(note: &RepoNote, import: &Import) -> Result<String, String> {
     let mirror = crate::state::home::repo_mirror(&import.home, &import.id);
     let fsck = if mirror.join("HEAD").is_file() && mirror.join("objects").is_dir() {
+        // Every object its refs reach, read and hashed. Not `git fsck`, which also fails a commit
+        // of long ago that was written badly, though git clones and fetches it (SKEIN-2159).
         let mut command = Command::new("git");
         command
             .arg("-C")
             .arg(&mirror)
-            .args(["fsck", "--no-progress"])
+            .args(["rev-list", "--all", "--objects", "--verify-objects"])
+            .args(["--quiet", "--progress=Checking"])
             .env("GIT_TERMINAL_PROMPT", "0");
-        let out = bounded_output(&mut command, "git fsck", Duration::from_secs(600))?;
+        // It says how far it is, so a mirror of any size has the time it takes.
+        let out = output_while_heard(&mut command, Duration::from_secs(600))?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
-            let first: Vec<&str> = said.lines().take(3).collect();
+            // Its progress is on the same stream, each step of it after a carriage return.
+            let first: Vec<&str> = said
+                .split(['\n', '\r'])
+                .filter(|l| !l.trim().is_empty() && !l.starts_with("Checking"))
+                .take(3)
+                .collect();
             return Err(format!(
-                "git fsck found its mirror damaged ({})",
+                "git found its mirror damaged ({})",
                 plain(&first.join("; "))
             ));
         }
-        "git fsck of its mirror found nothing wrong"
+        "git read every object of its mirror and found nothing wrong"
     } else {
         "it has no mirror to check, and its first box start makes one"
     };
@@ -1589,12 +1673,36 @@ mod tests {
             ..Receipt::default()
         };
         import.save(&receipt).unwrap();
-        assert_eq!(import_refusal("web", &import.boxes, 0, 0), None);
+        assert_eq!(import_refusal("web", &import.boxes, "", 0, 0), None);
 
         receipt.complete = false;
         import.save(&receipt).unwrap();
-        let why = import_refusal("web", &import.boxes, 0, 0).expect("part of an import is here");
+        let why =
+            import_refusal("web", &import.boxes, "", 0, 0).expect("part of an import is here");
         assert!(why.contains("holds part of an earlier import"), "{why}");
+    }
+
+    /// **Boxes that can never land here are refused before anything is sent** (SKEIN-2159), by the
+    /// check the import makes.
+    ///
+    /// What fails it: [`import_refusal`] not asking [`cannot_land`]: each is taken, and refused
+    /// once the whole repo has been sent.
+    #[test]
+    fn boxes_that_cannot_land_here_are_refused_before_they_are_sent() {
+        let _g = crate::testutil::env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let ask = |key: &str, root: &str| import_refusal("web", &[key.into()], root, 0, 0);
+        let here = fleet.to_string_lossy().into_owned();
+        assert_eq!(ask("web-one", &here), None);
+        assert_eq!(import_refusal("web", &[], "/elsewhere", 0, 0), None);
+        let why = ask("web-one", "/elsewhere").expect("another fleet root was taken");
+        assert!(why.contains("same fleet root"), "{why}");
+        let why = ask("other-one", &here).expect("a box of another repo was taken");
+        assert!(why.contains("is not the name of a box of web"), "{why}");
     }
 
     /// **The row lands archived, with no move of its own, its store under this home, and no

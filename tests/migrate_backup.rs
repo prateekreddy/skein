@@ -132,6 +132,12 @@ fn fixture(tag: &str) -> Fixture {
     write(&tree.join("untracked.txt"), "untracked\n");
     write(&tree.join(".env"), "HAND_MADE=1\n");
     write(&tree.join("target/out.bin"), "built\n");
+    // Work named as a credential is elsewhere (SKEIN-2159).
+    write(&tree.join("src/tokens/colors.json"), "{}\n");
+    write(
+        &tree.join(".venv/certifi/cacert.pem"),
+        "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n",
+    );
     let script = tree.join("run.sh");
     write(&script, "#!/bin/sh\n");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
@@ -289,7 +295,8 @@ fn frame_offsets(bundle: &[u8]) -> Vec<(u8, usize, usize)> {
 }
 
 /// Fails if any carried kind of work differs after the round trip: a mode, a link, a stash, a ref,
-/// a worktree's file, a transcript, or a git-ignored file a person made.
+/// a worktree's file, a transcript, a git-ignored file a person made, or work named as a credential
+/// is elsewhere (`never_moves` asked in a checkout).
 #[test]
 fn a_round_trip_keeps_every_kind_of_work_identical() {
     if !usable() {

@@ -5,7 +5,7 @@
 //! (it runs git, skein does not: a box controls its own `.git/config`), and skein reads the listed
 //! files straight out of the checkout ([`listed`]). A listed path that steps outside the tree, has a
 //! link on the way, or is not a file or a link, is left out and named; so is anything that never
-//! travels in a bundle ([`super::plan::never_moves`]). Each side then has a list of paths, sizes,
+//! travels in a bundle of a checkout ([`super::plan::stays_of_checkout`]). Each side then has a list of paths, sizes,
 //! modification times and permission bits; the far side answers which it lacks ([`lacking`]); only those cross, as a
 //! tar ([`write_tar`]), with their modification times, so cargo's freshness checks hold there and
 //! a second run is incremental.
@@ -117,6 +117,21 @@ fn entry_at(root: &Beneath, path: &str, parts: &[&str]) -> Result<Entry, &'stati
     }
 }
 
+/// Whether the `.pem` that `parts` names under `root` holds nothing private: a link holds nothing.
+fn public(root: &Beneath, path: &str, parts: &[&str]) -> bool {
+    let read = || {
+        let (dir, name) = root.parent_of(parts, false)?;
+        let (file, meta) = dir.open_regular(name)?;
+        if meta.len() > super::plan::PEM_CAP {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        let mut text = Vec::new();
+        file.take(super::plan::PEM_CAP).read_to_end(&mut text)?;
+        Ok(text)
+    };
+    entry_at(root, path, parts).is_ok_and(|e| e.link.is_some()) || super::plan::public_pem(read())
+}
+
 /// The files of a box's checkout at `tree` that a job sends, from the box's own NUL-separated
 /// list of them.
 pub fn listed(tree: &Path, list: &[u8]) -> io::Result<Listed> {
@@ -137,11 +152,12 @@ pub fn listed(tree: &Path, list: &[u8]) -> io::Result<Listed> {
         if !seen.insert(path.to_string()) {
             continue;
         }
-        let mut parent = PathBuf::new();
-        let secret = parts.iter().any(|p| {
-            let never = super::plan::never_moves(OsStr::new(p), &parent);
-            parent.push(p);
-            never
+        let mut within = PathBuf::new();
+        let secret = parts.iter().enumerate().any(|(i, p)| {
+            let public = || i + 1 < parts.len() || public(&root, path, &parts);
+            let stays = super::plan::stays_of_checkout(OsStr::new(p), &within, public);
+            within.push(p);
+            stays
         });
         if secret || parts[0] == ".git" {
             out.left_out
@@ -392,6 +408,54 @@ mod tests {
             .iter()
             .flat_map(|p| [p.as_bytes(), b"\0"].concat())
             .collect()
+    }
+
+    /// **A job takes the checkout's work whatever its name, and none of its private keys**
+    /// (SKEIN-2159). What would make it fail: `never_moves` asked here (`src/tokens/a` stays), a
+    /// `.pem` sent unread (`server.pem` goes), or read through a link (`hidden.pem` tells what is
+    /// outside).
+    #[test]
+    fn a_job_takes_work_named_as_a_credential_and_no_private_key() {
+        let base = crate::testutil::tempdir();
+        let tree = base.join("tree");
+        for dir in ["src/tokens", "x.pem", ".skein/tokens"] {
+            std::fs::create_dir_all(tree.join(dir)).unwrap();
+        }
+        let public = "-----BEGIN CERTIFICATE-----\n";
+        let private = public.replace("CERTIFICATE", "PRIVATE KEY");
+        for (path, text) in [
+            ("src/tokens/a", "a"),
+            ("x.pem/b", "b"),
+            ("ca.pem", public),
+            ("server.pem", private.as_str()),
+            (".skein/tokens/acct", "t"),
+            (".netrc", "t"),
+        ] {
+            std::fs::write(tree.join(path), text).unwrap();
+        }
+        std::fs::create_dir(base.join("outside")).unwrap();
+        std::fs::write(base.join("outside/hidden.pem"), public).unwrap();
+        symlink(base.join("outside"), tree.join("way")).unwrap();
+        symlink("ca.pem", tree.join("link.pem")).unwrap();
+        let list = nul(&[
+            "src/tokens/a",
+            "x.pem/b",
+            "ca.pem",
+            "link.pem",
+            "server.pem",
+            ".skein/tokens/acct",
+            ".netrc",
+            "way/hidden.pem",
+        ]);
+        let got = listed(&tree, &list).unwrap();
+        let goes: Vec<&str> = got.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(goes, ["src/tokens/a", "x.pem/b", "ca.pem", "link.pem"]);
+        assert_eq!(got.left_out.len(), 4, "{:?}", got.left_out);
+        assert!(
+            got.left_out[0].starts_with("server.pem (never leaves"),
+            "{:?}",
+            got.left_out
+        );
     }
 
     /// **The listed files go, with their times; what is not the checkout's, or is a secret, does

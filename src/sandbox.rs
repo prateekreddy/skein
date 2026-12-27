@@ -1349,9 +1349,10 @@ pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived,
 pub fn delete_copy_left_behind(
     id: &str,
     boxes: &[String],
+    only_here: &[String],
     typed: Option<&str>,
 ) -> Result<crate::repos::DeletedCopy, String> {
-    crate::repos::delete_copy(id, boxes, typed, |name| {
+    crate::repos::delete_copy(id, boxes, only_here, typed, |name| {
         if shared_record(name).is_none() {
             return Ok(None);
         }

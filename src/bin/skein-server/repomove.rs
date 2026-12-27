@@ -578,7 +578,8 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// How repo `id`'s move goes: `{stage, file, to, said, bytes, written}`, `written` the bytes of the
+/// How repo `id`'s move goes: `{stage, file, to, said, bytes, written, left}`,
+/// `left` what of the work was not packed ([`Move::left`]) and `written` the bytes of the
 /// file being written now, or of the bundle sent so far once a move to a machine is sending. A move
 /// to a machine whose whole stream has gone reads `check` while the machine imports it, and one
 /// called off is read until the next begins. `null` when there is none.
@@ -630,6 +631,7 @@ pub(super) async fn api_move_progress(Path(id): Path<String>) -> Response {
         "bytes_size": skein::repos::sized(bytes),
         "written": written,
         "written_size": skein::repos::sized(written),
+        "left": on.left.unwrap_or_default(),
     }))
     .into_response()
 }
@@ -772,6 +774,22 @@ pub(super) async fn api_move_file(Path(id): Path<String>) -> Response {
         )
         .body(body)
         .unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())
+}
+
+/// The repo waiting here to start whose arrival's code is `of` this import, and that code. The code is
+/// its bundle's, so another repo that arrives meanwhile is never taken for it (SKEIN-2159).
+fn arrived_with(of: impl Fn(&str) -> bool) -> Option<(String, String)> {
+    skein::repos::reread_repos().into_iter().find_map(|r| {
+        let code = skein::repos::arrival_code(&r.arrival?.bundle);
+        (!code.is_empty() && of(&code)).then_some((r.id, code))
+    })
+}
+
+/// What an import that ended by saying `said` answers the machine that sent it.
+fn landed(said: String) -> Result<link::Landed, String> {
+    let (repo, code) = arrived_with(|code| said.contains(code))
+        .ok_or("the import ended without a repo waiting to start")?;
+    Ok(link::Landed { repo, code, said })
 }
 
 /// Where a sealed file sent to be imported waits for its passphrase: under skein's home, where no
@@ -1062,10 +1080,6 @@ pub(super) async fn api_import_repo(
             .into_response();
     }
     let ran = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
-        let before: Vec<String> = skein::repos::reread_repos()
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
         let mut child = std::process::Command::new(skein_program())
             .arg("receive-repo")
             .arg(&path)
@@ -1100,10 +1114,7 @@ pub(super) async fn api_import_repo(
         }
         let _ = std::fs::remove_file(&path);
         // The command wrote the list; this server's copy of it is up to a second older.
-        let repo = skein::repos::reread_repos()
-            .into_iter()
-            .map(|r| r.id)
-            .find(|id| !before.contains(id));
+        let repo = arrived_with(|code| said.contains(code)).map(|(id, _)| id);
         Ok(serde_json::json!({ "repo": repo, "said": said }))
     })
     .await;
@@ -1171,6 +1182,7 @@ pub(super) async fn api_move_to_machine(
         let room = link::RoomAsk {
             id: id_.clone(),
             boxes: plan.boxes.iter().map(|b| b.key.clone()).collect(),
+            fleet_root: skein::util::resolved(&skein::util::fleet_root()),
             home_bytes: plan.total.bytes + caches + plan.shared.bytes + plan.memories.bytes,
             fleet_bytes: plan.boxes_total.bytes + caches,
         };
@@ -1210,7 +1222,14 @@ pub(super) async fn machine_repo_room(Json(ask): Json<link::RoomAsk>) -> Respons
         }
         skein::repos::reread_repos();
         still_taking(&ask.id).or_else(|| {
-            skein::volume::import_refusal(&ask.id, &ask.boxes, ask.home_bytes, ask.fleet_bytes)
+            let root = &ask.fleet_root;
+            skein::volume::import_refusal(
+                &ask.id,
+                &ask.boxes,
+                root,
+                ask.home_bytes,
+                ask.fleet_bytes,
+            )
         })
     })
     .await
@@ -1310,26 +1329,8 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
     };
     let imported = tokio::task::spawn_blocking(move || {
         let (_whole, _importing) = (whole, importing);
-        let before: Vec<String> = skein::repos::reread_repos()
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
         let said = skein::volume::receive_repo_once(&path.to_string_lossy())?;
-        // The repo the import brought: the row now here that was not before, waiting to start.
-        let row = skein::repos::reread_repos()
-            .into_iter()
-            .find(|r| r.arrival.is_some() && !before.contains(&r.id))
-            .ok_or_else(|| "the import ended without a repo waiting to start".to_string())?;
-        let bundle = row
-            .arrival
-            .as_ref()
-            .map(|a| a.bundle.clone())
-            .unwrap_or_default();
-        Ok::<_, String>(link::Landed {
-            repo: row.id,
-            code: skein::repos::arrival_code(&bundle),
-            said,
-        })
+        landed(said)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -1737,6 +1738,96 @@ mod tests {
         driven_once("[{".into());
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "[{");
         assert!(drive_moves().is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **An import answers with its own repo's code, though another repo arrived meanwhile**
+    /// (SKEIN-2159): that repo's row is before its own in the list.
+    ///
+    /// What would make it fail: the first repo that waits to start taken for the one imported.
+    #[test]
+    fn an_import_answers_with_its_own_repos_code() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2159-two");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let row = |id: &str, bundle: &str| {
+            serde_json::json!({ "id": id, "source": format!("https://example.com/{id}.git"),
+                "store": "/s", "archived": true,
+                "arrival": { "bundle": bundle, "checked_at": "" } })
+        };
+        let (small, big) = ("a".repeat(64), "b".repeat(64));
+        let rows = serde_json::json!([row("small", &small), row("big", &big)]);
+        std::fs::write(skein::state::home::repos(&home), rows.to_string()).unwrap();
+        let code = skein::repos::arrival_code(&big);
+        let got = landed(format!("Imported big.\n  {code}\n")).unwrap();
+        assert_eq!((got.repo.as_str(), got.code), ("big", code));
+        assert!(landed("Imported nothing.".into()).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A repo whose sender went without a word is given up**, with what came of it, and this
+    /// machine no longer says it is taking it in (SKEIN-2159). The connection stays open throughout.
+    ///
+    /// What would make it fail: the machine port waiting for the rest of a body for ever.
+    #[test]
+    fn a_repo_that_stops_arriving_without_a_word_is_given_up() {
+        use skein::machine::{call::Link, pair, tls};
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2159-silent");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let own = skein::state::home::machine(&home);
+        std::fs::create_dir_all(&own).unwrap();
+        let id = pair::identity(&home).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        // Its own peer: the one home has the record of both ends.
+        let peer = serde_json::json!({ "fleet_id": "mini", "name": "mini-01",
+            "address": listener.local_addr().unwrap().to_string(), "paired_at": 0,
+            "fingerprint": id.fingerprint });
+        std::fs::write(own.join("peers.json"), format!("[{peer}]")).unwrap();
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        rt.spawn(super::super::pairing::serve_machine_port(
+            listener,
+            tls::server_config(&id).unwrap(),
+            id.fingerprint.clone(),
+            stopped,
+            vec![(&link::SEND, post(machine_repo_send))],
+            Duration::from_secs(2),
+        ));
+        let peer: pair::Peer = serde_json::from_value(peer).unwrap();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let from = home.clone();
+        let sender = std::thread::spawn(move || {
+            let mut write = |w: &mut dyn std::io::Write| {
+                w.write_all(&[7; 1000])?;
+                w.flush()?;
+                let _ = wait.recv();
+                Err(std::io::Error::other("gone"))
+            };
+            let _ =
+                Link::to(&from, &peer).send_while(&link::SEND, 2000, &mut write, &mut || Ok(()));
+        });
+        let dir = skein::state::home::import_files(&home);
+        let held = || std::fs::read_dir(&dir).map_or(0, |all| all.count());
+        let until = |done: &dyn Fn() -> bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while !done() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done()
+        };
+        let taking = || IMPORTING.load(Ordering::SeqCst) > 0;
+        let began = until(&|| taking() && held() == 1);
+        let ended = until(&|| !taking() && held() == 0);
+        drop(go);
+        sender.join().unwrap();
+        assert!(began, "nothing of it was taken");
+        assert!(ended, "it still waits for the rest");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

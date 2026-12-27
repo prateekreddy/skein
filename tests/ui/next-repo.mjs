@@ -150,6 +150,8 @@ for (const [file, bytes] of [
   [path.join(home, "repos", "gamma", "shared", "notes.md"), 2048],
   [path.join(home, "rules", "gamma.jsonl"), 10],
   [path.join(fleet, "gamma-old", "tree", "f"), 10],
+  // What gamma's move, recorded by an earlier skein, left behind and did not say (SKEIN-2159).
+  [path.join(fleet, "gamma-old", "tree", "tokens", "colors.json"), 10],
   [path.join(home, "repos", "beta", "mirror", "HEAD"), 10],
 ]) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1533,6 +1535,7 @@ await check("a repo moved away says what the copy here takes on disk, and offers
   if (!dir || dir.size !== "2 KB" || !listedCopy.paths.some(p => p.path === path.join(fleet, "gamma-old"))) throw new Error(`the server lists ${JSON.stringify(listedCopy)}`);
   const want = `The copy here takes ${listedCopy.size} of disk, in ${listedCopy.paths.length} places.`;
   if (!(await until(async () => (await text("#rpmvdisk")) === want))) throw new Error(`it says ${JSON.stringify(await text("#rpmvdisk"))}, not ${JSON.stringify(want)}`);
+  if (!(await text("#rpmvleft").catch(() => "")).includes(path.join(fleet, "gamma-old", "tree", "tokens"))) throw new Error(`what the move left is not named: ${JSON.stringify(await text("[data-row=move]"))}`);
   if (await page.locator("#rparchive").count() || await page.locator("#rprm").count()) throw new Error("Unarchive or Remove is offered on the copy a move left");
 });
 await check("Bring it back here warns both machines may work on it, keeps it as it is unless the name is typed, and shows the command", async () => {
@@ -1567,6 +1570,7 @@ await check("Delete the copy here lists each path and its size, goes only by the
   const rows = await page.locator("#rpmvpaths [data-path]").evaluateAll(els => els.map(e => e.innerText.replace(/\s+/g, " ")));
   if (JSON.stringify(rows) !== JSON.stringify(listedCopy.paths.map(p => `${p.path} ${p.size}`))) throw new Error(`it lists ${JSON.stringify(rows)}, not the server's ${JSON.stringify(listedCopy.paths)}`);
   if (!rows.includes(`${path.join(home, "repos", "gamma")} 2 KB`)) throw new Error(`it lists ${JSON.stringify(rows)}`);
+  if (!(await text("#rpmvonly").catch(() => "")).includes(path.join(fleet, "gamma-old", "tree", "tokens"))) throw new Error(`the only copy of gamma's tokens is not named: ${JSON.stringify(await text("#rpmvbox"))}`);
   if (await text("#rpmvtotal") !== `${listedCopy.size} in all. gamma on mac-studio is not touched.`) throw new Error(`the total reads ${JSON.stringify(await text("#rpmvtotal"))}`);
   if (await page.locator("#rpmvbox .rpcmd").count()) throw new Error(`the dialog offers a command: ${JSON.stringify(await text("#rpmvbox .rpcard"))}`);
   if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed with nothing typed");

@@ -291,11 +291,15 @@ pub fn send_repo_sealed(
     let _ = fs::remove_file(&plain);
     sealed_said?;
     let bytes = fs::metadata(sealed).map(|m| m.len()).unwrap_or(0);
+    let left = match super::repo::only_here(id, &repo_boxes(id))? {
+        left if left.is_empty() => String::new(),
+        left => format!("\nNot in the file, so only here: {}.", left.join(", ")),
+    };
     Ok(format!(
         "Packed and sealed {id} into {} ({}). It was read back with the passphrase and matches. \
          Nothing readable of it is left beside it.\nCarry it to the other machine and import it \
          there: in its cockpit, Settings, Import a repo from a file. \
-         The same passphrase opens it.\n{id} stays here, archived, until you delete it or bring it \
+         The same passphrase opens it.{left}\n{id} stays here, archived, until you delete it or bring it \
          back.",
         sealed.display(),
         sized(bytes),

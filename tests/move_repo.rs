@@ -766,7 +766,7 @@ fn code_after(text: &str, command: &str) -> String {
         .to_string()
 }
 
-/// **The target checks the copy (git fsck, branch heads) before it registers it, and the repo
+/// **The target checks the copy (its mirror's objects, branch heads) before it registers it, and the repo
 /// starts there only after the machine it left has recorded the arrival, which that machine then
 /// will not unarchive** (`docs/designs/move-a-repo.md` §6, "Never running on both").
 ///
@@ -788,7 +788,7 @@ fn the_target_checks_the_copy_and_starts_only_once_the_source_has_recorded_it() 
     fx.become_the_other_machine();
     let report = fx.receive();
     assert!(
-        report.contains("git fsck of its mirror found nothing wrong")
+        report.contains("git read every object of its mirror and found nothing wrong")
             && report.contains("the 2 branch head(s) of its boxes are as they were packed"),
         "{report}"
     );
@@ -836,7 +836,7 @@ fn the_target_checks_the_copy_and_starts_only_once_the_source_has_recorded_it() 
     );
 }
 
-/// **A copy whose branch heads are not what was packed, or whose mirror git fsck finds damaged,
+/// **A copy whose branch heads are not what was packed, or whose mirror git finds damaged,
 /// is not registered.**
 ///
 /// What fails it: the heads not compared (a manifest that says otherwise is imported), or the
@@ -892,11 +892,134 @@ fn a_copy_that_does_not_check_out_is_not_registered() {
     let out = fx.receive_from(&fx.bundle());
     assert!(!out.status.success(), "a damaged mirror was imported");
     assert!(
-        said(&out).contains("git fsck found its mirror damaged"),
+        said(&out).contains("git found its mirror damaged"),
         "{}",
         said(&out)
     );
     assert_eq!(fx.rows(&fx.to).len(), 0);
+}
+
+/// **A mirror with a commit that was written badly long ago is imported** (SKEIN-2159): git clones
+/// and fetches it, and `git fsck` calls it an error.
+///
+/// What fails it: the check of the mirror made with plain `git fsck`.
+#[test]
+fn a_mirror_with_a_badly_written_old_commit_is_imported() {
+    let Some(fx) = fixture("old-commit") else {
+        return;
+    };
+    let mirror = fx.from.join("repos/web/mirror");
+    let tree = git_in(&mirror, &["rev-parse", "main^{tree}"]);
+    let old = fx.base.join("old-commit");
+    let by = "A <a@example.invalid> 1 +051800";
+    let text = format!("tree {}\nauthor {by}\ncommitter {by}\n\nold\n", tree.trim());
+    write(&old, &text);
+    let args = ["hash-object", "-t", "commit", "-w", "--literally"];
+    let sha = git_in(&mirror, &[&args[..], &[old.to_str().unwrap()]].concat());
+    git_in(&mirror, &["update-ref", "refs/heads/old", sha.trim()]);
+    let fsck = Command::new("git")
+        .arg("-C")
+        .arg(&mirror)
+        .arg("fsck")
+        .output()
+        .unwrap();
+    assert!(
+        !fsck.status.success(),
+        "git fsck finds nothing wrong with it"
+    );
+    fx.send();
+    fx.become_the_other_machine();
+    fx.receive();
+    assert_eq!(fx.rows(&fx.to).len(), 1);
+}
+
+/// **A checkout's work goes whatever it is called, its logins and private keys stay, and what
+/// stayed is named: by the send, by the import, on the move's record, and before the copy here is
+/// deleted** (SKEIN-2159), a move an earlier skein made included.
+///
+/// What fails it: a checkout packed by `never_moves` (`src/tokens` does not arrive); a private key
+/// sent; `Move::left` not written, or not said by `delete-copy`; for the earlier skein's move, the
+/// record's silence taken for nothing left.
+#[test]
+fn work_named_as_a_credential_goes_and_what_stays_is_named_before_the_copy_is_deleted() {
+    let Some(fx) = fixture("named") else { return };
+    let public = "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n";
+    let key = public.replace("CERTIFICATE", "PRIVATE KEY");
+    let private = format!("{public}{key}{SECRET}\n");
+    let goes = [
+        ("tree/src/tokens/colors.json", "design tokens\n"),
+        ("tree/.worktrees/lane/tokens/lexer.rs", "a lexer\n"),
+        ("tree/api-token/component.ts", "a component\n"),
+        ("tree/.venv/certifi/cacert.pem", public),
+    ];
+    let stays = [
+        "tree/.skein/tokens/acct",
+        "tree/.credentials.json",
+        "tree/.netrc",
+        "tree/certs/server.pem",
+    ];
+    let one = fx.fleet.join("web-one");
+    for (path, text) in goes {
+        write(&one.join(path), text);
+    }
+    for path in stays {
+        write(&one.join(path), &private);
+    }
+    fs::hard_link(one.join("tree/certs/server.pem"), one.join("tree/copy")).unwrap();
+    write(&one.join("home/tokens/acct"), SECRET);
+
+    let sent = fx.send();
+    let raw = fs::read(fx.bundle()).unwrap();
+    assert!(
+        !contains(&raw, SECRET.as_bytes()),
+        "a secret is in the bundle"
+    );
+    let named = |text: &str, path: &str| text.contains(&format!("web-one/{path}"));
+    assert!(named(&sent, "tree/certs/server.pem"), "{sent}");
+    let left = fx.rows(&fx.from)[0]["moving"]["left"].to_string();
+    assert!(!named(&left, "home"), "a login its home gets again: {left}");
+
+    fx.become_the_other_machine();
+    let report = fx.receive();
+    for (path, text) in goes {
+        let there = fs::read_to_string(fx.fleet.join("web-one").join(path));
+        assert_eq!(there.ok().as_deref(), Some(text), "{path} did not arrive");
+    }
+    let code = code_under(&report, "into Record the arrival, on web's page:");
+    assert!(fx
+        .at_source(&["repo-arrived", "web", &code])
+        .status
+        .success());
+    let asked = said(&fx.at_source(&["delete-copy", "web"]));
+    let only_here = asked
+        .split_once("the only copy of each is here:")
+        .unwrap_or_default()
+        .1;
+    let kept = [&["tree/.skein/tokens", "tree/copy"], &stays[1..]].concat();
+    for path in &kept {
+        assert!(
+            named(&sent, path) && named(&report, path),
+            "{path}: {sent}\n{report}"
+        );
+        assert!(named(&left, path), "{path} is not on the record: {left}");
+    }
+    // The record names each where it was packed; this fleet has since been put aside.
+    assert!(named(only_here, "tree/certs/server.pem"), "{asked}");
+    assert!(!named(only_here, "tree/src/tokens"), "{asked}");
+
+    // The same move as a skein before this one recorded it, which took no `tokens` along.
+    let mut rows = fx.rows(&fx.from);
+    rows[0]["moving"].as_object_mut().unwrap().remove("left");
+    let list = serde_json::to_string(&rows).unwrap();
+    fs::write(fx.from.join("repos.json"), list).unwrap();
+    let asked = said(&fx.at_source(&["delete-copy", "web"]));
+    let only_here = asked
+        .split_once("the only copy of each is here:")
+        .unwrap_or_default()
+        .1;
+    for path in ["tree/src/tokens", "tree/certs/server.pem"] {
+        assert!(named(only_here, path), "{path} is not named: {asked}");
+    }
 }
 
 /// The fixture moved, checked and recorded on both sides: what stands after the source's

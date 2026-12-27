@@ -1442,7 +1442,7 @@ pub(crate) fn run_capture_for_env(
 /// **The deepest ancestor that exists is resolved, and the rest is kept verbatim.** A path under a
 /// volume that has been moved away from no longer exists, and `canonicalize` on it fails outright —
 /// which is exactly when a repoint needs to reason about it.
-pub(crate) fn resolved(path: &str) -> String {
+pub fn resolved(path: &str) -> String {
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut at = Path::new(path);
     loop {
