@@ -365,8 +365,9 @@ fn a_github_repo_with_no_token_is_named_on_stderr_and_nothing_else_is() {
     assert_eq!(
         err,
         "skein: this box has no GitHub token for other-org/sub, so git and gh cannot sign in to it. \
-         To reach it, ask the person to add other-org/sub as a repo in the cockpit, or to tick it on \
-         a token of the identity this box acts as, under Settings → GitHub identities.\n"
+         To fetch it, ask the owner with skein_request_write and reading_only true; to push to it as \
+         well, leave reading_only out. The token comes when the owner allows it. Adding other-org/sub \
+         as a repo in the cockpit, or ticking it on a token, does not give this box access.\n"
     );
     assert!(
         !err.contains("acme") && !err.contains("APP-TOKEN") && !err.contains("READ-ACME"),
@@ -434,6 +435,94 @@ fn a_grant_with_no_token_says_so_instead_of_sending_the_box_to_ask_again() {
         err, "",
         "a repo with its token in place was still explained"
     );
+}
+
+/// **A repository granted for reading only is answered with its own token**, before a wider one that
+/// may not reach it, and with none in place the box is told that it was granted it and why it has
+/// none (SKEIN-2153).
+///
+/// What would make it fail: the helper not looking for that file (the owner's token, or nothing);
+/// a token to push with passed over for it; the host's reason not read, so the box is told to ask
+/// for what it was given.
+#[test]
+fn a_repo_granted_for_reading_only_is_answered_with_its_own_token() {
+    let b = Box_::new("readgrant");
+    b.place_read("acme", "READ-ACME");
+    b.place_read("acme%2Flib", "READ-LIB-ALONE");
+    let (out, err) = b.credential_said("github.com", "acme/lib.git");
+    assert!(out.contains("password=READ-LIB-ALONE"), "{out}");
+    assert_eq!(err, "");
+    let other = b.credential("github.com", "acme/other.git");
+    assert!(other.contains("password=READ-ACME"), "{other}");
+    b.place_token("acme/lib", "PUSH-LIB");
+    let push = b.credential("github.com", "acme/lib.git");
+    assert!(push.contains("password=PUSH-LIB"), "{push}");
+
+    let b = Box_::new("readgrant-none");
+    let why = b.tokens.join("why/read");
+    fs::create_dir_all(&why).unwrap();
+    fs::write(
+        why.join("acme%2Flib"),
+        "The one token for it can push to it.\n",
+    )
+    .unwrap();
+    let (out, err) = b.credential_said("github.com", "acme/lib.git");
+    assert_eq!(out, "");
+    assert_eq!(
+        err,
+        "skein: this box was granted acme/lib for reading only, but skein has no token to give it: \
+         The one token for it can push to it. Asking for access again will not help.\n"
+    );
+}
+
+/// **An ask to push after a grant for reading only is filed, once**; the grant neither answers it nor
+/// leaves the box asking at every push. An ask to read is filed under a name of its own, and a
+/// grant to push answers it (SKEIN-2153).
+///
+/// What would make it fail: a live reading grant counted as "already asked" by a push (nothing is
+/// filed); the second push filing again; an ask to read filed under `repo`, which the skein before
+/// this one shows and grants as one to push; asking to read what the box may push to.
+#[test]
+fn a_push_after_a_grant_for_reading_only_files_one_ask() {
+    let b = Box_::new("ask-reading");
+    let (code, out) = b.ask_scoped("web-main", &["--read", "acme/thing", "the submodule"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("asked to read acme/thing"), "{out}");
+    let filed = b.filed_under("web-main");
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(filed[0]["body"]["reads"], "acme/thing");
+    assert_eq!(filed[0]["body"]["reason"], "the submodule");
+    assert!(filed[0]["body"].get("repo").is_none(), "{filed:?}");
+    let id = filed[0]["id"].as_str().unwrap();
+
+    // Asked again while it waits, and once it is granted and its token is there: nothing more.
+    let reading = |b: &Box_| b.ask_scoped("web-main", &["--read", "acme/thing"]);
+    assert!(reading(&b).1.contains("already asked to read"));
+    b.answer("web-main", id, "granted");
+    b.place_read("acme%2Fthing", "READ-THING");
+    assert!(reading(&b).1.contains("already asked to read"));
+    assert_eq!(b.filed_under("web-main").len(), 1);
+
+    let push = |b: &Box_| b.ask_scoped("web-main", &["acme/thing", "pushing main"]);
+    let (code, out) = push(&b);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("was granted for reading only"), "{out}");
+    assert!(out.contains("asked to write acme/thing"), "{out}");
+    let (_, out) = push(&b);
+    assert!(out.contains("already asked to write acme/thing"), "{out}");
+    let filed = b.filed_under("web-main");
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(
+        filed.iter().any(|r| r["body"]["repo"] == "acme/thing"),
+        "{filed:?}"
+    );
+
+    // A box that may push there has nothing to ask for.
+    let b = Box_::new("ask-reading-pushes");
+    granted_ask(&b, "20261115-100000-1");
+    b.place_token("acme/thing", "APP-TOKEN-FOR-THING");
+    assert!(reading(&b).1.contains("already asked"));
+    assert_eq!(b.filed_under("web-main").len(), 1);
 }
 
 #[test]

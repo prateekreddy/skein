@@ -938,23 +938,28 @@ await check("and Deny is recorded by the server", async () => {
 // none of, so the record is the browser's, spelled as `gitgate::list` writes it.
 const NO_TOKEN = "20261211-090000-2";
 const noTokenSays = "No write token can be made for acme/alpha-docs: Personal has no token ticked for it, and no GitHub App.";
+const noReadSays = "No token here can read acme/alpha-docs without being able to push to it.";
 const noTokenGrants = route => route.fulfill({ status: 200, contentType: "application/json",
   body: JSON.stringify({ requests: [{ id: NO_TOKEN, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
     blocked: `${noTokenSays} Tick acme/alpha-docs on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
+    read_blocked: noReadSays,
     refusal: { by: "credential", says: noTokenSays } }] }) });
 await page.route("**/api/fleet/git-grants", noTokenGrants);
 fakeQueue = [writeRow(NO_TOKEN, "n2tkx")];
 await page.evaluate(() => loadQueue());
 // What would make this fail: the link not drawn for a missing token, the old page's Settings path
-// shown instead of this page's step, or the link not opening GitHub identities.
+// shown instead of this page's step, the link not opening GitHub identities, or the reason reading
+// only is not possible left to be found out by pressing it (SKEIN-2153).
 await check("a write request with no token to serve it links to GitHub identities, where one is added", async () => {
   // Chosen, since it is not the selected one when the request before it left before its answer landed.
   await page.locator(`#inboxlist .qrow[data-item$="${NO_TOKEN}"]`).click();
-  const why = detail.locator(".idblocked");
+  const why = detail.locator(".idblocked").first();
   if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
   const said = await why.innerText();
   if (said.includes("Settings →")) throw new Error(`the host's Settings path, not this page's step: ${said}`);
   if (!said.includes("Add a token that covers acme/alpha-docs")) throw new Error(`no next step: ${said}`);
+  const reading = await detail.locator(".idblocked").nth(1).innerText();
+  if (!/why reading only is not possible now/i.test(reading) || !reading.includes(noReadSays)) throw new Error(`reading only: ${reading}`);
   if (await detail.locator(".opt").count() !== 1) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
   await why.locator("[data-setting-open]").click();
   if (!(await until(async () => page.locator("#identities").isVisible()))) throw new Error("GitHub identities is not on screen");
@@ -1023,9 +1028,9 @@ await page.evaluate(() => loadQueue());
 await check("a write request offers always for this pair of repos, and pressing it sends the pair", async () => {
   if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   await page.locator("#inboxlist .qrow").first().click();
-  if (!(await until(async () => (await detail.locator(".opt").count()) === 5))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
+  if (!(await until(async () => (await detail.locator(".opt").count()) === 7))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
   const labels = await answerLabels();
-  if (labels[3] !== "4 Always for this pair of repos") throw new Error(`labels: ${JSON.stringify(labels)}`);
+  if (labels[5] !== "6 Always for this pair of repos") throw new Error(`labels: ${JSON.stringify(labels)}`);
   const before = answers.length;
   await detail.locator(".opt", { hasText: "Always for this pair of repos" }).click();
   if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
@@ -1033,6 +1038,23 @@ await check("a write request offers always for this pair of repos, and pressing 
     body: { approve: true, hours: 0, pair: true, repo: "acme/alpha-docs" } };
   if (JSON.stringify(answers[before]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before])}`);
   if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+// SKEIN-2153. What would make this fail: reading only not the first answer, its words not saying the
+// box cannot push, or it sent without `reads_only`, which the route reads as what the box asked for.
+await check("a write request offers reading only first, says what it lets the box do, and sends that", async () => {
+  fakeQueue = [WRITE];
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  if (!(await until(async () => (await detail.locator(".opt").count()) === 7))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
+  const first = detail.locator(".opt").first();
+  const says = await first.innerText();
+  if (!says.includes("Read only, for a day") || !says.includes("It can fetch acme/alpha-docs and cannot push to it")) throw new Error(`it says ${says}`);
+  const before = answers.length;
+  await first.click();
+  if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
+  const want = { approve: true, hours: 24, reads_only: true, repo: "acme/alpha-docs" };
+  if (JSON.stringify(answers[before].body) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before].body)}`);
 });
 await page.unroute("**/api/queue/*", writeAnswered);
 

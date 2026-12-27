@@ -71,9 +71,10 @@ pub(super) fn web_main_has_an_identity() {
 pub(super) fn filed(r: &super::Request) -> super::Request {
     let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(&r.box_name));
     std::fs::create_dir_all(&dir).unwrap();
+    let repo = if r.reads_only { "reads" } else { "repo" };
     let envelope = serde_json::json!({
         "schema": 1, "id": r.id, "kind": "write", "at": r.asked,
-        "body": { "repo": r.repo, "reason": r.reason },
+        "body": { repo: r.repo, "reason": r.reason },
     });
     std::fs::write(dir.join(format!("{}.json", r.id)), envelope.to_string()).unwrap();
     r.clone()

@@ -1018,11 +1018,7 @@ pub(crate) fn cannot_push(slug: &str, token: &crate::secret::Secret) -> Result<b
 }
 
 /// Whether git's endpoint for `service` lets `token` in at `slug`.
-fn let_in_by_git(
-    slug: &str,
-    token: &crate::secret::Secret,
-    service: &str,
-) -> Result<bool, String> {
+fn let_in_by_git(slug: &str, token: &crate::secret::Secret, service: &str) -> Result<bool, String> {
     let url = format!(
         "{}/{}.git/info/refs?service={service}",
         git_base(),

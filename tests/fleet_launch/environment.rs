@@ -1540,6 +1540,9 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     fs::write(tokens.join("example%2Fthing"), "skein-test-pat-own").unwrap();
     fs::write(tokens.join("other%2Fwrite"), "skein-test-pat-grant").unwrap();
     fs::write(tokens.join("read/other"), "skein-test-pat-read-other").unwrap();
+    // A grant to read one repository alone: for a call about it, and never for one that names no
+    // repository, which would otherwise find two read tokens and be given neither (SKEIN-2153).
+    fs::write(tokens.join("read/other%2Fsub"), "skein-test-pat-read-sub").unwrap();
     let helper = root.join("git-credential-skein");
     crate::common::write_executable(
         &helper,
@@ -1671,6 +1674,13 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
             &[],
             &["pr", "view", "--repo=other/lib"],
             "skein-test-pat-read-other",
+        ),
+        (
+            "one granted for reading alone",
+            &plain,
+            &[],
+            &["pr", "view", "-R", "other/sub"],
+            "skein-test-pat-read-sub",
         ),
         (
             "a read by a URL",

@@ -990,6 +990,31 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
     b.put("tokens/thing%2Fexample", "");
     assert_eq!(row()["state"], "no token");
 
+    // Fails if a grant for reading only reads as ended, or as one the box can push with (SKEIN-2153).
+    fs::remove_file(b.at("tokens/why/thing%2Fexample")).unwrap();
+    b.put("tokens/read/thing%2Fexample", "fixture-value");
+    let reads = row();
+    assert_eq!(reads["state"], "granted", "{reads}");
+    assert_eq!(reads["access"], "reading only", "{reads}");
+    assert!(
+        reads["why"].as_str().unwrap().contains("cannot push to it"),
+        "{reads}"
+    );
+    fs::remove_file(b.at("tokens/read/thing%2Fexample")).unwrap();
+    b.put(
+        "tokens/why/read/thing%2Fexample",
+        "The one token can push.\n",
+    );
+    let none = row();
+    assert_eq!(none["state"], "no token", "{none}");
+    assert!(
+        none["why"]
+            .as_str()
+            .unwrap()
+            .contains("Granted for reading only, but skein has no token to give this box: The one"),
+        "{none}"
+    );
+
     // Fails if a placed token stops counting.
     b.put("tokens/thing%2Fexample", "fixture-value");
     let placed = row();
@@ -1004,6 +1029,57 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
     fs::remove_file(b.at("tokens/thing%2Fexample")).unwrap();
     b.put("tokens/Thing%2FExample", "fixture-value");
     assert_eq!(row()["state"], "granted");
+}
+
+/// **`reading_only` asks to read, and is told apart from an ask to push** (SKEIN-2153): in what is
+/// filed, and in the list of what this box asked for.
+///
+/// What would make it fail: the field dropped, so the owner is asked to let the box push; an ask
+/// without it filed as one to read; anything but true or false taken; the list giving an ask to
+/// read no repository, or not saying it is one.
+#[test]
+fn an_ask_with_reading_only_is_filed_and_listed_as_one() {
+    let b = Box_::new("skein-tools-it-reading-only");
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
+    let wrong = b.call(
+        "example",
+        "skein_request_write",
+        json!({"repo": "acme/lib", "why": "w", "reading_only": "yes"}),
+    );
+    assert_eq!(wrong["error"], "reading_only-must-be-true-or-false");
+    for (repo, reading) in [("acme/lib", true), ("acme/docs", false)] {
+        let said = b.call(
+            "example",
+            "skein_request_write",
+            json!({"repo": repo, "why": "a submodule", "reading_only": reading}),
+        );
+        assert!(said.get("error").is_none(), "{said}");
+    }
+    let filed: Vec<Value> = fs::read_dir(b.at("fleet/.skein/outbox/example"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .map(|e| serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap())
+        .collect();
+    let bodies: Vec<&Value> = filed.iter().map(|f| &f["body"]).collect();
+    assert_eq!(bodies.len(), 2, "{filed:?}");
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b["reads"] == "acme/lib" && b.get("repo").is_none()),
+        "{bodies:?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b["repo"] == "acme/docs" && b.get("reads").is_none()),
+        "{bodies:?}"
+    );
+    let got = b.call("example", "skein_requests", json!({}));
+    let rows = got["requests"].as_array().unwrap();
+    let asked = |repo: &str| rows.iter().find(|r| r["repo"] == repo).expect(repo).clone();
+    assert_eq!(asked("acme/lib")["reading_only"], true, "{got}");
+    assert!(asked("acme/docs").get("reading_only").is_none(), "{got}");
 }
 
 /// **Only this box's outbox is read.** A neighbour's request is not listed as this box's.

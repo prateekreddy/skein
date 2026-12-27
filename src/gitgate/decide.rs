@@ -605,9 +605,10 @@ pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Ans
                 "for reading only. This box can fetch {} and cannot push to it",
                 r.repo
             )),
-            "granted" if r.reads_only => {
-                Some(format!("this box can push to {} as well as fetch it", r.repo))
-            }
+            "granted" if r.reads_only => Some(format!(
+                "this box can push to {} as well as fetch it",
+                r.repo
+            )),
             _ => None,
         },
         ..crate::mailbox::answers_to(KIND, &r.id, state)
@@ -1195,7 +1196,7 @@ mod tests {
         );
         assert_eq!(
             granted[0].1,
-            "web-two may push to acme/docs: you allowed every box of acme/web to"
+            "web-two may push to acme/docs: you allowed every box of acme/web to push there"
         );
         let held: Vec<(String, String)> =
             grants().into_iter().map(|g| (g.box_name, g.repo)).collect();

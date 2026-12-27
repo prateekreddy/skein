@@ -1108,7 +1108,10 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
         ("home/boxes/web-one/git-tokens", "they never travel"),
         ("home/gitgate/web-one", "it can ask again there"),
         ("home/places/web-one.json", "its next start writes it"),
-        ("write access: web-one to acme/lib", "can ask again there"),
+        (
+            "access to other repos: web-one to acme/lib",
+            "can ask again there",
+        ),
         ("home/boxes/web-one/resize-1.tar", "fleet was rebuilt"),
     ] {
         assert!(sent.contains(path) && sent.contains(why), "{path}: {sent}");

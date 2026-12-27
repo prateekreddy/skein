@@ -616,8 +616,8 @@ fn gh_for_a_repo_with_no_token_says_so_and_never_to_log_in() {
                 said.starts_with(
                     "skein: this box has no GitHub token for stranger/x, so git and gh"
                 ) && said.contains("do not log gh in")
-                    && said.contains("skein_ask_person")
-                    && said.contains("skein_request_write"),
+                    && said.contains("with skein_request_write and reading_only true")
+                    && said.contains("use skein_request_write as said above"),
                 "{route} {args:?}: {}",
                 text(&out)
             );

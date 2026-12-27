@@ -320,7 +320,9 @@ pub fn save_reading_token(
         )
         .into());
     }
-    let had = stored_credentials_or_why()?.into_iter().find(|c| c.id == id);
+    let had = stored_credentials_or_why()?
+        .into_iter()
+        .find(|c| c.id == id);
     if let Some(c) = had.as_ref().filter(|c| !c.reads_only) {
         return Err(format!(
             "the token {} is for pushing, and its boxes push with it. Add the one for reading only \
@@ -431,8 +433,11 @@ fn check_reading_token(
                 return Err(refused(why, e.sso_url.unwrap_or_default()));
             }
         }
-        let unsaid =
-            |e: String| plain(format!("GitHub could not say what it can do on {slug} ({e})"));
+        let unsaid = |e: String| {
+            plain(format!(
+                "GitHub could not say what it can do on {slug} ({e})"
+            ))
+        };
         if !crate::github::can_read_by_git(slug, token).map_err(unsaid)? {
             return Err(plain(format!("it cannot fetch {slug}")));
         }

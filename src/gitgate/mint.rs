@@ -605,10 +605,7 @@ pub(super) fn read_refusal(box_name: &str, slug: &str) -> Option<String> {
     };
     if box_reads(box_name).read_token {
         if let RepoIdentity::Assigned(mine) = &whose {
-            let any = mine
-                .credentials
-                .iter()
-                .find(|c| c.id == READ_CREDENTIAL_ID);
+            let any = mine.credentials.iter().find(|c| c.id == READ_CREDENTIAL_ID);
             if any.is_some_and(|c| known_to_push(c, slug)) {
                 return Some(another_token_pushes(None, slug));
             }
@@ -755,7 +752,7 @@ fn token_to_read(
                     "GitHub could not say whether {which} can push to \
                      {slug} too ({e}), so {slug} is not given for reading only yet. skein asks \
                      again within 20 minutes."
-                ))
+                ));
             }
         }
     }
@@ -780,7 +777,10 @@ fn token_to_read(
     }
     for (named, c, token) in tokens_to_read(slug, whose) {
         if !c.reaches_more.is_empty() {
-            refused.push(format!("{named} can push to {}", c.reaches_more.join(" and ")));
+            refused.push(format!(
+                "{named} can push to {}",
+                c.reaches_more.join(" and ")
+            ));
             continue;
         }
         if c.reaches_all || token_kind(&token, false) == CredentialKind::Classic {
@@ -789,11 +789,9 @@ fn token_to_read(
             ));
             continue;
         }
-        let said = crate::github::can_read_by_git(slug, &token).and_then(|reads| {
-            match reads {
-                true => crate::github::cannot_push(slug, &token).map(|safe| (true, safe)),
-                false => Ok((false, false)),
-            }
+        let said = crate::github::can_read_by_git(slug, &token).and_then(|reads| match reads {
+            true => crate::github::cannot_push(slug, &token).map(|safe| (true, safe)),
+            false => Ok((false, false)),
         });
         match said {
             Ok((true, true)) => {
@@ -1422,10 +1420,7 @@ fn withdraw_everything(box_name: &str, dir: &std::path::Path) -> Vec<String> {
 /// and no read token. One given an identity is served below as that identity: never a token of
 /// its own repository (it has no slug), its grants to push only when the identity is in full, and
 /// the identity's read tokens and its grants for reading only either way.
-fn plan_now(
-    box_name: &str,
-    placed: &crate::state::access::Tokens,
-) -> crate::state::access::Plan {
+fn plan_now(box_name: &str, placed: &crate::state::access::Tokens) -> crate::state::access::Plan {
     let holds_none = box_repo_is_archived(box_name)
         || !box_takes_tokens(box_name)
         || box_goes_without_identity(box_name);
@@ -1633,7 +1628,11 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         (&why_dir.join("read"), &want.read),
         (&app_dir.join("read"), &want.read),
     ] {
-        for entry in std::fs::read_dir(kept_beside).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(kept_beside)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let kept = slug_in(&entry.file_name())
                 .is_none_or(|slug| want.iter().any(|w| same_repo(w, &slug)));
             if !kept {
@@ -1685,30 +1684,29 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     let brokered = crate::ghbroker::places_placeholders(&home, name.as_str());
     // **Only while the box may still hold it.** GitHub took seconds to give it, and one withdrawn
     // meanwhile is not put back. The answer is whether it was written.
-    let write =
-        |to: Placing, path: &std::path::Path, token: &Secret| -> Result<bool, String> {
-            let among = |held: &[String], slug: &str| held.iter().any(|h| same_repo(h, slug));
-            let held = match (plan_now(box_name, &Default::default()), to) {
-                (crate::state::access::Plan::WithdrawAll, _) => false,
-                (_, Placing::Identitys) => true,
-                (crate::state::access::Plan::Hold { hold, .. }, Placing::Push(slug)) => {
-                    among(&hold.push, slug)
-                }
-                (crate::state::access::Plan::Hold { hold, .. }, Placing::Read(slug)) => {
-                    among(&hold.read, slug)
-                }
-            };
-            if !held {
-                return Ok(false);
+    let write = |to: Placing, path: &std::path::Path, token: &Secret| -> Result<bool, String> {
+        let among = |held: &[String], slug: &str| held.iter().any(|h| same_repo(h, slug));
+        let held = match (plan_now(box_name, &Default::default()), to) {
+            (crate::state::access::Plan::WithdrawAll, _) => false,
+            (_, Placing::Identitys) => true,
+            (crate::state::access::Plan::Hold { hold, .. }, Placing::Push(slug)) => {
+                among(&hold.push, slug)
             }
-            let parent = path.parent().unwrap_or(&dir).to_path_buf();
-            std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-            match brokered {
-                true => crate::ghbroker::book::place(&home, name, path, token),
-                false => crate::secret::write_for_box(path, token),
+            (crate::state::access::Plan::Hold { hold, .. }, Placing::Read(slug)) => {
+                among(&hold.read, slug)
             }
-            .map(|()| true)
         };
+        if !held {
+            return Ok(false);
+        }
+        let parent = path.parent().unwrap_or(&dir).to_path_buf();
+        std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+        match brokered {
+            true => crate::ghbroker::book::place(&home, name, path, token),
+            false => crate::secret::write_for_box(path, token),
+        }
+        .map(|()| true)
+    };
 
     for slug in &want.push {
         let path = std::path::PathBuf::from(token_file(name, slug));
@@ -1847,10 +1845,12 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
                         continue;
                     }
                     match mint_read_token(id) {
-                        Ok(token) => match write(Placing::Identitys, &read_dir.join(&owner), &token) {
-                            Ok(_) => want_read.push(owner),
-                            Err(e) => problems.push(format!("read {owner}: {e}")),
-                        },
+                        Ok(token) => {
+                            match write(Placing::Identitys, &read_dir.join(&owner), &token) {
+                                Ok(_) => want_read.push(owner),
+                                Err(e) => problems.push(format!("read {owner}: {e}")),
+                            }
+                        }
                         Err(e) if crate::github::unreachable_for_now(&e) => {
                             problems.push(format!("read {owner}: {e}{keeps}"));
                             out_of_reach.push(Some(owner));
@@ -1908,7 +1908,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             Ok(whose) => {
                 let placed = placed.as_ref().map(|token| (token, from_app.is_file()));
                 token_to_read(slug, &whose, &held, placed)
-            },
+            }
             Err(e) if unread && placed.is_some() => ToRead::Keep(e),
             Err(e) => ToRead::None(format!("{e}.")),
         };

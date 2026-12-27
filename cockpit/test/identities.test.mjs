@@ -218,9 +218,10 @@ test("removing a token lists the boxes of the repos ticked on it alone", () => {
 test("access given for a while says how long is left, and a probe says what it found", () => {
   const now = Date.parse("2026-12-10T12:12:00Z");
   assert.deepEqual(idnGrants(GRANTS, now), [
-    { box: "synapse-amber", repo: "acme/docs", left: "48 min left" },
-    { box: "slate-one", repo: "acme/docs", left: "Until you end it" },
+    { box: "synapse-amber", repo: "acme/docs", left: "48 min left", may: "may push to" },
+    { box: "slate-one", repo: "acme/docs", left: "Until you end it", may: "may push to" },
   ]);
+  assert.equal(idnGrants({ grants: [{ ...GRANTS.grants[1], reads_only: true }] }, now)[0].may, "may read, and not push to,");
   const good = idnProbe([{ repo: "a", ok: true, detail: "app" }, { repo: "b", ok: true, detail: "t" }]);
   assert.equal(good.tone, "ok");
   assert.equal(good.text, "GitHub would let a box push to each of the 2 repos.");
@@ -487,7 +488,13 @@ test("a tick under an identity the repo does not use offers to switch it, and on
   assert.deepEqual(e, { repo: "slate", to: "personal", button: "Switch slate to personal",
     says: "slate uses work, so this tick does nothing until slate switches to personal." });
   assert.equal(idnTickEffect("work", "ACME/slate", REPOS, GRANTS), null);
-  assert.equal(idnTickEffect("personal", "acme/not-here", REPOS, GRANTS), null);
+  // A repo that is not in skein has no boxes of its own: the tick alone gives it to nobody (SKEIN-2152).
+  const away = idnTickEffect("personal", "acme/not-here", REPOS, GRANTS);
+  assert.equal(away.to, "", "nothing to switch");
+  assert.equal(away.says, "acme/not-here is not a repo in skein, so no box gets the token by this alone. A box of personal gets it once it asks for acme/not-here and you allow it in the Inbox.");
+  // And a token for reading only goes to no box by a tick, its repo's own included (SKEIN-2153).
+  assert.equal(idnTickEffect("work", "acme/slate", REPOS, GRANTS, true).says,
+    "A box of work gets it once it asks for acme/slate and you allow it in the Inbox.");
   assert.equal(idnTickEffect("work", "acme/orders", REPOS, GRANTS).says, "orders has no identity yet, so this tick does nothing until it uses work.");
   // And the token's own list shows which repos another identity holds.
   const t = idnTicks(work.credentials[0], GRANTS.credentials[0], null, [...REPOS, { id: "bill", slug: "acme/billing", identity: "personal" }], BOXES, "", 0, { identity: "work", grants: GRANTS });
@@ -729,6 +736,26 @@ test("the read-only token is said from read_pat_set, names whose boxes read with
   assert.equal(idnReadToken(null).set, false);
   // The read token's own line under its identity sends the owner to where it is changed.
   assert.match(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).says, /under Read-only token/);
+});
+
+// SKEIN-2153. Broken by: a token for reading read as the identity's one read-only token, which has no
+// ticks and no Remove; one GitHub says can push read as fine; its Remove naming boxes that would lose
+// push access; the add form's choice not sent, or sent for an ordinary token.
+test("a token for reading only is ticked, replaced and removed as a token, and says it lets no box push", () => {
+  const c = { id: "docs-read", kind: "fine_grained", repos: ["acme/docs"], reads_only: true };
+  const line = idnCredential(c, { label: "docs-read", has_token: true });
+  assert.deepEqual([line.title, line.state, line.tone, line.token, line.ticks], ["Token docs-read", "Reading only", "ok", true, true]);
+  assert.match(line.says, /gives it to a box you let read the repo ticked, and to no other/);
+  const wide = idnCredential(c, { has_token: true, reaches_more: ["acme/web"] });
+  assert.deepEqual([wide.state, wide.tone], ["It can push", "bad"]);
+  assert.match(wide.says, /push to acme\/web, so skein gives it to no box/);
+  assert.equal(idnReadToken({ identities: [{ id: "work", name: "work", credentials: [c] }], read_pat_set: false }).set, false);
+  assert.match(idnRemoval(c, "work", REPOS, BOXES).says, /No box loses push access/);
+  const ticks = idnTicks(c, {}, null, REPOS, BOXES, "", 0, { identity: "work", grants: GRANTS });
+  assert.ok(ticks.rows.some(r => r.slug === "acme/slate" && r.can && !r.on), "a repo in skein can be ticked");
+  const typed = { label: "docs", repos: ["acme/docs"], hasToken: true, identity: "work" };
+  assert.equal(idnAddBody({ ...typed, reading: true }, []).body.reads_only, true);
+  assert.equal("reads_only" in idnAddBody(typed, []).body, false);
 });
 
 // Broken by: Remove armed by anything but the token's name typed (an empty field, a prefix, the id

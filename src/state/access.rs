@@ -393,7 +393,9 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
                     "Granted for reading only, but this box has no token to read {repo} with: \
                      {why}"
                 ),
-                false => format!("Granted, but no token can be made for {repo}: {why}. {store_step}."),
+                false => {
+                    format!("Granted, but no token can be made for {repo}: {why}. {store_step}.")
+                }
             },
             true,
         );
@@ -941,7 +943,11 @@ mod tests {
             expires: Some(now() - Duration::minutes(1)),
         };
         let shown = derive("acme/lib", &reads(past), now());
-        assert!(shown.says.contains("cannot read acme/lib"), "{}", shown.says);
+        assert!(
+            shown.says.contains("cannot read acme/lib"),
+            "{}",
+            shown.says
+        );
         let mut none = reads(Token::Missing);
         none.observed.why_none = Some("no token of Personal can read it.".into());
         let shown = derive("acme/lib", &none, now());
