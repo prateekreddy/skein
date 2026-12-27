@@ -67,7 +67,8 @@ fn answer(hosted: &mut Hosted, head: &str, body: &[u8]) -> (u16, String) {
             serde_json::Value::Null => &asked["repositories"],
             ids => ids,
         };
-        let token = format!("skein-test-app {what}");
+        // No two alike, so one that was not replaced shows.
+        let token = format!("skein-test-app {what} {}", hosted.minted.len());
         hosted.minted.push(asked);
         return (200, serde_json::json!({ "token": token }).to_string());
     }
@@ -172,20 +173,20 @@ fn a_box_goes_on_pushing_after_its_repository_is_renamed() {
             assert_eq!(follow_names().len(), 2);
         }
         assert_eq!(refresh_tokens(BOX), Vec::<String>::new(), "app {app}");
-        let (one, lib) = match app {
-            true => ("skein-test-app [1]".into(), "skein-test-app [2]".into()),
-            false => (secret("one"), secret("lib")),
-        };
-        let held = |file: &str, token: &String| (file.to_string(), token.clone());
+        let held: std::collections::BTreeMap<String, String> = has(&home).into_iter().collect();
+        assert_eq!(files(&home), ["a%2Flib", "a%2Fone", "b%2Fdue", "b%2Funo"]);
+        let (one, lib) = (held["b%2Funo"].clone(), held["b%2Fdue"].clone());
+        match app {
+            true => assert!(
+                one.starts_with("skein-test-app [1]") && lib.starts_with("skein-test-app [2]"),
+                "{held:?}"
+            ),
+            false => assert_eq!((&one, &lib), (&secret("one"), &secret("lib"))),
+        }
         assert_eq!(
-            has(&home),
-            [
-                held("a%2Flib", &lib),
-                held("a%2Fone", &one),
-                held("b%2Fdue", &lib),
-                held("b%2Funo", &one),
-            ],
-            "app {app}, brokered {brokered}"
+            (&held["a%2Fone"], &held["a%2Flib"]),
+            (&one, &lib),
+            "the old names have another token: app {app}, brokered {brokered}"
         );
         assert_eq!(source_of("a-one"), "https://github.com/b/uno.git");
         assert_eq!(
@@ -241,6 +242,47 @@ fn a_box_goes_on_pushing_after_its_repository_is_renamed() {
         assert_eq!(refresh_tokens(BOX), Vec::<String>::new());
         assert_eq!(files(&home), ["a%2Flib", "b%2Fdue", "b%2Funo"]);
         assert_eq!(source_of("a-one"), "https://github.com/b/uno.git");
+    }
+}
+
+/// **A repository a box may only read is followed too**, and stays one it cannot push to.
+///
+/// What fails it: `under_former` for the tokens to push alone, or `carry` making the grant one to
+/// push.
+#[test]
+fn a_repository_let_read_only_is_followed_for_reading_only() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    identity_with(&home, &[], true);
+    crate::state::access::update_grants(&grants_path(), |all| {
+        all.push(Grant {
+            box_name: BOX.into(),
+            repo: LIB.into(),
+            reads_only: true,
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .unwrap();
+    follow_names();
+    refresh_tokens(BOX);
+    assert_eq!(files(&home), ["a%2Fone", "read/a%2Flib"]);
+    github.rename(2, "b/due");
+    github.now().minted.clear();
+    assert_eq!(refresh_tokens(BOX), Vec::<String>::new());
+    let held: std::collections::BTreeMap<String, String> = has(&home).into_iter().collect();
+    assert_eq!(files(&home), ["a%2Fone", "read/a%2Flib", "read/b%2Fdue"]);
+    assert_eq!(held["read/a%2Flib"], held["read/b%2Fdue"]);
+    assert!(grants()[0].reads_only);
+    for asked in &github.now().minted {
+        let lib = asked["repository_ids"] == serde_json::json!([2]);
+        assert!(
+            !lib || asked["permissions"]["contents"] == "read",
+            "{asked}"
+        );
     }
 }
 
