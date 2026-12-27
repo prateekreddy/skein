@@ -807,6 +807,9 @@ elif [ -d "$src/.git" ]; then
     IFS= read -r ref < "$source_ref" || true
   fi
   say "fetching ${ref:-the default branch}"
+  # git's own locks, which a run that was killed leaves in the checkout and every later git refuses
+  # for. Nobody else runs git there: one update runs at a time.
+  rm -f "$src"/.git/*.lock
   # `HEAD` is a ref the remote always has, and it is the same thing a bare clone would take.
   source_git "$url" -C "$src" fetch --depth 1 "$url" "${ref:-HEAD}"
   git -C "$src" checkout -f FETCH_HEAD
@@ -988,8 +991,18 @@ fi
 # The swap: the new build becomes current, and what was current becomes previous. A current that
 # never answered (it has no `answered`, which the doorway writes) does not take the place of a
 # previous that did: after two bad updates that one is still the build the doorway falls back to.
+# Nor does a current that answered and is this same revision, unedited, built once more: `previous`
+# would then be a copy of the build it is there to go back from (SKEIN-2165).
 was=$(readlink "$skein_dir/current" 2>/dev/null || true)
-if [ -n "$was" ] && [ -d "$skein_dir/$was" ] \
+rebuilt='' as_before=''
+if [ -n "$was" ] && [ "$(cat "$skein_dir/$was/build" 2>/dev/null)" = "$(cat "$releases/$release/build")" ]; then
+  rebuilt=yes
+  case "$(cat "$releases/$release/build")" in
+    *-dirty) ;;
+    *) [ ! -e "$skein_dir/$was/answered" ] || [ ! -d "$skein_dir/previous" ] || as_before=yes ;;
+  esac
+fi
+if [ -n "$was" ] && [ -d "$skein_dir/$was" ] && [ -z "$as_before" ] \
   && { [ -e "$skein_dir/$was/answered" ] || [ ! -e "$skein_dir/previous/answered" ]; }; then
   relink "$was" "$skein_dir/previous"
 fi
@@ -1527,7 +1540,7 @@ fi
 expected=$(git -C "$src" describe --always --dirty 2>/dev/null || true)
 answering_build() {
   SKEIN_ASK_PORT="$port" SKEIN_ASK_TOKEN="$skein_home/private/api-token" python3 - 2>/dev/null <<'ASK' || true
-import json, os, urllib.request
+import json, os, urllib.error, urllib.request
 req = urllib.request.Request("http://127.0.0.1:%s/api/health" % os.environ["SKEIN_ASK_PORT"])
 try:
     with open(os.environ["SKEIN_ASK_TOKEN"]) as f:
@@ -1535,7 +1548,11 @@ try:
 except OSError:
     pass
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-print(json.load(opener.open(req, timeout=10)).get("build", ""))
+try:
+    print(json.load(opener.open(req, timeout=10)).get("build", ""))
+except urllib.error.HTTPError as e:
+    if e.headers.get("X-Skein-Starting"):
+        print("slow" if json.load(e).get("slow") else "starting")
 ASK
 }
 
@@ -1553,10 +1570,13 @@ port_holders() {
 # `$SKEIN_BOOTSTRAP_ANSWER_WAIT` is a seam for the tests of the failure below, which would
 # otherwise each spend the whole wait finding out what they already know.
 #
-# Longer than twice the doorway's own wait for a new build (`ANSWER_SECONDS` in
-# src/server-doorway.py), because when the new build never answers the doorway waits that long,
-# then starts the previous build and waits again — and this check giving up first would read the
-# doorway as a stale process of this install and stop it in the middle of the fallback.
+# How many times it is asked, a second apart, since a start was last seen to get on. It is the doorway
+# that gives a new build up (src/server-doorway.py, "The fallback"), and says so in `release-state`:
+# this check giving up first would read the doorway as a stale process of this install and stop it in
+# the middle of the start or of the fallback. So a server that says it is starting is waited for by
+# the doorway's rule, and six times as long once it says that its step has taken too long, which is
+# past `STEP_SECONDS` there. One that says nothing is asked for 10 s each time, so all of these take
+# 22 minutes then, past what the doorway gives both builds to say something.
 answer_wait="${SKEIN_BOOTSTRAP_ANSWER_WAIT:-120}"
 
 # What the doorway wrote about this build in `release-state`, one field: empty when it has written
@@ -1581,15 +1601,27 @@ linked_build() {
 
 await_expected() {
   waited=0
+  wait_for=$answer_wait
   answering=''
   while :; do
     answering=$(answering_build)
+    # Of a revision built once more, the server from before says the same: then it is this release's
+    # that answers once the doorway has marked it.
     if [ -n "$expected" ] && [ "$answering" = "$expected" ]; then
-      return 0
+      [ -z "$rebuilt" ] || [ -e "$releases/$release/answered" ] || answering="an earlier start of $expected"
+      [ "$answering" != "$expected" ] || return 0
     fi
     # The doorway has already decided this build does not answer: waiting longer changes nothing.
     [ -n "$(release_said state)" ] && return 1
-    [ "$waited" -ge "$answer_wait" ] && return 1
+    case "$answering" in
+      starting) waited=0 wait_for=$answer_wait ;;
+      slow) wait_for=$((answer_wait * 6)) ;;
+    esac
+    if [ "$waited" -ge "$wait_for" ]; then
+      # Neither is a build.
+      case "$answering" in starting | slow) answering='' ;; esac
+      return 1
+    fi
     sleep 1
     waited=$((waited + 1))
   done

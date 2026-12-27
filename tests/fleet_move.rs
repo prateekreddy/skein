@@ -1095,10 +1095,15 @@ if BUILD.startswith("broken"):
     print("stand-in " + BUILD + " refusing to start", flush=True)
     raise SystemExit(1)
 # A build that answers that it is starting and never gets further (SKEIN-2120): `stuck…` hangs in its
-# repairs, and `dies…` exits in them.
+# repairs, and says after a while that they take too long, and `dies…` exits in them.
 if BUILD.startswith(("stuck", "dies")):
+    import time
+    began = time.monotonic()
     def starting(self):
-        body = json.dumps({"error": "skein is starting. It is mending.", "starting": True}).encode()
+        said = {"error": "skein is starting. It is mending.", "starting": True}
+        if time.monotonic() - began > 10:
+            said["slow"] = True
+        body = json.dumps(said).encode()
         self.send_response(503)
         self.send_header("X-Skein-Starting", "1")
         self.send_header("Content-Length", str(len(body)))
@@ -1274,6 +1279,9 @@ impl Install {
             .env("SKEIN_BOOTSTRAP_ANSWER_WAIT", answer_wait.to_string())
             // Shorter than a real one's 45 s, and long for a stand-in, which answers at once.
             .env("SKEIN_DOORWAY_ANSWER_SECONDS", "15")
+            .env("SKEIN_DOORWAY_STEP_SECONDS", "15")
+            // Long, so that a test reads the page for a stopped cockpit between two tries.
+            .env("SKEIN_DOORWAY_TRY_AGAIN_SECONDS", "600")
             .env("SKEIN_CLI_LINK_DIR", self.cli_bin())
             .output()
             .expect("bootstrap.sh ran");
@@ -1654,8 +1662,12 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
 /// (SKEIN-2120): one that hangs in its repairs and one that dies in them, each having answered HTTP
 /// for as long as it ran.
 ///
+/// The install waits for the stuck one past its own limit, here 5 rounds, since the doorway is the one
+/// to give it up (SKEIN-2165).
+///
 /// What would make it fail: the doorway taking any answer for a build that works. It would then
-/// keep each of them, starting the one that dies again for ever.
+/// keep each of them, starting the one that dies again for ever. Or the install counting its limit
+/// while the build says that it is starting: it ends saying that nothing answered.
 #[test]
 fn an_update_whose_build_never_gets_past_starting_leaves_the_cockpit_on_the_build_before_it() {
     let _env = env_lock();
@@ -1669,11 +1681,12 @@ fn an_update_whose_build_never_gets_past_starting_leaves_the_cockpit_on_the_buil
     for (build, why) in [
         (
             "stuck2",
-            "it was not ready within 15 seconds, and last said: skein is starting. It is mending.",
+            "its start did not get on for 15 seconds, and it last said: skein is starting. It is \
+             mending.",
         ),
         ("dies3", "it exited with status 1 before answering."),
     ] {
-        let (ok, said) = fleet.bootstrap(build, 60);
+        let (ok, said) = fleet.bootstrap(build, 5);
         assert!(!ok, "{build} was reported as a success:\n{said}");
         assert!(
             said.contains(&format!("the new build, {build}, did not start: {why}")),
@@ -1931,6 +1944,31 @@ fn two_bad_updates_in_a_row_leave_the_last_build_that_answered() {
         "the last build that answered was not started again; the cockpit answers as {:?}:\n{said}",
         fleet.answering()
     );
+}
+
+/// **An update to the build that serves, built once more, keeps the one before it to go back to, and is
+/// done only when the new copy serves** (SKEIN-2165).
+///
+/// What would make it fail: `previous` made the same revision's copy (there is then nothing to go
+/// back to), or the server from before the update taken for the new copy, which says the same build:
+/// the new copy is then not marked as having answered when the install ends.
+#[test]
+fn an_update_to_the_same_build_keeps_the_build_before_it() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    for rev in ["aaaa111", "bbbb222", "bbbb222", "bbbb222"] {
+        let (ok, said) = fleet.bootstrap(rev, 60);
+        assert!(ok, "the install of {rev} did not succeed:\n{said}");
+        let current = fleet.fleet_root.join(".skein/current");
+        assert!(current.join("answered").exists(), "{rev}:\n{said}");
+    }
+    assert_eq!(fleet.link("previous"), "releases/aaaa111");
+    assert!(fleet.link("current").starts_with("releases/bbbb222"));
+    assert_eq!(fleet.answering().as_deref(), Some("bbbb222"));
 }
 
 /// What `release-state` says, one `key=value` a line, or empty when there is none.
@@ -2942,7 +2980,7 @@ fn the_updates_fetch_sends_no_stored_token_even_when_a_helper_has_one() {
 ///
 /// **What would make it fail:** the page's address or branch read from the environment or the default
 /// rather than what was built; bootstrap fetching the old `origin` when it is given another address,
-/// or not recording the branch.
+/// or not recording the branch, or stopping for a lock that nobody holds.
 #[test]
 fn the_page_and_update_use_the_address_and_branch_last_built() {
     let _env = env_lock();
@@ -3030,8 +3068,12 @@ fn the_page_and_update_use_the_address_and_branch_last_built() {
         (fork.clone(), "next".to_string()),
         "the page compares with something else than the install built"
     );
-    // Update passes both on, as the page has them, and a run by hand names neither.
+    // Update passes both on, as the page has them, and a run by hand names neither. One that was
+    // killed leaves git's locks behind, which do not stop the next (SKEIN-2165).
     let (url, reference) = page();
+    for lock in ["index.lock", "shallow.lock"] {
+        fs::write(fleet.fleet_root.join(".skein/src/.git").join(lock), "").unwrap();
+    }
     assert_eq!(install(Some(&url), Some(&reference)), fork_next);
     assert_eq!(install(None, None), fork_next);
 

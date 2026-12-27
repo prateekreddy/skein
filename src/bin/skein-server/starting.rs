@@ -9,8 +9,9 @@
 //! (`apiauth::authorised_so_far`), and never to another machine.
 //!
 //! **An answer from here is not a server that works**, and [`HEADER`] is on every one so that what
-//! waits for a build to work goes on waiting: the doorway, which rolls back a new build that never
-//! gets past this (`src/server-doorway.py`), `skein-fleet wait`, and a test that needs a ready one.
+//! waits for a build to work goes on waiting: the doorway, which rolls back a new build that stays at
+//! one step long after it says `slow` (`src/server-doorway.py`), the install, `skein-fleet wait`, and a
+//! test that needs a ready one.
 
 use super::*;
 use axum::extract::{FromRequestParts, Request};
@@ -21,7 +22,8 @@ use std::time::Instant;
 pub(super) const HEADER: &str = "x-skein-starting";
 
 /// How long one step may take before the page also says what to do about it. A repair's commands are
-/// each given up sooner than this, and a fleet that just woke is done with all of them.
+/// each given up sooner than this, and a fleet that just woke is done with all of them. The doorway
+/// starts its own, longer count for a new build here (`STEP_SECONDS`, `src/server-doorway.py`).
 const LONG: Duration = Duration::from_secs(60);
 
 /// What this start is doing, and since when. `None` once it is over, and in a process that serves
@@ -52,7 +54,10 @@ fn said(doing: &str, so_far: Duration, owner: bool) -> Refused {
     let refused = |why: String| {
         let refused = Refused::new(StatusCode::SERVICE_UNAVAILABLE, why).with("starting", true);
         match owner {
-            true => refused.with("command", start_again()),
+            true => {
+                let (command, ends) = start_again();
+                refused.with("command", command).with("ends", ends)
+            }
             false => refused,
         }
     };
@@ -74,14 +79,12 @@ fn said(doing: &str, so_far: Duration, owner: bool) -> Refused {
     .with("slow", true)
 }
 
-/// What a person runs on their host to start the server again.
-fn start_again() -> String {
-    let way = skein::place::Way::here();
-    let fleet = skein::fleet::fleet_sandbox();
-    match way.exec {
-        Some(exec) => exec(&fleet, &skein::fleet::start_door_path()),
-        None => (way.restart)(&fleet),
-    }
+/// What a person runs on their host to start the server again, and what else that ends.
+fn start_again() -> (String, &'static str) {
+    skein::place::Way::here().start_server(
+        &skein::fleet::fleet_sandbox(),
+        &skein::fleet::start_door_path(),
+    )
 }
 
 /// The page, its files, and the refusal for all else.
@@ -178,7 +181,7 @@ mod tests {
             said(5, true),
             serde_json::json!({
                 "error": "skein is starting. It is mending the fleet.", "starting": true,
-                "command": start_again(),
+                "command": start_again().0, "ends": "",
             })
         );
         let slow = said(150, true);
@@ -188,7 +191,15 @@ mod tests {
             "{why}"
         );
         assert_eq!(slow["slow"], true);
-        assert!(start_again().contains("start-door.sh"), "{}", start_again());
+        assert!(start_again().0.contains("start-door.sh"));
+        // In skein's own VM the command is a restart of the VM, and says what that ends.
+        std::fs::create_dir_all(home.join("usr/lib/skein")).unwrap();
+        std::fs::write(home.join("usr/lib/skein/skein-cockpit"), "").unwrap();
+        pins.set("SKEIN_LXC_PROBE_ROOT", &home);
+        let slow = said(150, true);
+        assert_eq!(slow["command"], "skein-fleet stop && skein-fleet start");
+        let ends = slow["ends"].as_str().unwrap();
+        assert!(ends.contains("everything running in your boxes ends"));
         assert_eq!(
             said(150, false),
             serde_json::json!({
