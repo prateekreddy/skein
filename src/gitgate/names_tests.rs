@@ -18,6 +18,9 @@ struct Hosted {
     given_up: Vec<(&'static str, u64)>,
     /// The body of each request for an App token.
     minted: Vec<serde_json::Value>,
+    /// Answers 503 to everything.
+    down: bool,
+    asked: usize,
 }
 
 struct GitHub(Arc<Mutex<Hosted>>, String);
@@ -57,6 +60,10 @@ impl GitHub {
 
 fn answer(hosted: &mut Hosted, head: &str, body: &[u8]) -> (u16, String) {
     let not_found = (404, r#"{"message":"Not Found"}"#.to_string());
+    hosted.asked += 1;
+    if hosted.down {
+        return (503, r#"{"message":"Service Unavailable"}"#.into());
+    }
     let path = head.split_whitespace().nth(1).unwrap_or("/");
     let path = path.split('?').next().unwrap_or(path);
     let auth = header(head, "authorization");
@@ -371,6 +378,37 @@ fn a_repository_renamed_to_a_name_another_gave_up_keeps_its_own_tokens() {
     assert!(said[0].contains("cannot follow"), "{said:?}");
     assert_eq!(source_of("a-one"), format!("https://github.com/{two}.git"));
     assert!(credential_for(two).is_none() && credential_for("a/old").is_none());
+}
+
+/// **GitHub out of reach changes nothing, and is asked once**: the boxes' tokens wait for the names.
+///
+/// What fails it: `Asker` without `out_of_reach`, or a name taken for reused because nobody said.
+#[test]
+fn github_out_of_reach_leaves_every_name_as_it_was() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    identity_with(
+        &home,
+        &[("one", &[OWN], false), ("lib", &[LIB], false)],
+        false,
+    );
+    follow_names();
+    github.rename(1, "b/uno");
+    follow_names();
+    github.rename(2, "b/due");
+    let known = crate::state::github_names::read(&home);
+    github.now().down = true;
+    github.now().asked = 0;
+    follow_names();
+    assert_eq!(crate::state::github_names::read(&home), known);
+    // One question, asked a second time as every idempotent one is.
+    assert!(github.now().asked <= 2, "asked {}", github.now().asked);
+    github.now().down = false;
+    follow_names();
+    assert_eq!(present_name(LIB), "b/due");
 }
 
 /// **A repository here twice, under each name and each with its own identity, is left as it is**: to

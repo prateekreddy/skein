@@ -81,6 +81,9 @@ struct Asker {
     app: std::cell::OnceCell<Option<Secret>>,
     /// The App's read token for each installation met.
     installations: std::cell::RefCell<BTreeMap<i64, std::rc::Rc<Secret>>>,
+    /// Why GitHub could not be reached, once it could not: nothing more is asked, since the boxes'
+    /// tokens wait for this.
+    out_of_reach: std::cell::OnceCell<String>,
 }
 
 /// A repository as GitHub describes it: its number, and its name now.
@@ -101,6 +104,9 @@ impl Asker {
     /// credentials that serve `slug`. `Err` when one of them got no answer and no other saw it, or
     /// when there is none to ask with.
     fn ask(&self, slug: &str, path: &str) -> Result<Said, String> {
+        if let Some(why) = self.out_of_reach.get() {
+            return Err(why.clone());
+        }
         let mut unsaid = format!("skein holds nothing to ask about {slug} with");
         let whose = repo_identity(slug);
         let identities = match &whose {
@@ -145,6 +151,9 @@ impl Asker {
                 }
                 Ok(About::MovedTo(id)) => return Ok(Said::MovedTo(id)),
                 Ok(About::None) => seen_by_none = true,
+                Err(why) if crate::github::unreachable_for_now(&why) => {
+                    return Err(self.out_of_reach.get_or_init(|| why).clone())
+                }
                 Err(why) => {
                     failed = true;
                     unsaid = why;
