@@ -1576,7 +1576,7 @@ fn exec_bwrap(args: &[String]) -> ! {
             &format!("skein: {box_name} cannot start: bwrap did not run ({err})"),
         ),
     };
-    eprint!("{}", ended.said);
+    // Before bwrap's own words: a box's row shows the first line of why its start failed.
     if ended.mount_went_away() {
         eprintln!(
             "skein: {box_name} cannot start: each of the {} times skein tried, a mount in the \
@@ -1586,6 +1586,7 @@ fn exec_bwrap(args: &[String]) -> ! {
             ended.tries
         );
     }
+    eprint!("{}", ended.said);
     std::process::exit(ended.code())
 }
 

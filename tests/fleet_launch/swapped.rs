@@ -813,7 +813,7 @@ const WENT_AWAY: &str = "bwrap: Can't bind mount /oldroot/ on /newroot/: Unable 
 /// and is the real bwrap after them.
 ///
 /// What makes it fail: bwrap not run again for the start, or for the overlay's probe; the reason
-/// left at bwrap's own words; any other failure tried again.
+/// left at bwrap's own words, or after them, where a box's row does not show it; any other failure tried again.
 #[test]
 fn a_mount_that_goes_away_during_a_start_does_not_fail_it() {
     if !can_host_a_box() {
@@ -893,9 +893,10 @@ fn a_mount_that_goes_away_during_a_start_does_not_fail_it() {
     let why = stderr(&always);
     assert!(!always.status.success() && !swap.running(), "{why}");
     assert_eq!(ran, 5);
+    let plain = why.find("went away while bwrap was copying");
     assert!(
-        why.contains(WENT_AWAY) && why.contains("went away while bwrap was copying"),
-        "the start does not say why: {why}"
+        plain.is_some() && plain < why.find(WENT_AWAY),
+        "the start does not say why, before bwrap's own words: {why}"
     );
 
     let other = "bwrap: Can't find source path /nosuch: No such file or directory";
