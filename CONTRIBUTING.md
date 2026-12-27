@@ -749,7 +749,10 @@ change to that file in your own commit, never something CI writes. Run it yourse
 a second full build and test run). It is a job rather than a gate in `tools/gates.sh` for that last
 reason: every local run of the gates would pay for it.
 
-**Cutting a release** is pushing a `v*` tag whose version matches `version` in `Cargo.toml`.
+**Cutting a release** is pushing a `v*` tag whose version matches `version` in `Cargo.toml`. One with
+a suffix, `v0.3.0-rc.1`, is a test version: its release is marked a prerelease, so no install fetches
+it but from its own `install.sh`, at `releases/download/v0.3.0-rc.1/install.sh`, and that install goes
+on fetching from there until it is given another `--release-url`.
 `.github/workflows/release.yml` then runs the whole of `ci.yml` on the tagged commit — the tag push
 does not also run it separately — and only if that is green does it build `skein` and
 `skein-server` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, run each one's

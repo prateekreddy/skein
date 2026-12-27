@@ -1796,7 +1796,7 @@ fn release_publish_script() -> String {
 
 /// Run the publish block against a `gh` that records its arguments, one call per line, and answers
 /// `release view` as told. Returns those calls.
-fn run_release_publish(dir: &Path, release_exists: bool) -> Vec<String> {
+fn run_release_publish(dir: &Path, tag: &str, release_exists: bool) -> Vec<String> {
     let stub = dir.join("bin");
     let dist = dir.join("dist");
     std::fs::create_dir_all(&stub).unwrap();
@@ -1829,7 +1829,7 @@ fn run_release_publish(dir: &Path, release_exists: bool) -> Vec<String> {
         .current_dir(dir)
         .env("PATH", path)
         .env("GH_LOG", &log)
-        .env("GITHUB_REF_NAME", "v0.0.0")
+        .env("GITHUB_REF_NAME", tag)
         .env("GITHUB_REPOSITORY", "example/thing")
         .env_remove("GH_RELEASE_EXISTS");
     if release_exists {
@@ -1863,7 +1863,7 @@ fn the_release_publish_step_uploads_into_an_existing_release_and_creates_a_missi
     let dir = common::Scratch::temp("skein-release-publish");
     let files = "dist/skein-v0.0.0-example.tar.gz dist/skein-v0.0.0-example.tar.gz.sha256";
 
-    let exists = run_release_publish(&dir.join("exists"), true);
+    let exists = run_release_publish(&dir.join("exists"), "v0.0.0", true);
     assert_eq!(
         exists,
         vec![
@@ -1874,7 +1874,7 @@ fn the_release_publish_step_uploads_into_an_existing_release_and_creates_a_missi
          else — no create, which refuses, and no title or notes, which are the owner's"
     );
 
-    let absent = run_release_publish(&dir.join("absent"), false);
+    let absent = run_release_publish(&dir.join("absent"), "v0.0.0", false);
     assert_eq!(
         absent,
         vec![
@@ -1885,6 +1885,51 @@ fn the_release_publish_step_uploads_into_an_existing_release_and_creates_a_missi
             ),
         ],
         "with no release yet, publish must create it as it always did, --verify-tag included"
+    );
+}
+
+/// **A tag with a suffix is a test version: its release never becomes the latest, which is what an
+/// install fetches**, one the owner wrote by hand included, and its own install.sh fetches from it.
+///
+/// **What makes it fail:** the block with no `--prerelease`, on either path; the address given to the
+/// fleet's release always the latest's.
+#[test]
+fn a_test_versions_release_is_never_the_latest() {
+    let dir = common::Scratch::temp("skein-release-test-version");
+    let files = "dist/skein-v0.0.0-example.tar.gz dist/skein-v0.0.0-example.tar.gz.sha256";
+    let tag = "v0.0.0-rc.1";
+    assert_eq!(
+        run_release_publish(&dir.join("absent"), tag, false),
+        [
+            format!("release view {tag} --repo example/thing"),
+            format!(
+                "release create {tag} {files} --repo example/thing --verify-tag --prerelease \
+                 --title skein {tag} --generate-notes"
+            ),
+        ]
+    );
+    assert_eq!(
+        run_release_publish(&dir.join("exists"), tag, true),
+        [
+            format!("release view {tag} --repo example/thing"),
+            format!("release edit {tag} --repo example/thing --prerelease"),
+            format!("release upload {tag} {files} --repo example/thing --clobber"),
+        ]
+    );
+
+    // GitHub works the address out, so its expression is read: a suffix is what chooses the tag's.
+    let release = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml"),
+    )
+    .unwrap();
+    let url = release
+        .lines()
+        .find_map(|l| l.strip_prefix("      url: "))
+        .expect("the address the fleet's release is given");
+    assert_eq!(
+        url,
+        "https://github.com/${{ github.repository }}/releases/${{ contains(github.ref_name, '-') \
+         && format('download/{0}', github.ref_name) || 'latest/download' }}"
     );
 }
 
@@ -2273,6 +2318,68 @@ fn every_action_is_pinned_and_every_workflow_says_what_its_token_may_do() {
             .collect();
         let got = faults(&files);
         assert_eq!(got.len(), want, "{what}: {got:?}");
+    }
+}
+
+/// **An install that was cut off part way stops no later one**: apt refuses every install until dpkg
+/// has finished what was left, and skein has it finish that, for a package it is asked for and for
+/// those a new image is given again.
+///
+/// What would make it fail: `dpkg --configure -a` not run, or run after the last try.
+#[test]
+fn an_install_cut_off_part_way_stops_no_later_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = common::Scratch::temp("skein-apt-cut");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    for (name, body) in [
+        ("sudo", "shift; exec \"$@\""),
+        ("fuser", "exit 1"),
+        ("ps", "exit 0"),
+        ("sleep", "exit 0"),
+        ("dpkg-query", "exit 1"),
+        ("record", "exit 0"),
+        ("dpkg", "[ \"$*\" = '--configure -a' ] && rm -f \"$AT/cut\""),
+        (
+            "apt-get",
+            "[ \"$1\" = install ] || exit 0\n\
+             if [ -e \"$AT/cut\" ]; then echo 'E: dpkg was interrupted' >&2; exit 100; fi\n\
+             touch \"$AT/installed\"",
+        ),
+    ] {
+        crate::common::write_executable(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
+    }
+    let shared = std::fs::read_to_string(root.join("src/package-install.sh")).unwrap();
+    let again = std::fs::read_to_string(root.join("image/mkosi.extra/usr/lib/skein/reapply"))
+        .unwrap()
+        .replace("/run/skein-root", &dir.join("run").display().to_string())
+        .replace(
+            "/usr/lib/skein/record-packages",
+            &bin.join("record").display().to_string(),
+        );
+    for (what, script) in [
+        (
+            "a package asked for",
+            format!("{shared}\nskein_apt_install \"$AT/log\" tmux"),
+        ),
+        ("those a new image is given again", again),
+    ] {
+        std::fs::write(dir.join("cut"), "").unwrap();
+        std::fs::write(dir.join("run/reapply"), "").unwrap();
+        std::fs::write(dir.join("run/packages"), "tmux\n").unwrap();
+        let _ = std::fs::remove_file(dir.join("installed"));
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .env("AT", dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && dir.join("installed").exists(),
+            "{what}: {out:?}"
+        );
     }
 }
 
