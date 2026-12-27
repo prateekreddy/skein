@@ -412,9 +412,9 @@ static LAST_PRESSURE: std::sync::Mutex<Option<(std::time::Instant, serde_json::V
     std::sync::Mutex::new(None);
 
 /// How long a kill is said for: as long as the note a box is given of its own
-/// ([`crate::resource_signal::OOM_NOTE_FOR`]). Readings are seconds apart, so said until the next one
-/// it would come and go unread.
-const KILL_SAID_FOR: Duration = crate::resource_signal::OOM_NOTE_FOR;
+/// (`resource_signal::OOM_NOTE_FOR`). Readings are seconds apart, so said until the next one it would
+/// come and go unread.
+const KILL_SAID_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// The kills each reading found, and when.
 static KILLS: std::sync::Mutex<Vec<(std::time::Instant, u64)>> = std::sync::Mutex::new(Vec::new());
