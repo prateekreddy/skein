@@ -565,6 +565,41 @@ fn a_box_written_granted_is_never_an_answer() {
     assert_eq!(rows[1]["state"], "waiting", "{got}");
 }
 
+/// **A rule the box asked its owner for is listed with the owner's answer** (SKEIN-2147).
+///
+/// What would make it fail: `rule` missing from the server's `QUEUES` (no row at all), or from its
+/// `STATES` (the approved one still reads `waiting`).
+#[test]
+fn a_rule_request_is_listed_with_its_answer() {
+    let b = Box_::new("skein-tools-it-rule");
+    for (n, id) in [(1, "20261227-100000-1"), (2, "20261227-100000-2")] {
+        b.file(
+            "example",
+            json!({"schema": 1, "id": id, "kind": "rule", "at": format!("2026-12-27T10:00:0{n}Z"),
+                   "body": {"change": "add", "text": "no pushes on Friday"}}),
+        );
+    }
+    for (n, id, state) in [
+        (1, "20261227-100000-1", "received"),
+        (2, "20261227-100000-2", "approved"),
+    ] {
+        b.put(
+            &format!("state/inbox/{n}-skein.json"),
+            &answer_json("rule", id, state, None, "2026-12-27T10:01:00Z"),
+        );
+    }
+    let got = b.call("example", "skein_requests", json!({}));
+    let rows = got["requests"].as_array().unwrap();
+    let said: Vec<_> = rows.iter().map(|r| (&r["queue"], &r["state"])).collect();
+    let rule = json!("rule");
+    assert_eq!(
+        said,
+        [(&rule, &json!("waiting")), (&rule, &json!("approved"))],
+        "{got}"
+    );
+    assert_eq!(rows[0]["text"], "no pushes on Friday", "{got}");
+}
+
 /// **An answer is read from its fields and never from its sentence** (SKEIN-1517). The sentence is
 /// the owner's wording for a person, and rewording it must change nothing a box decides on.
 ///

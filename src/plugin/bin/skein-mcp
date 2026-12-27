@@ -26,7 +26,7 @@
 #                     against its allowance (SKEIN-1390): `$SKEIN_STATE/signals/repo.json`, as skein
 #                     wrote it. Never another repo's boxes: skein writes into each box the view of
 #                     its own repo only (`resource_signal::repo_view`).
-#   skein_requests    the box's own package, git-write and disk requests and questions, and the
+#   skein_requests    the box's own package, git-write, disk and rule requests and questions, and the
 #                     owner's answers, each file in its outbox whose name skein cannot read as an
 #                     id (SKEIN-1907), and for a day each envelope skein refused unread
 #                     (SKEIN-1908). `skein-mcp requests` answers the same on the command line,
@@ -1647,6 +1647,7 @@ QUEUES = (
     ("write", ("repo", "reason")),
     ("question", ("question", "options")),
     ("disk", ("size", "why")),
+    ("rule", ("change", "ids", "text", "scope", "reason")),
 )
 
 
@@ -1694,6 +1695,7 @@ STATES = {
     "write": ("received", "granted", "denied", "revoked", "withdrawn", "superseded", "refused"),
     "disk": ("received", "approved", "denied", "covered", "withdrawn", "superseded", "refused"),
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
+    "rule": ("received", "approved", "denied", "refused"),
     "restart": ("received", "granted", "withdrawn", "superseded", "refused"),
     "measure": ("received", "granted", "refused"),
     "more-time": ("received", "granted", "refused"),
@@ -1961,9 +1963,8 @@ def requests(_args):
             # **Never `r["state"]`.** The box wrote this file and can write `granted` into it; the
             # only answer is one found in the inbox, which it cannot write.
             answer, decision, why = answer_for(kind, rid, answers)
-            # A question, a disk ask, a package or a write request skein has `received` still waits
-            # for the owner, and is listed as waiting, which is what the band and the compaction
-            # keeper count; `received` says skein has it.
+            # A request skein has `received` still waits for the owner, and is listed as waiting,
+            # which is what the band and the compaction keeper count; `received` says skein has it.
             if decision == "received":
                 row["received"] = True
                 decision = None
@@ -2909,7 +2910,7 @@ TOOLS = [
     },
     {
         "name": "skein_requests",
-        "description": "This box's own package, repository-write and disk requests and questions, "
+        "description": "This box's own package, repository-write, disk and rule requests and questions, "
         "and the owner's answer to each, from the inbox only the owner can write. A filled browser "
         "request says how to link the browser into this box now. A question you withdrew or "
         "replaced is listed for a day, and one withdrawn too late says what it was decided as. A "

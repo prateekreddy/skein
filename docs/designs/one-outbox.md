@@ -392,9 +392,8 @@ Why each kind is where it is:
   the Inbox's card and the Rules tab's while the keeper went on showing the ask as waiting.
 * **A rule ask's answers are mail and wake nothing.** The agent does not wait on one:
   `remember_rule` and `change_rule` return at once, saying the rule stands as it is until the owner
-  accepts. `skein_requests` does not list rule asks, so mail is the one path that tells the agent
-  of the owner's answer before the next compaction. `received` is not mail: the keeper lists an
-  unanswered ask after every compaction.
+  accepts. Mail tells the agent of the owner's answer, and `skein_requests` lists the ask with it.
+  `received` is not mail: the keeper lists an unanswered ask after every compaction.
 * **A refused rule ask is told once, by mail or by the keeper, whichever is first.** The keeper reads
   skein's refusal back from the inbox (`withRefusals`, SKEIN-1913) and says it at a compaction.
   Since the hooks hand it over as mail too, the keeper says nothing of one already named in

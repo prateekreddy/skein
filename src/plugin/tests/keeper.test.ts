@@ -45,6 +45,8 @@ test('a compaction ends with the held items, waiting requests, running lanes and
         { queue: 'package', id: 'p-1', kind: 'apt', packages: ['libnss3'], state: 'waiting' },
         { queue: 'write', id: 'w-1', repo: 'thing/example', reason: 'a fix', state: 'granted' },
         { queue: 'question', id: 'q-1', question: 'Ship it today?', state: 'waiting' },
+        // Said with the rules when it is still open, so never here as well.
+        { queue: 'rule', id: 'r-1', change: 'add', text: 'no pushes on Friday', state: 'waiting' },
       ],
     },
     said: '',
@@ -66,6 +68,7 @@ test('a compaction ends with the held items, waiting requests, running lanes and
   expect(kept).toContain('- package p-1: apt libnss3')
   expect(kept).toContain('- question q-1: "Ship it today?"')
   expect(kept).not.toContain('w-1')
+  expect(kept).not.toContain('r-1')
   expect(kept).toContain('- needs-you (general-purpose, a1)')
   expect(kept).not.toContain('finished lane')
   expect(kept).toContain('- never push to main (o-1, set by the owner)\n- ask before deleting a branch (a-1, set in this box)')

@@ -130,6 +130,15 @@ test('the band is one line: the count, where to go, and what waits in a few word
   expect(await line($)).toBe('⚑ 4 waiting on you: open the cockpit (free 1.2G, a question, a package request, a restart)')
 })
 
+// What would make it fail: `rule` missing from the queues `waiting` counts: the band draws nothing.
+test('a rule request waits on the person like any other', async ($, on) => {
+  const rule = (id: string, state = 'waiting') => ({ queue: 'rule', id, state, change: 'add', text: 'no pushes on Friday' })
+  const w = world({ requests: [rule('r1'), rule('r2', 'approved')] })
+  await started(on, w, $)
+
+  expect(await line($)).toBe('⚑ 1 waiting on you: open the cockpit (a rule request)')
+})
+
 // What would make it fail: a line drawn when nothing waits. Watched: with `found.count === 0`
 // taken out of the render hook, the band drew `0 waiting on you` and this failed.
 test('nothing waiting draws nothing, and a disk ask the agent can clear is not waiting', async ($, on) => {

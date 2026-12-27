@@ -109,7 +109,7 @@ export function waiting(signal: Record<string, unknown> | null, requests: readon
     count += questions
     what.push(questions === 1 ? 'a question' : `${questions} questions`)
   }
-  for (const queue of ['package', 'write', 'disk']) {
+  for (const queue of ['package', 'write', 'disk', 'rule']) {
     const n = open.filter(r => r.queue === queue).length
     if (n > 0) {
       count += n
