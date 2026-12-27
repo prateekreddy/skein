@@ -3376,6 +3376,11 @@ mod tests {
         let _seam = crate::place::seam::install(Box::new(move |_| Some(vec![ran.clone()])));
         publish_fixture(&AGENT_CLI, &floor);
         publish_fixture(&TYPESCRIPT, &typescript_entry());
+        // The plugin this build gives its boxes, in the checkout as an update leaves it.
+        let source = dir.join("fleet/.skein/src/src");
+        std::fs::create_dir_all(&source).unwrap();
+        let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/src/plugin");
+        std::os::unix::fs::symlink(ours, source.join("plugin")).unwrap();
         let start = |body: &str| {
             crate::testutil::write_executable(&check, format!("#!/bin/sh\n{body}\n"));
             ensure_claude(&crate::place::fleet_sandbox(), &|_| {})

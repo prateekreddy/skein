@@ -419,6 +419,7 @@ fn a_box_to_enter(home: &Path, tree: &Path, name: &str) -> Kid {
         .arg("-c")
         .arg(format!("echo $$ > {}; exec sleep 300", anchor_at.display()))
         .env("SKEIN_HOME", home)
+        .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
         .stdout(Stdio::null())
         // A FILE rather than `/dev/null`: a file holds no pipe open, so it costs nothing here and
         // it is the only place bwrap's own refusal would be recorded.

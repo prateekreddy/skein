@@ -41,8 +41,13 @@ fn no_box_reads_under_private_and_the_workshop_box_keeps_the_rest() {
             );
         }
         // Covered and not removed, and nothing else with it: a box needs the launcher, the
-        // credential helper and the toolchain, which are in `.skein` too.
-        for (path, reads) in [(".skein/private", "empty"), (".skein", "see")] {
+        // credential helper and the toolchain, which are in `.skein` too. The workshop's may be
+        // written by it.
+        let rest = match born {
+            Born::Workshop => "write",
+            _ => "see",
+        };
+        for (path, reads) in [(".skein/private", "empty"), (".skein", rest)] {
             assert_eq!(
                 verdict(&report, &fleet.fleet_root.join(path)),
                 reads,

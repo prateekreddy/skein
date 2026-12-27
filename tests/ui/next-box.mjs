@@ -952,11 +952,11 @@ await page.route(`**/api/boxes/${BOX}/stop`, async route => {
   if (stopHeld) await stopHeld.promise;
   route.fulfill(json({}));
 });
-// Stop on a box whose agent is not at work, which asks nothing first. The one that is asked about is
-// `next-inboxgroups.mjs` and `feedback.mjs`.
+// Stop, through its question. For a box at work: with nothing asked this waits for the question's own
+// button and fails. An idle box is stopped by the first press.
 const pressStop = async () => {
   await page.locator("#bsstop").click();
-  if (await page.locator("#bsstopyes").count()) throw new Error("Stop asks about a box that is doing nothing");
+  await page.locator("#bsstopyes").click();
 };
 const openDelete = async () => {
   if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
@@ -1119,7 +1119,7 @@ await check("what came of a Stop or a Delete is said of its own box, and the pan
   try {
     await page.evaluate(() => loadBoxes());
     await panelOf(BOX);
-    await pressStop();
+    await page.locator("#bsstop").click();
     if (!(await until(() => held))) throw new Error("no stop was sent");
     await panelOf(TWO);
     await openDelete();

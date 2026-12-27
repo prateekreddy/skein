@@ -1390,6 +1390,8 @@ mod tests {
             own.join("rustc"),
             format!("exec {}/rustc \"$@\"", half.display()),
         );
+        apt_has_nothing_to_do(&bin, &log);
+        sudo_refuses(&bin, &log);
         write(
             bin.join("git"),
             "case \"$*\" in *rev-parse*) echo deadbee ;; esac".into(),
@@ -1404,8 +1406,6 @@ mod tests {
                 half = half.display(),
             ),
         );
-        apt_has_nothing_to_do(&bin, &log);
-        sudo_refuses(&bin, &log);
         let install = || {
             let _ = std::fs::remove_file(&log);
             let out = std::process::Command::new("bash")
