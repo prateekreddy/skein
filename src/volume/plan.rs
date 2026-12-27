@@ -182,7 +182,7 @@ pub(super) fn within_checkout(under_fleet: &Path) -> Option<&Path> {
     let of = parts.next()?;
     let tree = parts.next()?;
     let a_box = !of.as_os_str().as_bytes().starts_with(b".");
-    (a_box && tree.as_os_str() == "tree").then(|| parts.as_path())
+    (a_box && tree.as_os_str() == "tree").then_some(parts.as_path())
 }
 
 /// **What of skein's own state is a credential, by its path in a bundle**, asked of everything about to

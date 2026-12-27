@@ -1710,7 +1710,8 @@ mod linux {
     ///
     /// Fails if a rollback judges a box by its refs and stashes alone (it says nothing changed and
     /// writes no bundle), if it counts what arrived uncommitted or what git ignores, or if it does
-    /// not look in the worktrees.
+    /// not look in the worktrees; if a folder called `tokens` is not set aside, or the private key
+    /// that never is goes unsaid (SKEIN-2159).
     #[test]
     fn a_rollback_counts_and_sets_aside_files_that_were_not_committed() {
         let Some(rig) = rig("rollback-uncommitted") else {
@@ -1748,7 +1749,11 @@ mod linux {
             ".env\n.worktrees/\nlarge.bin\nserver.pem\n",
         );
         write(&tree.join(".env"), "ignored\n");
-        write(&tree.join(".worktrees/lane/more.txt"), "in the worktree\n");
+        write(&tree.join("server.pem"), SENTINEL);
+        write(
+            &tree.join(".worktrees/lane/tokens/more.txt"),
+            "in the worktree\n",
+        );
 
         let out = rig.must(NEW, &roll_back);
         assert!(
@@ -1761,11 +1766,15 @@ mod linux {
             ),
             "{out}"
         );
+        assert!(
+            out.contains("only on this fleet: fleet/box-one/tree/server.pem"),
+            "{out}"
+        );
         let back = rig.base.join("brought-back");
         rig.must(OLD, &Rig::receive_args(&bundle, &back));
         for (rel, was) in [
             ("src.txt", "edited on the new fleet\n"),
-            (".worktrees/lane/more.txt", "in the worktree\n"),
+            (".worktrees/lane/tokens/more.txt", "in the worktree\n"),
         ] {
             assert_eq!(
                 fs::read_to_string(back.join("fleet/box-one/tree").join(rel)).unwrap(),

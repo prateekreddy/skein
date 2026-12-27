@@ -33,7 +33,9 @@
 
 use super::bundle::{set_mtime, DockerNote, LeftOut};
 use super::plan::never_moves;
-use super::send::{box_caches, real_dir, sorted_names, tar_path, write_bundle, Root, Unit};
+use super::send::{
+    box_caches, of_the_work, real_dir, sorted_names, tar_path, write_bundle, Root, Unit,
+};
 use super::uncommitted::{since, Since, Uncommitted};
 use crate::config::skein_home;
 use crate::fence::{self, FlipError, Owner};
@@ -494,12 +496,19 @@ fn set_aside_changes(
         });
         units.push(unit);
     }
-    set_aside(bundle, &units)?;
+    let left = of_the_work(&set_aside(bundle, &units)?);
+    let stays = match left.is_empty() {
+        true => String::new(),
+        false => format!(
+            " Of the work these were left out, so they are only on this fleet: {}.",
+            crate::repos::cut_short(left).join(", ")
+        ),
+    };
     Ok(vec![
         format!(
             "Set aside what changed on this fleet since the move arrived, in {}, as {}. It is on \
              the volume, where fleet {back_to} can read it. Credentials were left out, as in any \
-             backup.",
+             backup.{stays}",
             what_of(&boxes, &stores),
             bundle.display()
         ),
