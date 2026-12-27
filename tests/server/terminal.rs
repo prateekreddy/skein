@@ -515,9 +515,9 @@ fn a_box_just_asked_for_is_starting_before_its_start_has_a_record() {
     being_made("with a record");
 }
 
-/// **A box that is slow to start keeps nobody else from a terminal** (SKEIN-2143): more terminals
-/// than there are slots wait on a box another process is starting, and another box's terminal is
-/// still opened. What it says is the start's own refusal, since its name matches no repository.
+/// **A box that is slow to start keeps nobody else from a terminal** (SKEIN-2143): as many
+/// terminals as there are slots wait on a box another process is starting, and another box's terminal is
+/// still opened.
 ///
 /// **What would make this fail:** the slot taken before the box is started, not when its terminal's
 /// program is: the other box's terminal is then refused for the limit.
@@ -525,6 +525,8 @@ fn a_box_just_asked_for_is_starting_before_its_start_has_a_record() {
 fn a_slow_start_keeps_no_other_box_from_a_terminal() {
     const SLOW: &str = "nomatch-slow";
     const OTHER: &str = "nomatch-other";
+    // `PTY_MAX` in src/bin/skein-server/terminal.rs.
+    const SLOTS: usize = 24;
     let home = token_home("terminal-slots");
     std::fs::create_dir_all(home.join("places")).unwrap();
     std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
@@ -548,7 +550,7 @@ fn a_slow_start_keeps_no_other_box_from_a_terminal() {
     let lock = skein::state::locks::box_start(home.path(), SLOW);
     let starting = skein::state::locks::take(&lock).unwrap();
     let (waits, waiting) = std::sync::mpsc::channel();
-    let slow: Vec<_> = (0..25)
+    let slow: Vec<_> = (0..SLOTS)
         .map(|_| {
             let (addr, waits) = (addr.clone(), waits.clone());
             std::thread::spawn(move || {
@@ -560,10 +562,10 @@ fn a_slow_start_keeps_no_other_box_from_a_terminal() {
             })
         })
         .collect();
-    for n in 0..25 {
+    for n in 0..SLOTS {
         waiting
             .recv_timeout(Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("only {n} of 25 terminals wait for the slow start"));
+            .unwrap_or_else(|_| panic!("only {n} of {SLOTS} terminals wait for the slow start"));
     }
     let (said, _) = terminal_says(&addr, &format!("/api/boxes/{OTHER}/terminal"));
     drop(starting);
