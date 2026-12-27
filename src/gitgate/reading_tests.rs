@@ -218,19 +218,15 @@ fn identity_with(home: &std::path::Path, tokens: &[Stored], app: bool) {
             ..Default::default()
         });
     }
-    let identities = Identities {
-        identities: vec![Identity {
+    update_identities(|ids| {
+        ids.identities = vec![Identity {
             id: "me".into(),
             name: "Personal".into(),
             credentials,
             ..Default::default()
-        }],
-        ..Default::default()
-    };
-    std::fs::write(
-        crate::state::home::identities(home),
-        serde_json::to_string(&identities).unwrap(),
-    )
+        }];
+        Ok(())
+    })
     .unwrap();
     repo_has_an_identity("a-one", OWN);
 }

@@ -1040,6 +1040,7 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
 #[test]
 fn an_ask_with_reading_only_is_filed_and_listed_as_one() {
     let b = Box_::new("skein-tools-it-reading-only");
+    b.with_skein();
     fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let wrong = b.call(
         "example",
