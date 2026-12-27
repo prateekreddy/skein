@@ -106,6 +106,7 @@ impl Machines {
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_MACHINE_LOOK", "1")
             .env("HOME", &user)
+            .env("GIT_CONFIG_GLOBAL", home.join("test-gitconfig"))
             .env(common::roomy_disk().0, common::roomy_disk().1)
             .env_remove("SKEIN_MACHINE_ADDR")
             .stdout(Stdio::null())
@@ -145,7 +146,13 @@ impl Machines {
         );
         let fleet = Machines::boxes(&from_home);
         std::fs::create_dir_all(&fleet).unwrap();
+        // The repo's address, as an add would have recorded it, leads git to the laptop's `up`.
+        let address = format!(
+            "[url \"file://{}/\"]\n\tinsteadOf = https://git.example.test/\n",
+            from_home.join("up").display()
+        );
         for home in [&from_home, &to_home] {
+            std::fs::write(home.join("test-gitconfig"), &address).unwrap();
             std::fs::write(
                 home.join("config.json"),
                 r#"{"fleet_sandbox":"test-fleet"}"#,
@@ -168,12 +175,12 @@ impl Machines {
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
         };
-        git(&["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&["init", "-q", "--bare", "-b", "main", "up/acme/web.git"]);
         git(&["init", "-q", "-b", "main", "seed"]);
         std::fs::write(from_home.join("seed/README.md"), "hello\n").unwrap();
         git(&["-C", "seed", "add", "README.md"]);
         git(&["-C", "seed", "commit", "-qm", "first"]);
-        git(&["-C", "seed", "push", "-q", "../remote.git", "main"]);
+        git(&["-C", "seed", "push", "-q", "../up/acme/web.git", "main"]);
         let store = from_home.join("repos/web/store/data");
         {
             let _env = common::env_lock();
@@ -185,7 +192,7 @@ impl Machines {
         }
         std::fs::write(
             from_home.join("repos.json"),
-            serde_json::json!([{ "id": "web", "source": from_home.join("remote.git"),
+            serde_json::json!([{ "id": "web", "source": "https://git.example.test/acme/web.git",
                 "store": store }])
             .to_string(),
         )
