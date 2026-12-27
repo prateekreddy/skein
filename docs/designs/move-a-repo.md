@@ -125,6 +125,8 @@ send takes:
 - each box's transcripts, its owner rules (`src/box_rules.rs`), the owner's answers to its
   permission prompts, and its declared files
   (`src/fleet/declared.rs`);
+- not the conversations of its deleted boxes: they stay on this machine, also when the copy here is
+  deleted, and the dialog and the send's report name those boxes (`volume::repo::stays_here`);
 - the repo's own rules (`src/box_rules.rs`) and its memory history (`src/memories.rs`);
 - the repo's one row of `repos.json`, and nothing else of the settings.
 

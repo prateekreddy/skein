@@ -54,6 +54,7 @@ path. A path with no row stays and the move's report names it.
 | `home/starts/<box>.err` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
 | `home/boxes/<box>/claude-projects` | goes | goes | kept: a box's conversations outlive it | - |
 | `home/boxes/<box>/repo-id` | goes | goes | kept: which repo the conversations kept beside it were for | - |
+| `home/boxes/<box>/repo-url` | stays: skein writes it when the copy a move left is deleted | goes | kept: the address of the repo the conversations kept beside it were for | - |
 | `home/boxes/<box>/tracking-minted` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes by the token's revocation | - |
 | `home/boxes/<box>/signals` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | kept: the next start of the name writes it | - |
 | `home/boxes/<box>/signals.state` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | kept: the next start of the name writes it | - |

@@ -115,6 +115,10 @@ const GATED: &[(&str, &str)] = &[
         "runs the mailbox scripts skein installs into a box, which take mail under util-linux `flock`",
     ),
     (
+        "the_mailbox_lock_is_not_held_while_old_messages_are_looked_through",
+        "runs the mailbox scripts skein installs into a box, which take mail under util-linux `flock`",
+    ),
+    (
         "an_answer_that_asks_nothing_of_the_agent_is_no_mail_and_holds_up_no_stop",
         "runs the mailbox scripts skein installs into a box, whose stop-check takes mail under util-linux `flock`",
     ),

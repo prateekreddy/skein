@@ -734,6 +734,29 @@ fn an_import_refused_for_a_bad_unit_leaves_room_for_the_next() {
     );
 }
 
+/// **One import of a repo runs at a time**: a second is refused, with nothing touched, while the
+/// first holds the repo's import lock, and the repo is imported once it is free.
+///
+/// What fails it: `receive` not taking the lock. The import then runs, over the first one's receipt
+/// and stage.
+#[test]
+fn an_import_is_refused_while_another_of_the_repo_runs() {
+    let Some(fx) = fixture("two-imports") else {
+        return;
+    };
+    fx.send();
+    fx.become_the_other_machine();
+    let lock = skein::state::locks::repo_import(&fx.to, "web");
+    let first = skein::state::locks::take(&lock).unwrap();
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success(), "it ran: {}", said(&out));
+    let why = said(&out);
+    assert!(why.contains("web is being imported here already"), "{why}");
+    assert!(!fx.to.join("repos/web").exists() && !fx.to.join(".skein-import").exists());
+    drop(first);
+    fx.receive();
+}
+
 fn said(out: &Output) -> String {
     format!(
         "{}{}",
@@ -1224,6 +1247,9 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
     ]);
     write(&fx.from.join("git-grants.json"), &given.to_string());
     write(&state.join("resize-1.tar"), "a copy\n");
+    let gone = fx.from.join("boxes/web-gone");
+    write(&gone.join("repo-id"), "web");
+    write(&gone.join("claude-projects/p/s.jsonl"), "{}\n");
 
     let sent = fx.send();
     assert!(!sent.contains("acme/theirs"), "{sent}");
@@ -1236,6 +1262,10 @@ fn what_was_decided_about_a_box_goes_with_its_repo() {
             "can ask again there",
         ),
         ("home/boxes/web-one/resize-1.tar", "fleet was rebuilt"),
+        (
+            "the conversations of its deleted boxes: web-gone",
+            "they stay on this machine",
+        ),
     ] {
         assert!(sent.contains(path) && sent.contains(why), "{path}: {sent}");
     }

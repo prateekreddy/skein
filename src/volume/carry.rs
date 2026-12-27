@@ -213,6 +213,12 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
             super::send::listed(&here.grants)
         ));
     }
+    if !here.talks.is_empty() {
+        not_moved.push_str(&format!(
+            " The conversations of its deleted boxes stay too: {}.",
+            super::send::listed(&here.talks)
+        ));
+    }
     if !here.copies.is_empty() {
         not_moved.push_str(&format!(
             " So do the copies of its boxes saved when this fleet was rebuilt: {}.",
@@ -412,8 +418,9 @@ mod tests {
         assert!(plan.never_sent.contains("tokens and logins"));
     }
 
-    /// **The plan names the write access and the saved copies that stay** (SKEIN-2103): of this
-    /// repo's boxes, and as given to every box of it; not another repo's, nor one that has ended.
+    /// **The plan names the write access, the saved copies and the deleted boxes' conversations that
+    /// stay** (SKEIN-2103): of this repo's boxes, and as given to every box of it; not another
+    /// repo's, nor one that has ended.
     ///
     /// Broken by: [`super::super::repo::stays_here`] not asked, or not kept to this repo and to what
     /// is live.
@@ -457,7 +464,17 @@ mod tests {
                 {"from":"org/other","repo":"org/theirs","granted":""}]"#,
         )
         .unwrap();
+        // Each has a deleted box whose conversations are kept.
+        for id in ["acme", "other"] {
+            let name = format!("{id}-gone");
+            write(&crate::state::boxes::projects(&home, &name).join("s"), 1);
+            fs::write(crate::state::boxes::repo_id(&home, &name), id).unwrap();
+        }
         let said = move_plan("acme").expect("a plan").not_moved;
+        assert!(
+            said.contains(" The conversations of its deleted boxes stay too: acme-gone. "),
+            "{said}"
+        );
         assert!(
             said.contains("there: acme-one to org/lib, every box of org/acme to org/docs."),
             "{said}"

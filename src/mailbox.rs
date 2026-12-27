@@ -1477,6 +1477,66 @@ mod tests {
             .any(|l| l == "1-skein.json"));
     }
 
+    /// **The mailbox lock, which every box of the repo waits on, is not held while old messages are
+    /// looked through**, whether or not one of them can be read; and mail after one that cannot be
+    /// is still delivered.
+    ///
+    /// What would make it fail: `take_shared` looking for unread mail after it takes the lock (over
+    /// forty of the `jq` runs find it held); or `unread_shared` stopping at the damaged message.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_mailbox_lock_is_not_held_while_old_messages_are_looked_through() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let mailbox = store.join("mailbox");
+        fs::create_dir_all(&mailbox).unwrap();
+        let lock = mailbox.join(MAILBOX_LOCK);
+        fs::write(&lock, "").unwrap();
+        // `jq`, saying each time it runs whether the lock is held.
+        let (bin, runs) = (home.join("bin"), home.join("jq-runs"));
+        fs::create_dir_all(&bin).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let shim = format!(
+            "#!/bin/sh\nflock -n '{}' true && s=free || s=held\necho $s >> '{}'\n\
+             PATH='{path}'; exec jq \"$@\"\n",
+            lock.display(),
+            runs.display()
+        );
+        crate::testutil::write_executable(bin.join("jq"), shim);
+        let message = |n: usize, body: &str, seen: &str| {
+            let text = format!(
+                r#"{{"from":"boxA","to":"boxB","kind":"note","body":"{body}","seenBy":[{seen}]}}"#
+            );
+            fs::write(mailbox.join(format!("{n}.json")), text).unwrap();
+        };
+        for n in 100..140 {
+            message(n, "old", r#""boxB""#);
+        }
+        for (n, body) in [(200, "all can be read"), (300, "after a damaged one")] {
+            message(n, body, "");
+            let _ = fs::remove_file(&runs);
+            let out = box_shell(&home)
+                .arg(store.join("skein/bin/mailbox.sh"))
+                .arg("wake")
+                .env("SKEIN_BOX", "boxB")
+                .env("SANDBOX_VM_ID", "the-shared-sandbox")
+                .env("PATH", format!("{}:{path}", bin.display()))
+                .output()
+                .expect("run mailbox.sh");
+            let told = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(told.lines().count(), 1, "{told}");
+            assert!(told.contains(body), "{told}");
+            let runs = fs::read_to_string(&runs).unwrap();
+            let held = runs.lines().filter(|l| *l == "held").count();
+            assert!((1..10).contains(&held), "{held} of the runs: {runs}");
+            fs::write(mailbox.join("250.json"), "{\"from\":").unwrap();
+        }
+    }
+
     /// **Mail `mailbox.sh wake` printed to nobody is still unread** (SKEIN-2092): the session that
     /// ran it had ended, so what it printed was told to no agent.
     ///
