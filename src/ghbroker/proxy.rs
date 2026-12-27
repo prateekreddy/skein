@@ -269,9 +269,10 @@ pub async fn serve(listener: TcpListener, broker: Arc<Broker>) {
             }
         };
         let broker = broker.clone();
+        // Here and not in the task: the tasks of two that came together start in any order.
+        let (n, close) = broker.unnamed();
         tokio::spawn(async move {
             let _ = stream.set_nodelay(true);
-            let (n, close) = broker.unnamed();
             let conn = Arc::new(Conn::new(broker.config.home.clone(), n));
             let its_broker = broker.clone();
             let io = TokioIo::new(Counting {
