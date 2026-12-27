@@ -423,7 +423,8 @@ fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next
     if !have("cargo") {
         return skip("no cargo on PATH, so the warden cannot be built");
     }
-    let root = Scratch::boxes("skein-warden-tun");
+    // The stand-in `ssh` runs until it is ended, and nothing else ends it if this fails half way.
+    let root = Scratch::boxes("skein-warden-tun").quiesce_with(common::end_everything_under);
     let target = root.join("target");
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();

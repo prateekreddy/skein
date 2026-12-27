@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// A box's heavy jobs run one at a time, by a lock in its own `/var/tmp`. A box under `/var/tmp`, as
 /// a test's is, has the machine's instead, so the boxes of two of these tests would wait for each
 /// other.
-static ONE_BOXS_JOBS: Mutex<()> = Mutex::new(());
+pub(super) static ONE_BOXS_JOBS: Mutex<()> = Mutex::new(());
 
 /// m3-max, whose box `web-main` asks, and mini-01, which takes jobs.
 struct Machines {
@@ -29,22 +29,11 @@ struct Machines {
     mini_home: Scratch,
 }
 
-/// The visiting boxes are ended with the test however it ends: one left running holds the test
-/// process's output open, and a failure would then be a run that never finishes.
+/// The visiting boxes are ended with the test, however it ends ([`end_visitors`]).
 impl Drop for Machines {
     fn drop(&mut self) {
         self.mini = None;
-        let _env = common::env_lock();
-        let mut pins = common::env_pins();
-        pins.set("SKEIN_HOME", self.mini_home.path())
-            .set("SKEIN_FLEET_ROOT", fleet_root_in(&self.mini_home))
-            .set("SKEIN_WARDEN", "127.0.0.1:1")
-            .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
-            .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
-        let _real = skein::place::seam::real_crossings();
-        for v in skein::repos::visiting::all(self.mini_home.path()) {
-            let _ = skein::sandbox::destroy_box(&skein::util::Name::new(&v.box_name).unwrap());
-        }
+        end_visitors(&self.mini_home);
     }
 }
 

@@ -96,7 +96,7 @@ impl Fixture {
 
 /// A box with every kind of work a backup must keep, plus a second box, state and transcripts.
 fn fixture(tag: &str) -> Fixture {
-    let scratch = Scratch::temp(&format!("migrate-backup-{tag}"));
+    let scratch = Scratch::temp(&format!("skein-migrate-backup-{tag}"));
     let base = scratch.path().to_path_buf();
     let home = base.join("home");
     let root = base.join("fleet");

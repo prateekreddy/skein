@@ -131,7 +131,7 @@ fn fixture(tag: &str) -> Option<Fixture> {
         skip("a box's checkout is a real git repository");
         return None;
     }
-    let scratch = Scratch::temp(&format!("move-repo-{tag}"));
+    let scratch = Scratch::temp(&format!("skein-move-repo-{tag}"));
     let base = scratch.path().to_path_buf();
     let from = base.join("from");
     let to = base.join("to");

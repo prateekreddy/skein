@@ -764,35 +764,116 @@ fn an_explicit_cargo_target_dir_always_wins() {
     }
 }
 
-/// Every `skein-server` a test starts is told the warden is somewhere nothing listens.
+/// Every `skein-server` a test starts is told the warden is somewhere nothing listens, and both ways
+/// to start one keep it from the same things of this machine's and of the person's.
 ///
 /// A server asks the warden at every start (SKEIN-1130), and one with no `$SKEIN_WARDEN` asks the
-/// default address: the owner's warden on any machine running one. So the pin is read off the two
+/// default address: the owner's warden on any machine running one. So the pins are read off the two
 /// commands `tests/common` hands out, which are the only way a test starts the binary. The browser
 /// suites' harness pins its own.
 ///
-/// **What makes this fail**: either helper losing its `.env("SKEIN_WARDEN", …)`.
+/// **What makes this fail**: the warden's pin gone, or either helper losing one the other has, as
+/// the git ones were missing behind a doorway.
 #[test]
-fn every_skein_server_a_test_starts_is_pinned_away_from_a_real_warden() {
-    use std::ffi::OsStr;
-    for (how, started) in [
-        ("common::skein_server", common::skein_server()),
-        (
-            "common::skein_server_behind",
-            common::skein_server_behind("python3", ["-c", "pass"]),
-        ),
-    ] {
-        let pin = started
+fn every_skein_server_a_test_starts_is_pinned_away_from_this_machine() {
+    let pins = |started: std::process::Command| -> std::collections::BTreeMap<_, _> {
+        started
             .get_envs()
-            .find(|(name, _)| *name == OsStr::new("SKEIN_WARDEN"))
-            .and_then(|(_, value)| value);
-        assert_eq!(
-            pin,
-            Some(OsStr::new(common::NO_WARDEN)),
-            "{how} starts a skein-server whose $SKEIN_WARDEN is not pinned to {}",
-            common::NO_WARDEN
+            .map(|(name, value)| (name.to_owned(), value.map(|v| v.to_owned())))
+            .collect()
+    };
+    let direct = pins(common::skein_server());
+    assert_eq!(
+        direct.get(std::ffi::OsStr::new("SKEIN_WARDEN")),
+        Some(&Some(common::NO_WARDEN.into())),
+        "a test's skein-server is not kept from the real warden"
+    );
+    assert_eq!(
+        pins(common::skein_server_behind("python3", ["-c", "pass"])),
+        direct,
+        "a server behind a doorway is not kept from what one started directly is"
+    );
+}
+
+/// What a failing test keeps is there for a day, and what a killed one left is not.
+///
+/// **What makes this fail**: the sweep not asking for the mark, which is how each test's evidence
+/// went with the next test, or the mark counting for ever.
+#[test]
+fn a_directory_a_failing_test_kept_outlives_the_next_tests_sweep() {
+    let scratch = Scratch::temp("skein-harness-kept");
+    let made = scratch.join("made");
+    std::fs::create_dir_all(&made).unwrap();
+    let kept = {
+        let made = made.clone();
+        std::thread::spawn(move || {
+            let _evidence = Scratch::at(&made, "skein-evidence");
+            panic!("a test that fails, on purpose");
+        })
+    };
+    assert!(kept.join().is_err());
+    let evidence = made.join(format!("skein-evidence-{}", std::process::id()));
+    assert!(evidence.is_dir(), "a failing test kept nothing");
+
+    // A run that is over: a process that has been waited for.
+    let mut over = std::process::Command::new("true").spawn().unwrap();
+    let pid = over.id();
+    over.wait().unwrap();
+    // A root is swept once a process, so each question has one of its own.
+    let swept = |root: &str, age: std::time::Duration| {
+        let root = scratch.join(root);
+        let (kept, left) = (
+            root.join(format!("skein-evidence-{pid}")),
+            root.join(format!("skein-killed-{pid}")),
         );
-    }
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(&left).unwrap();
+        for file in std::fs::read_dir(&evidence).unwrap().flatten() {
+            let to = kept.join(file.file_name());
+            std::fs::copy(file.path(), &to).unwrap();
+            let when = std::time::SystemTime::now() - age;
+            std::fs::File::options()
+                .write(true)
+                .open(&to)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        common::sweep_abandoned(&root);
+        assert!(!left.exists(), "what a killed run left was not removed");
+        kept.exists()
+    };
+    let day = std::time::Duration::from_secs(24 * 3600);
+    assert!(
+        swept("today", std::time::Duration::ZERO),
+        "the next test's sweep removed what a failing test had just kept"
+    );
+    assert!(!swept("old", 2 * day), "kept for ever");
+}
+
+/// Any program run through a counting `PATH` is counted, once, and still runs.
+///
+/// **What makes this fail**: wrapping a list of programs instead of what is there: `timeout` and
+/// `sudo` were on none, so a tick could have forked either unseen.
+#[test]
+fn a_counting_path_counts_a_program_nobody_listed() {
+    let scratch = Scratch::exec("skein-harness-counting");
+    let real = std::env::var("PATH").unwrap();
+    common::counting_path(&scratch.join("bin"), &real);
+    let log = scratch.join("log");
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(scratch.join("bin").join(program))
+            .args(args)
+            .env("PATH", scratch.join("bin"))
+            .env("SKEIN_REAL_PATH", &real)
+            .env("SKEIN_SPAWN_LOG", &log)
+            .output()
+            .unwrap()
+    };
+    let out = run("timeout", &["5", "echo", "ran"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
+    assert!(run("sbx", &["ls"]).status.success(), "sbx is a stand-in");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "timeout\nsbx\n");
 }
 
 /// Copy `from` into `to`, skipping symlinks and any directory named in `leave_out` at the top.

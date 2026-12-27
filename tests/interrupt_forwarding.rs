@@ -26,7 +26,7 @@
 
 mod common;
 
-use common::{processes_under, Scratch};
+use common::{end_everything_under, processes_under, Scratch};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -124,8 +124,15 @@ fn a_second_ctrl_c_leaves_at_once_and_still_takes_the_work_with_it() {
     );
     assert!(
         waited < Duration::from_millis(400),
-        "the second interrupt waited {waited:?} — a person who asks twice is asking to leave now, \
-         and the grace a first Ctrl-C buys is 500ms"
+        "{}",
+        common::unless_starved_at(
+            &common::loadavg_file(),
+            format!(
+                "the second interrupt waited {waited:?} — a person who asks twice is asking to \
+                 leave now, and the grace a first Ctrl-C buys is 500ms"
+            ),
+            "how soon a second Ctrl-C ends it"
+        )
     );
     // Leaving at once is not licence to leave the work behind: the second interrupt ends the groups
     // outright rather than asking them.
@@ -241,29 +248,4 @@ fn matching(root: &Path, names: &[&str]) -> Vec<(u32, String)> {
         .into_iter()
         .filter(|(_, argv)| names.iter().any(|n| argv.contains(n)))
         .collect()
-}
-
-/// End anything still running out of `root`, by pid, however the test ended.
-///
-/// A failing test keeps its scratch directory, because the directory is the evidence — but a kept
-/// directory must not keep a `sleep 300` alive with it (SKEIN-645). Never a `pkill -f`: every pid
-/// here came from the repository's own finder having matched THIS directory, and each one is
-/// re-read from `/proc` and checked again before it is signalled, because a pid read a moment ago
-/// may have been reaped and handed to somebody else since.
-fn end_everything_under(root: &Path) {
-    let named = root.display().to_string();
-    for (pid, argv) in processes_under(root) {
-        let read = |what: &str| {
-            std::fs::read(format!("/proc/{pid}/{what}"))
-                .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
-                .unwrap_or_default()
-        };
-        if !read("cmdline").contains(&named) && !read("environ").contains(&named) {
-            continue;
-        }
-        eprintln!("ending {pid} ({argv}) — this test started it and it outlived the test");
-        // SAFETY: `kill` has no memory effects, and the pid was just re-read out of /proc as one
-        // still naming this test's own scratch directory.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-    }
 }

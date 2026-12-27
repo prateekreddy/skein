@@ -545,6 +545,22 @@ pub fn env_lock() -> MutexGuard<'static, ()> {
 /// Keep every scratch directory, whatever the outcome. For a passing test you want to look inside.
 pub const KEEP: &str = "SKEIN_TESTS_KEEP_SCRATCH";
 
+/// The file `Scratch` leaves in a directory it keeps. Under `cargo nextest` each test is a process
+/// of its own, so the run a kept directory is named after is over at once, and without this the next
+/// test's sweep would remove the evidence before anybody could look at it.
+const KEPT: &str = "kept-by-its-test";
+
+/// How long the sweep leaves a directory that was kept on purpose.
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Whether `dir` was kept on purpose, less than [`KEPT_FOR`] ago. A clock that went back reads as
+/// just now.
+fn kept_lately(dir: &Path) -> bool {
+    std::fs::metadata(dir.join(KEPT))
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().unwrap_or_default() < KEPT_FOR)
+}
+
 /// A scratch directory that removes itself — **except when the test failed.**
 ///
 /// Half the files here removed their directory on the last line of the test, which a failing
@@ -580,7 +596,15 @@ impl Scratch {
     /// `prefix` here is a variable rather than a literal, so there is nothing for it to derive at
     /// this line. Renaming a call site's literal moves what the check matches; it refuses to run
     /// rather than silently matching zero when it derives nothing at all (SKEIN-647).
+    ///
+    /// The prefix begins `skein-`, because the sweep looks at nothing else: a directory of another
+    /// name, left by a run that was killed, would stay for ever with whatever is mounted on it.
     pub fn at(root: impl AsRef<Path>, prefix: &str) -> Scratch {
+        assert!(
+            prefix.starts_with("skein-"),
+            "a scratch directory called `{prefix}-<pid>` is one `sweep_abandoned` never removes: \
+             begin its name with `skein-`"
+        );
         let root = root.as_ref().to_path_buf();
         sweep_abandoned(&root);
         let path = root.join(format!("{prefix}-{}", std::process::id()));
@@ -651,6 +675,7 @@ impl Drop for Scratch {
             q(&self.path);
         }
         if std::thread::panicking() || std::env::var_os(KEEP).is_some() {
+            let _ = std::fs::write(self.path.join(KEPT), "");
             eprintln!(
                 "kept {} — a failing test's scratch directory is the evidence; \
                  remove it by hand, or unset ${KEEP}",
@@ -663,7 +688,8 @@ impl Drop for Scratch {
 }
 
 /// Remove the scratch directories of runs that are over, once per binary — **except the ones
-/// something is still running out of.**
+/// something is still running out of**, and the ones a failing test kept within the last day
+/// ([`KEPT`]).
 ///
 /// A directory here is named `<something>-<pid>`, so "is that process still alive" is the whole
 /// question of whose directory it is, and it is asked of `/proc` rather than of a clock: two
@@ -765,7 +791,9 @@ pub fn sweep_abandoned(root: &Path) -> Vec<(PathBuf, Vec<(u32, String)>)> {
     for dir in candidates {
         let running = named_in(&table, &dir);
         if running.is_empty() {
-            let _ = std::fs::remove_dir_all(&dir);
+            if !kept_lately(&dir) {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             continue;
         }
         end_abandoned(&dir);
@@ -877,10 +905,17 @@ pub fn end_abandoned(dir: &Path) -> Vec<(u32, String)> {
 
 /// The parent of `pid`, from field 4 of `/proc/<pid>/stat`, counted from past the LAST `)` because
 /// `comm` may itself hold spaces and parentheses.
+///
+/// A person's `systemd --user` answers as init does, 1: in a desktop session it is what adopts a dead
+/// run's processes. `parentOf` in `tests/ui/harness/leaks.mjs` is the same rule, and is tested.
 fn parent_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, after_comm) = stat.rsplit_once(") ")?;
-    after_comm.split_whitespace().nth(1)?.parse().ok()
+    let parent = after_comm.split_whitespace().nth(1)?.parse().ok()?;
+    let read = |what: &str| std::fs::read_to_string(format!("/proc/{parent}/{what}"));
+    let user_manager = read("comm").is_ok_and(|comm| comm.trim() == "systemd")
+        && read("cmdline").is_ok_and(|argv| argv.split('\0').any(|a| a == "--user"));
+    Some(if user_manager { 1 } else { parent })
 }
 
 /// Whether `pid` is a zombie: dead, and waiting only for a parent to reap it. `SIGKILL` has done
@@ -990,6 +1025,31 @@ fn bounded(cmd: &mut Command, within: std::time::Duration) -> Option<std::proces
 /// — see [`sweep_abandoned`] for which and why.
 pub fn processes_under(root: &Path) -> Vec<(u32, String)> {
     named_in(&process_table(), root)
+}
+
+/// End anything still running out of `root`, by pid, however the test ended.
+///
+/// A failing test keeps its scratch directory, because the directory is the evidence — but a kept
+/// directory must not keep a `sleep 300` alive with it (SKEIN-645). Never a `pkill -f`: every pid
+/// here came from the repository's own finder having matched THIS directory, and each one is
+/// re-read from `/proc` and checked again before it is signalled, because a pid read a moment ago
+/// may have been reaped and handed to somebody else since.
+pub fn end_everything_under(root: &Path) {
+    let named = root.display().to_string();
+    for (pid, argv) in processes_under(root) {
+        let read = |what: &str| {
+            std::fs::read(format!("/proc/{pid}/{what}"))
+                .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+                .unwrap_or_default()
+        };
+        if !read("cmdline").contains(&named) && !read("environ").contains(&named) {
+            continue;
+        }
+        eprintln!("ending {pid} ({argv}) — this test started it and it outlived the test");
+        // SAFETY: `kill` has no memory effects, and the pid was just re-read out of /proc as one
+        // still naming this test's own scratch directory.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
 }
 
 /// `(pid, argv, the text that could name a fixture)` for every process this user can read.
@@ -1306,9 +1366,15 @@ fn skein_server_binary() -> &'static str {
     path
 }
 
-/// The `skein-server` this `cargo test` built, to be started directly, pinned to [`NO_WARDEN`].
+/// The `skein-server` this `cargo test` built, to be started directly, pinned by [`pinned`].
 pub fn skein_server() -> Command {
-    let mut server = Command::new(skein_server_binary());
+    pinned(Command::new(skein_server_binary()))
+}
+
+/// `server` with everything it would otherwise ask of this machine, or of the person running the
+/// suite, pointed where nothing is. Both ways to start one go through here, so a pin added for one
+/// is there for the other.
+fn pinned(mut server: Command) -> Command {
     server.env("SKEIN_WARDEN", NO_WARDEN);
     // And GitHub where nothing listens, for the same reason: the server's GitHub tick asks about
     // every registered GitHub repository at boot (`ci::watch_pass`), and `github::api_base`
@@ -1348,21 +1414,15 @@ pub const NO_DOCKER: &str = "/dev/null/docker";
 pub const NO_GITHUB: &str = "http://127.0.0.1:1";
 
 /// `program`, given `before` and then the `skein-server` this `cargo test` built as arguments —
-/// a doorway or a hand-over that execs the server — pinned to [`NO_WARDEN`]. The pin reaches the
-/// server through the environment `program` passes on to what it execs.
+/// a doorway or a hand-over that execs the server — pinned by [`pinned`]. The pins reach the server
+/// through the environment `program` passes on to what it execs.
 pub fn skein_server_behind<S: AsRef<std::ffi::OsStr>>(
     program: &str,
     before: impl IntoIterator<Item = S>,
 ) -> Command {
     let mut behind = Command::new(program);
-    behind
-        .args(before)
-        .arg(skein_server_binary())
-        .env("SKEIN_WARDEN", NO_WARDEN)
-        .env("SKEIN_GITHUB_API", NO_GITHUB)
-        .env("SKEIN_TEST_DOCKER", NO_DOCKER)
-        .env("SKEIN_TEST_CGROUP_ROOT", NO_CGROUP);
-    behind
+    behind.args(before).arg(skein_server_binary());
+    pinned(behind)
 }
 
 /// The binary's path, for the one caller that starts it from another language: the browser
@@ -1727,33 +1787,6 @@ pub fn refusing() -> Refusing {
     }
 }
 
-/// Every program skein spawns anywhere:
-///     grep -rho 'Command::new("[^"]*")' --include=*.rs src/ | sort -u
-/// Wrapped whether or not a board tick could reach it — the point of the count is to notice a fork
-/// nobody predicted, so predicting which ones to watch would defeat it.
-const WRAPPED: &[&str] = &[
-    "bash",
-    "cp",
-    "curl",
-    "df",
-    "du",
-    "gh",
-    "git",
-    "grep",
-    "nsenter",
-    "openssl",
-    "osascript",
-    "python3",
-    "sbx",
-    "sh",
-    "sha256sum",
-    "sleep",
-    "ssh-add",
-    "sysctl",
-    "tar",
-    "tmux",
-];
-
 fn which(tool: &str, path: &str) -> String {
     let out = Command::new("/usr/bin/env")
         .args(["sh", "-c", &format!("command -v {tool} || true")])
@@ -1763,30 +1796,37 @@ fn which(tool: &str, path: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A `PATH` in which every program skein can spawn writes a line to `$SKEIN_SPAWN_LOG` before it
-/// runs. The wrapper puts `$SKEIN_REAL_PATH` back first, so what the program goes on to fork itself
-/// is not counted.
+/// Fill `dir`, to stand first on a `PATH`, with every program `real_path` has: each writes its name
+/// to `$SKEIN_SPAWN_LOG` and then runs. Every program and not a list of them, because the point of
+/// the count is to notice a fork nobody predicted. `$SKEIN_REAL_PATH` is put back first, so what
+/// the program goes on to fork itself is not counted.
+///
+/// `sbx` is there whether or not this machine has it, counted and never run: only the warden runs
+/// it, so a tick that forks one is a regression.
 pub fn counting_path(dir: &Path, real_path: &str) {
     std::fs::create_dir_all(dir).unwrap();
     // Absolute, so the wrapper's own interpreter is not looked up through the PATH it is part of.
     let bash = which("bash", real_path);
-    for tool in WRAPPED {
-        let found = which(tool, real_path);
-        let body = match *tool {
-            // Counted and never run, even where a real `sbx` is installed: only the warden runs
-            // it. It used to answer `ls` with this fleet, and nothing has asked since the listing
-            // lost its `sbx` arm (d7b2d9f8) — a tick that forks one is the regression to count.
-            "sbx" => "exit 0".to_string(),
-            _ if found.is_empty() => "exit 0".to_string(),
-            _ => format!("exec {found} \"$@\""),
+    let wrapper = dir.join("sbx");
+    write_executable(
+        &wrapper,
+        format!(
+            "#!{bash}\nname=${{0##*/}}\nprintf '%s\\n' \"$name\" >> \"$SKEIN_SPAWN_LOG\"\n\
+             [ \"$name\" = sbx ] && exit 0\n\
+             export PATH=\"$SKEIN_REAL_PATH\"\nexec \"$name\" \"$@\"\n"
+        ),
+    );
+    for programs in std::env::split_paths(real_path) {
+        let Ok(programs) = std::fs::read_dir(programs) else {
+            continue;
         };
-        let p = dir.join(tool);
-        write_executable(
-            &p,
-            format!(
-                "#!{bash}\nprintf '%s\\n' \"$(basename \"$0\")\" >> \"$SKEIN_SPAWN_LOG\"\n\
-                 export PATH=\"$SKEIN_REAL_PATH\"\n{body}\n"
-            ),
-        );
+        for program in programs.flatten() {
+            // A name an earlier directory has already given is there: the same wrapper serves it.
+            let _ = std::os::unix::fs::symlink(&wrapper, dir.join(program.file_name()));
+        }
     }
+    assert!(
+        dir.join("bash").exists() && dir.join("git").exists(),
+        "no program was found on {real_path}, so nothing would be counted"
+    );
 }

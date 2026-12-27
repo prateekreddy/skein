@@ -202,7 +202,7 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
         );
     }
     let _env = env_lock();
-    let scratch = Scratch::boxes("quota").quiesce_with(take_down);
+    let scratch = Scratch::boxes("skein-quota").quiesce_with(take_down);
     let boxes = volume(&scratch);
     let home = scratch.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -325,7 +325,7 @@ fn every_way_of_starting_a_box_puts_it_in_its_own_project() {
         );
     }
     let _env = env_lock();
-    let scratch = Scratch::boxes("quota-starts").quiesce_with(take_down);
+    let scratch = Scratch::boxes("skein-quota-starts").quiesce_with(take_down);
     let boxes = volume(&scratch);
     // On the volume, as a fleet's is: what is planted is moved from there into the fleet's tools.
     let home = boxes.join(".skein");
@@ -452,7 +452,7 @@ fn a_box_over_its_limit_is_left_able_to_write() {
             "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
         );
     }
-    let scratch = Scratch::boxes("quota-over").quiesce_with(take_down);
+    let scratch = Scratch::boxes("skein-quota-over").quiesce_with(take_down);
     let boxes = volume(&scratch);
     let dir = boxes.join("web-main");
     write(&dir.join("tree/big.bin"), 12);
@@ -482,7 +482,7 @@ fn a_box_over_its_limit_is_left_able_to_write() {
 /// ioctl's answer ignored), or `box_bytes` answering on a directory with no project.
 #[test]
 fn a_volume_without_projects_is_walked() {
-    let scratch = Scratch::temp("quota-none");
+    let scratch = Scratch::temp("skein-quota-none");
     let dir = scratch.join("plain-box");
     write(&dir.join("tree/f.bin"), 1);
     let _own = skein::place::seam::install(Box::new(skein::place::seam::as_asked));

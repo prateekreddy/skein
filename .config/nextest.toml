@@ -22,6 +22,12 @@ nextest-version = "0.9.152"
 # and not how much there is to fix.
 fail-fast = false
 
+# A test that never ends is ended after a quarter of an hour, by name, instead of holding the run
+# until the job's own six hours are up. The longest here takes six minutes on GitHub's runner and
+# spends them watching a clock; the next, two. What it left behind goes with the next run's sweep
+# (`sweep_abandoned`, tests/common/mod.rs).
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # `test-threads` is left at one per core, which is what the tests' own time limits were set on.
 #
 # `retries` is NOT set. A retry turns a flake into a pass and throws away the evidence, and this suite
@@ -36,7 +42,7 @@ far-jobs = { max-threads = 1 }
 # Each runs a heavy job in a box under `/var/tmp`, and a box there takes the machine's one lock for
 # heavy jobs, so two of these at once wait for each other (`ONE_BOXS_JOBS`, tests/server/farjobs.rs).
 [[profile.default.overrides]]
-filter = 'binary(server) & test(/^farjobs::/)'
+filter = 'binary(server) & (test(/^farjobs::/) | test(=letin::a_job_runs_across_and_the_switch_off_refuses_the_next))'
 test-group = 'far-jobs'
 
 # The two tiers of cockpit suites each start a suite per core: a chromium and a server, or a node
@@ -45,6 +51,9 @@ test-group = 'far-jobs'
 [[profile.default.overrides]]
 filter = 'binary(browser_suites) & test(/^the_cockpit_suites_that_/)'
 threads-required = 'num-test-threads'
+# Every cockpit suite of a tier in one test: three and a half minutes on that runner, and longer on
+# a machine of fewer cores.
+slow-timeout = { period = "60s", terminate-after = 60 }
 
 # Each mounts a volume on the machine and unmounts it, and a bwrap another test is starting at that
 # moment ends without its box (`project_quota_mountable`, tests/common/mod.rs, SKEIN-2133).

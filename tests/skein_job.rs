@@ -57,7 +57,9 @@ impl Fleet {
 
     /// [`Fleet::new`] for a box that already has a name: one whose cgroup was made first.
     fn of_box(prefix: &str, name: &str, cgroups: PathBuf, cores: u32) -> Fleet {
-        let dir = Scratch::temp(prefix);
+        // A test that fails while a job waits leaves its wrapper and the job, some of them for ever:
+        // the file a job waits for is then never made.
+        let dir = Scratch::temp(prefix).quiesce_with(common::end_everything_under);
         fs::write(dir.path().join("skein-job"), WRAPPER).unwrap();
         let places = skein::jobs::Places {
             requests: dir.path().join("fleet/.skein/jobs/requests"),
