@@ -576,9 +576,10 @@ def at_work(seen: list) -> bool:
     interrupted, so that wait is known by its name and not by its state."""
     asleep = [where for _, state, where, _ in seen if state == "S"]
     return (
-        any(state in "RDTt" for _, state, _, _ in seen)
+        not seen
+        or any(state in "RDTt" for _, state, _, _ in seen)
         or any("fuse" in where or where == "request_wait_answer" for where in asleep)
-        or all(where in ("", "0") for where in asleep)
+        or (bool(asleep) and all(where in ("", "0") for where in asleep))
     )
 
 

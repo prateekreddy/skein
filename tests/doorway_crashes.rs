@@ -23,10 +23,12 @@ const TOKEN: &str = "fixture-token";
 /// Answers every request with its pid while `<home>/broken` is not there, and exits while it is.
 /// Each start is a line in `<home>/starts`.
 ///
-/// It takes one request at a time, and while `<home>/hold` is there the next one holds it up: on a
-/// lock nobody gives back (`lock`, whose process also has a `box` of its own); by work, until the file
-/// is gone (`work`); or in a sleep nothing interrupts, as a read from a slow disk is, until something
-/// opens `<home>/fifo` (`disk`: a spawn waits so for its child, which waits to open it).
+/// A second thread only waits, as most of a server's do. It takes one request at a time. Once it has
+/// answered the doorway (`HEAD`), so that it is no longer starting, the next one holds it up while
+/// `<home>/hold` is there: on a lock nobody gives back (`lock`, whose process also has a `box` of its
+/// own); by work, until the file is gone (`work`); or in a sleep nothing interrupts, as a read from a
+/// slow disk is, until something opens `<home>/fifo` (`disk`: a spawn waits so for its child, which
+/// waits to open it).
 const SERVER: &str = r#"#!/usr/bin/env python3
 import http.server, os, socket, subprocess, sys, threading
 home = os.environ["SKEIN_HOME"]
@@ -35,7 +37,10 @@ with open(home + "/starts", "a") as f:
 if os.path.exists(home + "/broken"):
     print("the stand-in says why", flush=True)
     sys.exit(3)
+seen = threading.Event()
 def held():
+    if not seen.is_set():
+        return
     try:
         how = open(home + "/hold").read()
     except OSError:
@@ -64,9 +69,10 @@ class Answers(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def do_HEAD(self):
         self.do_GET()
-        open(home + "/asked", "w").close()
+        seen.set()
     def log_message(self, *args):
         pass
+threading.Thread(target=threading.Event().wait, daemon=True).start()
 server = http.server.HTTPServer(("", 0), Answers, bind_and_activate=False)
 server.socket.close()
 server.socket = socket.socket(fileno=3)
@@ -189,12 +195,8 @@ impl Door {
         pid
     }
 
-    /// Hold the server up as `how` says, from the next request on: once the doorway has seen it
-    /// answer, since one it has not is still starting.
+    /// Hold the server up as `how` says.
     fn hold(&self, how: &str) {
-        self.until("the doorway's first question", 20, || {
-            self.home.join("asked").exists()
-        });
         fs::write(self.home.join("hold.new"), how).unwrap();
         fs::rename(self.home.join("hold.new"), self.home.join("hold")).unwrap();
     }
