@@ -18,11 +18,13 @@
 #   5. a box started by the installed launcher, from a unit of agent's user manager as skein-server
 #      runs, is in skein-boxes.service under skein.slice, runs `docker run` through its shim, and
 #      shares skein.slice's one ceiling with its container: under a ceiling either fits alone and
-#      both do not, one of them is killed (tests/fleet_launch/oneceiling.rs, SKEIN-2020).
+#      both do not, one of them is killed (tests/fleet_launch/oneceiling.rs, SKEIN-2020);
+#   6. `skein save` copies a box out and its line puts it back, with files agent cannot read and files
+#      a container left, by the image's sudo rules and subordinate uids (tests/save_boxes.rs).
 #
 # Needs root through sudo, systemd-nspawn (systemd-container), zstd, cargo, network (Docker Hub,
 # for alpine) and unprivileged user namespaces on the runner. It changes nothing in OUTPUT_DIR. Exit 0
-# only if all five hold. This checkout is bound into the guest read-only at its own path, so the
+# only if all six hold. This checkout is bound into the guest read-only at its own path, so the
 # test binaries cargo builds here, and the `skein` they name, run there as they are.
 set -eu
 
@@ -174,17 +176,26 @@ echo "docker-check: 5. a box skein starts uses Docker, and shares one ceiling wi
 # Built here, run in the guest: as agent, in a unit of agent's user manager (not in skein.slice,
 # whose ceiling the test sets), which is where skein-server must run for the launcher to move a box
 # into agent's cgroups. `SKEIN_TEST` is the marker cargo would set (.cargo/config.toml).
-bin=$(cd "$here" && cargo test --locked --no-run --test fleet_launch --message-format=json 2>/dev/null \
-  | python3 -c 'import json,sys
+test_in_guest() { # <tests/ binary> <the ignored test's full name>: its exit is the test's
+  bin=$(cd "$here" && cargo test --locked --no-run --test "$1" --message-format=json 2>/dev/null \
+    | python3 -c 'import json,sys
 for l in sys.stdin:
     m = json.loads(l)
-    if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "fleet_launch" and m.get("executable"):
-        print(m["executable"])')
-[ -n "$bin" ] || fail "the fleet_launch test binary was not built"
-as_agent "systemd-run --user --pipe --wait --quiet --collect -p WorkingDirectory=$here \
-  -E SKEIN_TEST=1 -E SKEIN_HOME= -E SKEIN_FLEET_ROOT= -E XDG_RUNTIME_DIR=/run/user/1000 \
-  -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus -E HOME=/home/agent \
-  -E PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
-  $bin --ignored --exact oneceiling::a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling --nocapture" \
+    if m.get("reason") == "compiler-artifact" and m["target"]["name"] == sys.argv[1] and m.get("executable"):
+        print(m["executable"])' "$1")
+  [ -n "$bin" ] || fail "the $1 test binary was not built"
+  # The count too: a name that matches no test exits 0.
+  as_agent "systemd-run --user --pipe --wait --quiet --collect -p WorkingDirectory=$here \
+    -E SKEIN_TEST=1 -E SKEIN_HOME= -E SKEIN_FLEET_ROOT= -E XDG_RUNTIME_DIR=/run/user/1000 \
+    -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus -E HOME=/home/agent \
+    -E PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+    $bin --ignored --exact $2 --nocapture" >"$work/test" 2>&1 || { cat "$work/test" >&2; return 1; }
+  cat "$work/test"
+  grep -q '^test result: ok. 1 passed' "$work/test"
+}
+test_in_guest fleet_launch oneceiling::a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling \
   || fail "a box skein started could not use Docker, or it and its containers are not under one ceiling"
+echo "docker-check: 6. a box is saved and put back"
+test_in_guest save_boxes a_box_in_the_image_is_saved_and_put_back_with_its_owners \
+  || fail "agent could not save a box, or it did not come back as it was"
 echo "docker-check: PASS"

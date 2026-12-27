@@ -111,7 +111,8 @@ receive() {
         # is what `skein-fleet migrate` waits on and gives up on.
         first_install SKEIN_BOOTSTRAP_RECEIVE=1 >&3 2>&3 || return 3
     else
-        : > /boxes/.skein/receive-mode
+        # Not `: >`, a special built-in: where that fails, sh ends, and the move has no status.
+        touch /boxes/.skein/receive-mode || return 1
     fi
     said=$(SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" migrate receive "$move/move.bundle" --here 2>&1) || {
         printf '%s\n' "$said"
@@ -123,16 +124,36 @@ receive() {
     SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" fleet-owner claim "$from" 2>&1
 }
 
-# The move back, run once: its status file says it has been.
+# The move back, run once: its status file says it has been. It is called where `set -e` does not hold,
+# so each step says what its failure is: the backup gets its name only once it is whole. The share is
+# the host's disk, which a part of one left there would keep full.
 back() {
     [ -x "$skein" ] || { echo "skein-cockpit: skein is not installed here, so there is nothing to move back"; return 1; }
     out=/var/tmp/skein-back.bundle
     rm -f "$out"
     SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" migrate send "$out" --stop --now 2>&1 || return 1
-    mv "$out" "$move/back.bundle.part"
-    chmod 600 "$move/back.bundle.part"
-    sync "$move/back.bundle.part"
-    mv "$move/back.bundle.part" "$move/back.bundle"
+    if mv "$out" "$move/back.bundle.part" && chmod 600 "$move/back.bundle.part" \
+        && sync "$move/back.bundle.part" && mv "$move/back.bundle.part" "$move/back.bundle"; then
+        return 0
+    fi
+    rm -f "$out" "$move/back.bundle.part"
+    echo "skein-cockpit: the backup could not be put whole in the host's ~/.skein/.skein-move; why is above"
+    return 1
+}
+
+# How far the move back is, on the console, for `skein-fleet migrate --back`, which waits on that: a line
+# every 30 s in which the backup has grown.
+back_progress() {
+    was=''
+    while sleep 30; do
+        for at in "in the VM:/var/tmp/skein-back.bundle" "copied to the host:$move/back.bundle.part"; do
+            size=$(stat -c %s "${at#*:}" 2>/dev/null) || continue
+            now="$((size / 1048576)) MiB of the backup are ${at%%:*}"
+        done
+        [ "${now:-}" != "$was" ] || continue
+        was=$now
+        echo "skein-cockpit: a move back to sbx: $now"
+    done
 }
 
 # ## The first install, and what it says when it fails
@@ -148,7 +169,8 @@ back() {
 #   skein-cockpit: the first install tries again in N s: REASON
 #
 #   the network   (a download stopped answering, or a host could not be reached): again and again,
-#                 30 s after the first failure, doubling up to 15 minutes. Each download is bounded
+#                 30 s after the first failure, doubling up to 5 minutes, which is
+#                 less than `skein-fleet wait` lets a VM be silent for. Each download is bounded
 #                 (bootstrap.sh, "nor wait for ever"), so a try always ends.
 #   memory        (the kernel killed a compiler, or the linker): once more at once, one crate at a
 #                 time, on a VM of 1536 MiB or more; then it stops, and says to give the VM more
@@ -282,7 +304,7 @@ first_install() {
             network)
                 echo "skein-cockpit: the first install tries again in $pause s: it could not download what it needs ($last)"
                 sleep "$pause"
-                pause=$((pause * 2 > 900 ? 900 : pause * 2))
+                pause=$((pause * 2 > 300 ? 300 : pause * 2))
                 ;;
             *)
                 stopped "$last" \
@@ -297,10 +319,14 @@ first_install() {
 if [ "$(arg skein.back)" = 1 ] && [ -f "$move/back.request" ] && [ ! -f "$move/back.status" ]; then
     echo "skein-cockpit: a move back to sbx: writing this fleet's boxes to $move/back.bundle"
     rc=0
+    back_progress &
+    progress=$!
     back > "$move/back.result.new" 2>&1 || rc=$?
-    mv "$move/back.result.new" "$move/back.result"
-    echo "$rc" > "$move/back.status"
-    sed 's/^/skein-cockpit: /' "$move/back.result"
+    kill "$progress" 2>/dev/null || true
+    # The status whatever became of what it said: the host waits for it, and the door opens after it.
+    mv "$move/back.result.new" "$move/back.result" || true
+    echo "$rc" > "$move/back.status" || true
+    sed 's/^/skein-cockpit: /' "$move/back.result" || true
 fi
 
 if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/status" ]; then
@@ -315,7 +341,7 @@ if [ "$(arg skein.move)" = 1 ] && [ -f "$move/move.bundle" ] && [ ! -f "$move/st
         echo "skein-cockpit: the move is received once the first install has gone on, at the next boot"
         exit 1
     fi
-    mv "$move/result.new" "$move/result"
+    mv "$move/result.new" "$move/result" || true
     echo "$rc" > "$move/status"
     sed 's/^/skein-cockpit: /' "$move/result"
     [ "$rc" = 0 ] || exit "$rc"

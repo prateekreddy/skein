@@ -20,9 +20,9 @@ name: image
 on:
   push:
     branches: ["**", "!try/**"]
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "src/fleet/start/**", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "src/fleet/resize.rs", "tests/save_boxes.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "src/fleet/start/**", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
   pull_request:
-    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "src/fleet/start/**", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
+    paths: ["image/**", ".github/workflows/image.yml", "tests/disk_quota.rs", "src/fleet/quota.rs", "src/fleet/disk.rs", "src/fleet/resize.rs", "tests/save_boxes.rs", "tests/image_docker.rs", "src/docker-shim.sh", "src/fleet/containers.rs", "src/fleet/binds.rs", "src/fleet/boxstart.rs", "src/fleet/kit.rs", "src/fleet/walls.rs", "src/fleet/start.rs", "src/fleet/start/**", "tests/fleet_launch/oneceiling.rs", "src/box-session.sh", "src/package-install.sh", "src/npm-install.sh"]
   workflow_dispatch:
 
 permissions:

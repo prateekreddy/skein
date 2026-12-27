@@ -58,7 +58,8 @@ settings_defaults() {
     : "${SKEIN_FLEET_MEMORY_MIB:=4096}"
     # The size each data volume may grow to, in GiB. Each of the five volumes is a sparse file of
     # its own under state/volumes, so it takes from the host only what has been written into it
-    # (docs/decisions/the-vmm-is-booted-by-skein-krun.md, "Five disks, not five partitions").
+    # (docs/decisions/the-vmm-is-booted-by-skein-krun.md, "Five disks, not five partitions"). A volume
+    # that is there keeps its size whatever this says; `skein-fleet resize --disk` makes it larger.
     : "${SKEIN_FLEET_DISK_GIB:=64}"
     # Ubuntu only (a kernel that refuses user namespaces to unconfined programs). `install`: install
     # Ubuntu's passt package if it is missing, and run a copy of it at a root-owned path under
@@ -135,6 +136,23 @@ set_setting() {
     mv "$settings.new" "$settings"
     eval "$1=\$2"
     say "$1 is now $2 in $settings"
+}
+
+# End the command unless the VM can have these CPUs, this memory and these disks: whole numbers, within
+# what `skein-krun up` and libkrun take. One it refuses would leave the service starting for ever.
+check_sizes() {
+    for v in "$1" "$2" "$3"; do
+        case $v in
+            '' | 0* | *[!0-9]* | ??????????*)
+                die "the VM's CPUs, its memory in MiB and its disks in GiB are whole numbers, as in
+--cpus 4 --memory 8192 --disk 100, and '$v' is not one it can have. Nothing was changed. What is not
+given comes from SKEIN_FLEET_CPUS, SKEIN_FLEET_MEMORY_MIB and SKEIN_FLEET_DISK_GIB, in the environment
+or in $settings." ;;
+        esac
+    done
+    [ "$1" -le 254 ] || die "the VM can have at most 254 CPUs, not $1. Nothing was changed."
+    [ "$2" -ge 256 ] || die "the VM needs at least 256 MiB of memory, and --memory is in MiB, so $2 is too little.
+Nothing was changed."
 }
 
 sha256() {
@@ -511,6 +529,12 @@ EOF
 
 cmd_create() {
     load_settings
+    prepare
+    first_start
+}
+
+# What the service needs, and the service.
+prepare() {
     [ -e "$current" ] || die "no release is installed; run skein-fleet install"
     if [ ! -d "$share" ]; then
         touch "$data/made-share"
@@ -518,6 +542,10 @@ cmd_create() {
     fi
     mkdirs userdir "$state"
     write_service
+}
+
+# Have the service start with this computer, and start it.
+first_start() {
     if port_taken; then
         # A launch agent is started at login once its file is there, unless it is turned off.
         [ "$os" = Linux ] || service_disable
@@ -809,7 +837,7 @@ Its last lines are above, and \`skein-fleet log\` shows its whole console."
 cockpit_answers() {
     [ -n "$(vm_state)" ] || return 1
     # Not `heard`: that name is watch_vm's, and a name here is the whole script's.
-    answered=$(curl -s -D - -o /dev/null -m 10 -w '%{http_code}' "$url/" || true)
+    answered=$(curl -s -D - -o /dev/null --noproxy '*' -m 10 -w '%{http_code}' "$url/" || true)
     case $answered in *[Xx]-[Ss]kein-[Ss]tarting:*) return 1 ;; esac
     code=$(printf '%s\n' "$answered" | tail -n 1)
     [ "${code:-000}" != 000 ]
@@ -900,9 +928,21 @@ cmd_install() {
     check_host
     load_settings
     # Before the release, which is a long download to end in this.
+    check_sizes "$SKEIN_FLEET_CPUS" "$SKEIN_FLEET_MEMORY_MIB" "$SKEIN_FLEET_DISK_GIB"
     passt_wanted
     make_data
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
+    # Over another release this is an update, and a VM that runs is on that one until it stops.
+    undo_cut
+    old=$(readlink "$current" || true)
+    if [ -d "$old" ] && [ "$rel" != "$old" ]; then
+        begin update
+        if vm_running; then
+            say "the VM runs release $(name_of "$old"); it stops now, and starts again on $(name_of "$rel")"
+        fi
+        # Stopped or not: launchd starts the service it has loaded until that is taken from it.
+        if [ -f "$unit" ] || [ -f "$plist" ]; then cmd_stop; fi
+    fi
     host_setup "$rel"
     [ -f "$settings" ] || write_settings
     use_release "$rel"
@@ -911,9 +951,11 @@ cmd_install() {
         *":$(dirname "$link"):"*) ;;
         *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
     esac
-    cmd_create
+    prepare
+    # All of it is the new release's now, whether or not something else has the cockpit's port.
     rm -f "$updating"
     prune
+    first_start
     say "installed. The VM has $SKEIN_FLEET_CPUS CPUs and $SKEIN_FLEET_MEMORY_MIB MiB of memory, and its disks grow to $SKEIN_FLEET_DISK_GIB GiB each. To change that:"
     say "    skein-fleet resize --cpus N --memory MIB --disk GIB"
     if [ "$os" = Darwin ]; then
@@ -927,30 +969,51 @@ cmd_install() {
 
 cmd_resize() {
     load_settings
-    cpus=$SKEIN_FLEET_CPUS mem=$SKEIN_FLEET_MEMORY_MIB disk=$SKEIN_FLEET_DISK_GIB
+    cpus=$SKEIN_FLEET_CPUS mem=$SKEIN_FLEET_MEMORY_MIB disk=$SKEIN_FLEET_DISK_GIB asked=''
     while [ $# -gt 0 ]; do
         case $1 in
             --cpus) cpus=$2; shift 2 ;;
             --memory) mem=$2; shift 2 ;;
-            --disk) disk=$2; shift 2 ;;
+            --disk) disk=$2 asked=yes; shift 2 ;;
             *) die "unknown argument $1" ;;
         esac
     done
-    if [ "$disk" -lt "$SKEIN_FLEET_DISK_GIB" ]; then
-        die "a volume only grows: it is $SKEIN_FLEET_DISK_GIB GiB, and shrinking it could cut off what is written"
+    check_sizes "$cpus" "$mem" "$disk"
+    bytes=$((disk * 1073741824))
+    # Held to each file itself, and not to the settings: they can be changed without it.
+    for f in "$state"/volumes/*.img; do
+        if [ -z "$asked" ] || ! longer "$f" "$bytes"; then continue; fi
+        die "a volume only grows: $f is $((($(length "$f") + 1073741823) / 1073741824)) GiB, and
+making it $disk GiB could cut off what is written in it. Nothing was changed."
+    done
+    # Whether the file system it is on takes a file of that length at all.
+    if [ -d "$state/volumes" ]; then
+        try=$state/volumes/.try
+        rm -f "$try"
+        why=$(dd if=/dev/null of="$try" bs=1 count=0 seek="$bytes" 2>&1) || {
+            rm -f "$try"
+            die "a volume cannot be made $disk GiB here, so nothing was changed: $why"
+        }
+        rm -f "$try"
     fi
     cmd_stop
     set_setting SKEIN_FLEET_CPUS "$cpus"
     set_setting SKEIN_FLEET_MEMORY_MIB "$mem"
     set_setting SKEIN_FLEET_DISK_GIB "$disk"
     # A larger file is a larger disk; the guest grows the file system to it at boot
-    # (image: skein-grow.service).
+    # (image: skein-grow.service). One that is longer already is left as it is.
     for f in "$state"/volumes/*.img; do
-        [ -f "$f" ] || continue
-        run dd if=/dev/null of="$f" bs=1 count=0 seek="$((disk * 1073741824))" 2>/dev/null
+        if [ ! -f "$f" ] || longer "$f" "$bytes"; then continue; fi
+        run dd if=/dev/null of="$f" bs=1 count=0 seek="$bytes" 2>/dev/null
     done
     cmd_start
 }
+
+# The length of the file $1 in bytes. Not `wc -c`, which on some systems reads all of it.
+# shellcheck disable=SC2012 # the length alone is read, not the name
+length() { ls -ln "$1" | awk '{ print $5 }'; }
+# Whether the volume $1 is there and longer than $2 bytes.
+longer() { [ -f "$1" ] && [ "$(length "$1")" -gt "$2" ]; }
 
 cmd_update() {
     load_settings
@@ -1268,6 +1331,19 @@ moved() {
 # Whether the sandbox's fleet owns the volume. It starts the sandbox if it is stopped.
 sandbox_owns() { sbx exec "$sandbox" skein fleet-owner check >/dev/null 2>&1; }
 
+# Ask this VM's next boot to write its boxes out for $sandbox.
+ask_back() { run "$current/skein-krun" handoff put --share "$share" back.request -- echo "$sandbox"; }
+# Whether the VM has said how its writing went: the status is written last.
+back_written() { has back.status; }
+# While the VM writes its boxes out: say how to go on, however this command ends.
+waits_for_back() {
+    trap 'say "the move back is not finished. To go on with it, and wait for this VM where it is still writing:"
+          say "    skein-fleet migrate --back --sandbox $sandbox"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
 # Move the fleet back to the sbx sandbox it came from, through the same share (`migrate --back`):
 #
 #   1. the sandbox, asked whether it owns the volume already, stops if it has the cockpit's port, and
@@ -1280,20 +1356,26 @@ sandbox_owns() { sbx exec "$sandbox" skein fleet-owner check >/dev/null 2>&1; }
 #   3. the sandbox is started again so that it stays up, with its cockpit.
 #
 # The volume has one owner throughout: this VM until the sandbox's claim, the sandbox after it,
-# each named in ~/.skein/fleet-owner and changed only by that claim. A kill at any step leaves
-# .skein-move/back.request, and running this again finishes from where it stopped: step 1 is
-# redone until its status says it is done and no box has run since, and the restore in step 2
-# continues from its receipt. The request goes once all but the start in step 3 is done, so a run
-# after that says how to start the sandbox.
+# each named in ~/.skein/fleet-owner and changed only by that claim. A kill once this VM has
+# restarted leaves .skein-move/back.request, and running this again finishes from where it stopped: it
+# waits for a VM that is still at step 1, step 1 is redone unless its status says it is done and no box
+# has run since, and the restore in step 2 continues from its receipt. The request goes once all but the
+# start in step 3 is done, so a run after that says how to start the sandbox.
+#
+# The request is written only while the VM is stopped. So a VM that runs with a request there and no
+# status was started for it, and is writing its boxes out.
 migrate_back() {
     inside=/var/tmp/skein-back.bundle
+    writing=''
+    if vm_running && has back.request && ! has back.status; then writing=yes; fi
     case $(sandbox_state "$sandbox") in
         '') die "sbx lists no sandbox $sandbox to move back to (name it with --sandbox), so nothing changed" ;;
         running*) ;;
         # Asking a stopped sandbox starts it, on the port this VM has.
-        *) cmd_stop ;;
+        *) [ -n "$writing" ] || cmd_stop ;;
     esac
-    if sandbox_owns; then
+    # A VM that is writing its boxes out has not been asked for the volume yet.
+    if [ -z "$writing" ] && sandbox_owns; then
         has back.request || die "the sbx fleet in $sandbox already owns $share, so there is nothing to move back.
 Where its cockpit does not open, this starts it:
     $(sandbox_start_line)"
@@ -1305,20 +1387,23 @@ Where its cockpit does not open, this starts it:
         say "     the move, places these, and takes $share over."
         say "a kill at any step leaves one owner of $share; run this again to finish."
         say "to move to this VM again afterwards: skein-fleet migrate --sandbox $sandbox"
-        run "$current/skein-krun" handoff put --share "$share" back.request -- echo "$sandbox"
-        if [ "$(handoff show back.status)" != 0 ] || ! is_current back.bundle; then
-            run "$current/skein-krun" handoff rm --share "$share" back.status back.result
+        if [ -z "$writing" ] && { [ "$(handoff show back.status)" != 0 ] || ! is_current back.bundle; }; then
             if sandbox_publishes "$sandbox"; then run sbx stop "$sandbox"; fi
             cmd_stop
+            run "$current/skein-krun" handoff rm --share "$share" back.status back.result
+            ask_back
             port_let_go
             cmd_start
+            writing=yes
+        else
+            # For the sandbox named this time.
+            ask_back
+        fi
+        if [ -n "$writing" ]; then
             say "this VM is writing its boxes out; waiting for it ($move/back.result will say how it went)"
-            n=0
-            while ! has back.status; do
-                n=$((n + 1))
-                [ "$n" -lt 3600 ] || die "this VM has not written its boxes out in an hour; run this again to keep waiting"
-                sleep 1
-            done
+            waits_for_back
+            watch_vm back_written "this VM's boxes to be written out" 86400 3600
+            trap - EXIT HUP INT TERM
             handoff show back.result >&2
             [ "$(handoff show back.status)" = 0 ] || die "this VM did not write its boxes out, so nothing moved, and its boxes' work
 is where it was. Fix what it says above and run this again. To call the move back off, delete $move and $share/moving-out.json (the second lets this VM's boxes start again)."
@@ -1330,6 +1415,10 @@ is where it was. Fix what it says above and run this again. To call the move bac
         printf '+ sbx exec %s skein migrate receive %s --here\n' "$sandbox" "$inside" >&2
         said=$(sbx exec "$sandbox" skein migrate receive "$inside" --here 2>&1) || {
             printf '%s\n' "$said" | "$current/skein-krun" handoff clean >&2
+            # A backup that ends early is the same however often it is sent: the next run has another written.
+            case $said in
+                *" is incomplete: "*) run "$current/skein-krun" handoff rm --share "$share" back.status ;;
+            esac
             die "the sandbox did not restore the boxes, so it did not take $share over: this VM still owns it,
 and its boxes' work is in $move/back.bundle. Fix what it says above and run this again."
         }
