@@ -1163,9 +1163,8 @@ pub struct SyncStatus {
 /// the safe one to say of a connection that works.
 fn tried_since_saved(connection: &str) -> bool {
     let written = |path: &std::path::Path| fs::metadata(path).and_then(|m| m.modified()).ok();
-    let list = crate::state::home::connections(&skein_home());
-    let (Some(token), Some(list)) = (written(&connection_token_path(connection)), written(&list))
-    else {
+    let list = crate::state::connections::written_at(&skein_home());
+    let (Some(token), Some(list)) = (written(&connection_token_path(connection)), list) else {
         return false;
     };
     let boxes = boxes_holding_tokens_from(connection).unwrap_or_default();

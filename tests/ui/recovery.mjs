@@ -834,8 +834,9 @@ try {
     window.__say = (event, body) => window.__events.dispatchEvent(new MessageEvent(event, { data: JSON.stringify({ event, ...body }) }));
     window.__row = (name, state) => window.__say("changed", { boxes: [{ name, repo: "moved", state }] });
   });
-  let askedBy = [];
-  await page6.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => { askedBy.push(ws); });
+  // The sockets of the box under test alone: an earlier check's pane may still ask for its own.
+  let askedBy = [], asking = "";
+  await page6.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => { if (ws.url().includes(`/boxes/${asking}/`)) askedBy.push(ws); });
   await page6.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page6.waitForFunction(() => typeof openBox === "function" && !!window.__events);
   await page6.evaluate(() => __say("snapshot", { boxes: [] }));
@@ -847,11 +848,12 @@ try {
   // Its close is on the page, or the pane has asked again already.
   const refused = async (n, why) => {
     (await socket(n)).close({ code: 4001, reason: why });
-    const closed = () => page6.evaluate(() => [...terms.values()].at(-1)?.dead === true);
+    const closed = () => page6.evaluate(b => terms.get(b)?.dead === true, asking);
     for (const end = Date.now() + 6000; askedBy.length === n && !(await closed()) && Date.now() < end;) await page6.waitForTimeout(20);
   };
   const waiting = async box => {
     askedBy = [];
+    asking = box;
     await page6.evaluate(b => openBox(b), box);
     await page6.waitForFunction(b => terms.get(b)?.ws.readyState === 1, box);
   };

@@ -23,6 +23,12 @@ pub struct SyncConnection {
     pub gateway_url: String,
 }
 
+/// When the list was last written, or `None` when it is not there or cannot be read.
+pub fn written_at(home: &Path) -> Option<std::time::SystemTime> {
+    let file = std::fs::metadata(super::home::connections(home)).ok()?;
+    file.modified().ok()
+}
+
 /// The connection list, saying which of three things it is: `Ok(None)` for a file nobody has
 /// written yet, `Ok(Some(list))` for one that parses, `Err` for one that is there and unreadable,
 /// naming the file.
