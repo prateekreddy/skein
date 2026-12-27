@@ -27,7 +27,8 @@
 # "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited", and a
 # `started` one the shell's "pid" and one "env": whether the agent's environment sets the two
 # variables that decide Claude Code's folder-trust dialog (SKEIN-1705), by name and 0 or 1, never a
-# value and never any other variable. One file per box, the last word only: a new start replaces
+# value and never any other variable; and as "parts" which of the plugin's tools and monitor this
+# session runs until it ends (SKEIN-2165, `probes::session_parts_revision`). One file per box, the last word only: a new start replaces
 # the last exit, and an exit carries no "env".
 #
 # **A session closed under the agent is said too** (SKEIN-1693). `tmux kill-session` (a stop, a
@@ -54,6 +55,7 @@ extra=''
 on() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in 1 | true | yes | on) echo 1 ;; *) echo 0 ;; esac; }
 pid=''
 resumed=''
+here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 case "$event" in
   started)
     code=null
@@ -61,6 +63,9 @@ case "$event" in
     case "$pid" in *[!0-9]*) pid='' ;; esac
     [ -z "$pid" ] || extra=",\"pid\":$pid"
     extra="$extra,\"env\":{\"CLAUDE_CODE_SANDBOXED\":$(on "${CLAUDE_CODE_SANDBOXED:-}"),\"CLAUDE_CODE_IGNORE_PERSISTED_TRUST\":$(on "${CLAUDE_CODE_IGNORE_PERSISTED_TRUST:-}")}"
+    parts=''
+    { read -r parts <"$here/session-parts"; } 2>/dev/null
+    case "$parts" in '' | *[!0-9a-f]*) ;; *) extra="$extra,\"parts\":\"$parts\"" ;; esac
     # A status, and only a number: the words the board says of it are skein's own.
     resumed="${4:-}"
     case "$resumed" in *[!0-9]*) resumed='' ;; esac
@@ -85,7 +90,6 @@ esac
 case "$agent" in '' | *[!a-z0-9-]*) exit 0 ;; esac
 
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 . "$here/box-self.sh" 2>/dev/null || exit 0
 store="$(skein_box_store "$root")" || exit 0
 name="$(skein_box_name)" || exit 0

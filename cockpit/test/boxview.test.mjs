@@ -352,6 +352,18 @@ test("Restart picks the agent alone unless the box started under an older cover,
   assert.match(boxRestartPlan({ name: "a", state: "idle", cover: "older" }, groupOf).title, /before the last update/);
 });
 
+// SKEIN-2165. What would make it fail: skein's tools for the agent taken for a reason to end everything in
+// the box, or said of one that the agent alone restarted would leave as it is.
+test("a box whose agent alone runs older tools is offered the agent's restart", () => {
+  const box = { name: "a", state: "idle", agent: "claude", cover: "older", stale: ["plugin"] };
+  assert.equal(boxRestartPlan(box, groupOf).path, "restart-agent");
+  assert.equal(head(box).detail, "Its agent started before skein's tools for its agent were updated: Restart restarts the agent, which picks them up.");
+  const both = { ...box, stale: ["kit", "plugin"] };
+  assert.match(boxRestartPlan(both, groupOf).says, /^This box started before the box's setup scripts were updated, so restarting Claude alone won't pick it up\./);
+  assert.doesNotMatch(head(both).detail, /tools for its agent/);
+  assert.equal(boxRestartPlan(box, groupOf, ["login"]).whole, true);
+});
+
 // SKEIN-1760. What would make it fail: a box at the sign-in screen restarted agent-only (the
 // launcher hands it the fleet's login only as the box starts, so it would open on the same screen),
 // its reason not said, an older cover's own reasons lost beside it, or a key with no words making a

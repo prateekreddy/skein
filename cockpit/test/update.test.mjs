@@ -18,6 +18,8 @@ test("an installed build waiting for a restart, and a binary that is not its che
   const unbuilt = updVerdict({ source: "a", remote: "a", unbuilt: true });
   assert.equal(restart.text, UPD_WORDS.restartable);
   assert.equal(unbuilt.text, UPD_WORDS.unbuilt);
+  // GitHub not answering hides no build that is already installed (SKEIN-2165).
+  assert.equal(updVerdict({ source: "a", remote: "", why: "timed out", restartable: true }).text, UPD_WORDS.restartable);
   // Being behind outranks both: it is what the pane was opened for.
   assert.equal(updVerdict({ source: "a", remote: "b", behind: true, restartable: true }).text, UPD_WORDS.behind);
 });
@@ -248,7 +250,7 @@ test("server new, boxes old: running boxes on the build before's launcher or kit
   ];
   assert.deepEqual(updBoxesOld(boxes, null), {
     text: "The cockpit is on the new build, but 3 running boxes still run as the build before it started them: alpha, bare, kilo.",
-    why: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
+    why: "A box picks up a build's launcher, setup scripts and agent tools only when it restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
     names: ["alpha", "bare", "kilo"],
   });
   assert.equal(
@@ -262,6 +264,7 @@ test("server new, boxes old: running boxes on the build before's launcher or kit
     );
   }
   assert.equal(updBoxesOld(boxes.slice(3), null), null);
+  assert.deepEqual(updBoxesOld([{ name: "a", cover: "older", stale: ["plugin"] }], null).names, ["a"]);
   assert.equal(updBoxesOld(null, null), null);
 });
 

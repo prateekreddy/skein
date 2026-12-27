@@ -30,7 +30,9 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
 /// [`remade`]. Beside it are the three things a start does that are not the spec's: the launcher
 /// and the shims it runs ([`launcher_revision`]), the kit that provisions the box
 /// ([`kit_revision`]), and the route to GitHub it took, which the start left in the box's host
-/// state (`ghbroker::awaits_restart`).
+/// state (`ghbroker::awaits_restart`). And one that is the agent's session's and not the box's: the
+/// plugin's processes it runs ([`runs_older_tools`]), which restarting the agent alone brings up to
+/// date, so a caller that acts on the box as a whole leaves `plugin` out ([`only_a_whole_start`]).
 ///
 /// A list and not a yes or no, because a person is told which it is before a whole box is
 /// restarted (SKEIN-1326). Each entry is a key of [`RESTART_REASONS`].
@@ -74,7 +76,39 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     if crate::ghbroker::awaits_restart(&crate::config::skein_home(), name) {
         stale.push("gh-broker");
     }
+    if runs_older_tools(name) {
+        stale.push(TOOLS);
+    }
     stale
+}
+
+/// [`why_cover_is_stale`]'s reason that a restart of the agent alone settles.
+const TOOLS: &str = "plugin";
+
+/// The reasons that only a start of the whole box settles.
+pub fn only_a_whole_start(stale: Vec<&'static str>) -> Vec<&'static str> {
+    stale.into_iter().filter(|why| *why != TOOLS).collect()
+}
+
+/// Whether the Claude session `name` runs now was started with another build's tools or monitor
+/// (`probes::session_parts_revision`), which it keeps until it ends (SKEIN-2165). By what that
+/// session's start said in the box's launch record; one that did not say is not known to.
+///
+/// The box can write that record, and decides by it only what its own row says and offers.
+fn runs_older_tools(name: &str) -> bool {
+    let dir = crate::reports::box_reports_dir(name);
+    let read = crate::boxfile::read_in(&dir, crate::reports::LAUNCH, crate::boxfile::SIGNAL_CAP);
+    let Some(said) = read
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    said["event"] == "started"
+        && said["agent"] == "claude"
+        && (said["parts"].as_str()).is_some_and(|p| p != crate::probes::session_parts_revision())
+        // The narrow plugin has neither.
+        && crate::runtime::box_plugin_on()
 }
 
 /// Every reason [`why_cover_is_stale`] gives, and how it is said to a person: what the box started
@@ -102,6 +136,7 @@ pub const RESTART_REASONS: &[(&str, &str)] = &[
         "gh-broker",
         "its \"GitHub through the broker\" setting was changed",
     ),
+    (TOOLS, "skein's tools for its agent were updated"),
 ];
 
 /// What a box stale for `keys` started before, as a person reads it: each reason once, "the last
@@ -1696,6 +1731,60 @@ mod tests {
         let read: crate::place::PlaceRecord = serde_json::from_value(json).unwrap();
         assert!(read.born.is_none());
         assert_eq!(stale(&read), Vec::<&str>::new());
+    }
+
+    /// **A box is behind on its agent's tools when the session it runs now was started with others**
+    /// (SKEIN-2165), by the launch record that the plugin's own `box-launch.sh` writes at each start of
+    /// one, from the file the install lays beside it.
+    ///
+    /// What would make it fail: the record without what was installed, or read for a session that has
+    /// ended or that said nothing of it, as one from before does; or the tools counted among what only
+    /// the whole box's start settles.
+    #[test]
+    fn a_session_started_with_older_tools_is_said_until_it_is_started_again() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let fleet = dir.join(".box-script/fleet");
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", dir.join("home"))
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .unset("SKEIN_BOX_PLUGIN");
+        for (at, body) in crate::probes::plugin_install_under(&fleet.to_string_lossy()) {
+            std::fs::create_dir_all(std::path::Path::new(&at).parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        }
+        std::fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
+        let store = dir.join("store");
+        std::fs::create_dir_all(store.join("skein")).unwrap();
+        let claude = dir.join(".box-script/project/.claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), claude.join("skein")).unwrap();
+        let probe = fleet.join(".skein/plugin-turn-state/probe");
+        let says = |args: &[&str]| {
+            let ran = crate::testutil::box_shell(&dir)
+                .arg(probe.join("box-launch.sh"))
+                .args(args)
+                .env("SKEIN_BOX", "thing-x")
+                .status();
+            assert!(ran.unwrap().success());
+            let stale = why_cover_is_stale("thing-x", &crate::place::PlaceRecord::default());
+            assert!(!only_a_whole_start(stale.clone()).contains(&"plugin"));
+            stale.contains(&"plugin")
+        };
+        let record = crate::reports::report("thing-x", crate::reports::LAUNCH);
+        assert!(!says(&["started", "claude"]), "this build's own");
+        let said = std::fs::read_to_string(&record).unwrap();
+        assert!(
+            said.contains(&crate::probes::session_parts_revision()),
+            "{said}"
+        );
+
+        let parts = probe.join(crate::probes::SESSION_PARTS);
+        std::fs::write(&parts, "0123456789abcdef\n").unwrap();
+        assert!(says(&["started", "claude"]), "another build's");
+        assert!(!says(&["exited", "claude", "0"]), "it has ended");
+        std::fs::remove_file(&parts).unwrap();
+        assert!(!says(&["started", "claude"]), "it did not say");
     }
 
     /// **No credential is in a box's placement record** (SKEIN-1518): the names a box

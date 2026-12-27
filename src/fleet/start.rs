@@ -1709,7 +1709,7 @@ fn up_as_a_start_leaves_it(fleet: &Place, name: &Name) -> Option<PlaceRecord> {
         if let Some(record) = shared_record(name) {
             if matches!(session_reach(fleet, name, &record), Ok(Reach::Current)) {
                 // The kit is this start's own next step, so an older one on the record is not one.
-                let current = why_cover_is_stale(name, &record)
+                let current = only_a_whole_start(why_cover_is_stale(name, &record))
                     .iter()
                     .all(|why| *why == "kit");
                 return current.then_some(record);

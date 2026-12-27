@@ -58,15 +58,19 @@ An install keeps each build in a directory of its own, with `current` and `previ
 the binaries (bootstrap.sh, "the release"); the server path this is given is a link through
 `current`. A build that has never answered gets one chance: started, and asked `/api/health` until
 it gives any HTTP answer at all — a 401 is an answer, since it proves the server is accepting —
-except one that says it is still starting (`STARTING`): a server answers from the first of its
-repairs on, and one that never ends them does not work. If it exits first, or has given no other
-answer after `ANSWER_SECONDS`, the doorway swaps the two links and starts `previous` instead, and
-writes what happened to `release-state` beside them, where the install's closing check and the
-cockpit read it. If `previous` does not answer either, or there is
+except one that says it is still starting (`STARTING`). That one is waited for as long as it gets
+on: a server answers from the first of its repairs on, and on a busy machine they take minutes. Its
+answer says when one of them has taken too long (`slow`, src/bin/skein-server/starting.rs), and one
+that is not past that repair `STEP_SECONDS` later does not work. Neither does one that exits, or
+that says nothing for `ANSWER_SECONDS`. Then the doorway swaps the two links and starts `previous`
+instead, and writes what happened to `release-state` beside them, where the install's closing check
+and the cockpit read it. `previous` is waited for by the same rule, except that one that has
+answered before may say nothing for `STEP_SECONDS`: a build from before a server said that it is
+starting says nothing until it has. If it does not answer either, or there is
 none, the links are put back as the install left them and the doorway itself answers every request:
 that skein is stopped, and to its owner alone both errors and the command that makes it try again
-(`stopped_answer`). Only a reload ends that, and
-when the build it starts then answers, the `stopped` record goes too. What is written is the event
+(`stopped_answer`). It tries both again by itself every `TRY_AGAIN_SECONDS`, and a reload does so at
+once; when a build then answers, the `stopped` record goes too. What is written is the event
 alone, which build failed and why: which build serves is the `current` link.
 
 A build that has answered once is marked so (`answered` in its directory), and the fallback is not
@@ -141,12 +145,13 @@ BIND_RETRY_SECONDS = 10.0
 
 # **What "keeps crashing" is: this many exits within this many seconds.** One exit is an accident, and
 # the next can be what that one left behind; a third says that starting it again does not mend it. The
-# window holds three starts that each take as long as a new build is given (`ANSWER_SECONDS`), and
+# window holds three starts of a minute and a half each, and
 # three tries at the pace below, so a server that fails its next try is said again after that one exit.
 CRASHES = 3
 CRASH_WINDOW_SECONDS = float(os.environ.get("SKEIN_DOORWAY_CRASH_WINDOW_SECONDS") or 300)
 
-# How long the page of a server that keeps crashing is up between two tries.
+# How long the page is up between two tries, of a server that keeps crashing and of builds that do not
+# answer.
 TRY_AGAIN_SECONDS = float(os.environ.get("SKEIN_DOORWAY_TRY_AGAIN_SECONDS") or 60)
 
 # How many callers the stopped page waits on at once for the rest of their request, and for how many
@@ -174,11 +179,13 @@ UPDATE_QUIET_SECONDS = 30 * 60
 # to a doorway that reads `STARTING`.
 KNOWS_STARTING = "SKEIN_DOORWAY_KNOWS_STARTING"
 
-# How long a build that has never answered is given to answer before `previous` is started in its
-# place. A real skein-server heals the fleet before it is ready, so this is generous; the install's own
-# wait (bootstrap.sh `answer_wait`) is longer, so it is the doorway that decides, not a race.
-# `SKEIN_DOORWAY_ANSWER_SECONDS` is a seam for tests.
-ANSWER_SECONDS = float(os.environ.get("SKEIN_DOORWAY_ANSWER_SECONDS", "45"))
+# "The fallback" above: how long a build that has never answered may say nothing at all, and how long
+# a start may stay at a step it says has taken too long. The second is far more than a step takes on a
+# slow machine: ending a server that would have been ready costs the whole start again. The install's
+# own wait (bootstrap.sh `answer_wait`) goes on for as long as either, so it is the doorway that
+# decides. The variables are seams for tests.
+ANSWER_SECONDS = float(os.environ.get("SKEIN_DOORWAY_ANSWER_SECONDS") or 45)
+STEP_SECONDS = float(os.environ.get("SKEIN_DOORWAY_STEP_SECONDS") or 600)
 
 PR_SET_PDEATHSIG = 1  # linux/prctl.h; the sandbox is Linux whichever host made it
 
@@ -678,18 +685,29 @@ def watch(state: dict, port: int):
         os.close(gone)
 
 
-def why_starting(said: bytes) -> str:
-    """What a server that is still starting says it is doing: its `error`, with no full stop."""
+def why_starting(said: bytes):
+    """What a server that is still starting says it is doing (its `error`, with no full stop), and
+    whether it says that this step has taken too long."""
     import json
 
     try:
-        return str(json.loads(said)["error"]).rstrip(".")
-    except (ValueError, KeyError, TypeError):
-        return "it is starting"
+        answer = json.loads(said)
+        return str(answer["error"]).rstrip("."), answer.get("slow") is True
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "it is starting", False
 
 
-def answers(state: dict, port: int):
-    """Wait for the child to answer HTTP on the cockpit's port, other than that it is starting.
+def start(state: dict, door: socket.socket, server: str) -> None:
+    """`spawn`, as `state["child"]`. A reload that arrived before the child was there to signal signals
+    it here: nothing else would, and a server that nobody ends is one the reload waits for for ever."""
+    state["child"] = spawn(door, server)
+    if state["reload"]:
+        os.kill(state["child"], signal.SIGTERM)
+
+
+def answers(state: dict, port: int, quiet: float):
+    """Wait for the child to answer HTTP on the cockpit's port, other than that it is starting, for as
+    long as its start gets on ("The fallback" above). `quiet` is how long it may say nothing.
 
     None when it did. "reload" when a reload arrived meanwhile (the handler has already ended the
     child; it is reaped here). Otherwise why it did not answer, and the child is stopped and reaped.
@@ -699,8 +717,8 @@ def answers(state: dict, port: int):
     import http.client
 
     child = state["child"]
-    deadline = time.monotonic() + ANSWER_SECONDS
-    starting = ""
+    # The last moment it was known to get on, and what it said last, if it said anything.
+    moved, starting = time.monotonic(), ""
     while True:
         try:
             done, status = os.waitpid(child, os.WNOHANG)
@@ -720,17 +738,21 @@ def answers(state: dict, port: int):
             ask.close()
             if not answer.getheader(STARTING):
                 return None
-            starting = why_starting(said)
+            starting, slow = why_starting(said)
+            if not slow:
+                moved = time.monotonic()
         except (OSError, http.client.HTTPException):
             pass
-        if time.monotonic() >= deadline:
+        # Once it has said that it is starting, one that says nothing is as slow as one that says so.
+        limit = STEP_SECONDS if starting else quiet
+        if time.monotonic() - moved >= limit:
             stop_child(child)
             state["child"] = 0
             if state["reload"]:
                 return "reload"
             if starting:
-                return f"it was not ready within {int(ANSWER_SECONDS)} seconds, and last said: {starting}"
-            return f"it did not answer within {int(ANSWER_SECONDS)} seconds"
+                return f"its start did not get on for {limit:g} seconds, and it last said: {starting}"
+            return f"it did not answer within {limit:g} seconds"
         time.sleep(0.5)
 
 
@@ -745,17 +767,21 @@ def fleet_sandbox() -> str:
         return "<fleet>"
 
 
-def retry_command(start_door: str) -> str:
-    """The host's command that runs `start_door`, by how the fleet runs, as `place::Way` tells it.
+def retry_command(start_door: str):
+    """The host's command that runs `start_door`, by how the fleet runs, and what else that command
+    ends ("" for nothing), as `place::Way::start_server` tells both.
 
     skein's own VM has no way in from the host, and runs it each time it starts.
     """
     root = os.environ.get("SKEIN_LXC_PROBE_ROOT", "") or "/"
     if in_lxc(root):
-        return f"incus exec {socket.gethostname()} -- su - agent -c {start_door}"
+        return f"incus exec {socket.gethostname()} -- su - agent -c {start_door}", ""
     if os.path.isfile(os.path.join(root, "usr/lib/skein/skein-cockpit")):
-        return "skein-fleet stop && skein-fleet start"
-    return f"sbx exec {fleet_sandbox()} {start_door}"
+        return "skein-fleet stop && skein-fleet start", (
+            "It restarts the whole VM, so everything running in your boxes ends; their files and "
+            "chats are kept."
+        )
+    return f"sbx exec {fleet_sandbox()} {start_door}", ""
 
 
 # What whoever asks is told while no build answers. `skein_home` is mounted from `~/.skein` whichever
@@ -769,20 +795,20 @@ STOPPED = (
 def stopped_for_owner(skein_dir: str, failures: list, crashes: bool = False) -> dict:
     """What the owner is told: each build and why it does not run, the log, and the command."""
     if crashes:
-        lead = (
-            "The cockpit is not running: it keeps stopping soon after it starts. skein tries it again "
-            f"every {TRY_AGAIN_SECONDS:g} seconds, and it is back by itself once it stays up."
-        )
+        lead, back = "it keeps stopping soon after it starts", "it stays up"
     elif len(failures) > 1:
-        lead = "The cockpit is not running: neither the new build nor the one before it answered."
+        lead, back = "neither the new build nor the one before it answered", "one answers"
     else:
-        lead = "The cockpit is not running: the new build did not answer, and there is no earlier build to go back to."
+        lead, back = "the new build did not answer, and there is no earlier build to go back to", "it answers"
+    command, ends = retry_command(os.path.join(skein_dir, "start-door.sh"))
     return {
-        "error": lead,
+        "error": f"The cockpit is not running: {lead}. skein tries again every {TRY_AGAIN_SECONDS:g} "
+        f"seconds, and the cockpit is back by itself once {back}.",
         "stopped": True,
         "builds": [{"build": build, "why": why} for build, why in failures],
         "log": os.path.join(os.environ.get("SKEIN_HOME", "") or "$SKEIN_HOME", "server.log"),
-        "command": retry_command(os.path.join(skein_dir, "start-door.sh")),
+        "command": command,
+        "ends": ends,
     }
 
 
@@ -813,7 +839,7 @@ async function look() {
   how.append(
     el("ul", ...said.builds.map(b => el("li", el("b", b.build), `: ${b.why}.`))),
     el("p", "What each one printed is in ", el("code", said.log),
-      ". When you have dealt with it, run this on your host to start skein again:"),
+      ". When you have dealt with it, run this on your host to start skein again" + (said.ends ? `. ${said.ends}` : ":")),
     el("pre", said.command));
 }
 look();
@@ -870,9 +896,9 @@ def stopped_answer(skein_dir: str, head: bytes, owners: dict) -> bytes:
     ).encode() + body
 
 
-def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict, seconds=None) -> None:
-    """Answer every request with `stopped_answer` until a reload, or for `seconds`. The doorway's only
-    HTTP, and only here.
+def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict) -> None:
+    """Answer every request with `stopped_answer` for `TRY_AGAIN_SECONDS`, or until a reload. The
+    doorway's only HTTP, and only here.
 
     A caller is answered when its request is whole, so one that says nothing keeps no other waiting:
     `CALLERS` and `CALLER_SECONDS` are how many are held, and for how long.
@@ -881,14 +907,15 @@ def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict
 
     # The last thing in the log while it is stopped, which is where `STOPPED` sends an owner.
     sys.stderr.write(
-        "server-doorway: skein is stopped. When you have dealt with it, run this on your host to "
-        f"start skein again: {owners['command']}\n"
+        f"server-doorway: skein is stopped, and is tried again in {TRY_AGAIN_SECONDS:g} seconds. When "
+        "you have dealt with it, run this on your host to start skein again."
+        f"{' ' + owners['ends'] if owners['ends'] else ''} The command: {owners['command']}\n"
     )
-    ends = None if seconds is None else time.monotonic() + seconds
+    ends = time.monotonic() + TRY_AGAIN_SECONDS
     held = {}  # each caller's connection: when it is given up, and what it has sent; oldest first
     door.settimeout(0)
     try:
-        while not state["reload"] and (ends is None or time.monotonic() < ends):
+        while not state["reload"] and time.monotonic() < ends:
             ready, _, _ = select.select([door, *held], [], [], 0.2)
             for conn in [c for c in ready if c is not door]:
                 until, got = held.pop(conn)
@@ -927,23 +954,23 @@ def say_crashes(door: socket.socket, server: str, crashes: Crashes, state: dict)
     now = release(skein_dir, "current")
     failures = [(now[1] if now else os.path.basename(server), crashes.exits[-1][1])]
     owners = stopped_for_owner(skein_dir, failures, crashes=True)
-    serve_stopped(door, skein_dir, owners, state, TRY_AGAIN_SECONDS)
+    serve_stopped(door, skein_dir, owners, state)
 
 
 def start_with_fallback(door: socket.socket, server: str, port: int, state: dict) -> bool:
     """Start the server; when it is a build that has never answered, see that it does.
 
     True when a server is running and the caller should wait on it; False when the caller should
-    go round again (a reload arrived, or the stopped page was served until one did).
+    go round again (a reload arrived, or the stopped page was up until the next try).
     """
-    state["child"] = spawn(door, server)
+    start(state, door, server)
     skein_dir = releases_of(server)
     if skein_dir is None:
         return True
     new = release(skein_dir, "current")
     if new is None or new[2]:
         return True
-    why = answers(state, port)
+    why = answers(state, port, ANSWER_SECONDS)
     if why is None:
         mark_answered(skein_dir)
         clear_stopped(skein_dir)
@@ -956,8 +983,8 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
     if old is not None and old[0] != new[0]:
         swap(skein_dir)
         sys.stderr.write(f"server-doorway: starting {the_build_before(old)} in its place\n")
-        state["child"] = spawn(door, server)
-        why_old = answers(state, port)
+        start(state, door, server)
+        why_old = answers(state, port, STEP_SECONDS if old[2] else ANSWER_SECONDS)
         if why_old is None:
             mark_answered(skein_dir)
             # The event only: which build serves now is the `current` link (SKEIN-1516).
@@ -966,12 +993,14 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
                 "failed": new[0], "failed_build": new[1], "failed_why": why,
             })
             return True
+        # Put back as the install left them, so the next try is the new build first again; not when
+        # they are another install's by now.
+        if (release(skein_dir, "current"), release(skein_dir, "previous")) == (old, new):
+            swap(skein_dir)
         if why_old == "reload":
             return False
         sys.stderr.write(f"server-doorway: {the_build_before(old)} did not answer either: {why_old}\n")
         failures.append((old[1], why_old))
-        # Put back as the install left them, so the retry tries the new build first again.
-        swap(skein_dir)
     fields = {"state": "stopped", "failed": new[0], "failed_build": new[1], "failed_why": why}
     if len(failures) > 1:
         # Which build is the one before is the `previous` link, which the swap above put back.
@@ -1029,7 +1058,7 @@ def main() -> None:
             continue
         said_missing = False
         if not start_with_fallback(door, server, port, state):
-            continue  # a reload, at the top; or the stopped page, which only a reload ends
+            continue  # a reload, at the top; or the stopped page, and the next try
         why, silent = watch(state, port)
         state["child"] = 0
         if state["reload"]:

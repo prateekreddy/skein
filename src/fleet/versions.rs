@@ -988,6 +988,14 @@ pub fn ensure_claude(sandbox: &str, step: &dyn Fn(&str)) -> Result<String, Strin
             ));
         }
     }
+    // A failed test of the floor is made again rather than believed: with nothing else to give a box,
+    // it is all that a start can try again.
+    if rollouts().tested.get(&floor).is_some_and(|t| !t.ok) {
+        update_rollouts(|r| {
+            r.tested.remove(&floor);
+            Ok(())
+        })?;
+    }
     step("testing Claude Code against skein's mod");
     said.extend(test_pass(sandbox));
     said.extend(roll_forward());
@@ -1164,7 +1172,8 @@ fn typescript_for(cli: &Cli) -> Option<String> {
 ///
 /// A claude-code entry is not tested at all until the pinned TypeScript is published: its mod's
 /// check would only say a tool is missing, and that is no verdict on the build, so nothing is
-/// recorded and the next pass tries again.
+/// recorded and the next pass tries again. Neither is a check that could not be run, or was ended
+/// before it had its answer: by `timeout`, whose own status is 124 or 137, or by a signal.
 pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
     let (cli, version) =
         cli_entry_parts(entry).ok_or_else(|| format!("{entry:?} is not a CLI and a version"))?;
@@ -1206,16 +1215,18 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
                 &[],
                 Duration::from_secs(660),
             );
-            let (ok, said) = match ran {
-                Ok(r) => {
-                    let said = String::from_utf8_lossy(&r.out).trim().to_string();
-                    let ok = r.code == 0 && (check.name != "version" || said.contains(version));
-                    let lines: Vec<&str> = said.lines().collect();
-                    let tail = lines[lines.len().saturating_sub(8)..].join("\n");
-                    (ok, tail)
-                }
-                Err(e) => (false, e),
-            };
+            let ran = ran.map_err(|e| format!("its {} check did not run: {e}", check.name))?;
+            if matches!(ran.code, 124 | 137 | -1) {
+                return Err(format!(
+                    "its {} check was ended before it had an answer, as on a machine that is very \
+                     busy or short of memory",
+                    check.name
+                ));
+            }
+            let said = String::from_utf8_lossy(&ran.out).trim().to_string();
+            let ok = ran.code == 0 && (check.name != "version" || said.contains(version));
+            let lines: Vec<&str> = said.lines().collect();
+            let said = lines[lines.len().saturating_sub(8)..].join("\n");
             tested.ok &= ok;
             tested.checks.push(CheckResult {
                 name: check.name.into(),
@@ -3311,6 +3322,40 @@ mod tests {
             rollouts().current["claude"].previous.as_deref(),
             Some(broken.as_str())
         );
+        depot::make_writable(&dir);
+    }
+
+    /// **A test that never had its answer is not a failed one** (SKEIN-2165), and a start tests a floor
+    /// that failed again, so "starting the box again tries again" is true.
+    ///
+    /// A stand-in for each check ends as a killed one does, then as a failed one, then answers.
+    ///
+    /// What would make it fail: [`test_cli`] recording a check that was ended (`ended`: the record is
+    /// there), or [`ensure_claude`] believing the failed record (`again`: the last start is refused).
+    #[test]
+    fn a_test_that_was_cut_off_or_failed_is_made_again_by_the_next_start() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let check = dir.join("check").display().to_string();
+        let floor = format!("claude@{}", pinned("claude").unwrap());
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let ran = check.clone();
+        let _seam = crate::place::seam::install(Box::new(move |_| Some(vec![ran.clone()])));
+        publish_fixture(&AGENT_CLI, &floor);
+        publish_fixture(&TYPESCRIPT, &typescript_entry());
+        let start = |body: &str| {
+            crate::testutil::write_executable(&check, format!("#!/bin/sh\n{body}\n"));
+            ensure_claude(&crate::place::fleet_sandbox(), &|_| {})
+        };
+        let cut = start("exit 137").unwrap_err();
+        assert!(cut.contains("was ended before it had an answer"), "{cut}");
+        assert!(!rollouts().tested.contains_key(&floor), "ended");
+        let failed = start("echo no; exit 1").unwrap_err();
+        assert!(failed.contains("failed its tests"), "{failed}");
+        let version = pinned("claude").unwrap();
+        assert_eq!(start(&format!("echo {version}")), Ok(floor), "again");
         depot::make_writable(&dir);
     }
 

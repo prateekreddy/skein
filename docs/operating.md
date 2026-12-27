@@ -441,7 +441,7 @@ for the agent's own use. `GET /api/health` exposes dependency/hook failures.
 ### Restarting every box after an update
 
 A running box keeps the launcher and setup scripts of the build that started it until the whole box
-restarts. Settings, Update lists the boxes still on the old build, and **Restart them all** restarts
+restarts, and its agent keeps that build's tools until the agent does. Settings, Update lists the boxes still on the old build, and **Restart them all** restarts
 them. It first says which are idle and what each of the others has running.
 
 - An idle box restarts at once, and three restart at a time. A question, package or write request

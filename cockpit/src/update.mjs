@@ -39,7 +39,7 @@ export const UPD_WORDS = {
   // the older build, so the sentence does not call it new.
   boxesOld: names => `The cockpit is on the new build, but ${updBoxCount(names.length)} still ${names.length === 1 ? "runs" : "run"} as the build before it started ${names.length === 1 ? "it" : "them"}: ${names.join(", ")}.`,
   boxesOldRolled: names => `${updBoxCount(names.length)} started under a different build from the one the cockpit is on now: ${names.join(", ")}.`,
-  boxesOldWhy: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
+  boxesOldWhy: "A box picks up a build's launcher, setup scripts and agent tools only when it restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
   rollBack: "Roll back",
   rollForward: "Roll forward",
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
@@ -153,9 +153,9 @@ export const UPD_WORDS = {
 export function updVerdict(u) {
   u = u || {};
   if (!u.source) return { tone: "", text: UPD_WORDS.noCheckout };
-  if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
   if (u.behind) return { tone: "behind", text: UPD_WORDS.behind };
   if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
+  if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
   // On the build before, by a fall-back or a person's roll back: the checkout is the newer build,
   // so "a build that did not finish" would be a wrong guess at why they differ (SKEIN-1877).
   if (u.unbuilt && u.release && /^rolled-back/.test(u.release.state || "")) return { tone: "warn", text: UPD_WORDS.onEarlier };
@@ -202,13 +202,14 @@ function updBoxCount(n) {
   return `${n} running ${n === 1 ? "box" : "boxes"}`;
 }
 
-// Which `stale` keys an update moves (`fleet::why_cover_is_stale`): the launcher and the kit. The
-// others are settings a person changed, which the box's own header says.
-const UPD_BOX_KEYS = ["launcher", "kit"];
+// Which `stale` keys an update moves (`fleet::why_cover_is_stale`): the launcher, the kit
+// and the tools its agent's session runs. The others are settings a person changed, which the box's own
+// header says.
+const UPD_BOX_KEYS = ["launcher", "kit", "plugin"];
 
 // The lasting line for server new, boxes old (SKEIN-1557), from `/api/boxes` and `/api/update`'s
-// `release`: `{ text, why, names }`, or null when every running box is on this build's launcher and
-// kit. A box the board reads `cover: "older"` is running (`board::BoxView::cover`), and an older
+// `release`: `{ text, why, names }`, or null when every running box is on this build's launcher,
+// kit and tools. A box the board reads `cover: "older"` is running (`board::BoxView::cover`), and an older
 // cover with no keys is an older launcher, as the box header reads it (`boxHeadState`).
 export function updBoxesOld(boxes, release) {
   const names = (Array.isArray(boxes) ? boxes : [])

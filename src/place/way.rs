@@ -316,6 +316,11 @@ pub static OWN_VM: Way = Way {
 /// is last, and what everything else is taken for.
 pub static WAYS: [&Way; 3] = [&INCUS, &OWN_VM, &SBX];
 
+/// What [`OWN_VM`]'s `restart` ends besides skein's server, said wherever that command is given to start
+/// the server. `retry_command` in `src/server-doorway.py` says the same.
+const RESTART_ENDS: &str = "It restarts the whole VM, so everything running in your boxes ends; \
+                            their files and chats are kept.";
+
 /// Whether the machine under `root` is an LXC system container, from what LXC shows the container
 /// itself: systemd writes the container manager's name, `lxc` for Incus and LXC, to
 /// `run/systemd/container`, and LXC makes `dev/.lxc` whether or not systemd runs. `bootstrap.sh` and
@@ -336,6 +341,15 @@ impl Way {
     /// The way of the machine whose files are under `root` ([`machine_root`] outside tests).
     pub fn under(root: &std::path::Path) -> &'static Way {
         WAYS.into_iter().find(|way| (way.is)(root)).unwrap_or(&SBX)
+    }
+
+    /// The host command that starts skein's server again, `door` being the script that does it in the
+    /// machine, and what else that command ends, as a sentence, or `""` where it ends nothing.
+    pub fn start_server(&self, fleet: &str, door: &str) -> (String, &'static str) {
+        match self.exec {
+            Some(exec) => (exec(fleet, door), ""),
+            None => ((self.restart)(fleet), RESTART_ENDS),
+        }
     }
 
     /// What the `git` in a box adds when it cannot reach GitHub, for the agent there: what is wrong,

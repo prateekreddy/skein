@@ -34,7 +34,7 @@ these are what it does not ask for:
 - a mark in the machine that tells it from the others, and the same mark in `testutil::mark_way`;
 - the same way in `bootstrap.sh` ("how this fleet runs": the size it refuses, and the steps an
   install ends with) and in `src/server-doorway.py` (the address it listens on, and the command on
-  the page of a stopped cockpit). They run before skein is built or while it is down, so they
+  the page of a stopped cockpit, with what it ends). They run before skein is built or while it is down, so they
   cannot read the record, and tests that go through `place::WAYS` fail until they know it;
 - something on the host that makes the machine, mounts `~/.skein` in it and publishes
   127.0.0.1:7878, with its install in the README. When it is made again by one command, that command:
