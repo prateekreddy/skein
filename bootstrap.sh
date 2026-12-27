@@ -852,6 +852,7 @@ fi
 # fail, on this update and on every one after it, so the toolchain is brought up to date first.
 # Nothing is fetched when it is new enough, or when either version cannot be read: cargo then says
 # what is wrong in its own words. rustup's download is bounded by RUSTUP_DOWNLOAD_TIMEOUT, at the top.
+new_rust=''
 wants_rust=$(sed -n '/^rust-version *=/{s/^[^"]*"\([0-9.]*\)".*/\1/p;q;}' "$src/Cargo.toml" 2>/dev/null || true)
 has_rust=$(rustc --version 2>/dev/null | sed -n 's/^rustc \([0-9.]*\).*/\1/p' || true)
 if [ -n "$wants_rust" ] && [ -n "$has_rust" ] \
@@ -861,6 +862,7 @@ if [ -n "$wants_rust" ] && [ -n "$has_rust" ] \
     exit 1
   }'; then
   say "this source needs Rust $wants_rust and skein's own toolchain is $has_rust; updating it"
+  new_rust=yes
   if [ -x "$CARGO_HOME/bin/rustup" ]; then
     # `--no-self-update`: rustup itself is not what is too old, and it is one more download to fail.
     "$CARGO_HOME/bin/rustup" update --no-self-update stable >/dev/null || toolchain_not_downloaded
@@ -870,6 +872,28 @@ if [ -n "$wants_rust" ] && [ -n "$has_rust" ] \
 fi
 
 # ---- the build ----------------------------------------------------------------------------------
+
+# **Whether it fits, before it starts** (SKEIN-2151): a disk that fills part way is said by the compiler,
+# as an error in whatever file it was on. What it takes was measured (try run 52079903985, x86-64): a
+# first build 622 MiB with the crates it downloads, one over the build before it up to 116, and the
+# copies of the two programs below 38 more. An update that also replaced its Rust builds everything
+# again. Rounded up by little: a number too high would refuse an update that works. A `df` that is not
+# there or says something else is no reason to stop.
+free_mib() {
+  df -Pk "$src" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'
+}
+needs=700
+if [ -d "$src/target/release/deps" ] && [ "$new_rust" != yes ]; then needs=200; fi
+free=$(free_mib || true)
+if [ -n "$free" ] && [ "$free" -lt "$needs" ]; then
+  say "the build needs $needs MiB of free disk, and this $machine has $free MiB. $untouched"
+  if [ "$from" = update ]; then
+    say "Make room, for instance by deleting a box you have finished with, then $again."
+  else
+    say "Make room or give this $machine a larger disk, then $again."
+  fi
+  exit 1
+fi
 
 # `--locked` because a build that quietly resolved a different dependency tree than the revision
 # pins is not "what was published"; it is whatever crates.io looked like this morning.
@@ -881,6 +905,10 @@ say "building skein and skein-server — minutes on a cold build, and that cost 
 cargo build --release --locked --manifest-path "$src/Cargo.toml" --bin skein-server --bin skein || {
   rc=$?
   say "the build did not finish; the reason is above, in cargo's words. $untouched"
+  free=$(free_mib || true)
+  if [ -n "$free" ] && [ "$free" -lt 50 ]; then
+    say "This $machine has only $free MiB of free disk left, which is probably why."
+  fi
   say "When that is put right, $again."
   exit "$rc"
 }
