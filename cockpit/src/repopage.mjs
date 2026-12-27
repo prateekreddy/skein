@@ -19,7 +19,7 @@ export function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
       return {
         name: b.name,
         dot: railDot(state, groupOf),
-        label: state === "failed" ? "failed to start" : labelOf(state),
+        label: labelOf(state),
         branch: b.branch || "",
         running,
         disk,

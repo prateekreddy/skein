@@ -46,7 +46,7 @@ function renderBoxHead() {
     renderBoxTabs();
     return;
   }
-  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
+  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot, asked: inboxAsking(NX.queue).includes(b.name) });
   const rs = boxRestartPlan(b, groupOf, loginRestartAlso(b.name, NX.health));
   const mine = boxRestarts.get(name) || null;
   // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
@@ -418,6 +418,14 @@ setInterval(() => {
     const el = s.after === "drop" ? s.disco.querySelector(".b") : s === termOnScreen() ? document.getElementById("boxtermwhen") : null;
     if (el) el.textContent = said.body;
   }
+}, 1000);
+// How long an agent has been starting, or a box has not reported, is counted from the clock and no
+// event moves it, so what says it is drawn again while one is.
+setInterval(() => {
+  if (document.hidden) return;
+  const counts = b => b && ["agent-starting", "not-reporting"].includes(b.state);
+  if (NX.place === "box" && counts(boxNamed(NX.box))) renderBoxHead();
+  if (NX.boxes.some(counts)) renderRail();
 }, 1000);
 // The terminal on screen, if the open tab is one.
 function termOnScreen() {

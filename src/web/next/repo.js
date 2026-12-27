@@ -223,7 +223,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [NX.boxesAt ? `${rows.length} box${rows.length === 1 ? "" : "es"}` : "", local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [NX.boxesAt ? `${rows.length} box${rows.length === 1 ? "" : "es"}` : "", local ? "only on this machine" : rec && !slug ? "not on GitHub" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -819,7 +819,10 @@ if (repoEl) {
 // opened at once so its start steps are on screen (the box view draws them, SKEIN-1629). A person who
 // has gone elsewhere since the press is left there: the rail has the box.
 async function newBoxFromRepo(id) {
-  const rp = RP, btn = document.getElementById("rpnew");
+  const rp = RP;
+  // What the last press was refused with is not said of this one.
+  if (rp.said.new) { delete rp.said.new; renderRepo(); }
+  const btn = document.getElementById("rpnew");
   const again = () => { if (btn) { btn.disabled = false; btn.textContent = "New box"; } };
   if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
   try {

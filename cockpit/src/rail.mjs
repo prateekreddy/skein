@@ -77,14 +77,16 @@ export function tabDot(box, boxesRead, dotOf) {
 // Most urgent first, for the one dot a folded repo shows.
 const RAIL_URGENCY = ["attn", "wait", "work", "done", "quiet"];
 
-// The short note on a box's row. Only what the dot cannot say.
-export function railNote(box, groupOf) {
+// The short note on a box's row. Only what the dot cannot say. `asked` is whether the Inbox holds
+// something of it for its owner, which a box at work can have.
+export function railNote(box, groupOf, asked = false) {
   const g = groupOf(box.state);
   if (g === "attn") return "needs you";
   if (g === "error") return "error";
   if (g === "stale") return "stopped";
-  if (g === "working") return "";
-  if (g === "waiting") return box.age ? `done ${box.age}` : "done";
+  if (g === "working") return asked ? "asked you" : "";
+  // "?" is the board's word for a time it cannot tell.
+  if (g === "waiting") return box.age && box.age !== "?" ? `finished ${box.age}` : "finished";
   return g;
 }
 
@@ -102,14 +104,16 @@ export function railMatches(box, filter) {
 // boxview.mjs's `boxEngineState`, the caller's to pass like `groupOf`, and gives a starting, failed
 // or quiet box its note ("step 3 of 7", "failed", "quiet 4 min"); `now` is what the quiet one is aged
 // against, in milliseconds since the epoch. `archived` is the archived repos' ids: they and their
-// boxes are left out, and come back as `archived`, sorted.
+// boxes are left out, and come back as `archived`, sorted. `asks` is the names of the boxes with
+// something in the Inbox that needs you.
 //
 // Returns `{ repos, stopped, archived }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
 //            the open ones first and the folded ones after, each part in repo-name order. `boxes` is
 //            all that are not stopped, and `running` how many of those are not `unknown`;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
-export function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
+export function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", asks = [], groupOf, engineState, now = 0 } = {}) {
+  const asking = new Set(asks);
   const tabbed = new Set(open);
   const filtering = !!String(filter || "").trim();
   const away = new Set(archived);
@@ -122,7 +126,7 @@ export function railTree(boxes, { repos = [], archived = [], open = [], folds = 
     const e = engineState ? engineState(b, now) : null;
     const row = {
       name: b.name, state: b.state, branch: b.branch || "", repo: b.repo || "",
-      dot: railDot(b.state, groupOf), note: e ? e.note : railNote(b, groupOf), open: tabbed.has(b.name),
+      dot: railDot(b.state, groupOf), note: e ? e.note : railNote(b, groupOf, asking.has(b.name)), open: tabbed.has(b.name),
     };
     // A repo whose boxes are all stopped still has its line ("none running"); the boxes go below.
     if (!byRepo.has(row.repo)) byRepo.set(row.repo, []);

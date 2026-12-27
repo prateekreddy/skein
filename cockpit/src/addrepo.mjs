@@ -243,10 +243,16 @@ export function addRepoSteps({ create = false, local = "", slug = "", identity =
   });
 }
 
-// The footer's one line, saying what pressing Add will do.
+// Whether skein can push to a pasted `url` as `identity`: false when it has nothing to push with, and
+// null when that is known only once it is added, since a paste is not looked up.
+export function addRepoPastedPush(url, identity) {
+  return addRepoSlugOf(url) && identity && identity.canList ? null : false;
+}
+
+// The footer's one line, saying what pressing Add will do. `push` null is not known, and not said.
 export function addRepoSummary({ slug = "", identity = "", push = true, box = "", branch = "", local = false } = {}) {
   if (!slug) return "";
-  const what = local ? ["only on this machine", "no GitHub token"] : [identity ? `as ${identity}` : "", push ? "can push" : "read only"];
+  const what = local ? ["only on this machine", "no GitHub token"] : [identity ? `as ${identity}` : "", push === null ? "" : push ? "can push" : "read only"];
   const parts = [...what, box ? `box ${box}${branch ? ` from ${branch}` : ""}` : ""];
   return `${slug} · ${parts.filter(Boolean).join(" · ")}`;
 }

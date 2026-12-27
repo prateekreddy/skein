@@ -154,7 +154,7 @@ export function fleetSummary(boxes, res, boxesRead) {
 const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "unknown", "stale"];
 
 // The colour each group's state word is drawn in.
-const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
+const FLEET_TONES = { attn: "wait", error: "attn", working: "work", stale: "stop" };
 
 // A running Claude box whose current session started without skein's mod (`engine_health`
 // "absent", `signals::mod_load`, SKEIN-1381): whether Claude Code loads it is the account's to

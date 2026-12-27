@@ -888,8 +888,11 @@ await check("a failed clone's reason goes when another URL is typed, and stays f
   await page.locator("#addrepobtn").click();
   await page.locator('#arseg [data-armode="paste"]').click();
   await page.locator("#arpaste").fill("https://git.example.com/a/one.git");
+  // Nothing has looked at a pasted URL, and a remote off GitHub is one skein has nothing to push with.
+  if (!/ · read only/.test(await text("#arsummary"))) throw new Error(`the summary reads ${await text("#arsummary")}`);
   refuseAdd = 1;
-  await page.locator("#argo").click();
+  // Enter in the field is Add. What would make this fail: the key taken for nothing.
+  await page.locator("#arpaste").press("Enter");
   const failed = page.locator('#addrepo .arstep.failed[data-step="clone"]');
   if (!(await until(async () => (await failed.count()) === 1))) throw new Error("the clone step did not fail on screen");
   await page.locator("#arboxname").fill("first");

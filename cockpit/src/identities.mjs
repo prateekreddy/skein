@@ -243,7 +243,8 @@ function idnReadingToken(c, d, now) {
 // The identities, each as one line: who it commits as, what it holds, how many repos use it, and
 // the worst state among its credentials. `filter` keeps an identity whose name, login or committer
 // holds it, one with a token whose name holds it, and one a repo in skein uses whose name or
-// `owner/name` holds it. `now` is the time each token's expiry is counted from.
+// `owner/name` holds it. A repo on neither GitHub nor this machine alone uses none, whatever its
+// record says. `now` is the time each token's expiry is counted from.
 export function idnRows(grants, repos, filter, now) {
   const g = grants || {};
   const details = new Map((g.credentials || []).map(c => [c.id, c]));
@@ -254,7 +255,7 @@ export function idnRows(grants, repos, filter, now) {
     const tokens = creds.filter(c => c.token).length;
     const holds = [creds.some(c => c.id === "app") ? "GitHub App" : "", tokens ? idnPlural(tokens, "token") : "",
       !tokens && creds.some(c => c.id === "read") ? "read-only token" : ""].filter(Boolean);
-    const mine = (repos || []).filter(r => r.identity === i.id);
+    const mine = (repos || []).filter(r => r.identity === i.id && (r.slug || r.machine_only));
     const used = mine.length;
     const worst = [...creds].sort((a, b) => order[a.tone] - order[b.tone])[0];
     const who = i.commit_name || i.commit_email

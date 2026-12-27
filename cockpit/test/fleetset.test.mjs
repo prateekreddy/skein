@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  FLEETSET_GROUPS, FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetSizeSaid, fleetLimitsApplied,
+  FLEETSET_GROUPS, FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetHostParts, fleetSizeSaid, fleetLimitsApplied,
   fleetMachineSub, fleetPairRefused, fleetPeerLine, fleetHeldRepos, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, FLEETSET_TELEMETRY_SAVED,
   fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine,
@@ -122,6 +122,17 @@ test("applying the ceilings names the boxes left as they were", () => {
   assert.deepEqual(fleetLimitsApplied({ failed: [] }), { said: "Applied to every running box.", tone: "ok" });
   assert.equal(fleetLimitsApplied({ failed: ["web-a"] }).said, "Applied. web-a has no memory group and was left as it is.");
   assert.equal(fleetLimitsApplied({ failed: ["web-a"] }).tone, "warn");
+});
+
+// What would make it fail: a command left in the prose, where it cannot be copied, or two of them
+// run together; the full stop after one left alone on a line.
+test("the host line is paragraphs, with its commands apart", () => {
+  assert.deepEqual(fleetHostParts("It cannot be done here.\n\nOn the host, destroy it first: `sbx rm -f x`. Then create it with: `sbx run x`.\n\nIf you don't: nothing."), [
+    [{ text: "It cannot be done here." }],
+    [{ text: "On the host, destroy it first:" }, { command: "sbx rm -f x" }, { text: "Then create it with:" }, { command: "sbx run x" }],
+    [{ text: "If you don't: nothing." }],
+  ]);
+  assert.deepEqual(fleetHostParts(""), []);
 });
 
 // What `/api/fleet/plan` sends for a VM, in short words.

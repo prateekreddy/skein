@@ -100,10 +100,10 @@ cover = unsatisfied: waiting for a restart to pick up what changed: app-a (start
     doctor: ✗ same words
 ok = false for 13
 == a running box started before the fleet had a plan
-memory = unsatisfied: 6.3G across all boxes and the containers they start, 0.5G for the sandbox's own daemons, 1.2G kept back for the VM's services and the kernel. One box is running outside that ceiling entirely: app-a
+memory = unsatisfied: 6.3G across all boxes and the containers they start, 0.5G for the sandbox's own daemons, 1.2G kept back for the VM's services and the kernel. One box is running with no memory limit of its own: app-a
     clears: stop app-a with Stop, in Settings on its page, then open its Agent tab, which starts it again — it started before this fleet had a memory plan, and a start puts it under the current one
     costs: app-a can use all the memory the boxes share: one runaway build in it gets processes in every other box killed. That lasts until it is restarted
-    inbox: One box is running outside that ceiling entirely: app-a
+    inbox: One box is running with no memory limit of its own: app-a
 cover = unsatisfied: waiting for a restart to pick up what changed: app-a (started before the last update)
     clears: Restart, on app-a's page, which restarts the whole box: that starts it as skein would now, isolation included. Its checkout and its branch are untouched; whatever the agent was part-way through is not, so pick the moment
     costs: app-a keeps the isolation it was started with for as long as it runs, so it may still see what this skein's covers hide from a box; its next start puts it under the current one

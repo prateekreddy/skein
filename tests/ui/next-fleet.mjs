@@ -640,6 +640,19 @@ await check("a box whose agent is starting says so on the Fleet page, with how l
   await page.evaluate(() => loadBoxes());
   if (!(await until(async () => /Its agent is starting: \d+s so far\./.test(await rowText("alpha-main"))))) throw new Error(`alpha-main: ${JSON.stringify(await rowText("alpha-main"))}`);
 });
+// What would make this fail: the header drawn only when the board sends something, which it does not
+// while an agent starts.
+await check("... and in its header the time goes on with no word from the board", async () => {
+  await page.locator('#fleetlist .frow[data-row="alpha-main"] .fn').click();
+  const secs = async () => Number((/starting: (\d+)s so far/.exec(await page.locator("#boxdetail").innerText().catch(() => "")) || [])[1]);
+  if (!(await until(async () => (await secs()) > 0))) throw new Error(`the header: ${await page.locator("#boxhead").innerText()}`);
+  // Any redraw but the clock's own would move it too, so what redraws on an event is held.
+  await page.evaluate(() => { window.__renderAll = renderAll; renderAll = () => {}; });
+  try {
+    const was = await secs();
+    if (!(await until(async () => (await secs()) >= was + 2, 6000))) throw new Error(`it stays at ${await secs()}s`);
+  } finally { await page.evaluate(() => { renderAll = window.__renderAll; }); }
+});
 await check("a box whose agent has not started says what it waits on, on the Fleet page, the rail and its header", async () => {
   rowsOver = { "alpha-main": { state: "not-started", headline: SIGN_IN } };
   await page.locator("#nav-fleet").click();

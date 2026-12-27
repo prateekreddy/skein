@@ -830,6 +830,21 @@ await check("Enter with nothing focused opens the selected item's box, and on a 
   const stepped = await opened();
   if (JSON.stringify(stepped) !== JSON.stringify(["alpha-two"])) throw new Error(`after j it opened ${JSON.stringify(stepped)}`);
 });
+// What would make this fail: `j` leaving the focus on the rail's button or an answer, so the Enter
+// after it presses that and opens nothing.
+await check("j then Enter opens the box of the item shown, wherever the focus was", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  for (const from of ["#nav-inbox", '#inboxdetail [data-choice="0"]']) {
+    await page.locator("#inboxlist .qrow").first().click();
+    await page.locator(from).focus();
+    const before = answers.length;
+    await page.keyboard.press("j");
+    await page.keyboard.press("Enter");
+    const boxes = await opened();
+    if (JSON.stringify(boxes) !== JSON.stringify(["alpha-two"])) throw new Error(`from ${from} it opened ${JSON.stringify(boxes)}`);
+    if (answers.length !== before) throw new Error(`from ${from} it answered ${JSON.stringify(answers[before])}`);
+  }
+});
 // What would make this fail: the first item selected in the place of the one that went, so the key
 // pressed for the one that went allows the other's prompt.
 await check("a request that goes away while open leaves nothing for a key to answer until another is chosen", async () => {
@@ -939,6 +954,27 @@ await check("an answer whose item leaves before it lands still moves on to the n
   } finally { land(); await page.unroute("**/api/queue/*", hold); }
 });
 await page.evaluate(() => { openBox = window.__openBox; });
+// What would make this fail: the words kept by the request's own key alone, so they go with it.
+await check("words written on a request that is answered elsewhere wait on its box's own item", async () => {
+  await showQueue([PUSH, OF_B], 0);
+  await page.locator("#inboxreply").fill("use the staging key");
+  await showQueue([OF_B]);
+  if (!(await until(async () => (await detail.innerText()).includes(`What you wrote is kept on ${BOX}'s own item in the list.`)))) throw new Error(`the pane says ${JSON.stringify(await detail.innerText())}`);
+  await page.locator(`#inboxlist [data-item="turn/${BOX}"]`).click();
+  const kept = await page.locator("#inboxreply").inputValue();
+  if (kept !== "use the staging key") throw new Error(`the box's item holds ${JSON.stringify(kept)}`);
+});
+// What would make this fail: the words kept in the page alone, so a reload loses them.
+await check("a reload keeps the words being written", async () => {
+  await page.locator("#inboxreply").fill("use the staging key, not mine");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const row = page.locator(`#inboxlist [data-item="turn/${BOX}"]`);
+  if (!(await until(async () => (await row.count()) === 1))) throw new Error(`the list: ${await page.locator("#inboxlist").innerText()}`);
+  await row.click();
+  const kept = await page.locator("#inboxreply").inputValue();
+  if (kept !== "use the staging key, not mine") throw new Error(`after a reload the field holds ${JSON.stringify(kept)}`);
+  await page.locator("#inboxreply").fill("");
+});
 await page.unroute("**/api/queue/*", promptAnswered);
 
 console.log("\nwrite access nothing can serve");
@@ -1189,7 +1225,7 @@ await check("a sign-in that did not take keeps the item, and says what the serve
   if (!(await until(async () => !(await loginOpen())))) throw new Error("the login terminal did not close");
   if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing about the sign-in");
   const said = await detail.locator(".idsaid").innerText();
-  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; log in again with Log in to claude. Until one works, every box that starts or restarts has no working claude login.") throw new Error(`said: ${said}`);
+  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; try again with Log in to claude. Until one works, every box that starts or restarts has no working claude login.") throw new Error(`said: ${said}`);
   if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 

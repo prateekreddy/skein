@@ -233,7 +233,12 @@ pub(crate) static AFTER_READ: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
 /// skein-server runs it on the reconciler registry every [`KEEP_EVERY`].
 pub fn keep_every_box() -> Result<usize, String> {
     let root = crate::state::boxes::root(&crate::config::skein_home());
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        // No box has been made here yet.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{}: {e}", root.display())),
+    };
     let mut wrote = 0;
     let mut failed = Vec::new();
     for entry in entries.flatten() {
@@ -393,6 +398,24 @@ mod tests {
             Ok(0),
             "a pass over a whole inbox wrote again"
         );
+    }
+
+    /// **A home where no box was ever made has nothing to keep.**
+    ///
+    /// What would make it fail: the pass reading the missing `boxes` folder as a failure, which Fleet
+    /// then shows on a new install.
+    #[test]
+    fn a_home_with_no_box_yet_is_no_failure() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        assert_eq!(keep_every_box(), Ok(0));
+        assert_eq!(crate::resource_signal::write_every_box(), Ok(0));
+        // A folder that cannot be read is one still.
+        let root = crate::state::boxes::root(&home);
+        std::fs::write(&root, "").unwrap();
+        assert!(keep_every_box().is_err() && crate::resource_signal::write_every_box().is_err());
     }
 
     /// **A box whose inbox lock is held does not stall the pass for the other boxes** (SKEIN-1517).

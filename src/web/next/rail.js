@@ -3,7 +3,7 @@
 // Which repos are open and which fold is `railTree` (cockpit/src/rail.mjs); this only draws it.
 const railBody = document.getElementById("railbody");
 const tabDotOf = b => tabDot(b, !!NX.boxesAt, st => railDot(st, groupOf));
-const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
+const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, asks: inboxAsking(NX.queue), groupOf, engineState: boxEngineState, now: Date.now() });
 // The fold key of the archived repos' line; like RAIL_STOPPED, not a legal repo id.
 const RAIL_ARCHIVED = " archived";
 function railBoxRow(b) {

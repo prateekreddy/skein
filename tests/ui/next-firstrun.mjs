@@ -180,8 +180,9 @@ await check("the machine is named, and the name is kept beside the fleet's id", 
   if (!/no spaces/.test(refused)) throw new Error(`a name with a space was not refused: ${refused}`);
   if ((await page.locator("#frmachine").inputValue()) !== "Mac Studio") throw new Error("the refusal wiped what was typed");
   if (fs.existsSync(machineFile)) throw new Error("a refused name was stored");
+  // Enter is the step's button. What would make this fail: the field taking the key for nothing.
   await page.locator("#frmachine").fill("mac-studio");
-  await page.locator('#setup [data-fr="machine"]').click();
+  await page.locator("#frmachine").press("Enter");
   if (!(await until(() => stepIs("machine", "done")))) throw new Error(`the machine step is ${await stepState("machine")}`);
   if (!(await note("machine")).includes("Called mac-studio")) throw new Error(`it says ${await note("machine")}`);
   const kept = fs.readFileSync(machineFile, "utf8").trim();
@@ -197,7 +198,16 @@ await check("signing in opens the login terminal on the login route", async () =
     window.__asked = [];
     window.WebSocket = class { constructor(url) { window.__asked.push(url); this.readyState = 0; } send() {} close() { this.readyState = 3; } };
   });
+  // Closed without signing in: the step stays, and says so. What would make this fail: the walk
+  // drawn again after a sign-in that did not take as though nothing had been tried.
   await page.locator('#setup [data-fr="signin"]').click();
+  await page.locator("#loginterm-close").click();
+  const saidNo = page.locator('#setup [data-said="signin"]');
+  if (!(await until(async () => (await saidNo.count()) === 1))) throw new Error("a sign-in that did not take says nothing");
+  if (!/claude is still not signed in\. Try again with Sign in to claude/.test(await saidNo.innerText())) throw new Error(`it says ${await saidNo.innerText()}`);
+  await page.evaluate(() => { window.__asked = []; });
+  await page.locator('#setup [data-fr="signin"]').click();
+  if (await saidNo.count()) throw new Error("the last try's word stands while the next is made");
   const asked = await page.evaluate(() => window.__asked.slice());
   if (asked.length !== 1 || !/\/api\/login\/claude\/terminal(\?|$)/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
   if (!(await visible("#loginterm"))) throw new Error("no login terminal is on screen");

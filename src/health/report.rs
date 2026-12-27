@@ -675,6 +675,12 @@ pub(super) struct BoxFaults {
     uncapped_boxes: Vec<String>,
 }
 
+/// Has a box in `state` had no time to report yet: its start is under way, or its agent started
+/// within the last minute ([`crate::signals::MOD_GRACE_SECS`])?
+fn still_starting(state: &str) -> bool {
+    ["starting", crate::registry::AGENT_STARTING].contains(&state)
+}
+
 /// What the board's rows say is wrong with the boxes themselves, put on the two checks it belongs to
 /// — `probes` for a box whose signals do not arrive, `memory` for one outside the ceiling — each
 /// with the step that clears it. Apart from [`look_at_the_boxes`] so a test can hand it rows, since the
@@ -689,7 +695,7 @@ pub(super) fn box_faults(
     views.sort_by(|a, b| a.name.cmp(&b.name));
     let dark_boxes = views
         .iter()
-        .filter(|view| view.hook_health == "never")
+        .filter(|view| view.hook_health == "never" && !still_starting(&view.state))
         .map(|view| view.name.clone())
         .collect::<Vec<_>>();
     let stale_boxes = views
@@ -731,10 +737,14 @@ pub(super) fn box_faults(
         // from killing every other box" (`box-session.sh`). Reading "3.0 GiB across all boxes" with
         // no mention that one of them is outside that number is the reassuring half of the truth.
         let clause = format!(
-            "{} running outside that ceiling entirely: {}",
+            "{} running with no memory limit of {} own: {}",
             match uncapped_boxes.len() {
                 1 => "One box is".to_string(),
                 n => format!("{n} boxes are"),
+            },
+            match uncapped_boxes.len() {
+                1 => "its",
+                _ => "their",
             },
             uncapped_boxes.join(", ")
         );
@@ -1082,6 +1092,15 @@ mod tests {
             "a box with nothing wrong was reported"
         );
 
+        // A box that is still starting has had no time to report, and is no fault for it.
+        for state in ["starting", crate::registry::AGENT_STARTING] {
+            let (probes, _) = said(vec![crate::board::BoxView {
+                state: state.into(),
+                ..row("new", "never", "")
+            }]);
+            assert!(!probes.is_fault(), "{state}: {}", probes.problem);
+        }
+
         let (probes, _) = said(vec![row("dark", "never", "")]);
         assert_eq!(
             (probes.problem.as_str(), probes.fix.as_str()),
@@ -1109,7 +1128,7 @@ mod tests {
         assert_eq!(
             (memory.problem.as_str(), memory.fix.as_str()),
             (
-                "One box is running outside that ceiling entirely: early",
+                "One box is running with no memory limit of its own: early",
                 "stop early with Stop, in Settings on its page, then open its Agent tab, which \
                  starts it again — it started before this fleet had a memory plan, and a start \
                  puts it under the current one"
@@ -1119,7 +1138,7 @@ mod tests {
         assert_eq!(
             (memory.problem.as_str(), memory.fix.as_str()),
             (
-                "One box is running outside that ceiling entirely: shut",
+                "One box is running with no memory limit of its own: shut",
                 "stop shut with Stop, in Settings on its page, then open its Agent tab, which \
                  starts it again — its ceiling could not be written when it started, and a start \
                  tries again"
@@ -1147,7 +1166,7 @@ mod tests {
         assert_eq!(
             (memory.problem.as_str(), memory.fix.as_str()),
             (
-                "2 boxes are running outside that ceiling entirely: a, b",
+                "2 boxes are running with no memory limit of their own: a, b",
                 "this sandbox does not delegate cgroups, so skein cannot bound a box in it — the \
                  ceilings on the fleet as a whole still hold, but one box's build can reach all of \
                  them"

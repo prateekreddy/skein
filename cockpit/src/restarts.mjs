@@ -73,11 +73,15 @@ export function restartsSaid(run, ago) {
   if (going.length) out.push(`${names(going)} ${going.length === 1 ? "is" : "are"} restarting now.`);
   if (next.length) out.push(`${names(next)} ${next.length === 1 ? "is" : "are"} next.`);
   if (timed.length) {
-    const each = timed.map(b => {
+    // The boxes told together count down together, so their time is said once.
+    const alike = new Map();
+    for (const b of timed) {
       const left = b.left - (ago || 0);
       const more = b.more ? ` (asked for ${b.more.minutes} more ${b.more.minutes === 1 ? "minute" : "minutes"}: "${b.more.why}")` : "";
-      return `${b.name} ${left > 0 ? `in ${restartsClock(left)}` : "next"}${more}`;
-    });
+      const when = `${left > 0 ? `in ${restartsClock(left)}` : "next"}${more}`;
+      alike.set(when, [...(alike.get(when) || []), b.name]);
+    }
+    const each = [...alike].map(([when, of]) => `${of.length > 1 ? `${of.slice(0, -1).join(", ")} and ${of.at(-1)}` : of[0]} ${when}`);
     out.push(`${timed.length} ${timed.length === 1 ? "has" : "have"} work running: ${each.join(", ")}.`);
   }
   for (const b of failed) out.push(`${b.name} did not restart fully: ${String(b.why || "no reason given").replace(/\.$/, "")}.`);

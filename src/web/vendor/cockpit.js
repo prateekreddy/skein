@@ -251,10 +251,16 @@ function addRepoSteps({ create = false, local = "", slug = "", identity = "", bo
   });
 }
 
-// The footer's one line, saying what pressing Add will do.
+// Whether skein can push to a pasted `url` as `identity`: false when it has nothing to push with, and
+// null when that is known only once it is added, since a paste is not looked up.
+function addRepoPastedPush(url, identity) {
+  return addRepoSlugOf(url) && identity && identity.canList ? null : false;
+}
+
+// The footer's one line, saying what pressing Add will do. `push` null is not known, and not said.
 function addRepoSummary({ slug = "", identity = "", push = true, box = "", branch = "", local = false } = {}) {
   if (!slug) return "";
-  const what = local ? ["only on this machine", "no GitHub token"] : [identity ? `as ${identity}` : "", push ? "can push" : "read only"];
+  const what = local ? ["only on this machine", "no GitHub token"] : [identity ? `as ${identity}` : "", push === null ? "" : push ? "can push" : "read only"];
   const parts = [...what, box ? `box ${box}${branch ? ` from ${branch}` : ""}` : ""];
   return `${slug} · ${parts.filter(Boolean).join(" · ")}`;
 }
@@ -577,7 +583,8 @@ const BOX_BLOCKED = {
 // whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 // A box in `error` or `ended` says its row's headline, which carries the reason and the step, and
 // one held by a dialog on its screen says which and that its Agent tab answers it (`BOX_BLOCKED`).
-function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
+// `asked` is whether the Inbox holds something of it that needs you, said of a box that works on.
+function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
@@ -610,6 +617,7 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   if (box && box.gh_broker === "not-running") {
     lines.push(`skein's GitHub broker is not running, so ${box.name || "this box"} is using its own token.`);
   }
+  if (asked && groupOf(state) === "working") lines.push("It has asked you something: the Inbox has it.");
   const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
 }
@@ -622,8 +630,11 @@ function boxStartUnfinished(box) {
   if (!why || ["failed", "starting", "stale", "unknown"].includes(state)) return "";
   const st = box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
   const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
+  // What stopped it is the start's own lines, each on its own, and often ends with the way on.
+  const gap = why.includes("\n") ? "\n" : " ";
   return `It is running, but its last start stopped${where}, so its hooks may not report what it `
-    + `is doing: ${why}${/[.!?]$/.test(why) ? "" : "."} Restart restarts the whole box, which runs that step again.`;
+    + `is doing:${gap}${why}${/[.!?]$/.test(why) ? "" : "."}`
+    + (/Restart, on its page, tries again\.?$/.test(why) ? "" : `${gap}Restart restarts the whole box, which runs that step again.`);
 }
 
 // ---------- Files: the whole box, from its `/` ----------
@@ -1362,7 +1373,7 @@ function fleetSummary(boxes, res, boxesRead) {
 const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "unknown", "stale"];
 
 // The colour each group's state word is drawn in.
-const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
+const FLEET_TONES = { attn: "wait", error: "attn", working: "work", stale: "stop" };
 
 // A running Claude box whose current session started without skein's mod (`engine_health`
 // "absent", `signals::mod_load`, SKEIN-1381): whether Claude Code loads it is the account's to
@@ -1902,15 +1913,15 @@ const FLEETSET_ROWS = [
   },
   {
     key: "box_memory_max", group: "boxes", kind: "text", label: "Per-box memory cap",
-    placeholder: "70% of the boxes' share",
+    placeholder: "like 18g",
     when: "For a box's next start; Apply to running boxes changes the running ones now.",
-    hint: "The most one box may use (memory.max). Past it, that box's process is killed, not another box's.",
+    hint: "The most one box may use (memory.max). Past it, that box's process is killed, not another box's. Empty, it is 70% of the boxes' share.",
   },
   {
     key: "box_memory_high", group: "boxes", kind: "text", label: "Per-box throttle",
-    placeholder: "55% of the boxes' share",
+    placeholder: "like 14g",
     when: "For a box's next start; Apply to running boxes changes the running ones now.",
-    hint: "Where the kernel slows a box down instead (memory.high). Keep it below the cap.",
+    hint: "Where the kernel slows a box down instead (memory.high). Keep it below the cap. Empty, it is 55% of the boxes' share.",
   },
   {
     key: "box_disk_max", group: "boxes", kind: "text", label: "Per-box disk share",
@@ -2033,6 +2044,14 @@ function fleetHostLine(plan) {
   const w = fleetSizeWords(p);
   const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
   return { line, title: w.host_title, why: w.host_why, sizedBy: line ? w.sized_by : "" };
+}
+
+// The host line as it is drawn: its paragraphs, each a list of `{ text }` and `{ command }`, a
+// command being what stands between backticks. The full stop after one goes, since a command is
+// drawn on a line of its own.
+function fleetHostParts(line) {
+  return String(line || "").split(/\n\s*\n/).map(par => par.split("`").map((s, i) => (i % 2 ? { command: s } : { text: (i ? s.replace(/^\./, "") : s).trim() }))
+    .filter(p => p.command || p.text)).filter(par => par.length);
 }
 
 // The plan's words about the size, each "" before it has answered.
@@ -2365,7 +2384,7 @@ function goneTabs(tabs, boxes, known) {
 const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
   { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked", "not-started"].includes(s) },
-  { key: "waiting", label: "waiting", match: s => s === "waiting" },
+  { key: "waiting", label: "finished", match: s => s === "waiting" },
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting", "agent-starting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
@@ -2384,10 +2403,14 @@ const groupOf = s => (GROUPS.find(g => g.match(s)) || GROUPS[GROUPS.length - 1])
 // "needs-input" (the wire's word) on another (SKEIN-1298). `live` and `running` are both a box at work, and the
 // board counts them as "working" — so the pill says so too, rather than ACTIVE on one row and
 // WORKING on the next for the same state (SKEIN-1298). `compacting` keeps its own word: it is a
-// working box that will not answer for a while, which is worth knowing.
-const labelOf = s =>
-  ["needs-input", "needs-decision", "blocked"].includes(s) ? "needs you"
-    : s === "live" || s === "running" ? "working" : s === "stale" ? "stopped" : s;
+// working box that will not answer for a while, which is worth knowing. `waiting` is a box that has
+// finished and waits for its next word, which the rail and the Inbox call finished.
+const LABELS = {
+  "needs-input": "needs you", "needs-decision": "needs you", blocked: "needs you",
+  live: "working", running: "working", waiting: "finished", stale: "stopped", failed: "failed to start",
+  "agent-starting": "starting", "not-started": "not started", "not-reporting": "not reporting",
+};
+const labelOf = s => (Object.hasOwn(LABELS, s) ? LABELS[s] : s);
 
 // ── held.mjs ──
 // The note beside a Settings control that an environment variable is holding right now.
@@ -2652,7 +2675,8 @@ function idnReadingToken(c, d, now) {
 // The identities, each as one line: who it commits as, what it holds, how many repos use it, and
 // the worst state among its credentials. `filter` keeps an identity whose name, login or committer
 // holds it, one with a token whose name holds it, and one a repo in skein uses whose name or
-// `owner/name` holds it. `now` is the time each token's expiry is counted from.
+// `owner/name` holds it. A repo on neither GitHub nor this machine alone uses none, whatever its
+// record says. `now` is the time each token's expiry is counted from.
 function idnRows(grants, repos, filter, now) {
   const g = grants || {};
   const details = new Map((g.credentials || []).map(c => [c.id, c]));
@@ -2663,7 +2687,7 @@ function idnRows(grants, repos, filter, now) {
     const tokens = creds.filter(c => c.token).length;
     const holds = [creds.some(c => c.id === "app") ? "GitHub App" : "", tokens ? idnPlural(tokens, "token") : "",
       !tokens && creds.some(c => c.id === "read") ? "read-only token" : ""].filter(Boolean);
-    const mine = (repos || []).filter(r => r.identity === i.id);
+    const mine = (repos || []).filter(r => r.identity === i.id && (r.slug || r.machine_only));
     const used = mine.length;
     const worst = [...creds].sort((a, b) => order[a.tone] - order[b.tone])[0];
     const who = i.commit_name || i.commit_email
@@ -3662,18 +3686,20 @@ function inboxDialogAnswers(dialog, picks, typed) {
 // What a box the Inbox cannot answer for is stuck on (SKEIN-2028): a box row is listed only while
 // the box waits on you and no question, prompt or plan row of its own can take the answer (a
 // dialog its mod did not carry out, or a stop with no dialog at all), so each line says its
-// terminal is the place. With the agent's last message, so the owner reads where it stopped.
+// terminal is the place. With the agent's last message, so the owner reads where it stopped, unless
+// that is the item's headline already.
 const INBOX_STUCK = {
   permission: "It is asking permission on its screen, and the ask did not reach the Inbox: answer it in its terminal.",
   question: "It is asking a question on its screen that did not reach the Inbox: answer it in its terminal.",
-  "": "It stopped, and is waiting for you: only its terminal can take what it needs.",
+  "": "It stopped, and is waiting for you: its terminal shows where.",
 };
 // A box whose last start failed: nothing runs in it, so it has nothing to answer and takes no words.
 const INBOX_NOT_STARTED = "Its last start failed, so nothing is running in it. Opening it starts it again.";
 function inboxStuck(item) {
   if (!item || item.source !== "box") return null;
   const says = item.failed ? INBOX_NOT_STARTED : Object.hasOwn(INBOX_STUCK, item.blocked || "") ? INBOX_STUCK[item.blocked || ""] : INBOX_STUCK[""];
-  return { says, last: String(item.last || "") };
+  const last = String(item.last || "");
+  return { says, last: last.trim() === String(item.text || "").trim() ? "" : last };
 }
 
 // How much of one field of an ask's input is shown before the person asks for the rest.
@@ -3782,6 +3808,9 @@ function inboxSentence(text) {
   return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
+// The boxes that have something in the Inbox that needs you, by name.
+const inboxAsking = queue => [...new Set(inboxItems(queue).map(i => i.box).filter(Boolean))];
+
 // What keeps a selection on the same item across a refresh: the request it was drawn from, or for a
 // row that is no request, what it is about.
 function inboxKeyOf(r) {
@@ -3874,7 +3903,7 @@ function inboxOwnAnswers(item, record) {
       send: { url: `/api/boxes/${enc(item.box)}/set-aside`, method: "POST", body: { finish: item.finish } } } };
   }
   if (item.source === "box") {
-    return { ...none, choices: [{ label: "Open the box", note: item.failed ? "Starts it again" : "Only its terminal can take this answer", open: item.box }] };
+    return { ...none, choices: [{ label: "Open the box", note: item.failed ? "Starts it again" : item.blocked ? "Only its terminal can take this answer" : "Its terminal shows where it stopped", open: item.box }] };
   }
   // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
   // and the page opens its terminal rather than sending anything.
@@ -5118,15 +5147,16 @@ function loginOutcome(frame) {
 // What the page says once the terminal has closed and health has been read again: whether the
 // runtime is signed in now, and what the server last said. `live` is `/api/health`'s answer read
 // after the close: true when the runtime is no longer among `expired_logins` and is among `logins`.
-function loginClosed(runtime, said, live) {
+// `button` is what the page it is said on calls the button that signs in.
+function loginClosed(runtime, said, live, button = `Log in to ${runtime}`) {
   const told = String(said || "").trim();
   const close = s => (/[.!?]$/.test(s) ? s : `${s}.`);
   if (live) return { ok: true, text: told ? `Signed in to ${runtime}: ${close(told)}` : `Signed in to ${runtime}.` };
   return {
     ok: false,
     text: told
-      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again with Log in to ${runtime}. ${loginUntil(runtime)}`
-      : `The sign-in closed and ${runtime} is still not signed in. Log in again with Log in to ${runtime}, and type /login once it starts. ${loginUntil(runtime)}`,
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; try again with ${button}. ${loginUntil(runtime)}`
+      : `The sign-in closed and ${runtime} is still not signed in. Try again with ${button}, and type /login once it starts. ${loginUntil(runtime)}`,
   };
 }
 
@@ -5614,14 +5644,16 @@ function tabDot(box, boxesRead, dotOf) {
 // Most urgent first, for the one dot a folded repo shows.
 const RAIL_URGENCY = ["attn", "wait", "work", "done", "quiet"];
 
-// The short note on a box's row. Only what the dot cannot say.
-function railNote(box, groupOf) {
+// The short note on a box's row. Only what the dot cannot say. `asked` is whether the Inbox holds
+// something of it for its owner, which a box at work can have.
+function railNote(box, groupOf, asked = false) {
   const g = groupOf(box.state);
   if (g === "attn") return "needs you";
   if (g === "error") return "error";
   if (g === "stale") return "stopped";
-  if (g === "working") return "";
-  if (g === "waiting") return box.age ? `done ${box.age}` : "done";
+  if (g === "working") return asked ? "asked you" : "";
+  // "?" is the board's word for a time it cannot tell.
+  if (g === "waiting") return box.age && box.age !== "?" ? `finished ${box.age}` : "finished";
   return g;
 }
 
@@ -5639,14 +5671,16 @@ function railMatches(box, filter) {
 // boxview.mjs's `boxEngineState`, the caller's to pass like `groupOf`, and gives a starting, failed
 // or quiet box its note ("step 3 of 7", "failed", "quiet 4 min"); `now` is what the quiet one is aged
 // against, in milliseconds since the epoch. `archived` is the archived repos' ids: they and their
-// boxes are left out, and come back as `archived`, sorted.
+// boxes are left out, and come back as `archived`, sorted. `asks` is the names of the boxes with
+// something in the Inbox that needs you.
 //
 // Returns `{ repos, stopped, archived }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
 //            the open ones first and the folded ones after, each part in repo-name order. `boxes` is
 //            all that are not stopped, and `running` how many of those are not `unknown`;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
-function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
+function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", asks = [], groupOf, engineState, now = 0 } = {}) {
+  const asking = new Set(asks);
   const tabbed = new Set(open);
   const filtering = !!String(filter || "").trim();
   const away = new Set(archived);
@@ -5659,7 +5693,7 @@ function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, fil
     const e = engineState ? engineState(b, now) : null;
     const row = {
       name: b.name, state: b.state, branch: b.branch || "", repo: b.repo || "",
-      dot: railDot(b.state, groupOf), note: e ? e.note : railNote(b, groupOf), open: tabbed.has(b.name),
+      dot: railDot(b.state, groupOf), note: e ? e.note : railNote(b, groupOf, asking.has(b.name)), open: tabbed.has(b.name),
     };
     // A repo whose boxes are all stopped still has its line ("none running"); the boxes go below.
     if (!byRepo.has(row.repo)) byRepo.set(row.repo, []);
@@ -5863,7 +5897,7 @@ function repoBoxRows(boxes, id, { groupOf, labelOf, railDot, stamp }) {
       return {
         name: b.name,
         dot: railDot(state, groupOf),
-        label: state === "failed" ? "failed to start" : labelOf(state),
+        label: labelOf(state),
         branch: b.branch || "",
         running,
         disk,
@@ -6304,11 +6338,15 @@ function restartsSaid(run, ago) {
   if (going.length) out.push(`${names(going)} ${going.length === 1 ? "is" : "are"} restarting now.`);
   if (next.length) out.push(`${names(next)} ${next.length === 1 ? "is" : "are"} next.`);
   if (timed.length) {
-    const each = timed.map(b => {
+    // The boxes told together count down together, so their time is said once.
+    const alike = new Map();
+    for (const b of timed) {
       const left = b.left - (ago || 0);
       const more = b.more ? ` (asked for ${b.more.minutes} more ${b.more.minutes === 1 ? "minute" : "minutes"}: "${b.more.why}")` : "";
-      return `${b.name} ${left > 0 ? `in ${restartsClock(left)}` : "next"}${more}`;
-    });
+      const when = `${left > 0 ? `in ${restartsClock(left)}` : "next"}${more}`;
+      alike.set(when, [...(alike.get(when) || []), b.name]);
+    }
+    const each = [...alike].map(([when, of]) => `${of.length > 1 ? `${of.slice(0, -1).join(", ")} and ${of.at(-1)}` : of[0]} ${when}`);
     out.push(`${timed.length} ${timed.length === 1 ? "has" : "have"} work running: ${each.join(", ")}.`);
   }
   for (const b of failed) out.push(`${b.name} did not restart fully: ${String(b.why || "no reason given").replace(/\.$/, "")}.`);

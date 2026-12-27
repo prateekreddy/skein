@@ -22,7 +22,7 @@ const IB = {
   steps: new Map(),     // item key -> { stamp, reading, steps, note }: what led up to it, as last read
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
-  typed: new Map(),     // item key -> the reply being written, kept across redraws
+  typed: new Map(),     // item key -> the reply being written, kept across redraws and a reload of this tab
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
@@ -147,7 +147,7 @@ function renderInbox() {
     // A question the box replaced is followed to the card that took its place, with what was
     // being typed into it (SKEIN-1517).
     const next = inboxSuccessor(items, IB.sel, IB.lists);
-    if (next && IB.typed.has(IB.sel)) { IB.typed.set(next, IB.typed.get(IB.sel)); IB.typed.delete(IB.sel); }
+    if (next && IB.typed.has(IB.sel)) { ibTyped(next, IB.typed.get(IB.sel)); ibTyped(IB.sel, ""); }
     if (next) IB.sel = next;
     // A box that finished or was at work, and now needs its owner: its ask opens in the place of its
     // own item, which had no numbered answer a key was meant for, unless words were being typed.
@@ -168,6 +168,7 @@ function renderInbox() {
       if (!IB.gone || IB.gone !== IB.sending) IB.open = false;
     }
   }
+  ibCarryTyped(items);
   const item = ibSelected(all);
   const calm = !ibWaiting(groups).length && !item;
   ibEl.classList.toggle("calm", calm);
@@ -275,6 +276,26 @@ try { for (const k of JSON.parse(sessionStorage.getItem(IB_LOOKED) || "[]")) IB.
 function ibLooked(...items) {
   for (const i of items) if (i) IB.looked.add(ibMark(i));
   try { sessionStorage.setItem(IB_LOOKED, JSON.stringify([...IB.looked].slice(-500))); } catch { /* a convenience */ }
+}
+
+// The words being written, by item, kept over a reload of this tab too.
+const IB_TYPED = "skein.inbox.typed";
+try { for (const [k, words] of JSON.parse(sessionStorage.getItem(IB_TYPED) || "[]")) IB.typed.set(k, words); } catch { /* a convenience */ }
+function ibTyped(key, words) {
+  if (words) IB.typed.set(key, words); else IB.typed.delete(key);
+  try { sessionStorage.setItem(IB_TYPED, JSON.stringify([...IB.typed])); } catch { /* a convenience */ }
+}
+// Words written on a request that went away unanswered from here go to the box's own item, where they
+// can still be sent. Not a question's: those were its answer, and go with it (one-outbox.md).
+function ibCarryTyped(needs) {
+  if (!NX.queueAt) return;
+  for (const [key, words] of [...IB.typed]) {
+    const [source, box] = key.split("/");
+    if (source === "turn" || source === "question" || !box || key === IB.sending || needs.some(i => i.key === key)) continue;
+    const own = `turn/${box}`;
+    ibTyped(key, "");
+    ibTyped(own, [IB.typed.get(own), words].filter(Boolean).join("\n"));
+  }
 }
 
 function renderInboxDetail(item, groups) {
@@ -400,7 +421,7 @@ function renderInboxDetail(item, groups) {
   const rest = turn ? ibStepsHtml(item) : "";
   const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
     + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
-    + (b.headline && !turn ? ibFact("Doing", b.headline) : "") + `</div>` : "";
+    + (b.headline && !turn && b.headline.trim() !== item.text.trim() ? ibFact("Doing", b.headline) : "") + `</div>` : "";
   const earlier = item.box ? inboxDecided(IB.lists).filter(d => d.box === item.box).slice(0, 3) : [];
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
@@ -434,7 +455,9 @@ const ibAskOf = (needs, key) => (key && key.startsWith("turn/") ? needs.find(i =
 function ibGoneSays(key) {
   const box = key.startsWith("turn/") ? key.slice(5) : "";
   if (ibAskOf(ibItems(), key)) return `${box} needs you now. It is in the list, under Needs you.`;
-  return `${box || "The request that was open here"} is no longer waiting. Choose another from the list.`;
+  const [, of] = key.split("/"), own = `turn/${of}`;
+  const words = !box && of && IB.typed.has(own) ? ` What you wrote is kept${ibListed(ibGroups()).some(i => i.key === own) ? ` on ${of}'s own item in the list` : ` for ${of}`}.` : "";
+  return `${box || "The request that was open here"} is no longer waiting.${words} Choose another from the list.`;
 }
 // A box that finished, went silent or is working: what it is at, and its last words in full.
 function ibTurnHtml(item) {
@@ -595,7 +618,7 @@ const ibLimited = () => ["five_hour", "seven_day"].some(w => limGauge(NX.limits,
 // What was typed or picked for an item, forgotten once it has gone or has nowhere to go: from the page's
 // record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).
 function ibForgetTyped(key) {
-  IB.typed.delete(key);
+  ibTyped(key, "");
   IB.picks.delete(key);
   if (ibDetail.dataset.item === key) for (const f of ibDetail.querySelectorAll("textarea, input[type=text]")) f.value = "";
 }
@@ -697,7 +720,9 @@ function ibChosen() {
   const held = document.getElementById("inboxheld");
   if (held) held.hidden = true;
 }
-function ibSelect(key, open) {
+// `keys`: moved to with j or k, which take the focus along wherever it was, so that the next Enter
+// opens the box of the item shown and presses nothing else.
+function ibSelect(key, open, keys = false) {
   const all = ibListed(ibGroups());
   ibLooked(ibSelected(all), all.find(i => i.key === key));
   IB.sel = key;
@@ -710,7 +735,7 @@ function ibSelect(key, open) {
   const onRow = !!document.activeElement?.closest?.("#inboxlist [data-item]");
   renderInbox();
   const on = ibList.querySelector("[data-item].on");
-  if (on && onRow) on.focus({ preventScroll: true });
+  if (on && (onRow || keys)) on.focus({ preventScroll: true });
   if (on) on.scrollIntoView({ block: "nearest" });
 }
 
@@ -748,7 +773,7 @@ ibDetail.addEventListener("click", e => {
   if (t.closest("[data-dismiss]")) ibAct(item, "dismiss");
 });
 ibDetail.addEventListener("input", e => {
-  if (e.target.id === "inboxreply" && IB.sel) IB.typed.set(IB.sel, e.target.value);
+  if (e.target.id === "inboxreply" && IB.sel) ibTyped(IB.sel, e.target.value);
   if (e.target.dataset && e.target.dataset.other !== undefined && IB.sel) ibFormKept(IB.sel).typed[e.target.dataset.other] = e.target.value;
 });
 ibDetail.addEventListener("keydown", e => {
@@ -779,7 +804,7 @@ document.addEventListener("keydown", e => {
     else ibClose(item);
   } else if (action === "next" || action === "previous") {
     const key = inboxStep(items, IB.sel, action === "next" ? 1 : -1);
-    if (key) ibSelect(key, IB.open);
+    if (key) ibSelect(key, IB.open, true);
   } else if (action === "reply") {
     const field = document.getElementById("inboxreply");
     if (field) { if (ibNarrow()) { IB.open = true; renderInbox(); } document.getElementById("inboxreply")?.focus(); }

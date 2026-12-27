@@ -89,8 +89,11 @@ test("whether the sign-in worked is health's answer, and a failed one says what 
     { ok: true, text: "Signed in to claude: every new box inherits this claude login." });
   const failed = loginClosed("claude", "login exited 1 — nothing changed", false);
   assert.equal(failed.ok, false);
-  assert.equal(failed.text, "Login exited 1 — nothing changed. claude is still not signed in; log in again with Log in to claude. Until one works, every box that starts or restarts has no working claude login.");
-  assert.match(loginClosed("claude", "", false).text, /^The sign-in closed and claude is still not signed in\. Log in again with Log in to claude, and type \/login once it starts\. Until/);
+  assert.equal(failed.text, "Login exited 1 — nothing changed. claude is still not signed in; try again with Log in to claude. Until one works, every box that starts or restarts has no working claude login.");
+  assert.match(loginClosed("claude", "", false).text, /^The sign-in closed and claude is still not signed in\. Try again with Log in to claude, and type \/login once it starts\. Until/);
+  // Set up calls its button something else, and the words name the one that is there.
+  assert.match(loginClosed("claude", "no claude login was made", false, "Sign in to claude").text,
+    /^No claude login was made\. claude is still not signed in; try again with Sign in to claude\./);
 });
 
 // SKEIN-1760. What would make it fail: the restart offered while the fleet holds no working login
