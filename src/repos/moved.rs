@@ -296,12 +296,14 @@ fn arrive(id: &str, given: &str) -> Result<Repo, String> {
     })
 }
 
-/// Start each box [`Repo::to_start`] of `id` names, and take it off once that has ended: those that
-/// started, and what is said of the others.
+/// The boxes that started, and what is said of those that did not.
+type Tried = (Vec<String>, Vec<String>);
+
+/// Start each box [`Repo::to_start`] of `id` names, and take it off once that has ended.
 fn start_named(
     id: &str,
     mut start: impl FnMut(&str) -> Result<(), String>,
-) -> Result<(Vec<String>, Vec<String>), String> {
+) -> Result<Tried, String> {
     let mut started = Vec::new();
     let mut warnings = Vec::new();
     let left = read_repos_or_why()?.into_iter().find(|r| r.id == id);
@@ -326,7 +328,7 @@ fn start_named(
 pub fn start_the_rest(
     id: &str,
     start: impl FnMut(&str) -> Result<(), String>,
-) -> Result<Option<(Vec<String>, Vec<String>)>, String> {
+) -> Result<Option<Tried>, String> {
     let lock = crate::state::locks::arrival(&skein_home(), id);
     crate::state::locks::hold_within(&lock, std::time::Duration::ZERO, || start_named(id, start))
 }
