@@ -68,7 +68,7 @@ pub struct Config {
     /// still carries `anthropic_telemetry` loads and drops it on its next write.
     ///
     /// **The enforcement point is the launcher**: [`crate::fleet::session_script`] carries it as
-    /// `SKEIN_BOX_TELEMETRY` ([`telemetry_plugin_allowed`]), and `box-session.sh` writes the
+    /// `SKEIN_BOX_TELEMETRY` ([`telemetry_plugin_allowed`]), and the box's start (`fleet::boxstart`) writes the
     /// setting into the box's own user settings, the one file every Claude session in the box
     /// reads whatever directory it starts in. Changing it reaches a box at its next start and not
     /// before.

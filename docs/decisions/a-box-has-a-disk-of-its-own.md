@@ -14,8 +14,7 @@ includes every sbx fleet a v0.2.0 install runs, the walk stays.
 
 **Date.** Proposed 2026-12-15; settled 2026-12-21.
 
-**Decided by.** The owner, answering `~/shared/skein-notes/designs/own-the-vm.md` §11 question 6,
-recorded in its §12 answer 6: "Disk limits are soft. Do not restrict a box that is struggling while
+**Decided by.** The owner, answering a question of the VM's design: "Disk limits are soft. Do not restrict a box that is struggling while
 disk is free. Warn and ask. Refuse only when the fleet's own disk is nearly full." That replaces
 checkpoint decision 7's "hard limit: Yes" (2026-11), which candidate A below was written for, and
 agrees with product-review E ("soft"). Decision 7's other half, that skein may delete dead items,
@@ -26,7 +25,7 @@ wall. It was what skein builds to make up for not knowing who holds the disk: ni
 §2, and a five-minute-old walk of 383,606 files feeding all of them. A wall would have bought exact
 figures as a side effect. A project quota buys them directly, at the moment of writing, without
 stopping anything. sbx's kernel could not: it has no quota code at all (§1). The v0.3 VM runs a
-Debian kernel with a separate data volume for `/boxes` (own-the-vm.md §4 and §7.1), and Debian's
+Debian kernel with a separate data volume for `/boxes`, and Debian's
 kernels build ext4 and XFS quotas in.
 
 ### 0. The v0.3 mechanism, as built (2026-12-21)
@@ -79,7 +78,7 @@ the box's project: no box can write outside its own directory, so only skein doe
   project quota can charge a shared layer to one box. It stays attributed as today: the image store
   is its own line in the health check (`health::disk_verdict`'s images half), cleared by a prune
   the person runs, and a box's containers' anonymous memory is shown under `skein/containers`.
-  Per-box charging waits for Docker per repo, which the owner has deferred (own-the-vm.md §12).
+  Per-box charging waits for Docker per repo, which the owner has deferred.
 - **The substrate**, `/boxes/.skein` and `.repo-tools`: no box's project. The fleet's own total
   (`df` on the volume) counts them, and `substrate_strays` reports what in there nobody owns.
 - **The store on the host**, `~/.skein` and `~/shared`: not on the volume at all.
@@ -511,7 +510,8 @@ switch on and off, and a note does not need to carry a figure.
 **Rules out.** Adding another measurement, list, or nag to cover for a limit nothing enforces.
 Removing anything without the checks in 6.1 at the moment of removal.
 
-**Enforced at.** Nothing yet, except the single build-directory search (section 7).
+**Enforced at.** `src/fleet/quota.rs`, the accounting; and the single build-directory search
+(section 7).
 
 ## Questions for the owner
 

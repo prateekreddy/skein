@@ -409,7 +409,7 @@ is accepted under [the model above](#what-skein-does-not-defend-against).
 * **SKEIN-960**: on some live boxes the agent's own config trusts the filesystem root. For a
   working directory outside a git repository, that runs a folder's `.claude/settings.json` hooks
   without asking. skein did not write the entry. From the next start of each box, the launcher
-  turns that trust off and says so once (`src/box-session.sh`); until a box restarts, it still has it.
+  turns that trust off and says so once (`src/fleet/boxstart.rs`); until a box restarts, it still has it.
 * **SKEIN-1308**: the repo's store is writable by every box of the repo, so a link a sibling puts
   in `memory/` or the shared home after a box starts is followed by that box's agent, into its own
   private files. This is still true, and the owner accepted it on 2026-11-23 because boxes are

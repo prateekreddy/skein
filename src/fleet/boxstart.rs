@@ -335,7 +335,9 @@ pub fn write_new(
 }
 
 /// [`write_new`], with the file's descriptor kept and returned: what `bwrap --ro-bind-fd` binds,
-/// the file written here whatever is at its name by then.
+/// the file written here whatever is at its name by then. It only reads: a file somebody has open to
+/// write cannot be run, and this one stays open until bwrap has ended, when the box, whose first
+/// command may be a shim bound from it, already runs (SKEIN-2143).
 fn write_new_kept(
     dir: &Held,
     name: &str,
@@ -375,6 +377,11 @@ fn write_new_kept(
         // SAFETY: a valid descriptor and NUL-terminated name.
         unsafe { libc::unlinkat(dir.raw(), tc.as_ptr(), 0) };
     };
+    // By descriptor, and before the file has its mode, which may let nobody read it.
+    let reads = std::fs::File::open(format!("/proc/self/fd/{fd}")).map_err(|e| {
+        unlink();
+        format!("could not read back {}/{name}: {e}", dir.shown)
+    })?;
     let written = file.write_all(body).and_then(|_| {
         // SAFETY: a valid descriptor.
         check(unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) })?;
@@ -405,7 +412,7 @@ fn write_new_kept(
         unlink();
         return Err(format!("could not put {}/{name} in place: {e}", dir.shown));
     }
-    Ok(OwnedFd::from(file))
+    Ok(OwnedFd::from(reads))
 }
 
 /// Is something at `name` in `dir`, a link counting as there even when it leads nowhere: a copy
@@ -3014,6 +3021,27 @@ mod tests {
         std::fs::create_dir(root.join("tree")).unwrap();
         std::fs::write(&git, "gitdir: elsewhere\n").unwrap();
         assert_eq!(record(&root, &one), Vec::<String>::new());
+    }
+
+    /// **What is kept of a file made for a box only reads it** (SKEIN-2143): the start still has it
+    /// when the box's first command runs, and a shim somebody has open to write cannot be run ("Text
+    /// file busy"). It is that file, whatever its mode and whatever is at its name since.
+    ///
+    /// What makes it fail: the descriptor it was written through returned.
+    #[test]
+    fn what_is_kept_of_a_file_made_for_a_box_only_reads_it() {
+        let dir = tempdir();
+        let at = Held::open_path(dir.as_ref()).unwrap();
+        for mode in [0o755, 0o000] {
+            let kept = write_new_kept(&at, "shim", b"#!/bin/sh\n", mode, None).unwrap();
+            std::fs::remove_file(dir.join("shim")).unwrap();
+            // SAFETY: a valid descriptor, asked for its flags.
+            let flags = unsafe { libc::fcntl(kept.as_raw_fd(), libc::F_GETFL) };
+            assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY, "mode {mode:o}");
+            let mut said = String::new();
+            std::fs::File::from(kept).read_to_string(&mut said).unwrap();
+            assert_eq!(said, "#!/bin/sh\n");
+        }
     }
 
     /// **A box started inside a box makes the outer box's containers, and touches no others**: one

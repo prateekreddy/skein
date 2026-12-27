@@ -308,6 +308,27 @@ fn the_write_token_reaches_exactly_the_repository_it_was_minted_for() {
     );
 }
 
+/// **A repository is one however its name is spelled** (SKEIN-2142), as GitHub reads it: its write
+/// token, its owner's read token and the reason for a missing one are found for a checkout that
+/// spells it in another case. What would make it fail: any of the three looked up by its exact name.
+#[test]
+fn a_repositorys_token_is_found_in_whatever_case_its_name_is_spelled() {
+    let b = Box_::new("case");
+    b.place_token("acme/Tools", "WRITE-TOOLS");
+    b.place_read("Acme", "READ-ACME");
+    let own = b.credential("github.com", "Acme/tools.git");
+    assert!(own.contains("password=WRITE-TOOLS"), "{own}");
+    let read = b.credential("github.com", "ACME/other.git");
+    assert!(read.contains("password=READ-ACME"), "{read}");
+    let near = b.credential("github.com", "acme/tools-more.git");
+    assert!(near.contains("password=READ-ACME"), "{near}");
+    let why = b.tokens.join("why");
+    fs::create_dir_all(&why).unwrap();
+    fs::write(why.join("beta%2FKit"), "no token covers it\n").unwrap();
+    let (_, said) = b.credential_said("github.com", "Beta/kit.git");
+    assert!(said.contains("no token covers it"), "{said}");
+}
+
 #[test]
 fn a_repo_with_no_token_gets_nothing_rather_than_a_token_that_cannot_work() {
     // Silence is the correct answer, and it is load-bearing. Answering with some other repo's token
@@ -1197,6 +1218,16 @@ impl Pushes {
     /// Run the box's `git` in `dir`: the asks it filed, the repositories git pushed to, whether it
     /// succeeded, and what it said.
     fn run(&self, dir: &Path, args: &[&str]) -> (Vec<String>, Vec<String>, bool, String) {
+        self.run_with(dir, args, &[])
+    }
+
+    /// [`Pushes::run`] in a box whose environment has `env` too, and no other proxy.
+    fn run_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> (Vec<String>, Vec<String>, bool, String) {
         for f in [&self.asked, &self.ran, &self.went] {
             let _ = fs::remove_file(f);
         }
@@ -1204,6 +1235,14 @@ impl Pushes {
             .arg(&self.shim)
             .args(args)
             .current_dir(dir)
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env_remove("http_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .envs(env.iter().copied())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -1259,6 +1298,43 @@ impl Pushes {
         }
         assert!(wrong.is_empty(), "{wrong}");
     }
+}
+
+/// **A push to a repository this box holds a token for files no ask, in whatever case its address
+/// spells the name** (SKEIN-2142). What would make it fail: the shim looking for the token by the
+/// address's own spelling (`acme/main-Tools` is asked for, which the box has).
+#[test]
+fn a_push_to_a_repository_with_a_token_asks_nothing_in_any_case() {
+    let p = Pushes::new("case");
+    let dir = p.repo("case", "main", &["Tools", "other"]);
+    p.b.place_token("Acme/main-tools", "WRITE");
+    let (asked, went, ok, said) = p.run(&dir, &["push", "Tools"]);
+    assert_eq!((asked, ok), (Vec::new(), true), "{went:?} {said}");
+    p.each_asks(&[(&dir, &["push", "other"], "acme/main-other pushing main")]);
+}
+
+/// **Whether GitHub is blocked is asked the way git goes** (SKEIN-2142): a box whose way is a proxy
+/// that answers is not told that GitHub is blocked because nothing answers without it. What would
+/// make it fail: the probe leaving the proxy out (`--noproxy`).
+#[test]
+fn a_box_whose_proxy_answers_is_not_told_that_github_is_blocked() {
+    use std::io::{Read, Write};
+    let p = Pushes::new("way");
+    let dir = p.repo("way", "main", &[]);
+    let blocked = "This is a wall, not a fault";
+    let args = ["fetch", "https://127.0.0.1:1/nope.git"];
+    let (_, _, ok, said) = p.run(&dir, &args);
+    assert!(!ok && said.contains(blocked), "the premise: {said}");
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", proxy.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut s in proxy.incoming().flatten() {
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 401 No\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let (_, _, ok, said) = p.run_with(&dir, &args, &[("http_proxy", &at)]);
+    assert!(!ok && !said.contains(blocked), "{said}");
 }
 
 /// **A push is asked about in the repository it pushes, however git is told which one**

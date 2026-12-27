@@ -25,6 +25,6 @@ account, because the sandbox's proxy terminates TLS and supplies its own.
 
 **Enforced at.** `fleet::heal_logins` and `src/fleet/login.rs`;
 [`login-is-judged-by-its-last-refresh.md`](login-is-judged-by-its-last-refresh.md); the `NO_PROXY`
-list in `src/box-session.sh`; `docs/threat-model.md`, whose checks reproduce the proxy's reach.
+list in `src/fleet/boxgithub.rs`; `docs/threat-model.md`, whose checks reproduce the proxy's reach.
 
 **The design text behind this record** is in `git show 1de8092f:docs/architecture.md`.

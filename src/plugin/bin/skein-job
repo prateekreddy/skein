@@ -75,8 +75,8 @@
 # this checkout's files with `git ls-files -co --exclude-standard -z` beside its request, and
 # skein sends only the files that machine lacks and starts the job there, in this box's visiting
 # box. When it cannot (the repo's switch is off, the machine is not paired, does not answer, takes
-# no jobs, is another architecture or has no room for the files) the job runs here, in this
-# machine's queue, and the wrapper says why first. This box's own lock is taken only then: a job
+# no jobs, is another architecture, has no room for the files, or lacks the folder the job was
+# started in) the job runs here, in this machine's queue, and the wrapper says why first. This box's own lock is taken only then: a job
 # that runs elsewhere does not wait for this box's own. Once the job runs there, the wrapper says what
 # crossed and where, then prints the job's output as skein brings it back
 # (`$SKEIN_STATE/signals/remote/<id>.out`, which skein writes and the box can only read), its own

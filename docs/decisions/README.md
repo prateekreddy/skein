@@ -39,7 +39,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [warden-or-prompt.md](warden-or-prompt.md) | superseded: a privileged host act is done by a warden that can, or the person is prompted |
 | [review-engine-removed.md](review-engine-removed.md) | what left with the merge train and AI review engine, and where to find it |
 | [one-identity.md](one-identity.md) | what skein does on GitHub it does as you, never as a second actor |
-| [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add, existing SSH repos moved at start |
+| [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add |
 | [github-through-one-interface.md](github-through-one-interface.md) | once the GitHub broker is on, a box reaches GitHub only through it, holding placeholders, and the old routes are absent |
 | [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) | the install is one file handed to `sbx`, with nothing built or run on the host; reversed in part for the libkrun fleet by the-host-runs-skein-fleet.md |
 | [a-fleet-runs-in-one-of-three-ways.md](a-fleet-runs-in-one-of-three-ways.md) | sbx stays beside skein's own VM and the Incus container, and each is one record in the source |

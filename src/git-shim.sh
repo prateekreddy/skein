@@ -17,17 +17,18 @@
 # Not a push, or nothing scoped: be git, immediately and with no further thought.
 [ -n "${SKEIN_GIT_TOKENS-}" ] || exec "$skein_git" "$@"
 
-# Blocked egress vs an auth answer (SKEIN-548, SKEIN-926). A scoped box reaches GitHub DIRECT (the
-# box's start puts the GitHub hosts in NO_PROXY), so if the host's deny-by-default network policy blocks
-# GitHub the connection never lands and git fails with a bare transport error — which an agent reads
-# as "retry", not "ask the person to change a policy". `skein_reach_hint` says the one thing that
-# fixes it, and ONLY on a real block: a DIRECT probe that comes back with any HTTP status means
-# GitHub answered (a 401/403 is an auth answer, not a block), so `curl` without `-f` exits 0 and no
-# hint prints; it exits non-zero only when the transport itself failed to connect. The probe target
+# Blocked egress vs an auth answer (SKEIN-548, SKEIN-926). A scoped box reaches GitHub direct (its
+# start puts the GitHub hosts in NO_PROXY) or through skein's broker (HTTPS_PROXY), so if the host's
+# deny-by-default network policy blocks GitHub the connection never lands and git fails with a bare
+# transport error — which an agent reads as "retry", not "ask the person to change a policy".
+# `skein_reach_hint` says the one thing that fixes it, and ONLY on a real block: the probe goes the
+# way git goes, by that same environment, and any HTTP status means GitHub answered (a 401/403 is an
+# auth answer, not a block), so `curl` without `-f` exits 0 and no hint prints; it exits non-zero
+# only when the transport itself failed to connect. The probe target
 # is overridable for tests via `$SKEIN_GITHUB_REACH_URL`, the same seam shape as `$SKEIN_GITHUB_API`.
 skein_reach_hint() {
   command -v curl >/dev/null 2>&1 || return 0
-  if curl -sS --noproxy '*' -o /dev/null -m 5 --connect-timeout 3 \
+  if curl -sS -o /dev/null -m 5 --connect-timeout 3 \
       "${SKEIN_GITHUB_REACH_URL:-https://api.github.com/}" >/dev/null 2>&1; then
     return 0
   fi
@@ -183,6 +184,16 @@ skein_subtree() {
   [ "$verb" != push ] || skein_goes "$@"
 }
 
+# The file called $2 in $1, in whatever case it is spelled there: GitHub reads `Acme/Tools` and
+# `acme/tools` as one repository, and the host names each file as the repo was added or granted, which
+# need not be as this checkout spells it (SKEIN-2142). $1/$2 when there is none.
+skein_file() {
+  if [ ! -e "$1/$2" ]; then
+    set -- "$1" "$2" "$(ls "$1" 2>/dev/null | grep -ixF -e "$2" | head -n 1)"
+  fi
+  printf '%s/%s' "$1" "${3:-$2}"
+}
+
 # Which repository a push to `remote` is to, or a push that names none when that is empty. Sets what
 # `skein_push` says.
 skein_goes() {
@@ -238,7 +249,7 @@ skein_goes() {
     name="${name%.git}"
     case "$owner" in '' | *[!A-Za-z0-9._-]* | -*) continue ;; esac
     case "$name" in '' | *[!A-Za-z0-9._-]* | -*) continue ;; esac
-    if [ -r "$SKEIN_GIT_TOKENS/${owner}%2F${name}" ]; then
+    if [ -r "$(skein_file "$SKEIN_GIT_TOKENS" "${owner}%2F${name}")" ]; then
       held=1
     else
       asks=1

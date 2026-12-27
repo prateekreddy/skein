@@ -1145,13 +1145,7 @@ fn start_sent(
         Ok(deleted) => (deleted, String::new()),
         Err(why) => (0, why),
     };
-    let cwd = job
-        .cwd
-        .split('/')
-        .all(|p| !p.is_empty() && p != "." && p != "..")
-        .then(|| tree.join(&job.cwd))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| tree.clone());
+    let cwd = folder_of(&tree, &job.cwd)?;
     let mut started = FarJob {
         deleted,
         not_deleted,
@@ -1184,6 +1178,30 @@ fn start_sent(
         }
     }
     Ok(started)
+}
+
+/// The folder of the visiting box's checkout `tree` a job runs in: the one it was started in, `cwd`
+/// below the top of the sending box's checkout. Refused when that folder is not there, so the job
+/// runs on the sending machine instead of in another folder (SKEIN-2142): only the files git lists
+/// cross, and a folder with none of them stays behind.
+fn folder_of(tree: &Path, cwd: &str) -> Result<PathBuf, Refused> {
+    if cwd.is_empty() {
+        return Ok(tree.to_path_buf());
+    }
+    let at = tree.join(cwd);
+    let below = cwd
+        .split('/')
+        .all(|p| !p.is_empty() && p != "." && p != "..");
+    match below && at.is_dir() {
+        true => Ok(at),
+        false => Err((
+            422,
+            format!(
+                "the folder it was started in, {cwd}, is not in its checkout there: only files git \
+                 lists are sent, and it has none of them"
+            ),
+        )),
+    }
 }
 
 /// Delete from the visiting box's checkout `tree` what its last job had and this one's `files` do
@@ -1736,7 +1754,7 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
 /// A paired machine a waiting job here could be sent to now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Offer {
-    /// As it paired: what `--on` takes.
+    /// What `--on` takes: the name `pair::peers` gives it.
     pub name: String,
     /// What a waiting job could start with there.
     pub free: u32,

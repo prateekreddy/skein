@@ -16,7 +16,7 @@ service on the host", for the libkrun fleet; the sbx install keeps that record, 
 **Date.** 2026-12-21 (SKEIN-2000).
 
 **Decided by.** The project owner, 2026-12-21: "Host launcher: yes, but no notarized app", in the
-answers recorded in own-the-vm.md §12.
+answers to the VM's design, which he keeps outside this repository.
 
 **Why.**
 
@@ -123,4 +123,4 @@ answers recorded in own-the-vm.md §12.
 - `krunboot/tests/skein_fleet.rs`: who has the port, in each order of starts, against stand-ins.
 - `.github/workflows/fleet-macos.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
   the one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
-  nested virtualisation, so it waits for the Mac trial (own-the-vm.md §10).
+  nested virtualisation, so it waits for the Mac trial.

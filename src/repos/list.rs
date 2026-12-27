@@ -123,6 +123,25 @@ fn unreadable_refusal(why: String) -> String {
     )
 }
 
+/// Change the repo list of the volume at `home`, which may not be the one this process runs on, and
+/// write it only when `f` says it changed something. Under the lock [`update_repos`] holds.
+pub(crate) fn update_repos_at<T>(
+    home: &std::path::Path,
+    f: impl FnOnce(&mut Vec<Repo>) -> Result<(bool, T), String>,
+) -> Result<T, String> {
+    crate::state::locks::hold(&crate::state::locks::repos(home), || {
+        // Off disk, as `update_repos` reads it.
+        let mut current = crate::state::repos::read(home)?;
+        let (changed, out) = f(&mut current)?;
+        if changed {
+            let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *cache = None;
+            crate::state::repos::write(home, &current)?;
+        }
+        Ok(out)
+    })
+}
+
 /// Where the repo-list lock lives. Beside the file it guards.
 fn repos_lock() -> crate::state::locks::Lock {
     crate::state::locks::repos(&crate::config::skein_home())
