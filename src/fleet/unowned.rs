@@ -653,20 +653,21 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
 /// `/sys/fs/cgroup/skein`.
 ///
 /// **Nothing is removed when the fleet root or `places` cannot be read.** Every box would then look
-/// gone, so the pass reports and removes nothing, and the report keeps whatever the previous pass
+/// gone, so the pass says why and removes nothing, and the report keeps whatever the previous pass
 /// found.
 pub fn reconcile_under(
     cgroup_root: &Path,
     proc_root: &Path,
     docker: Docker,
     rmdir: Rmdir,
-) -> Option<Found> {
+) -> Result<Found, String> {
     // An absent fleet root is no boxes to `live_box_names`, and here it is a fleet that cannot be
     // seen: every cgroup would read as gone. So it is asked first, as it always was.
-    std::fs::read_dir(fleet_root()).ok()?;
+    let fleet = fleet_root();
+    std::fs::read_dir(&fleet).map_err(|e| format!("{fleet} could not be listed: {e}"))?;
     // Either register unreadable stops the pass the same way (SKEIN-360): a box missing from
     // `live` reads as gone, and its cgroup would be reclaimed.
-    let live = super::disk::live_box_names().ok()?;
+    let live = super::disk::live_box_names()?;
     let reclaimed = reclaim(cgroup_root, &live, rmdir);
     let containers = running_containers(docker).map(|running| {
         unowned_containers(
@@ -676,7 +677,7 @@ pub fn reconcile_under(
             |pid| membership(pid, proc_root),
         )
     });
-    Some(Found {
+    Ok(Found {
         containers,
         held: reclaimed.held,
     })
@@ -733,27 +734,29 @@ fn real_rmdir(dir: &Path) -> bool {
 /// that pins nothing is refused before the tree is read.
 ///
 /// `rmdir` is a parameter so a test can watch what would be removed; the server passes the real one.
-fn live_pass(rmdir: Rmdir) -> Option<Found> {
+fn live_pass(rmdir: Rmdir) -> Result<Option<Found>, String> {
     let root = PathBuf::from(crate::util::cgroup_root());
     if !root.join(boxes_cgroup_rel()).is_dir() {
-        return None;
+        return Ok(None);
     }
-    reconcile_under(&root, Path::new("/proc"), &mut real_docker, rmdir)
+    reconcile_under(&root, Path::new("/proc"), &mut real_docker, rmdir).map(Some)
 }
 
 /// One pass, as the server's `unowned` reconciler runs it now and every [`RECONCILE_EVERY`]
 /// (`crate::reconcile`, SKEIN-1516), what it found kept for [`unowned_report`]. A sandbox with no
 /// `/sys/fs/cgroup/skein` has no boxes' cgroups and no fleet to reconcile, so the pass does nothing
-/// there and the report has nothing.
-pub fn reconcile_unowned() {
-    if let Some(found) = live_pass(&mut real_rmdir) {
+/// there and the report has nothing. `Err` is why the boxes could not be listed.
+pub fn reconcile_unowned() -> Result<(), String> {
+    if let Some(found) = live_pass(&mut real_rmdir)? {
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
     }
+    Ok(())
 }
 
 /// A look that removes nothing, for `skein doctor` with no server to ask.
 pub fn look_for_unowned() -> Option<Vec<Said>> {
-    live_pass(&mut |_| false).map(|found| found.said())
+    let found = live_pass(&mut |_| false).ok()??;
+    Some(found.said())
 }
 
 #[cfg(test)]
@@ -1484,7 +1487,8 @@ mod tests {
             &proc_root,
             &mut fake_docker(&mut asked),
             &mut fake_rmdir(&mut removed),
-        );
+        )
+        .unwrap();
         assert!(
             asked.iter().any(|a| a[0] == "inspect"),
             "the pass never asked docker anything, so this proves nothing: {asked:?}"
@@ -1522,7 +1526,8 @@ mod tests {
             &mut fake_docker(&mut asked),
             &mut fake_rmdir(&mut removed),
         );
-        assert_eq!(row, None);
+        let why = row.expect_err("a pass that could not list the boxes was taken for a good one");
+        assert!(why.contains("no-such-fleet"), "{why}");
         assert!(
             removed.is_empty() && root.join("skein/box-a").is_dir(),
             "cgroups were removed on a fleet whose boxes could not be listed: {removed:?}"
@@ -1554,7 +1559,7 @@ mod tests {
             "the pass offered cgroups outside the pinned root to rmdir: {removed:?}"
         );
         assert!(
-            row.is_some(),
+            matches!(row, Ok(Some(_))),
             "the pass did not run against the pinned tree, which has a `skein` directory"
         );
         assert!(

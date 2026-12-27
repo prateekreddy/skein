@@ -3924,7 +3924,8 @@ mod tests {
                 &mut rates,
                 &Default::default(),
             )
-            .unwrap();
+            .unwrap()
+            .0;
             let view = std::fs::read_to_string(crate::jobs::fleet_view_path(&places)).unwrap();
             let view: crate::jobs::FleetView = serde_json::from_str(&view).unwrap();
             (queue, view)

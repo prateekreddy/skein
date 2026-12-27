@@ -59,7 +59,7 @@ async function showTranscript(name, want, place = null) {
   const kb = n => n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   // Nothing older came, or the window is as large as the server reads: asking again shows the same.
   const first = (d.messages || [])[0];
-  if (w.bytes >= TX_MOST || (place && first && String(first.at) === place.first)) w.end = true;
+  if (w.bytes >= TX_MOST || d.scanned >= d.size || (place && first && String(first.at) === place.first)) w.end = true;
   const older = d.complete
     ? `<div class="txend dim">the beginning of this record</div>`
     : w.end ? `<div class="txend dim">Nothing older is shown here. Search finds the messages before this, and opens the record at one.</div>`

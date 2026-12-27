@@ -165,14 +165,14 @@ pub struct BoxesSaid {
     pub uncapped_boxes: Vec<String>,
 }
 
-/// The memory check when something was killed for it: the fleet's count since skein last looked,
+/// The memory check when something was killed for it: the fleet's count in the last hour,
 /// and which boxes it happened in (SKEIN-1504). Either can be there without the other, because
 /// the two are read on different ticks.
 fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> HealthCheck {
     let count = match killed {
         0 => String::new(),
         n => format!(
-            " The kernel has killed {n} process(es) for memory since skein last looked{}.",
+            " The kernel has killed {n} process(es) for memory in the last hour{}.",
             match restarts {
                 0 => String::new(),
                 n => format!(", and the Docker daemon has been restarted {n} time(s)"),
@@ -816,10 +816,11 @@ pub(super) fn box_faults(
             false => (probes.fix.clone(), probes.if_declined.clone()),
             true => (
                 format!(
-                    "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{{status,\
-                     sessions,tasks}}/{first}.json` and delete the one whose `box` field names a \
-                     different box — then restart {first} with Restart on its page, since \
-                     starting its session is what exports SKEIN_BOX to its probes"
+                    "remove the misfiled signal — of {}/turn.json, session.json and task.json, \
+                     delete the one whose `box` field names a different box — then restart {first} \
+                     with Restart on its page, since starting its session is what exports \
+                     SKEIN_BOX to its probes",
+                    crate::reports::box_reports_dir(first).display()
                 ),
                 format!(
                     "every signal {first} sends goes on being refused: it looks idle in the \
@@ -868,6 +869,10 @@ mod tests {
     /// order of the rows it was given.
     #[test]
     fn the_same_faults_read_the_same_whatever_the_boards_order() {
+        // The step for a misfiled signal names the folder it is in, under the fleet's root.
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet");
         let said = |names: [&str; 2]| {
             let row = |name: &str, hook_health: &str| crate::board::BoxView {
                 name: name.into(),
@@ -1063,6 +1068,10 @@ mod tests {
     /// the check it belongs to, or if a box with nothing wrong puts anything there.
     #[test]
     fn a_dark_misfiled_or_uncapped_box_is_said_on_its_check_with_the_step_that_clears_it() {
+        // The step for a misfiled signal names the folder it is in, under the fleet's root.
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet");
         let row = |name: &str, hook: &str, ceiling: &str| crate::board::BoxView {
             name: name.into(),
             hook_health: hook.into(),
@@ -1095,14 +1104,14 @@ mod tests {
 
         let (probes, _) = said(vec![row("lost", "misfiled", "")]);
         assert_eq!(
-            (probes.problem.as_str(), probes.fix.as_str()),
-            (
-                "hook signals filed under the wrong box's name, so they are refused: lost",
-                "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{status,sessions,\
-                 tasks}/lost.json` and delete the one whose `box` field names a different box — \
-                 then restart lost with Restart on its page, since starting its session is what \
-                 exports SKEIN_BOX to its probes"
-            )
+            probes.problem,
+            "hook signals filed under the wrong box's name, so they are refused: lost"
+        );
+        let judged = crate::reports::report("lost", crate::reports::TURN);
+        assert!(
+            probes.fix.contains(&judged.display().to_string()),
+            "the fix names no file that is judged: {}",
+            probes.fix
         );
 
         let (_, memory) = said(vec![row("early", "", "uncapped no-limit-computed")]);

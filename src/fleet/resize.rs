@@ -331,14 +331,18 @@ fn room_to_copy_out(fleet: &Place, boxes: &[Name]) -> Result<(), String> {
     let script = format!(
         "echo \"boxes $(du -sxmc {roots} 2>/dev/null | tail -n 1 | cut -f1)\"; \
          echo \"free $(df -Pm {state} | awk 'NR==2{{print $4}}')\"; \
-         echo \"stale $(cat {state}/*/*.tar 2>/dev/null | wc -c | awk '{{print int($1/1048576)}}')\"",
+         echo \"stale $(du -cm {state}/*/*.tar 2>/dev/null | tail -n 1 | cut -f1)\"",
         // `-c` totals the named roots in one line, and `-x` still keeps a mount inside one out.
         roots = boxes
             .iter()
             .map(|name| sh_quote(&box_root(name)))
             .collect::<Vec<_>>()
             .join(" "),
-        state = sh_quote(&crate::state::boxes::root(&crate::config::skein_home()).display().to_string()),
+        state = sh_quote(
+            &crate::state::boxes::root(&crate::config::skein_home())
+                .display()
+                .to_string()
+        ),
     );
     let out = fleet.exec(&script, Duration::from_secs(300))?;
     let read = |key: &str| -> Option<u64> {
@@ -477,6 +481,41 @@ pub(crate) fn checkouts_on_disk() -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     use crate::testutil::*;
+
+    /// **Making room for a save does not read the saves already kept** (SKEIN-2170), which are the
+    /// size of the boxes: the one here cannot be read, and the refusal still counts it.
+    ///
+    /// What makes it fail: the size taken from the archives' bytes and not from the file system.
+    #[test]
+    fn the_saves_already_kept_are_sized_without_being_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let name = crate::util::Name::new("web-main").unwrap();
+        let tree = std::path::PathBuf::from(box_root(&name)).join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("work"), vec![1u8; 4 << 20]).unwrap();
+        let state = crate::state::boxes::root(&crate::config::skein_home()).join("web-main");
+        std::fs::create_dir_all(&state).unwrap();
+        let save = state.join("save-1.tar");
+        std::fs::write(&save, vec![1u8; 3 << 20]).unwrap();
+        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The script run here, on a disk with 1 MiB free.
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let script = argv.last()?;
+            let full = format!("df() {{ printf 'head\\na b c 1 e\\n'; }}; {script}");
+            Some(vec!["bash".into(), "-c".into(), full])
+        }));
+        let why = room_to_copy_out(&sandbox_itself("skein-fleet"), &[name])
+            .expect_err("4 MiB of box on a disk with 1 MiB free");
+        assert!(
+            why.contains(" 3 MiB of that is held by archives"),
+            "the save was read, or not counted: {why}"
+        );
+    }
 
     /// The create does not write through a link somebody planted at the archive's path.
     ///

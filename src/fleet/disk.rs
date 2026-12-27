@@ -989,8 +989,9 @@ fn build_sources(
             let Ok(text) = crate::boxfile::read_text(&path, DEP_FILE_CAP) else {
                 continue;
             };
-            for word in text.split([' ', '\t', '\n', '\r']) {
-                let word = word.trim_end_matches(':');
+            // A space in a path is written `\ `. No path holds a NUL, so one stands in for it here.
+            for word in text.replace("\\ ", "\0").split([' ', '\t', '\n', '\r']) {
+                let word = &word.trim_end_matches(':').replace('\0', " ");
                 let Some(rest) = word.strip_prefix(&prefix) else {
                     continue;
                 };
@@ -1566,8 +1567,9 @@ pub struct ResizeBackup {
 
 /// Every `resize-*.tar` under a **live** box's record, biggest first.
 ///
-/// A resize copied every box out before the sandbox was rebuilt, and a box that is running again
-/// came back from its copy, so the copy is a second one. A departed box's copy is left to
+/// A resize copied every box out before the sandbox was rebuilt, and for a box that came back from
+/// its copy that is a second one; for a box made since under the same name it is not. A departed
+/// box's copy is left to
 /// [`departed_box_records`], which counts it inside the record — for a box that never came back,
 /// the copy may be the box. `save-*.tar` is never named: a save is a copy somebody asked for.
 pub fn resize_backups() -> Result<Vec<ResizeBackup>, String> {
@@ -1727,9 +1729,10 @@ pub fn reclaimable_report(
             let total: u64 = backups.iter().map(|b| b.bytes).sum();
             said.push(format!("{} of resize copies", gib(total)));
             offers.push(format!(
-                "Copies of boxes a resize took are still under {state}: {n}, {total} in all. Every \
-                 box they were taken of is running again, so each is a second copy. skein does \
-                 not remove them; if you do not need them:\n\x20   rm -f {paths}",
+                "Copies of boxes a resize took are still under {state}: {n}, {total} in all. Each is \
+                 of a box whose name is still in use. If that box was deleted and made again since, \
+                 its copy may be all that is left of the old one. skein does not remove them; if \
+                 you do not need them:\n\x20   rm -f {paths}",
                 n = backups.len(),
                 total = gib(total),
                 paths = backups
@@ -3177,6 +3180,30 @@ mod tests {
             "the count of references that name the missing tree is wrong, and that count is what a \
              reader weighs a `rm -rf` against: {found:?}"
         );
+    }
+
+    /// **A build directory built from a folder with a space in its name is left alone while that
+    /// folder is there**, and named with it once it goes.
+    ///
+    /// **What would make this fail**: `build_sources` splitting at the space cargo writes as `\ `,
+    /// which reads the source as a folder that is never on disk.
+    #[test]
+    fn a_build_directory_whose_source_tree_has_a_space_in_its_name_is_not_offered() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let box_dir = root.join("web-main");
+        std::fs::create_dir_all(box_dir.join("my tree/src")).unwrap();
+        plant_build(&box_dir, "target-spaced", "my\\ tree", 9);
+
+        let in_use = orphaned_builds().expect("a fleet with a box is answerable");
+        assert!(in_use.is_empty(), "a build in use was offered: {in_use:?}");
+
+        std::fs::remove_dir_all(box_dir.join("my tree")).unwrap();
+        let gone = orphaned_builds().expect("a fleet with a box is answerable");
+        let from: Vec<_> = gone.iter().map(|b| b.built_from.as_str()).collect();
+        assert_eq!(from, [box_dir.join("my tree").display().to_string()]);
     }
 
     /// A build directory whose tree is still there is left alone — **and the same directory is

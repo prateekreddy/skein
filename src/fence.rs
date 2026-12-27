@@ -378,7 +378,15 @@ pub fn name_machine(home: &Path, name: &str) -> Result<Option<Owner>, String> {
         epoch: owner.epoch + 1,
         machine: name.to_string(),
     };
+    // A move this fleet stopped its boxes for goes on under the new epoch: its starts stay held and
+    // the cutover still finds its backup.
+    let held =
+        moving_out(home).filter(|out| out.fleet_id == owner.fleet_id && out.epoch == owner.epoch);
     if claim_epoch(home, &next)? {
+        if let Some(out) = held {
+            let epoch = next.epoch;
+            write_moving_out(home, &MovingOut { epoch, ..out })?;
+        }
         let _ = write_record(home, &next);
         return Ok(Some(next));
     }

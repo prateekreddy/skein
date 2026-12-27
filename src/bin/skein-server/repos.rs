@@ -125,14 +125,12 @@ fn save_repo_settings(
 
 /// List the repos skein manages, each with the GitHub repository it maps to as `slug`.
 ///
-/// `slug` is resolved here rather than in the browser because `source` is not always the answer: an
-/// entry registered before a path stopped being registrable holds a path, and the remote it really
-/// fetches lives in the mirror's `origin` — a `git` call only the host can make. A browser parsing
-/// `source` alone disagreed with the host about the same repo. Empty string ⇒ no GitHub remote.
-pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
+/// `slug` is read from `source` here and not in the browser, so the two cannot disagree about one
+/// repo. Empty string ⇒ no GitHub remote.
+pub(super) async fn api_repos() -> Answer<Vec<serde_json::Value>> {
     // Why each repository's CI is not watched, from what the last tick kept (SKEIN-1920).
     let ci = skein::ci::not_watched();
-    Json(
+    blocking(move || {
         skein::repos::load_repos()
             .into_iter()
             .map(|r| {
@@ -162,8 +160,10 @@ pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
                 }
                 value
             })
-            .collect(),
-    )
+            .collect()
+    })
+    .await
+    .map(Json)
 }
 
 /// The add of a repo that lives only on this machine (SKEIN-1660): what to call it and what it

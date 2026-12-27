@@ -420,6 +420,32 @@ fn a_cutover_from_a_source_that_did_not_stop_is_refused_unless_it_is_gone() {
     assert_eq!(v.owner().fleet_id, id_of(&b));
 }
 
+/// **A machine named while its fleet is stopped for a move stays stopped, and the move still lands**
+/// (SKEIN-2170). Fails if `name_machine` leaves the move's record at the epoch before its claim: a
+/// box starts again, and the cutover says the boxes were not stopped.
+#[test]
+fn a_machine_named_during_a_move_stays_stopped_and_the_move_lands() {
+    let _guard = env_lock();
+    let v = volume("named-moving");
+    let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
+    assert!(passes(&v, &a));
+    let mut env = env_pins();
+    env.set("SKEIN_HOME", &v.home);
+    env.set("SKEIN_FLEET_ROOT", &a);
+    env.unset("SKEIN_BOX");
+    fence::hold_for_move(&v.home).unwrap();
+    fence::record_move_backup(&v.home, "backup-1").unwrap();
+    fence::name_machine(&v.home, "mac-studio").expect("a is named");
+    let why = fence::ensure_may_start(&v.home).expect_err("the name let boxes start again");
+    assert!(why.contains("stopped its boxes for a move"), "{why}");
+
+    fs::write(b.join(".skein/receive-mode"), "").unwrap();
+    fs::write(b.join(".skein/arrived-from"), "backup-1").unwrap();
+    let out = v.skein(&b, &["fleet-owner", "claim", &id_of(&a)]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(v.owner().fleet_id, id_of(&b));
+}
+
 /// Fails if the CLI's gate is removed: the second fleet would list the first fleet's volume.
 #[test]
 fn a_cli_on_a_fenced_fleet_refuses_and_says_what_to_do() {

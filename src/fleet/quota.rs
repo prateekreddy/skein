@@ -312,7 +312,9 @@ fn tag_tree(dir: &Path, id: u32) -> Result<u64, Option<String>> {
                 held += meta.blocks() * 512;
             }
             let Some(file) = open_entry(&path) else {
-                continue; // a socket or a FIFO's peer: no blocks to charge
+                // A socket, which has no blocks to charge, or something skein may not read, such as a
+                // container's private folder: walking the box could not see into that either.
+                continue;
             };
             match set_project(&file, id, meta.is_dir()) {
                 Ok(()) => {}

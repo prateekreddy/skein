@@ -303,8 +303,7 @@ impl Reconciler for Unowned {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
-        skein::fleet::reconcile_unowned();
-        Ok(Vec::new())
+        skein::fleet::reconcile_unowned().map(|()| Vec::new())
     }
 }
 

@@ -45,11 +45,9 @@ const MAX_PASSPHRASE: usize = 1024;
 const BUFFER: usize = 1 << 20;
 
 const SEAL_USAGE: &str = "usage: skein migrate seal <bundle> <sealed-file> [--passphrase-fd <n> | \
-                          --passphrase-file <path>]   (to move the volume into a directory named \
-                          seal, write ./seal)";
+                          --passphrase-file <path>]";
 const UNSEAL_USAGE: &str = "usage: skein migrate unseal <sealed-file> <bundle> [--passphrase-fd \
-                            <n> | --passphrase-file <path>]   (to move the volume into a \
-                            directory named unseal, write ./unseal)";
+                            <n> | --passphrase-file <path>]";
 
 /// Where the passphrase comes from. There is deliberately no argv or environment form.
 #[derive(Debug, Clone, PartialEq)]

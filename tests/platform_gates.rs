@@ -175,6 +175,10 @@ const GATED: &[(&str, &str)] = &[
         "runs the tail of skein-startup.sh, whose bound is `timeout` (GNU coreutils)",
     ),
     (
+        "an_import_of_a_file_that_is_being_written_lands_and_a_broken_one_says_why",
+        "the import shell uses `tar --ignore-failed-read` (GNU)",
+    ),
+    (
         "shared_home_import_is_dry_run_first_explicit_and_filtered",
         "the inventory and import shells use `sort -z` and `tar --ignore-failed-read` (GNU)",
     ),

@@ -220,7 +220,7 @@ pub(super) async fn api_suggest_box_name(Path(id): Path<String>) -> Answer<serde
 /// What an act is doing, and everything it has said. Readable after it has ended, which is the
 /// whole point.
 pub(super) async fn api_act(Path(id): Path<String>) -> Answer<skein::act::Look> {
-    let gone = "no such act — it may have finished longer ago than the warden keeps them";
+    let gone = "no such act — it may have finished longer ago than skein keeps them";
     let look = skein::act::look(&id).ok_or_else(|| missing(gone))?;
     Ok(Json(look))
 }
@@ -525,8 +525,8 @@ pub(super) async fn api_inbox_visit() -> Answer<serde_json::Value> {
 }
 
 /// All cross-box messages, newest first.
-pub(super) async fn api_mailbox() -> Json<Vec<skein::mailbox::ShownMessage>> {
-    Json(skein::mailbox::load_shown_mailbox())
+pub(super) async fn api_mailbox() -> Answer<Vec<skein::mailbox::ShownMessage>> {
+    blocking(skein::mailbox::load_shown_mailbox).await.map(Json)
 }
 
 #[derive(Deserialize, Default)]

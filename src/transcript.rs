@@ -287,7 +287,7 @@ fn parse_line(v: &serde_json::Value, at: u64) -> Option<TranscriptMsg> {
 /// against lines taken from a real transcript rather than from an assumption about them.
 #[cfg(test)]
 pub(crate) fn parse_transcript_jsonl(body: &str) -> Vec<TranscriptMsg> {
-    parse_records(body.as_bytes(), 0, None)
+    parse_records(body.as_bytes(), 0, None).0
 }
 
 /// [`parse_transcript_jsonl`] over raw bytes that begin `base` bytes into the record, so each
@@ -295,8 +295,9 @@ pub(crate) fn parse_transcript_jsonl(body: &str) -> Vec<TranscriptMsg> {
 /// the file's: a lossy conversion of the whole read would move every one after an invalid byte.
 ///
 /// Keeps [`TRANSCRIPT_MAX_MSGS`]: the newest, or — when `target` names a message in the read —
-/// the ones around it, so a window opened at an older message still holds that message.
-fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptMsg> {
+/// the ones around it, so a window opened at an older message still holds that message. The second
+/// answer is whether every message older than those is in them: `false` when some were left out.
+fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> (Vec<TranscriptMsg>, bool) {
     let mut out: Vec<TranscriptMsg> = Vec::new();
     let mut seen = ReadAgain::default();
     let mut at = base;
@@ -314,6 +315,7 @@ fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptM
             out.push(msg);
         }
     }
+    let mut from_the_first = true;
     if out.len() > TRANSCRIPT_MAX_MSGS {
         let keep_from = match target.and_then(|t| out.iter().position(|m| m.at == t)) {
             Some(i) => i
@@ -321,10 +323,11 @@ fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptM
                 .min(out.len() - TRANSCRIPT_MAX_MSGS),
             None => out.len() - TRANSCRIPT_MAX_MSGS,
         };
+        from_the_first = keep_from == 0;
         out.drain(..keep_from);
         out.truncate(TRANSCRIPT_MAX_MSGS);
     }
-    out
+    (out, from_the_first)
 }
 
 /// Read a fleet box's conversation straight off the host.
@@ -428,6 +431,7 @@ fn read_host_transcript(
             .map_or(0, |i| i + 1)
             .max(start);
     }
+    let (messages, from_the_first) = parse_records(&buf[start..stop], from + start as u64, at);
     Ok(TranscriptView {
         path: path.to_string_lossy().into_owned(),
         session: session_of(&path),
@@ -435,9 +439,9 @@ fn read_host_transcript(
         size,
         scanned: (buf.len() as u64).min(size),
         from,
-        complete,
+        complete: complete && from_the_first,
         latest,
-        messages: parse_records(&buf[start..stop], from + start as u64, at),
+        messages,
         note: String::new(),
     })
 }
@@ -595,6 +599,7 @@ pub fn read_transcript_at(
             .map(|(cut, rest)| (cut.len() as u64 + 1, rest))
             .unwrap_or((0, ""))
     };
+    let (messages, from_the_first) = parse_records(body.as_bytes(), from + skipped, None);
     // Inside the box there is only ever the newest record's tail: search, and so a window opened
     // at an older message, reads a fleet box's record off the host.
     Ok(TranscriptView {
@@ -604,9 +609,9 @@ pub fn read_transcript_at(
         size,
         scanned,
         from,
-        complete,
+        complete: complete && from_the_first,
         latest: true,
-        messages: parse_records(body.as_bytes(), from + skipped, None),
+        messages,
         note: String::new(),
     })
 }
@@ -1331,6 +1336,18 @@ mod tests {
         assert!(
             view.complete,
             "a short record was reported as a partial tail, so the cockpit would page for more"
+        );
+
+        // Read whole, with more messages than are shown: the oldest shown is not the record's first.
+        let many: String = (0..=TRANSCRIPT_MAX_MSGS)
+            .map(|i| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"say {i}\"}}}}\n"))
+            .collect();
+        std::fs::write(slug.join("s.jsonl"), many).unwrap();
+        let view = read_transcript("web-main", TRANSCRIPT_MAX_BYTES).expect("read");
+        assert_eq!((view.from, view.messages[0].text.as_str()), (0, "say 1"));
+        assert!(
+            !view.complete,
+            "the page says this is the beginning of the record"
         );
         env::remove_var("SKEIN_HOME");
     }

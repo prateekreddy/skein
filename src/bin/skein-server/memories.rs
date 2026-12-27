@@ -19,8 +19,8 @@ fn memory_of(id: &str) -> Result<Memory, Refused> {
 /// **Every repo's memory history, taken every [`LOOK_EVERY`] with no cockpit open** (SKEIN-1672),
 /// as a reconciler on the server's registry (SKEIN-1516) whose first pass runs at start. The repos
 /// are read again at each pass, so one added while the server runs is watched from the next. A
-/// pass that finds nothing moved runs no git and says nothing; a repo whose history cannot be kept
-/// is named once per reason, by the [`Watch`] the passes share.
+/// pass that finds nothing moved runs no git and says nothing; one that leaves a repo's history
+/// unkept is a failed pass that names it.
 #[derive(Default)]
 pub(super) struct Memories(std::sync::Mutex<Watch>);
 
@@ -47,11 +47,13 @@ impl skein::reconcile::Reconciler for Memories {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .pass(&memories);
-        Ok(pass
-            .failed
-            .into_iter()
+        let failed: Vec<String> = (pass.failed.iter())
             .map(|(repo, why)| format!("no history is being kept of {repo}'s memory files: {why}"))
-            .collect())
+            .collect();
+        match failed.is_empty() {
+            true => Ok(Vec::new()),
+            false => Err(failed.join("; ")),
+        }
     }
 }
 
