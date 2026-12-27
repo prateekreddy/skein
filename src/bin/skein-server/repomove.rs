@@ -810,6 +810,26 @@ fn abandoned_imports() -> Vec<String> {
     said
 }
 
+/// Why repo `id` is not taken while a copy of it is taken in here, or `None` when none is. A move
+/// called off once its whole copy was here is imported to its end. Asked after
+/// [`abandoned_imports`], so a bundle still here is one an import reads.
+fn still_taking(id: &str) -> Option<String> {
+    let dir = skein::state::home::import_files(&skein::config::skein_home());
+    let bundles = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    bundles
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "bundle"))
+        .any(|path| skein::volume::repo_in_bundle(&path).is_some_and(|held| held == id))
+        .then(|| {
+            let machine = skein::fence::machine_name();
+            format!(
+                "{machine} is still taking in a copy of {id} that was sent to it before, so it was \
+                 not moved. Wait until that has ended. If {id} is on {machine} then, remove it \
+                 there, then move it again."
+            )
+        })
+}
+
 /// Remove what an import left behind, and say what went: a file nobody imported a day after it
 /// came, and a part of one an hour after its last byte, which is a file whose sending ended with
 /// the server that was taking it. Run by the `uploads` reconciler.
@@ -1182,14 +1202,16 @@ fn machine_refused(status: StatusCode, said: String) -> Response {
 
 /// **Would this machine take the repo?** Asked by the machine it leaves before anything stops
 /// there (`skein::volume::import_refusal`): the Holds repos and boxes switch, the repo or its
-/// boxes already here, and the room. Answers `{"machine"}`, or 409 with the reason.
+/// boxes already here or on their way in ([`still_taking`]), and the room. Answers `{"machine"}`, or 409 with the reason.
 pub(super) async fn machine_repo_room(Json(ask): Json<link::RoomAsk>) -> Response {
     let refused = tokio::task::spawn_blocking(move || {
         for said in abandoned_imports() {
             eprintln!("skein-server: {said}");
         }
         skein::repos::reread_repos();
-        skein::volume::import_refusal(&ask.id, &ask.boxes, ask.home_bytes, ask.fleet_bytes)
+        still_taking(&ask.id).or_else(|| {
+            skein::volume::import_refusal(&ask.id, &ask.boxes, ask.home_bytes, ask.fleet_bytes)
+        })
     })
     .await
     .unwrap_or_else(|e| Some(e.to_string()));
