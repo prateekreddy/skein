@@ -489,6 +489,18 @@ fn a_move_asked_for_again_is_taken_or_says_what_it_waits_for() {
         assert_eq!(status, 200, "{raw}");
         progress_until(&m.from, "web", &["cancelled"], 30)
     };
+    let again = || loop {
+        let answer = post(
+            &m.from,
+            "/api/repos/web/move-to-machine",
+            serde_json::json!({ "machine": "mac-studio" }),
+        );
+        // The laptop reads cancelled just before what drove that move has ended.
+        if body_of(&answer.1) != "web is already being moved." {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
     m.move_it();
     m.half_sent();
     m.link.cut();
@@ -496,19 +508,13 @@ fn a_move_asked_for_again_is_taken_or_says_what_it_waits_for() {
     assert_eq!(pr["stage"], "failed", "{pr}");
     m.link.mend();
     cancel();
-    m.move_it();
+    let (status, raw) = again();
+    assert_eq!(status, 200, "{raw}");
 
     progress_until(&m.from, "web", &["check"], 60);
     let receipt = m.to_home.join(".skein-import/web/receipt.json");
     until_there(&receipt);
     cancel();
-    let again = || {
-        post(
-            &m.from,
-            "/api/repos/web/move-to-machine",
-            serde_json::json!({ "machine": "mac-studio" }),
-        )
-    };
     let (status, raw) = again();
     assert!(
         row_on(&m.to, "web").is_null(),
