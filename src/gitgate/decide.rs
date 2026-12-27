@@ -830,6 +830,8 @@ pub fn decide_for_pair(rendered: &Request) -> Result<Request, String> {
             rendered.box_name
         ));
     }
+    // Copied first, as [`decide`] does: skein's copy may not have it yet.
+    copy_every_box();
     if copied_requests(&rendered.box_name)
         .iter()
         .any(|r| r.id == rendered.id && r.reads_only)

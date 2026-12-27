@@ -284,7 +284,7 @@ fn ask(id: &str, reads_only: bool) -> Request {
 
 /// Every request of [`BOX`]'s as the cockpit lists it.
 fn shown() -> Vec<Request> {
-    list(BOX).expect("the requests")
+    list(&crate::place::fleet_sandbox()).expect("the requests")
 }
 
 /// A grant of [`LIB`] for reading only on record, as an earlier answer left it.
