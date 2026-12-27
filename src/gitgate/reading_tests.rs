@@ -732,7 +732,7 @@ fn a_token_is_stored_for_reading_only_when_github_says_it_cannot_push() {
     github.now().down = true;
     refused("GitHub out of reach");
     github.now().down = false;
-    save("lib", "ghp_skeintest").expect_err("a classic token");
+    save("lib", &["ghp", "skein-test"].join("_")).expect_err("a classic token");
 
     save("lib", &new).expect("one that only reads");
     assert_eq!(reading_credentials().len(), 1);
