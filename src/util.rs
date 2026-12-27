@@ -10,7 +10,7 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -185,18 +185,45 @@ pub(crate) const SETTLE: Duration = Duration::from_millis(2);
 /// spike 6 measured 5 in 24,653 opens, and content never tore (SKEIN-1552). A reader that takes
 /// that miss as "nobody wrote it" acts on an empty answer: the token refresher read no grants and
 /// deleted a box's push tokens. A file that is really absent costs one more look, [`SETTLE`] later.
+///
+/// Once: it is not waited for again while nothing has been made, replaced or removed in its
+/// directory ([`GONE`]). A file being replaced was made after that look, which moved the
+/// directory's stamp. Settings nobody has saved are asked for four times for each row of the board,
+/// and waiting each time made one reading of it 219 ms where it is 8 (SKEIN-2146).
 pub fn read_settled(path: &Path) -> std::io::Result<String> {
     read_settled_with(path, || std::thread::sleep(SETTLE))
 }
 
+/// The files [`read_settled`] has found missing on its second look, each with its directory's stamp
+/// from before that look.
+static GONE: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::time::SystemTime>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// How old a directory's stamp must be to tell a later change from the one it is of: the kernel
+/// stamps with the time of its last timer tick, so two changes within one have the same.
+const STAMPS_APART: Duration = Duration::from_millis(50);
+
 fn read_settled_with(path: &Path, between: impl FnOnce()) -> std::io::Result<String> {
-    match fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            between();
-            fs::read_to_string(path)
-        }
-        read => read,
+    let missing = |read: &std::io::Result<String>| matches!(read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let first = fs::read_to_string(path);
+    if !missing(&first) {
+        return first;
     }
+    let stamp = path
+        .parent()
+        .and_then(|dir| fs::metadata(dir).ok()?.modified().ok());
+    let gone = || GONE.lock().unwrap_or_else(|e| e.into_inner());
+    if stamp.is_some() && gone().get(path) == stamp.as_ref() {
+        return first;
+    }
+    let tells = stamp.filter(|at| at.elapsed().is_ok_and(|age| age > STAMPS_APART));
+    between();
+    let second = fs::read_to_string(path);
+    match tells {
+        Some(stamp) if missing(&second) => gone().insert(path.to_path_buf(), stamp),
+        _ => gone().remove(path),
+    };
+    second
 }
 
 /// A JSON file's contents, with "not there" and "there and unreadable" kept apart.
@@ -2223,6 +2250,39 @@ mod tests {
         assert!(looked, "a missing file was not looked at again");
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
         let _ = fs::remove_dir(&dir);
+    }
+
+    /// **A file found missing twice is not waited for again until its directory changes, and then it
+    /// is** (SKEIN-2146).
+    ///
+    /// What would make it fail: a wait at every read of a file nobody has written; or a file made
+    /// since, and missing for the moment it is being replaced, believed absent without one.
+    #[test]
+    fn a_missing_file_is_waited_for_once_and_again_after_its_directory_changes() {
+        let dir = crate::testutil::tempdir();
+        let path = dir.join("grants.json");
+        let waits = || {
+            let mut waited = false;
+            read_settled_with(&path, || waited = true).unwrap_err();
+            waited
+        };
+        assert!(waits(), "a first miss was believed");
+        assert!(
+            waits(),
+            "a directory changed a moment ago was taken as one that has not changed since"
+        );
+        std::thread::sleep(STAMPS_APART * 2);
+        assert!(
+            waits(),
+            "the first look at a settled directory was not made"
+        );
+        assert!(!waits(), "it waited again with nothing changed");
+        // Made, then missing as a file being replaced is.
+        fs::write(&path, "[1]").unwrap();
+        let aside = dir.join("aside");
+        fs::rename(&path, &aside).unwrap();
+        let got = read_settled_with(&path, || fs::rename(&aside, &path).unwrap());
+        assert_eq!(got.unwrap(), "[1]", "a file being replaced read as absent");
     }
 
     /// A command that could not run says **which** way it could not run.
