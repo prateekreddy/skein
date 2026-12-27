@@ -456,12 +456,15 @@ jobs:
           ~/.local/bin/skein-fleet status > "$RUNNER_TEMP/status.txt" 2>&1 || true
           cat "$RUNNER_TEMP/status.txt"
           grep -q "to go on: $fix" "$RUNNER_TEMP/status.txt"
+          # A download that failed is tried again, so a first install may say it more than once.
+          toolchains() { ~/.local/bin/skein-fleet log -n 100000 | grep -c 'installing a Rust toolchain' || true; }
+          before=$(toolchains)
           ~/.local/bin/$fix
           ~/.local/bin/skein-fleet wait --timeout 1200 --quiet 300
-          ~/.local/bin/skein-fleet log -n 100000 > "$RUNNER_TEMP/console.txt"
           if [ "${{ matrix.fault }}" = memory ]; then
             # The toolchain the first try installed is the one the build after the resize used.
-            test "$(grep -c 'installing a Rust toolchain' "$RUNNER_TEMP/console.txt")" = 1
+            test "$before" -ge 1
+            test "$(toolchains)" = "$before"
           fi
       - name: what the boots left, with no credential in it
         if: always()
