@@ -904,4 +904,36 @@ fn a_mount_that_goes_away_during_a_start_does_not_fail_it() {
     let why = stderr(&refused);
     assert_eq!((refused.status.code(), ran), (Some(1), 1), "{why}");
     assert!(why.contains(other) && !why.contains("went away"), "{why}");
+    // What the start said before that is marked as notices, by whichever program said it, so the
+    // reason is what is left (SKEIN-2143). Two of them come from different programs.
+    let (notices, reason): (Vec<&str>, Vec<&str>) = why
+        .lines()
+        .partition(|l| l.starts_with(skein::place::NOTICE_MARK));
+    assert_eq!(reason, [other], "a notice reads as the reason: {why}");
+    for said in [
+        "no cgroup root was named",
+        "starts with its signals unscoped",
+    ] {
+        assert!(notices.iter().any(|l| l.contains(said)), "{said}: {why}");
+    }
+
+    // One that hangs has said where it is before it is killed for it (SKEIN-2143).
+    crate::common::write_executable(
+        stand_in.join("bwrap"),
+        format!(
+            "#!/bin/bash\n[ \"${{!#}}\" = /bin/true ] && exec '{real}' \"$@\"\n\
+             echo 'waiting for the disk' >&2\nexec sleep 300\n"
+        ),
+    );
+    let mut hung = swap.launched_by(&launcher, "exec sleep 300");
+    let mut ended = Command::new("timeout");
+    ended
+        .args(["-s", "KILL", "20"])
+        .arg(hung.get_program())
+        .args(hung.get_args())
+        .env_clear()
+        .envs(hung.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    hung = ended;
+    let hung = stderr(&hung.output().expect("the start to run"));
+    assert!(hung.contains("\nwaiting for the disk\n"), "{hung}");
 }

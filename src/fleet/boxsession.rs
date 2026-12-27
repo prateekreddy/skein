@@ -99,7 +99,8 @@ pub(super) fn run(args: &[String]) -> ! {
             // writes, so a sibling's pid could be put there, and skein's next crossing would run in
             // that sibling's namespace. skein reads the line below.
             if let Err(e) = std::fs::write(pidfile, format!("{anchor}\n")) {
-                eprintln!("skein: {box_name}'s pid was not written to {pidfile} ({e})");
+                let said = format!("skein: {box_name}'s pid was not written to {pidfile} ({e})");
+                eprintln!("{}", crate::place::notice(&said));
             }
             println!("SKEIN_ANCHOR {anchor}");
             std::process::exit(0)

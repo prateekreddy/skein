@@ -57,42 +57,125 @@ pub(super) fn mount_went_away(said: &str) -> bool {
 /// Run bwrap with `args`, which end in `--` and its command, on what `dress` makes of the rest of
 /// the command. Descriptors named in `args` must read the same each time: a directory, or a file
 /// with nothing in it.
-pub(super) fn run(args: &[String], dress: &dyn Fn(&mut Command)) -> Result<Ended> {
-    run_as("bwrap", args, dress)
+///
+/// What it and its command write to stderr goes to `pass` as it is written, by whole lines, so that a
+/// start ended by its time limit has said where it was; but not the words of a run a mount going away
+/// ended, which only the last of them is worth saying ([`Ended::said`] has them).
+pub(super) fn run(
+    args: &[String],
+    dress: &dyn Fn(&mut Command),
+    pass: &mut dyn FnMut(&str),
+) -> Result<Ended> {
+    run_as("bwrap", args, dress, pass)
 }
 
-fn run_as(bwrap: &str, args: &[String], dress: &dyn Fn(&mut Command)) -> Result<Ended> {
+fn run_as(
+    bwrap: &str,
+    args: &[String],
+    dress: &dyn Fn(&mut Command),
+    pass: &mut dyn FnMut(&str),
+) -> Result<Ended> {
     let mut tries = 0;
     loop {
         tries += 1;
-        // Files rather than pipes: what the command leaves running may keep its stderr, and a pipe
-        // read to its end would wait for that.
-        let (mut stderr, mut status_file) = (in_memory(libc::MFD_CLOEXEC)?, in_memory(0)?);
+        let mut status_file = in_memory()?;
+        let (reads, writes) = std::io::pipe()?;
+        // SAFETY: a valid descriptor. Only this end: the command's own still waits for room.
+        unsafe { libc::fcntl(reads.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
         let mut command = Command::new(bwrap);
         command
             .arg("--json-status-fd")
             .arg(status_file.as_raw_fd().to_string())
             .args(args);
         dress(&mut command);
-        let status = command.stderr(Stdio::from(stderr.try_clone()?)).status()?;
+        let mut child = command.stderr(Stdio::from(writes)).spawn()?;
+        let mut heard = Heard::new(reads);
+        // Until bwrap ends, and not until its stderr does: what its command leaves running may hold
+        // that open for as long as it lives, and nobody waits for it.
+        let status = loop {
+            let ended = child.try_wait()?;
+            heard.listen(pass);
+            match ended {
+                Some(status) => break status,
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
         let ended = Ended {
             status,
-            said: whole(&mut stderr)?,
+            said: String::from_utf8_lossy(&heard.said).into_owned(),
             ran: whole(&mut status_file)?.contains("\"exit-code\""),
             tries,
         };
-        if tries == TRIES || !ended.mount_went_away() {
+        if !ended.mount_went_away() {
+            heard.pass_the_rest(pass);
+            return Ok(ended);
+        }
+        if tries == TRIES {
             return Ok(ended);
         }
     }
 }
 
-/// A file with no name. One made without `MFD_CLOEXEC` is still open in bwrap, which closes it to
-/// the command it runs.
-fn in_memory(flags: libc::c_uint) -> Result<File> {
+/// The most kept of what one run writes to stderr. A box's own programs can write there, so what is
+/// past this is read, to keep them going, and dropped.
+const HEARD_MAX: usize = 64 * 1024;
+
+/// What a run has written to stderr, and how much of it has been passed on.
+struct Heard {
+    from: std::io::PipeReader,
+    said: Vec<u8>,
+    passed: usize,
+}
+
+impl Heard {
+    fn new(from: std::io::PipeReader) -> Heard {
+        let (said, passed) = (Vec::new(), 0);
+        Heard { from, said, passed }
+    }
+
+    /// Take what is there now, no more than [`HEARD_MAX`] of it at a time, and pass on the whole
+    /// lines of it, unless they are so far only the words that another run may answer.
+    fn listen(&mut self, pass: &mut dyn FnMut(&str)) {
+        let mut some = [0u8; 8192];
+        let mut taken = 0;
+        while taken < HEARD_MAX {
+            match self.from.read(&mut some) {
+                Ok(n) if n > 0 => {
+                    let room = HEARD_MAX - self.said.len();
+                    self.said.extend_from_slice(&some[..n.min(room)]);
+                    taken += n;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+        let lines = self
+            .said
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |at| at + 1);
+        if !mount_went_away(&String::from_utf8_lossy(&self.said[..lines])) {
+            self.pass_to(lines, pass);
+        }
+    }
+
+    fn pass_the_rest(&mut self, pass: &mut dyn FnMut(&str)) {
+        self.pass_to(self.said.len(), pass);
+    }
+
+    fn pass_to(&mut self, end: usize, pass: &mut dyn FnMut(&str)) {
+        if end > self.passed {
+            pass(&String::from_utf8_lossy(&self.said[self.passed..end]));
+            self.passed = end;
+        }
+    }
+}
+
+/// A file with no name, still open in bwrap, which closes it to the command it runs.
+fn in_memory() -> Result<File> {
     // SAFETY: a literal name; the descriptor is checked, and owned by nothing else.
     unsafe {
-        match libc::memfd_create(c"skein-bwrap".as_ptr(), flags) {
+        match libc::memfd_create(c"skein-bwrap".as_ptr(), 0) {
             -1 => Err(Error::last_os_error()),
             fd => Ok(File::from_raw_fd(fd)),
         }
@@ -125,7 +208,13 @@ mod tests {
             gone = GONE.replace('\'', "'\\''"),
         );
         crate::testutil::write_executable(&at, &script);
-        let ended = run_as(at.to_str().unwrap(), &["--".into(), "true".into()], &|_| {}).unwrap();
+        let ended = run_as(
+            at.to_str().unwrap(),
+            &["--".into(), "true".into()],
+            &|_| {},
+            &mut |_| {},
+        )
+        .unwrap();
         let ran = std::fs::read_to_string(&runs).unwrap().lines().count();
         assert_eq!(ended.tries, ran);
         (ended, ran)
@@ -174,7 +263,7 @@ mod tests {
         }
         let run = |words: &[&str]| {
             let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            run(&args, &|_| {}).unwrap()
+            run(&args, &|_| {}, &mut |_| {}).unwrap()
         };
         let said = run(&[
             "--dev-bind",
@@ -200,5 +289,46 @@ mod tests {
             "true",
         ]);
         assert!(!never.ran && never.code() == 1, "{never:?}");
+    }
+
+    /// **What a run says is passed on while it runs, whatever holds its stderr open keeps nobody
+    /// waiting, and no more is kept than there is room for** (SKEIN-2143).
+    ///
+    /// What makes it fail, one assertion each: stderr passed on only once the run has ended; the pipe
+    /// read to its end, which the process left behind holds open; no bound on what is kept, or a
+    /// pipe left full, which the writer waits on for ever.
+    #[test]
+    fn what_a_run_says_is_passed_on_as_it_is_said() {
+        let dir = crate::testutil::tempdir();
+        let (at, heard) = (dir.join("bwrap"), dir.join("heard"));
+        // Ends only once its first line has been heard.
+        crate::testutil::write_executable(
+            &at,
+            format!(
+                "#!/bin/bash\necho early >&2\nfor i in $(seq 500); do [ -e '{heard}' ] && break; \
+                 sleep 0.02; done\n[ -e '{heard}' ] || echo unheard >&2\n\
+                 sleep 60 & echo $! > '{left}'\n\
+                 head -c 400000 /dev/zero | tr '\\0' x >&2\nexit 0\n",
+                heard = heard.display(),
+                left = dir.join("left").display(),
+            ),
+        );
+        let began = std::time::Instant::now();
+        let mut passed = String::new();
+        let ended = run_as(at.to_str().unwrap(), &[], &|_| {}, &mut |said| {
+            passed.push_str(said);
+            std::fs::write(&heard, "").unwrap();
+        })
+        .unwrap();
+        let left = std::fs::read_to_string(dir.join("left")).unwrap();
+        // SAFETY: the pid this test's own stand-in started and nobody has reaped.
+        let still = unsafe { libc::kill(left.trim().parse().unwrap(), libc::SIGKILL) } == 0;
+        assert!(ended.status.success() && still, "{ended:?}");
+        assert!(passed.starts_with("early\nxxx"), "{}", &passed[..40]);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "the run was waited for past its end"
+        );
+        assert_eq!((ended.said.len(), passed.len()), (HEARD_MAX, HEARD_MAX));
     }
 }

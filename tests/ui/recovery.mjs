@@ -89,7 +89,8 @@ const PTY_MAX = 24;
 // What the holders and the recovered attach run. The holders must outlive the suite's own timeouts;
 // the attach must say something a reader can see, so "did it come back" is a sentence rather than
 // an inference about a socket.
-const HOLD_CMD = "exec sleep 300";
+const HOLDING = "held by the recovery fixture";
+const HOLD_CMD = `printf '${HOLDING}'; exec sleep 300`;
 const ATTACHED = "attached by the recovery fixture";
 
 // SKEIN-1821's boxes. Each is placed with no checkout, so `ensure_box_session` starts it, and the
@@ -322,7 +323,7 @@ const says = (box, what, ms = 20000) => page.waitForFunction(
  * Raw, because the cap counts SOCKETS and these must not be panes: a pane per permit would be
  * twenty-four xterms fighting the one this suite is about for the viewport. They are opened from
  * inside the page so its cookie and key are the page's. */
-const holdPermits = n => page.evaluate(([box, count]) => {
+const holdPermits = n => page.evaluate(([box, count, holding]) => {
   window.__holders = [];
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const opened = [];
@@ -330,10 +331,18 @@ const holdPermits = n => page.evaluate(([box, count]) => {
     const ws = new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(box)}/terminal?shell=1`));
     ws.binaryType = "arraybuffer";
     window.__holders.push(ws);
-    opened.push(new Promise(done => { ws.onopen = () => done(true); ws.onerror = () => done(false); }));
+    // Held once its program is running: a slot is taken after the box was looked at, not on opening.
+    opened.push(new Promise(done => {
+      let said = "";
+      ws.onmessage = ({ data }) => {
+        said += typeof data === "string" ? data : new TextDecoder().decode(data);
+        if (said.includes(holding)) done(true);
+      };
+      ws.onclose = ws.onerror = () => done(false);
+    }));
   }
   return Promise.all(opened).then(r => r.filter(Boolean).length);
-}, [HOLDER, n]);
+}, [HOLDER, n, HOLDING]);
 
 /** Let one holder go, which is a person closing a terminal to free a slot. */
 const releaseOne = () => page.evaluate(() => { window.__holders.pop().close(); });

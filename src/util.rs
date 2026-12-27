@@ -466,6 +466,15 @@ pub(crate) fn output_with_timeout_why(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
+    output_or_what_it_said(cmd, timeout).map_err(|gave_up| gave_up.why)
+}
+
+/// The same run, whose failure also has what the command had said on stderr by then: of one that ran
+/// out of time, that is what says where it was.
+pub(crate) fn output_or_what_it_said(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<std::process::Output, GaveUp> {
     run_bounded(cmd, None, Limit::Whole(timeout), None)
 }
 
@@ -481,7 +490,7 @@ pub(crate) fn output_with_timeout_watched(
     timeout: Duration,
     line: &mut dyn FnMut(&str),
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, None, Limit::Whole(timeout), Some(line))
+    run_bounded(cmd, None, Limit::Whole(timeout), Some(line)).map_err(|gave_up| gave_up.why)
 }
 
 /// The same run, with `feed` written to the child's stdin and the pipe then closed.
@@ -510,7 +519,7 @@ pub(crate) fn output_with_timeout_fed(
     feed: Vec<u8>,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, Some(feed), Limit::Whole(timeout), None)
+    run_bounded(cmd, Some(feed), Limit::Whole(timeout), None).map_err(|gave_up| gave_up.why)
 }
 
 /// The same run for a command that says on **stderr** how far it is, with no bound on how long it
@@ -520,7 +529,22 @@ pub(crate) fn output_while_heard(
     cmd: &mut Command,
     quiet: Duration,
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, None, Limit::Quiet(quiet), None)
+    run_bounded(cmd, None, Limit::Quiet(quiet), None).map_err(|gave_up| gave_up.why)
+}
+
+/// Why a command has no answer, and what it had said on stderr by then: nothing, for one that did not
+/// run.
+#[derive(Debug)]
+pub(crate) struct GaveUp {
+    pub why: String,
+    pub said: Vec<u8>,
+}
+
+impl From<String> for GaveUp {
+    fn from(why: String) -> GaveUp {
+        let said = Vec::new();
+        GaveUp { why, said }
+    }
 }
 
 /// When [`run_bounded`] gives a command up.
@@ -543,7 +567,7 @@ fn run_bounded(
     feed: Option<Vec<u8>>,
     limit: Limit,
     mut watch: Option<&mut dyn FnMut(&str)>,
-) -> Result<std::process::Output, String> {
+) -> Result<std::process::Output, GaveUp> {
     use std::io::Write as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
@@ -572,18 +596,18 @@ fn run_bounded(
         // which also says what is still left running by a `SIGKILL` at skein.
         .process_group(0)
         .spawn()
-        .map_err(|e| spawn_failure(cmd, &e))?;
+        .map_err(|e| GaveUp::from(spawn_failure(cmd, &e)))?;
     // Registered before this side can block on anything, so a Ctrl-C arriving between the spawn
     // and the first `try_wait` finds the group rather than an empty table.
     let forwarding = forwarding(child.id() as libc::pid_t);
     let (Some(out_pipe), Some(err_pipe)) = (child.stdout.take(), child.stderr.take()) else {
         end_group(&mut child);
-        return Err(format!("{} started without pipes", program_of(cmd)));
+        return Err(format!("{} started without pipes", program_of(cmd)).into());
     };
     if let Some(bytes) = feed {
         let Some(mut in_pipe) = child.stdin.take() else {
             end_group(&mut child);
-            return Err(format!("{} started without a stdin pipe", program_of(cmd)));
+            return Err(format!("{} started without a stdin pipe", program_of(cmd)).into());
         };
         let fed = start_thread(move || {
             let _ = in_pipe.write_all(&bytes);
@@ -594,7 +618,7 @@ fn run_bounded(
         });
         if let Err(e) = fed {
             end_group(&mut child);
-            return Err(no_thread(cmd, &e));
+            return Err(no_thread(cmd, &e).into());
         }
     }
     // Line by line as well when somebody is watching: each line goes down the channel as it is read,
@@ -634,7 +658,7 @@ fn run_bounded(
         });
     if let Err(e) = read {
         end_group(&mut child);
-        return Err(no_thread(cmd, &e));
+        return Err(no_thread(cmd, &e).into());
     }
     // Why it is given up now, if it is: `more` past what the caller allowed.
     let over = |more: Duration| match limit {
@@ -645,6 +669,9 @@ fn run_bounded(
             (start.elapsed() >= Duration::from_millis(last) + quiet + more)
                 .then(|| format!("made no progress for {}", budget(quiet)))
         }
+    };
+    let read = |kept: &std::sync::Mutex<Vec<u8>>| {
+        std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner()))
     };
     let mut interrupted_at: Option<std::time::Instant> = None;
     let status = loop {
@@ -662,7 +689,7 @@ fn run_bounded(
                 // interrupt and skein exits as a process killed by `SIGINT`. It is written anyway,
                 // because a message that exists only when somebody changes that is a message
                 // nobody will write on the day they do.
-                return Err(format!("{} was interrupted", program_of(cmd)));
+                return Err(format!("{} was interrupted", program_of(cmd)).into());
             }
             std::thread::sleep(Duration::from_millis(10));
             continue;
@@ -677,13 +704,20 @@ fn run_bounded(
             Ok(None) => {
                 if let Some(over) = over(Duration::ZERO) {
                     end_group(&mut child);
-                    return Err(format!("{} {over} and was killed", program_of(cmd)));
+                    // What it wrote before that is in its pipe, unless something it left behind goes
+                    // on writing, which is waited for no longer than this.
+                    let until = std::time::Instant::now() + Duration::from_millis(500);
+                    drain.finish(|| until.checked_duration_since(std::time::Instant::now()));
+                    return Err(GaveUp {
+                        why: format!("{} {over} and was killed", program_of(cmd)),
+                        said: read(&stderr),
+                    });
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
                 end_group(&mut child);
-                return Err(format!("waiting for {}: {e}", program_of(cmd)));
+                return Err(format!("waiting for {}: {e}", program_of(cmd)).into());
             }
         }
     };
@@ -704,9 +738,6 @@ fn run_bounded(
             see(&said);
         }
     }
-    let read = |kept: &std::sync::Mutex<Vec<u8>>| {
-        std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner()))
-    };
     Ok(std::process::Output {
         status,
         stdout: read(&stdout),
