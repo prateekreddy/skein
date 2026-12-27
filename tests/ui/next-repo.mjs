@@ -388,6 +388,39 @@ await check("the page lists only the repo's own boxes, running first, each with 
   if (!old.includes("fix/retry") || !old.includes("Nothing to lose")) throw new Error(`alpha-old reads ${JSON.stringify(old)}`);
   if (!(await text('#repopage .rprow[data-row="alpha-main"]')).includes("9.0 / 13 GB")) throw new Error("the disk is not shown");
 });
+// SKEIN-2140. What would make it fail: the page going to the new box from wherever the person went
+// while it was being made, with the next keys they type going to its terminal.
+await check("a new box made after the person has gone elsewhere does not take them there", async () => {
+  await page.evaluate(() => openRepo("alpha"));
+  await page.locator("#rpnew").waitFor();
+  const creates = boxCreates.length;
+  let release;
+  holdCreate = new Promise(r => { release = r; });
+  try {
+    await page.locator("#rpnew").click();
+    await page.locator("#nav-fleet").click();
+    const read = page.waitForResponse(r => new URL(r.url()).pathname === "/api/boxes" && boxCreates.length === creates + 1);
+    release();
+    await read;
+  } finally { release(); holdCreate = null; boxCreates.length = creates; }
+  await page.waitForTimeout(500);
+  const at = await page.evaluate(() => NX.place);
+  if (at !== "fleet") throw new Error(`the page went to ${at}`);
+  await page.evaluate(() => openRepo("alpha"));
+  if (!(await until(async () => (await text("#rpnew")) === "New box" && !(await page.locator("#rpnew").isDisabled())))) throw new Error(`New box reads ${await text("#rpnew")}`);
+});
+// SKEIN-2140. What would make it fail: the rail's rows squeezed to fit instead of scrolled, down to
+// the height of their text.
+await check("a repo with forty boxes has rail rows as tall as any", async () => {
+  const few = extraBoxes;
+  extraBoxes = [...few, ...Array.from({ length: 40 }, (_, i) => ({ name: `alpha-node-${i}`, repo: "alpha", state: "working", branch: "main" }))];
+  try {
+    await page.evaluate(() => { NX.folds.alpha = false; return loadBoxes(); });
+    if (!(await until(async () => (await page.locator("#railbody .rbox").count()) > 40))) throw new Error("the rail does not list them");
+    const tall = await page.locator("#railbody .rbox").evaluateAll(els => [...new Set(els.map(e => Math.round(e.getBoundingClientRect().height)))]);
+    if (JSON.stringify(tall) !== "[26]") throw new Error(`its rows are ${tall} px tall`);
+  } finally { extraBoxes = few; await page.evaluate(() => { delete NX.folds.alpha; return loadBoxes(); }); }
+});
 await check("each setting says when it takes effect", async () => {
   const side = await text("#repopage .rpside");
   for (const want of ["From the next box.", "From each box's next start.", "next token refresh"]) {
@@ -880,39 +913,6 @@ await check("carrying on after a failed start starts that box again, with what w
   ];
   if (JSON.stringify(boxCreates.slice(creates)) !== JSON.stringify(want)) throw new Error(`it asked for ${JSON.stringify(boxCreates.slice(creates))}`);
   await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
-});
-// SKEIN-2140. What would make it fail: the page going to the new box from wherever the person went
-// while it was being made, with the next keys they type going to its terminal.
-await check("a new box made after the person has gone elsewhere does not take them there", async () => {
-  await page.evaluate(() => openRepo("alpha"));
-  await page.locator("#rpnew").waitFor();
-  const creates = boxCreates.length;
-  let release;
-  holdCreate = new Promise(r => { release = r; });
-  try {
-    await page.locator("#rpnew").click();
-    await page.locator("#nav-fleet").click();
-    const read = page.waitForResponse(r => new URL(r.url()).pathname === "/api/boxes" && boxCreates.length === creates + 1);
-    release();
-    await read;
-  } finally { release(); holdCreate = null; }
-  await page.waitForTimeout(500);
-  const at = await page.evaluate(() => NX.place);
-  if (at !== "fleet") throw new Error(`the page went to ${at}`);
-  await page.evaluate(() => openRepo("alpha"));
-  if (!(await until(async () => (await text("#rpnew")) === "New box" && !(await page.locator("#rpnew").isDisabled())))) throw new Error(`New box reads ${await text("#rpnew")}`);
-});
-// SKEIN-2140. What would make it fail: the rail's rows squeezed to fit instead of scrolled, down to
-// the height of their text.
-await check("a repo with forty boxes has rail rows as tall as any", async () => {
-  const few = extraBoxes;
-  extraBoxes = [...few, ...Array.from({ length: 40 }, (_, i) => ({ name: `alpha-node-${i}`, repo: "alpha", state: "working", branch: "main" }))];
-  try {
-    await page.evaluate(() => loadBoxes());
-    if (!(await until(async () => (await page.locator("#railbody .rbox").count()) > 40))) throw new Error("the rail does not list them");
-    const tall = await page.locator("#railbody .rbox").evaluateAll(els => [...new Set(els.map(e => Math.round(e.getBoundingClientRect().height)))]);
-    if (JSON.stringify(tall) !== "[26]") throw new Error(`its rows are ${tall} px tall`);
-  } finally { extraBoxes = few; await page.evaluate(() => loadBoxes()); }
 });
 // SKEIN-2072. Both adds are refused, so neither makes a box. What would make it fail: the repository
 // made for the first choice sent whatever is chosen after it.
