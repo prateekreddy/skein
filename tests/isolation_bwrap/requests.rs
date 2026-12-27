@@ -76,9 +76,6 @@ fn a_box_cannot_answer_its_own_git_write_request() {
              a user namespace here, so a box answering its own git-write request was NOT exercised",
         );
     }
-    if !common::have("jq") {
-        return skip("no jq, so the git-write queue cannot be read at all");
-    }
     let id = "w-09221200";
     // Held across both runs: each pins `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` to its own fixture
     // while `gitgate` reads them.

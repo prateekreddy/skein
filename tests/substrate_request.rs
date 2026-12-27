@@ -572,6 +572,10 @@ fn what_a_box_writes_is_what_the_host_reads() {
 /// a box sees when its bind is missing, and the verb must not file anywhere past it.
 #[test]
 fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
+    // Mode bits stand in for the read-only mount, and root ignores them.
+    if !mode_bits_bind() {
+        return skip("needs a user that mode bits bind");
+    }
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new("readonly");
     let outbox = f.outbox().join("web-main");

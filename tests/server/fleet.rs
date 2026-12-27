@@ -763,7 +763,10 @@ fn a_large_attachment_arrives_whole_and_one_past_the_limit_leaves_nothing() {
     // to a connection closed on bytes it never took.
     let (st, said) = send("runaway.bin", &vec![7u8; CAP + 1]);
     assert_ne!(st, 200, "an attachment past the limit was taken: {said}");
-    assert!(why_of(&said).contains("too large (cap 4 MB)"), "{said}");
+    assert!(
+        super::movestream::why_of(&said).contains("too large (cap 4 MB)"),
+        "{said}"
+    );
     assert!(
         !drop_dir.join("runaway.bin").exists(),
         "what had arrived of an attachment that was refused is still in the box"

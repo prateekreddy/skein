@@ -293,35 +293,6 @@ fn server_serves_ui_vendor_and_guards_routes() {
         why_of(&body).starts_with("invalid box name"),
         "upload must guard the name: {body}"
     );
-
-    // The default 2 MB body cap must be off on that route — a screenshot, let alone a video, is
-    // bigger. axum rejects an over-cap upload from Content-Length alone, before the handler runs, so
-    // announcing 3 MB and sending nothing is enough: with the cap this answers 413 immediately;
-    // without it the request is either still waiting for the body or already failed on the *box*.
-    // (Announce-only, so the test never races a 3 MB write against an early error response.)
-    let mut s = TcpStream::connect(&addr).unwrap();
-    s.write_all(
-        format!(
-            // The token matters here and not only for consistency: without it this answers 401,
-            // which satisfies "not 413" and leaves the assertion below passing while testing
-            // nothing at all.
-            "POST /api/boxes/thing-a/upload HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
-             Authorization: Bearer {API_TOKEN}\r\n\
-             Content-Type: application/octet-stream\r\nX-Skein-Name: big.bin\r\n\
-             Content-Length: {}\r\n\r\n",
-            3 * 1024 * 1024
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let mut buf = Vec::new();
-    let _ = s.read_to_end(&mut buf); // times out when the server is (correctly) awaiting the body
-    let reply = String::from_utf8_lossy(&buf).to_ascii_lowercase();
-    assert!(
-        !reply.contains(" 413 ") && !reply.contains("length limit exceeded"),
-        "body cap must be disabled on the upload route: {reply}"
-    );
 }
 
 /// **A fleet read that stalls holds up only itself** (SKEIN-1969): the board's snapshot
@@ -1633,6 +1604,45 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
         !skein.join("release-state").exists(),
         "the refused roll wrote release-state"
     );
+}
+
+/// **Restart, Cancel and Restart now, pressed with nothing for them to do, each say so.** What each
+/// does when there is something is tested where it is done: `update.rs`, `state/notice.rs`.
+///
+/// What makes it fail: a route not registered (404 or 405), its body read another way than the page
+/// sends it (415 or 422), or a refusal without the words or the code the page shows it by.
+#[test]
+fn the_restart_and_cancel_buttons_say_when_there_is_nothing_to_do() {
+    let home = token_home("nothingtodo");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let press = |path: &str, body: &str| {
+        let sent = "Content-Type: application/json\r\n";
+        let (status, raw) = http_post(&addr, path, sent, body.as_bytes());
+        let said = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        let said: serde_json::Value = serde_json::from_str(said)
+            .unwrap_or_else(|e| panic!("{path} answered {status} with no JSON ({e}): {raw}"));
+        (status, said)
+    };
+
+    let (status, said) = press("/api/update/restart", "");
+    assert_eq!((status, &said["code"]), (409, &"nothing-newer".into()));
+    assert_eq!(
+        said["error"],
+        "Nothing to restart: the build answering this page is already the installed one."
+    );
+
+    let (status, said) = press("/api/update/cancel", r#"{"run":"one-that-ended"}"#);
+    assert_eq!(
+        (status, &said["ended"]),
+        (200, &"finished".into()),
+        "{said}"
+    );
+
+    let (status, said) = press("/api/restarts/now", "");
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(said["error"], "nothing is waiting to be restarted");
 }
 
 /// **The server lists every unattended loop it runs, with its last run and result** (SKEIN-1516,

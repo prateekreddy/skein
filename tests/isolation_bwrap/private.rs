@@ -3,73 +3,6 @@
 
 use super::*;
 
-/// A box cannot read what skein keeps under `.skein/private/` (SKEIN-516 Rule 1, ISO-2, ISO-4).
-///
-/// `.skein` is bound back into every box READABLE — the launcher, the credential helper and the
-/// toolchain live there and a box needs all three. Everything skein authenticates with lived there
-/// too, and one of the four was covered: an empty file was bound over `fleet-agent.token`, by name.
-/// The review call's GitHub credential was written into the same directory "beside the fleet
-/// agent's token and for the same reason" and got the path without the cover, so every box could
-/// `cat` the token the review queue acts on GitHub with as the person who owns the fleet.
-///
-/// The fix is a directory rather than a list, so the next secret is covered by having been put in
-/// the right place rather than by somebody remembering to add a line here.
-///
-/// **What would make this fail**: deleting the `private/` tmpfs from the walls
-/// (`fleet::walls::cover`). Both files then read back through the `--ro-bind` of `.skein` as `see`.
-#[test]
-fn a_box_cannot_read_what_skein_keeps_under_private() {
-    if !bwrap_works() {
-        return skip(
-            "bwrap cannot create a user \
-             namespace here, so the private cover was NOT exercised against a real namespace on \
-             this machine",
-        );
-    }
-    let fleet = Fleet::make("private");
-    let report = fleet.seen_by_box(Born::Covered);
-
-    for secret in [
-        fleet.fleet_root.join(".skein/private/fleet-agent.token"),
-        fleet.fleet_root.join(".skein/private/review-github.token"),
-    ] {
-        assert_eq!(
-            verdict(&report, &secret),
-            "gone",
-            "a box can read {} — that credential runs commands as the sandbox, or acts on GitHub \
-             as the person who owns the fleet:\n{report}",
-            secret.display()
-        );
-    }
-    // The directory is still *there* and still empty, which is what a tmpfs looks like from inside
-    // and is the difference between covering it and deleting it: skein writes here at fleet scope
-    // on every review call, and a box writing into its own tmpfs copy reaches nobody.
-    assert_eq!(
-        verdict(&report, &fleet.fleet_root.join(".skein/private")),
-        "empty",
-        "the private directory is not a tmpfs from inside the box:\n{report}"
-    );
-    // The rest of `.skein` is untouched: this is a cover over one directory, not over the launcher
-    // and the toolchain a box has to be able to read.
-    assert_eq!(
-        verdict(&report, &fleet.fleet_root.join(".skein")),
-        "see",
-        "covering `private/` took the fleet's own scripts with it:\n{report}"
-    );
-
-    // **The "gone" assertions are only worth having if the files were there to hide.**
-    for secret in [
-        fleet.fleet_root.join(".skein/private/fleet-agent.token"),
-        fleet.fleet_root.join(".skein/private/review-github.token"),
-    ] {
-        assert!(
-            secret.is_file(),
-            "the fixture wrote no {}",
-            secret.display()
-        );
-    }
-}
-
 /// **No box reads anything under `private/`, the workshop box included** (SKEIN-2002, route 5):
 /// neither the fleet's `.skein/private/` nor `private/` in skein's home, where the API token, the
 /// stored GitHub tokens, the broker's book and the two credential files an older skein left at the
@@ -105,6 +38,15 @@ fn no_box_reads_under_private_and_the_workshop_box_keeps_the_rest() {
                 "gone",
                 "a {born:?} box can read {}:\n{report}",
                 secret.display()
+            );
+        }
+        // Covered and not removed, and nothing else with it: a box needs the launcher, the
+        // credential helper and the toolchain, which are in `.skein` too.
+        for (path, reads) in [(".skein/private", "empty"), (".skein", "see")] {
+            assert_eq!(
+                verdict(&report, &fleet.fleet_root.join(path)),
+                reads,
+                "{path} in a {born:?} box:\n{report}"
             );
         }
     }

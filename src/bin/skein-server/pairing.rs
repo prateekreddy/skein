@@ -820,6 +820,34 @@ mod tests {
         );
     }
 
+    /// **Whom each route of the machine port serves is written here a second time**, so that a new
+    /// one, or one that asks less of its caller than it did, is looked at. What a real server
+    /// answers each kind of caller is `tests/server/callers.rs`, which has the same list.
+    ///
+    /// What would make it fail: a route added to `served`, or its `who` loosened, and not here.
+    #[test]
+    fn who_may_call_each_machine_route() {
+        use call::Who::{Anyone, Paired, SameSkein};
+        let served: Vec<_> = served().iter().map(|(r, _)| (r.path, r.who)).collect();
+        assert_eq!(
+            served,
+            [
+                ("/machine/pair", Anyone),
+                ("/machine/hello", Paired),
+                ("/machine/forget", Paired),
+                ("/machine/jobs/offer", SameSkein),
+                ("/machine/jobs/send", SameSkein),
+                ("/machine/jobs/output", SameSkein),
+                ("/machine/jobs/stop", SameSkein),
+                ("/machine/repos/room", SameSkein),
+                ("/machine/repos/send", SameSkein),
+                ("/machine/repos/importing", SameSkein),
+                ("/machine/repos/start", SameSkein),
+            ],
+            "write the new route in tests/server/callers.rs as well"
+        );
+    }
+
     /// **A route made up here is asked and answered by its [`Route`] and one line of what is
     /// served**, only its own caller reaches it, and a connection nobody asks over ends.
     ///

@@ -12,9 +12,10 @@ mod common;
 
 use common::Scratch;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 const HELPER: &str = include_str!("../src/plugin/bin/skein-claim");
 /// The claims queue under the scratch fleet root, as the launcher (`fleet::binds`) spells it.
@@ -33,15 +34,18 @@ fn fleet(prefix: &str, boxes: &[&str]) -> Scratch {
     dir
 }
 
-fn claim(dir: &Path, box_name: &str, args: &[&str]) -> Output {
-    Command::new("python3")
-        .arg(dir.join("skein-claim"))
+fn command(dir: &Path, box_name: &str, args: &[&str]) -> Command {
+    let mut c = Command::new("python3");
+    c.arg(dir.join("skein-claim"))
         .args(args)
         .env("SKEIN_BOX", box_name)
         .env("SKEIN_FLEET_ROOT", dir.join("fleet"))
-        .env("SKEIN_HOME", dir.join("home"))
-        .output()
-        .unwrap()
+        .env("SKEIN_HOME", dir.join("home"));
+    c
+}
+
+fn claim(dir: &Path, box_name: &str, args: &[&str]) -> Output {
+    command(dir, box_name, args).output().unwrap()
 }
 
 fn said(out: &Output) -> String {
@@ -122,6 +126,57 @@ fn a_released_claim_frees_the_file() {
         "box b was still refused after box a released: {}",
         said(&after)
     );
+}
+
+/// **Two boxes claiming one file at once: the second waits for the first, and is told of it.** The
+/// check and the claim are one step under an flock on the shared `requests/` directory. This test
+/// is the first box: it holds the lock, writes `b`'s claim, and lets go.
+///
+/// What would make it fail: the lock removed, so `a` reads the file free and claims it while `b` is
+/// still claiming, and both are told it is theirs. Proved by doing it.
+#[test]
+fn a_claim_waits_for_one_being_made_and_is_then_refused() {
+    let dir = fleet("skein-claim-race", &["a", "b"]);
+    let file = dir.path().join("shared/notes.md");
+    let file = file.to_str().unwrap();
+
+    // `b`'s claim as `b` writes it, put aside until its moment.
+    assert!(claim(dir.path(), "b", &[file]).status.success());
+    let made = fs::read_dir(dir.path().join(QUEUE).join("b"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let aside = dir.path().join("b-claim");
+    fs::rename(&made, &aside).unwrap();
+
+    let queue = fs::File::open(dir.path().join(QUEUE)).unwrap();
+    // SAFETY: `flock` on a descriptor `queue` owns, which outlives both calls.
+    assert_eq!(unsafe { libc::flock(queue.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut a = command(dir.path(), "a", &[file])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Long for a claim nothing holds up, which takes a few hundredths of a second. A machine too
+    // busy to start python in this time hides the fault; it cannot make one.
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && a.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let waited = a.try_wait().unwrap().is_none();
+    fs::rename(&aside, &made).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::flock(queue.as_raw_fd(), libc::LOCK_UN) }, 0);
+    let out = a.wait_with_output().unwrap();
+    assert!(
+        waited,
+        "box a claimed the file while another claim was being made: {}",
+        said(&out)
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("is held by box b"), "{}", said(&out));
 }
 
 /// **A claim nobody renewed for an hour holds nothing**, so a box that went away without releasing
