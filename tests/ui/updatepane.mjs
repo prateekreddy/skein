@@ -468,7 +468,7 @@ await page.click('.setnav [data-setting="update"]');
     const roll = async () => { await page.click("#updroll"); await page.click("#updrollgo"); };
     rollAnswer = { status: 500, json: { error: "the link would not move" } };
     await roll();
-    await page.locator("#updrollsaid").waitFor();
+    await page.waitForFunction(() => /^Could not roll/.test(document.querySelector("#updrollsaid")?.textContent || "")).catch(() => {});
     check("a refused roll back says why, and stays on this build",
       [await textOf("#updrollsaid"), await stayed()], ["Could not roll: the link would not move", true]);
     rollAnswer = { json: { rolled: "back" } };

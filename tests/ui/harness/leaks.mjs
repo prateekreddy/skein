@@ -392,16 +392,12 @@ function pause(ms) {
  * the page, whose checks judge it, so it ends no suite (SKEIN-2133). Matched on the calls a handler
  * makes, so a page or a locator that closed too soon is still a failure; Playwright quotes the call when
  * the handler waited for it. Here because a handler that does not wait for its own reply
- * (`route.fulfill(…)` with no `await`) leaves the failure to nobody else. */
-const REPLY_TOO_LATE = /^"?(route|apiResponse|apiRequestContext)\.[\w]+: (Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
-
-/** The same, once the suite is over: a request whose handler was taken away has been answered by
- * Playwright. Before that it is a fake that answers one request twice, and a fault of the suite. */
-const REPLIED_ALREADY = /^"?route\.[\w]+: Route is already handled!/;
-let suiteOver = false;
-export function suiteIsOver() {
-  suiteOver = true;
-}
+ * (`route.fulfill(…)` with no `await`) leaves the failure to nobody else.
+ *
+ * "Route is already handled!" after a call's name is such a request, answered by Playwright when its
+ * handler was taken away. A handler that answers one request twice gets the same words with no call
+ * before them, which this does not match: that is a fault of the suite, and ends it. */
+const REPLY_TOO_LATE = /^"?(route|apiResponse|apiRequestContext)\.[\w]+: (Route is already handled!|Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
 
 const runScopes = new Set();
 const callbacks = [];
@@ -451,7 +447,7 @@ export function quiesceOnExit(theirs, also = () => {}) {
   for (const event of ["uncaughtException", "unhandledRejection"]) {
     process.on(event, err => {
       const why = String((err && err.message) || err);
-      if (REPLY_TOO_LATE.test(why) || (suiteOver && REPLIED_ALREADY.test(why))) {
+      if (REPLY_TOO_LATE.test(why)) {
         console.log(`        a fake reply had nowhere to go, which is not the page's doing: ${why.split("\n")[0]}`);
         return;
       }

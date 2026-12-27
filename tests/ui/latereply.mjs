@@ -12,7 +12,7 @@
 // - The `REPLY_TOO_LATE` branch dropped from `quiesceOnExit`: the first two.
 // - `quiesceOnExit([])` dropped from `ledger`: the same two, since these start no server.
 // - Every rejection let through: "a failure of another kind still ends it".
-// - `REPLIED_ALREADY` excused at any time: "a fake that answers one request twice".
+// - `REPLY_TOO_LATE` matching the words with no call before them: "a fake that answers one request twice".
 //
 //   node tests/ui/latereply.mjs
 import { spawnSync } from "node:child_process";

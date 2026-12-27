@@ -16,7 +16,7 @@
 // ends with a bounded block carrying the count and the first few failures WITH their reasons, and
 // the tail is guaranteed to hold it however many checks failed.
 
-import { quiesceOnExit, suiteIsOver } from "./leaks.mjs";
+import { quiesceOnExit } from "./leaks.mjs";
 
 /** **How long one check may wait before it is a failure** (SKEIN-516's row.mjs hang, 2026-09-25).
  *
@@ -98,7 +98,6 @@ export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS, putBack = 
      * ends without it really did die before reporting, which is what the CI log was misread as
      * saying when the block did not exist. */
     report({ log, tail = 25, reasons = 5, lines = 3 } = {}) {
-      suiteIsOver();
       const failed = results.filter(([ok]) => !ok);
       if (!failed.length) {
         console.log(`\nall ${results.length} checks passed`);
@@ -310,7 +309,6 @@ export function erring(page, { say = (kind, text) => `[${kind}] ${text}`, expect
  * (`await route.fetch()`) is not answered by the close. A reply that comes after is no failure
  * (`REPLY_TOO_LATE`, leaks.mjs). */
 export async function closeBrowser(browser) {
-  suiteIsOver();
   for (const context of browser.contexts()) {
     for (const page of context.pages()) await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
     await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
