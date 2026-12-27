@@ -12,7 +12,7 @@
 // `src/mailbox.rs`, which runs it; what is held here is what the plugin does with what it prints.
 
 import { expect, mock, test } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, SessionRateLimit } from 'claude-code'
 import type { MockClock } from 'claude-code/testing'
 
 const NOW = Date.parse('2026-11-02T12:00:00Z')
@@ -40,6 +40,8 @@ type Box = {
   refuse: number
   /** How many coming submits throw. */
   fail: number
+  /** The session's rate-limit windows, as its last response read them. */
+  windows: SessionRateLimit[]
   /** Run as `mailbox.sh wake` is, before it prints. */
   onMail: () => void
   /** Run once names have been appended to a delivered record. */
@@ -88,7 +90,7 @@ function wakeStandIn(b: Box): string {
 
 /** The engine beneath the plugin. `live`, in place of `store`, is a store the test can read at any moment. */
 function engine(on: On, store: Record<string, unknown> = {}, live?: Record<string, unknown>): Box {
-  const b: Box = { clock: mock.clock(on, { now: NOW }), files: new Map(), submitted: [], listed: [], wakeRuns: 0, refuse: 0, fail: 0, onMail: () => {}, onMark: () => {} }
+  const b: Box = { clock: mock.clock(on, { now: NOW }), files: new Map(), submitted: [], listed: [], wakeRuns: 0, refuse: 0, fail: 0, windows: [], onMail: () => {}, onMark: () => {} }
   mock.env(on, { HOME, SKEIN_BOX: BOX, SKEIN_STATE: STATE })
   if (live === undefined) mock.store(on, store)
   else {
@@ -101,6 +103,8 @@ function engine(on: On, store: Record<string, unknown> = {}, live?: Record<strin
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'session-1' }))
+  on('session.usage', () => ({ value: { startedAt: NOW, context: {}, rateLimits: b.windows } as never }))
+  on('classic.StopFailure', () => ({}))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -442,6 +446,51 @@ test('what the owner writes from the Inbox wakes the session once, in their word
 
   await b.clock.advance(TICK)
   expect(b.submitted.length).toBe(1)
+})
+
+// SKEIN-2167. The box's last turn died on a window that resets in four days, and the owner has since
+// moved it to an account with room, which no reading says until a turn runs.
+// What would make it fail: the owner's words held until `resetsAt` (nothing is submitted); told
+// while the reading is fresh, when the turn would end at once; or skein's own note or a box's mail
+// taken with them, which nobody typed and which spend a turn on a limit that may stand.
+test('an old reading of a spent limit holds back what boxes and skein say, and not the owner', async ($, on) => {
+  const b = engine(on)
+  b.windows = [{ kind: 'seven_day', percentUsed: 100, resetsAt: new Date(NOW + 4 * 86_400_000).toISOString() }]
+  await $.session.start(START)
+  const dies = async (turnId: string) => {
+    await $.turn.start({ text: 'work', turnId })
+    await $.classic.StopFailure({ error: 'rate_limit' } as never)
+    await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId, reason: 'error' } as never)
+  }
+  await dies('t1')
+  const put = (n: number, m: Record<string, unknown>) => b.files.set(`${INBOX}/${n}-skein.json`, JSON.stringify({ from: 'skein', to: BOX, branch: '', ...m }))
+  put(1, { kind: 'message', body: 'you are on the other account now' })
+  put(2, { kind: 'rewritten', body: 'the rewrite changes nothing' })
+  b.files.set(`${INBOX}/3-skein.json`, owner(said('q-1', 'yes')))
+  b.files.set(`${INBOX}/4-skein.json`, owner({ request: 'q-2', queue: 'question', state: 'refused', why: 'too long' }))
+  b.files.set(`${MAILBOX}/1.json`, boxMail('api-main', 'merged'))
+
+  await b.clock.advance(4 * 60_000)
+  expect(b.submitted).toEqual([])
+  await b.clock.advance(60_000 + TICK)
+  expect(b.submitted).toEqual(['skein: the owner wrote to you from the Inbox: you are on the other account now\nskein: the owner answered your question q-1: "yes".'])
+  expect(b.wakeRuns).toBe(0)
+
+  // That turn died too, so the limit holds: the next words wait for that reading to age.
+  await dies('t2')
+  put(5, { kind: 'message', body: 'try now' })
+  await b.clock.advance(4 * 60_000)
+  expect(b.submitted.length).toBe(1)
+  await b.clock.advance(60_000 + TICK)
+  expect(b.submitted.at(-1)).toBe('skein: the owner wrote to you from the Inbox: try now')
+
+  // It ran, and its reading has room: what was held is told.
+  await $.turn.start({ text: 'try now', turnId: 't3' })
+  b.windows = [{ kind: 'seven_day', percentUsed: 3, resetsAt: new Date(NOW + 6 * 86_400_000).toISOString() }]
+  await $.turn.complete({ ...TURN_END, turnId: 't3' })
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(3)
+  for (const held of ['mail from api-main', 'the rewrite changes nothing', 'refused your question q-2']) expect(b.submitted[2]).toContain(held)
 })
 
 // What would make it fail: a refusal of what the box filed left to the next prompt (the agent waits

@@ -115,6 +115,42 @@ fn an_agent_hears_of_a_restart_once() {
     assert_eq!(hook(dir, &["prompt"], "a"), "");
 }
 
+/// **The monitor follows the box's engine to the session a `/clear` starts** (SKEIN-2167): the mark
+/// that the old session's turn is over keeps it quiet about the old one only. A session the engine
+/// never named, a `claude -p` in the box, is not moved.
+///
+/// What would make it fail: the monitor's session read once, from its environment (nothing is
+/// printed, as `monitored` sits idle), or moved to whatever the engine names first (the second
+/// monitor prints).
+#[test]
+fn the_monitor_follows_the_engine_to_the_next_session() {
+    let scratch = Scratch::temp("monitor-follows");
+    let dir = scratch.path();
+    let reports = dir.join("fleet/.skein/reports/web");
+    fs::create_dir_all(&reports).unwrap();
+    let names = |session: &str| {
+        let m = serde_json::json!({"from": "mod", "box": "web", "session": session});
+        fs::write(reports.join("mod.json"), m.to_string()).unwrap();
+    };
+    give(dir, Duration::seconds(119), |_| {});
+    hook(dir, &["stop"], "monitored");
+
+    // Its first look finds its own session named; the engine then names the next.
+    let run = |first: &str, then: &str| {
+        names(first);
+        let args = ["monitor", "--every", "3", "--passes", "2"];
+        let child = python(dir, HOOKS, &args).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        names(then);
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let headless = run("the-boxs-own", "another");
+    assert_eq!(headless, "", "a session the engine never named was left");
+    let line = run("monitored", "cleared");
+    assert!(line.starts_with("skein will restart this box"), "{line}");
+}
+
 /// Run `skein-more-time args` with a host that answers its envelope with `state` and `why`, and
 /// return what it said and the envelope's body.
 fn ask(dir: &Path, args: &[&str], state: &str, why: &str) -> (Output, serde_json::Value) {

@@ -388,7 +388,10 @@ impl Asker<'_> {
                 Some(slug) => (slug, true),
                 None => (&body["repo"], false),
             };
-            if asked_for.as_str() != Some(repo) {
+            if !asked_for
+                .as_str()
+                .is_some_and(|asked| crate::gitgate::same_repo(asked, repo))
+            {
                 continue;
             }
             let Some(open) = self.open(queue, id) else {
@@ -399,7 +402,7 @@ impl Asker<'_> {
                 let live = |one_of: [PathBuf; 2]| {
                     one_of
                         .into_iter()
-                        .any(|p| self.settled(|| p.exists().then_some(())).is_some())
+                        .any(|p| self.settled(|| is_there(&p).then_some(())).is_some())
                 };
                 let (pushes, reads) = match &tokens {
                     None => (true, true),
@@ -569,6 +572,17 @@ impl Asker<'_> {
         }
         done.map(|()| id)
     }
+}
+
+/// Whether the file is there, in whatever case its name is spelled: GitHub reads two spellings of a
+/// repository's name as one, and the host names each file as the repo was added or granted.
+fn is_there(file: &Path) -> bool {
+    let same = |n: &std::ffi::OsStr| file.file_name().is_some_and(|f| f.eq_ignore_ascii_case(n));
+    file.exists()
+        || file
+            .parent()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .is_some_and(|there| there.flatten().any(|e| same(&e.file_name())))
 }
 
 /// Which installer a package request's body names.

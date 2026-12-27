@@ -38,7 +38,8 @@ test('recall finds rules and memory files holding every word, and says where eac
   )
 
   expect(await call('clippy tuesday')).toBe('nothing this box remembers holds every word of "clippy tuesday".')
-  expect(await call('  ')).toBe('nothing to look for: give recall a few words.')
+  // No words: every rule in force, which is where the start and the compaction send the agent.
+  expect(await call('  ')).toBe('every standing rule for this box:\n- run clippy before a push (o-1, set by the owner, every box of the repo)')
 })
 
 // Fails if a checkout with no memory directory in its settings is searched as if it had one, or

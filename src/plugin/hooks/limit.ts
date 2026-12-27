@@ -13,10 +13,16 @@
 //   `rate_limit` with no window to wait on (no subscription figures, or none near full) arms
 //   nothing.
 // * **Pacing.** The figures are the last response's, so a window whose `resetsAt` has passed is not
-//   read as full whatever it said. While a window is at 100% or more, nothing wakes the box: a
-//   woken turn would end on the limit at once. The wake waits, and what it found is told with the
-//   reset. While one is at `PACE_PERCENT` or more, only what a person or another box is waiting on
-//   wakes it (the owner's answers and refusals, mail): CI results wait for the window to reset.
+//   read as full whatever it said. While a window is at 100% or more, a woken turn would end on the
+//   limit at once, so the wake waits, and what it found is told with the reset. While one is at
+//   `PACE_PERCENT` or more, only what a person or another box is waiting on wakes it (the owner's
+//   answers and refusals, mail): CI results wait for the window to reset.
+// * **A full reading holds the owner's own words only while it is fresh** (SKEIN-2167). Only a turn
+//   renews the figures, and the limit can be gone long before `resetsAt`: the owner signs the box in
+//   to another account, or moves to a bigger plan. So a reading older than `READING_MS`, or of an
+//   age this module does not know, does not say whether the limit still holds, and the owner's
+//   answers and messages are told. If it does hold, that turn ends on it: the words are in the
+//   conversation, the reset is armed again, and the reading is fresh for another `READING_MS`.
 
 import type { ClassicHookInputs, EngineInterface, SessionRateLimit } from 'claude-code'
 
@@ -28,11 +34,17 @@ export const PACE_PERCENT = 90
 /** How long after a window's reset the box is woken: the reset is the API's, not this clock's. */
 export const SLACK_MS = 60_000
 
+/** How long after a turn's end its reading of a full window is taken to hold still. */
+export const READING_MS = 5 * 60_000
+
 /** `$.store` key: the limit reset the box waits to be woken at, or null. */
 export const LIMIT_KEY = 'wake.limit'
 
 /** A limit reset the box is to be woken at. */
 type Armed = { id: string; kind: string; resetsAt: string }
+
+/** When a turn last ended in this module, the main loop's or a subagent's: the reading's age. */
+let readAt = Number.NEGATIVE_INFINITY
 
 // ------------------------------------------------------------------------------------------------
 // The parts wake.ts and register.tsx call
@@ -51,6 +63,16 @@ export async function onStopFailure($: Engine, e: ClassicHookInputs['StopFailure
 /** A main-loop turn started: the box is moving again, so no reset is waited on. */
 export async function onTurnStart($: Engine): Promise<void> {
   if ((await $.store.get(LIMIT_KEY)) != null) await $.store.set(LIMIT_KEY, null)
+}
+
+/** A turn ended, whoever's: the figures are as new as it is. */
+export async function onTurnComplete($: Engine): Promise<void> {
+  readAt = await $.clock.now()
+}
+
+/** Whether the figures are new enough to say that a full window is still full. */
+export async function isFresh($: Engine): Promise<boolean> {
+  return (await $.clock.now()) - readAt < READING_MS
 }
 
 /** The line that the armed limit reset, once its time has come, forgetting it; else none. */

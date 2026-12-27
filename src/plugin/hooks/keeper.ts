@@ -131,7 +131,7 @@ export async function onStart($: Engine, e: SessionStartInput): Promise<void> {
   await $.tool.register({
     name: 'change_rule',
     description:
-      'Edit, retract, merge or widen standing rules, by the ids /skein-rule and the compaction list show. A rule ' +
+      'Edit, retract, merge or widen standing rules, by the ids recall and the compaction list show. A rule ' +
       'this box set changes at once; one the owner set, or a repo-wide one, is asked of the owner instead, ' +
       'who accepts or declines it in the cockpit. A widen (with scope "repo" or "everywhere") asks the owner that ' +
       'more boxes keep a rule; nothing spreads until they accept.',
@@ -350,10 +350,10 @@ function rulesPart(now: Rules, tidy: string, ownerFile: string): string | null {
   if (owners > 0) {
     said.push(
       `(There is no room here for ${owners} older ${owners === 1 ? 'rule' : 'rules'} the owner set, and ${owners === 1 ? 'it still holds' : 'they still hold'}. ` +
-        `Read ${ownerFile}, the owner's record, before you go on: one change a line, and of two about one rule the later counts. /skein-rule lists every rule.)`,
+        `Read ${ownerFile}, the owner's record, before you go on: one change a line, and of two about one rule the later counts. recall with an empty query lists every rule.)`,
     )
   }
-  if (own > 0) said.push(`(${own} ${owners > 0 ? '' : 'older '}${own === 1 ? 'rule' : 'rules'} set in this box ${own === 1 ? 'is' : 'are'} left out here: /skein-rule lists them all)`)
+  if (own > 0) said.push(`(${own} ${owners > 0 ? '' : 'older '}${own === 1 ? 'rule' : 'rules'} set in this box ${own === 1 ? 'is' : 'are'} left out here: recall with an empty query lists them all)`)
   const head = `Standing rules for this box, newest first (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${said.join('\n')}`
 
   return tidy === '' ? head : `${head}\n\n${tidy}`
@@ -697,11 +697,12 @@ function askEnvelope(r: RuleRecord, now: Rules): { id: string } & Record<string,
   return { ...head, body }
 }
 
-/** File one ask in the outbox, unless it is there already: skein reads an envelope once. */
-async function fileInOutbox($: Engine, dir: string, r: RuleRecord, now: Rules): Promise<void> {
+/** File one ask in the outbox, unless it is there already: skein reads an envelope once. Whether it is there. */
+async function fileInOutbox($: Engine, dir: string, r: RuleRecord, now: Rules): Promise<boolean> {
   const id = r.id ?? ''
-  if ((await readText($, `${dir}/${id}.json`)) !== '') return
-  await fileEnvelope($, dir, askEnvelope(r, now))
+  if ((await readText($, `${dir}/${id}.json`)) !== '') return true
+
+  return fileEnvelope($, dir, askEnvelope(r, now))
 }
 
 /** The ask as the host reads it: what was asked, and the text each rule it names has in this box. */
@@ -726,13 +727,29 @@ function filedAsk(r: RuleRecord, now: Rules): string {
 }
 
 /**
- * File one ask the box just made. Not filed (outside a box, or the outbox cannot be written): the
- * ask is still in the box's log, and the next start files it, which is when the owner sees it.
+ * Ask the owner: `ask` logged and filed, and what to say of it, which ends where the caller says
+ * what was asked. An ask of the same thing that still waits is the one asked, and no second card is
+ * put to the owner. Not filed (outside a box, or the outbox cannot be written): the ask is still in
+ * the box's log, and the next start files it, which is when the owner sees it, so that is what is
+ * said.
  */
-async function fileAsk($: Engine, r: RuleRecord, now: Rules): Promise<void> {
+async function askOwner($: Engine, ask: RuleRecord, now: Rules): Promise<string> {
+  const same = now.asks.find(
+    p =>
+      p.state === 'waiting' &&
+      p.change === ask.change &&
+      p.text === (ask.text ?? '') &&
+      p.scope === (ask.scope ?? 'box') &&
+      [...p.ids].sort().join() === [...(ask.ids ?? [])].sort().join(),
+  )
+  let filing = ask
+  if (same === undefined) await appendOwn($, [ask])
+  else filing = parseLog(await readText($, await ownPath($))).find(r => r.op === 'propose' && r.id === same.id) ?? ask
   const dir = await askDir($)
-  if (dir === null) return
-  return fileInOutbox($, dir, r, now)
+  const isFiled = dir !== null && (await fileInOutbox($, dir, filing, now))
+  if (!isFiled) return `recorded, but not sent to the owner yet (${filing.id}): skein could not file it in this box's outbox, and tries again when a session next starts here`
+
+  return same === undefined ? `asked the owner (${filing.id})` : `already asked the owner (${filing.id}), who has not answered yet`
 }
 
 /**
@@ -852,9 +869,7 @@ async function addRule($: Engine, given: string, scope: 'box' | 'repo' | 'person
   if (scope !== 'box') {
     const id = newId('p')
     const ask: RuleRecord = { op: 'propose', id, change: 'add', scope, text: rule, at }
-    await appendOwn($, [ask])
-    await fileAsk($, ask, now)
-    return `asked the owner (${id}): a rule for ${ASKED_REACH[scope]} is theirs to accept, in the cockpit's Inbox. Until then it is not in force: ${rule}`
+    return `${await askOwner($, ask, now)}: a rule for ${ASKED_REACH[scope]} is theirs to accept, in the cockpit's Inbox. Until then it is not in force: ${rule}`
   }
   const id = newId('a')
   await appendOwn($, [{ op: 'add', id, text: rule, at }])
@@ -872,7 +887,7 @@ async function changeRule($: Engine, e: Record<string, unknown>): Promise<string
   const now = await current($)
   const found = ids.map(id => now.rules.find(r => r.id === id && r.state === 'active'))
   const missing = ids.filter((_, i) => found[i] === undefined)
-  if (missing.length > 0) return `nothing changed: no active rule ${missing.join(', ')}. /skein-rule lists them with their ids.`
+  if (missing.length > 0) return `nothing changed: no active rule ${missing.join(', ')}. recall with an empty query lists them with their ids.`
   let text = ''
   if (change !== 'retract') {
     const got = clean(typeof e.rule === 'string' ? e.rule : '')
@@ -896,10 +911,8 @@ async function changeRule($: Engine, e: Record<string, unknown>): Promise<string
   const ask: RuleRecord = { op: 'propose', id, change, ids, ...(text !== '' ? { text } : {}), ...(reason !== '' ? { reason } : {}), at }
   const refused = unaskable(ask, now)
   if (refused !== null) return refused
-  await appendOwn($, [ask])
-  await fileAsk($, ask, now)
 
-  return `asked the owner (${id}): ${rules.some(r => r.setBy === 'owner') ? 'a rule the owner set' : 'a repo-wide rule'} changes only when they accept, in the cockpit's Rules tab. Until then the rule stands as it is.`
+  return `${await askOwner($, ask, now)}: ${rules.some(r => r.setBy === 'owner') ? 'a rule the owner set' : 'a repo-wide rule'} changes only when they accept, in the cockpit's Rules tab. Until then the rule stands as it is.`
 }
 
 /**
@@ -913,16 +926,14 @@ async function widenRule($: Engine, e: Record<string, unknown>): Promise<string>
   const id = typeof e.id === 'string' ? e.id : ''
   const now = await current($)
   const rule = now.rules.find(r => r.id === id && r.state === 'active')
-  if (rule === undefined) return `nothing changed: no active rule ${id}. /skein-rule lists them with their ids.`
+  if (rule === undefined) return `nothing changed: no active rule ${id}. recall with an empty query lists them with their ids.`
   if (rule.scope === 'person' || rule.scope === to) return `nothing changed: ${id} already reaches ${rule.scope === 'person' ? ASKED_REACH.person : ASKED_REACH.repo}.`
   const reason = typeof e.reason === 'string' ? e.reason.replace(/\s+/g, ' ').trim() : ''
   const ask: RuleRecord = { op: 'propose', id: newId('p'), change: 'widen', ids: [id], scope: to, text: rule.text, ...(reason !== '' ? { reason } : {}), at: await stamp($) }
   const refused = unaskable(ask, now)
   if (refused !== null) return refused
-  await appendOwn($, [ask])
-  await fileAsk($, ask, now)
 
-  return `asked the owner (${ask.id}): ${ASKED_REACH[to]} keeps ${id} once they accept, in the cockpit's Inbox. Until then it stays as it is: ${rule.text}`
+  return `${await askOwner($, ask, now)}: ${ASKED_REACH[to]} keeps ${id} once they accept, in the cockpit's Inbox. Until then it stays as it is: ${rule.text}`
 }
 
 /** What `/skein-rule-review` asks the agent. */
