@@ -1325,6 +1325,12 @@ pub fn run_os(args: &[std::ffi::OsString]) -> ! {
     run(&words)
 }
 
+/// Say something the start goes on after, on the stderr a start that fails has turned into its error:
+/// marked, so that it is not taken for the reason ([`crate::place::reason_of`]).
+fn tell_notice(line: &str) {
+    eprintln!("{}", crate::place::notice(line));
+}
+
 /// `skein box-start --bwrap <box> <root> <state> <pidfile> <session> -- <pane command…>`, as the
 /// launcher runs it last
 /// (SKEIN-1518, slice 9 step 4): bwrap run with the mount list built here, then `--`, the wall
@@ -1402,7 +1408,7 @@ fn exec_bwrap(args: &[String]) -> ! {
     };
     let bin = Held::adopt(held("bin"), format!("{root}/bin"));
     let fleet_root = fleet_root_env();
-    let mut tell = |line: &str| eprintln!("{line}");
+    let mut tell = tell_notice;
     let notice = std::env::var("SKEIN_BOX_NOTICE").unwrap_or_default();
     // Said to whoever started the box, whose stderr a start that fails has turned into its error.
     // Never on stdout, which carries what the box's own login profile prints too, so a line there
@@ -1576,7 +1582,7 @@ fn exec_bwrap(args: &[String]) -> ! {
             bwrap.env_remove("ANTHROPIC_API_KEY");
         }
     };
-    let ended = match super::bwraprun::run(&all, &dress) {
+    let ended = match super::bwraprun::run(&all, &dress, &mut |said| eprint!("{said}")) {
         Ok(ended) => ended,
         Err(err) => fail(
             127,
@@ -1592,8 +1598,8 @@ fn exec_bwrap(args: &[String]) -> ! {
              stopped, start the box again",
             ended.tries
         );
+        eprint!("{}", ended.said);
     }
-    eprint!("{}", ended.said);
     std::process::exit(ended.code())
 }
 
@@ -2165,7 +2171,7 @@ pub fn run(args: &[String]) -> ! {
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let visiting = env("SKEIN_BOX_VISITING") == "1";
     let telemetry = std::env::var("SKEIN_BOX_TELEMETRY").unwrap_or_else(|_| "0".into());
-    let mut tell = |line: &str| eprintln!("{line}");
+    let mut tell = tell_notice;
     let prepared = match prepare(
         box_name,
         root_path,

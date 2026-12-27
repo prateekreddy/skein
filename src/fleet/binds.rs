@@ -204,7 +204,7 @@ pub fn overlay_probe(at: &str) -> Result<(), String> {
     let quiet = |bwrap: &mut std::process::Command| {
         bwrap.stdout(std::process::Stdio::null());
     };
-    match super::bwraprun::run(&args, &quiet) {
+    match super::bwraprun::run(&args, &quiet, &mut |_| {}) {
         Err(e) => Err(format!("bwrap did not run ({e})")),
         Ok(ended) if ended.status.success() => Ok(()),
         Ok(ended) if ended.said.trim().is_empty() => Err(format!("bwrap: {}", ended.status)),

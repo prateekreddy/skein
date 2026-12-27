@@ -675,13 +675,16 @@ fn beating(seen: DateTime<Utc>, pulse: &Pulse, kept: &std::path::Path, at: Clock
     fresh(silent) || fresh(silent.saturating_sub(pulse.paused_since(kept, seen, at)))
 }
 
-/// **The session box `name`'s engine names, and whether it is beating** (SKEIN-1566): from
+/// **The session box `name`'s engine names, whether it is beating, and when it last did** (SKEIN-1566): from
 /// [`Reports::engine`], `None` when there is none. What an answer is judged late on
 /// (`transcript::session_ended`), which the server hands this to as `transcript::ENGINE_SESSION`.
-pub fn engine_session(name: &str) -> Option<(String, bool)> {
+pub fn engine_session(name: &str) -> Option<(String, bool, Option<std::time::SystemTime>)> {
     let engine = Reports::read(name).engine;
     let beating = matches!(engine, EngineRead::Fresh(_));
-    engine.last().map(|sig| (sig.session.clone(), beating))
+    engine.last().map(|sig| {
+        let seen = DateTime::parse_from_rfc3339(&sig.seen).ok();
+        (sig.session.clone(), beating, seen.map(Into::into))
+    })
 }
 
 /// The status the engine signal decides, with its blocking kind, or `None` to leave the decision to

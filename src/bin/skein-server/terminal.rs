@@ -11,7 +11,7 @@ use super::*;
 const PTY_MAX: usize = 24;
 
 /// Cap concurrent embedded terminals so a flood of WS connections can't exhaust PTYs / file
-/// descriptors on the host. Each live terminal holds one permit for its whole session.
+/// descriptors on the host. Each live terminal holds one permit from when its program is started.
 static PTY_LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PTY_MAX);
 
 /// One terminal's slot, held for the session — and **it says so when it is given back**.
@@ -62,17 +62,13 @@ async fn terminal_session(
     shell: bool,
     agent: Option<String>,
 ) {
-    // Hold a permit for the whole session; reject (rather than queue) when the cap is hit so a
-    // hung browser can't silently stall new terminals. Dropped on every return → released, and the
-    // release says so on the board's stream ([`PtySlot`]) so a pane refused here can come back
-    // without being clicked.
-    let _permit = match PTY_LIMIT.try_acquire() {
-        Ok(p) => PtySlot(Some(p)),
-        Err(_) => {
-            refuse(&mut socket, pty_limit_reached(), AFTER_WAIT_PTY).await;
-            return;
-        }
-    };
+    // Refused before the box is started when every slot is taken, and only looked at here: the slot
+    // is a PTY's, and a box can take minutes to start before there is one, so a few slow starts would
+    // otherwise keep every other terminal shut (SKEIN-2143).
+    if PTY_LIMIT.available_permits() == 0 {
+        refuse(&mut socket, pty_limit_reached(), AFTER_WAIT_PTY).await;
+        return;
+    }
     let target_agent = agent.unwrap_or_else(|| skein::repos::agent_for_box(&name));
     // Build the command. Propagate env + cwd so `sbx`/`sh` resolve on PATH.
     // Default: reconnect to the box's *existing* provider-specific tmux session,
@@ -171,6 +167,17 @@ async fn terminal_session(
             return;
         }
     }
+    // Held for as long as the terminal is open; refused rather than queued when the cap is hit, so a
+    // hung browser can't silently stall new terminals. Dropped on every return → released, and the
+    // release says so on the board's stream ([`PtySlot`]) so a pane refused here can come back
+    // without being clicked.
+    let _permit = match PTY_LIMIT.try_acquire() {
+        Ok(p) => PtySlot(Some(p)),
+        Err(_) => {
+            refuse(&mut socket, pty_limit_reached(), AFTER_WAIT_PTY).await;
+            return;
+        }
+    };
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
     // $SKEIN_SHELL_CMD overrides the shell command, $SKEIN_ATTACH_CMD the agent attach (both run via
     // `sh -c`, `{name}`/`{dir}` substituted). Default agent: reconnect to the box's tmux+`claude

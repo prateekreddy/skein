@@ -8,6 +8,15 @@ use super::*;
 /// the code and reason of the close frame the server ends it with (`None` when it ended without
 /// one).
 fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
+    terminal_told(addr, route, &mut |_| {})
+}
+
+/// [`terminal_says`], handing `each` every frame's text as it arrives.
+fn terminal_told(
+    addr: &str,
+    route: &str,
+    each: &mut dyn FnMut(&str),
+) -> (String, Option<(u16, String)>) {
     let mut ws = TcpStream::connect(addr).expect("connect to skein-server");
     ws.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     ws.write_all(
@@ -50,7 +59,11 @@ fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
         let mut payload = vec![0u8; len as usize];
         ws.read_exact(&mut payload).unwrap();
         match b[0] & 0x0f {
-            1 | 2 => said.push_str(&String::from_utf8_lossy(&payload)),
+            1 | 2 => {
+                let text = String::from_utf8_lossy(&payload);
+                each(&text);
+                said.push_str(&text);
+            }
             8 => {
                 let code =
                     (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
@@ -500,4 +513,136 @@ fn a_box_just_asked_for_is_starting_before_its_start_has_a_record() {
     }
     assert_eq!(state().as_deref(), Some("starting"), "with a record");
     being_made("with a record");
+}
+
+/// **A box that is slow to start keeps nobody else from a terminal** (SKEIN-2143): as many
+/// terminals as there are slots wait on a box another process is starting, and another box's terminal is
+/// still opened.
+///
+/// **What would make this fail:** the slot taken before the box is started, not when its terminal's
+/// program is: the other box's terminal is then refused for the limit.
+#[test]
+fn a_slow_start_keeps_no_other_box_from_a_terminal() {
+    const SLOW: &str = "nomatch-slow";
+    const OTHER: &str = "nomatch-other";
+    // `PTY_MAX` in src/bin/skein-server/terminal.rs.
+    const SLOTS: usize = 24;
+    let home = token_home("terminal-slots");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
+    for name in [SLOW, OTHER] {
+        std::fs::write(
+            home.join("places").join(format!("{name}.json")),
+            r#"{"sandbox":"skein-fleet","ns_pid":0,"home":"","tree":""}"#,
+        )
+        .unwrap();
+    }
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_ATTACH_CMD", "echo attached")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let lock = skein::state::locks::box_start(home.path(), SLOW);
+    let starting = skein::state::locks::take(&lock).unwrap();
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let slow: Vec<_> = (0..SLOTS)
+        .map(|_| {
+            let (addr, waits) = (addr.clone(), waits.clone());
+            std::thread::spawn(move || {
+                terminal_told(&addr, &format!("/api/boxes/{SLOW}/terminal"), &mut |said| {
+                    if said.contains("so this waits for that to finish") {
+                        let _ = waits.send(());
+                    }
+                })
+            })
+        })
+        .collect();
+    for n in 0..SLOTS {
+        waiting
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("only {n} of {SLOTS} terminals wait for the slow start"));
+    }
+    let (said, _) = terminal_says(&addr, &format!("/api/boxes/{OTHER}/terminal"));
+    drop(starting);
+    assert!(
+        said.contains("attached") && !said.contains("too many terminals open"),
+        "a slow start kept another box's terminal shut: {said}"
+    );
+    for terminal in slow {
+        let _ = terminal.join();
+    }
+}
+
+/// **A box's transcript is that of the session in its terminal, whatever else in the box writes a
+/// newer one** (SKEIN-2143), while the box runs and once it has stopped. The box's engine signal
+/// names the session.
+///
+/// **What would make this fail:** the newest file taken, which a `claude -p` in the box writes; or an
+/// engine that stopped long before the newest was written still believed, which is a session whose mod
+/// did not load.
+#[test]
+fn a_boxs_transcript_is_the_one_of_the_session_in_its_terminal() {
+    let home = token_home("terminal-transcript");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::write(
+        home.join("places/web-main.json"),
+        r#"{"sandbox":"skein-fleet","ns_pid":0,"home":"","tree":""}"#,
+    )
+    .unwrap();
+    let records = skein::state::boxes::projects(home.path(), "web-main").join("-tree");
+    std::fs::create_dir_all(&records).unwrap();
+    let ago = |secs: u64| std::time::SystemTime::now() - Duration::from_secs(secs);
+    for (session, words, secs) in [
+        ("in-the-terminal", "ship it", 600),
+        ("a-helper", "sum up", 300),
+    ] {
+        let line = serde_json::json!({"type": "user", "timestamp": "2026-12-27T05:00:00Z",
+            "promptId": session, "message": {"content": words}});
+        let at = records.join(format!("{session}.jsonl"));
+        std::fs::write(&at, format!("{line}\n")).unwrap();
+        let file = std::fs::File::options().write(true).open(&at).unwrap();
+        file.set_modified(ago(secs)).unwrap();
+    }
+    let beat = |secs: i64| {
+        let seen = (chrono::Utc::now() - chrono::Duration::seconds(secs)).to_rfc3339();
+        let said = serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
+            "state": "waiting", "at": seen, "seen": seen, "session": "in-the-terminal"});
+        std::fs::write(engine_report(&home, "web-main"), said.to_string()).unwrap();
+    };
+    beat(0);
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let shown = |route: &str, key: &str| {
+        let (code, body) = http_get(&addr, &format!("/api/boxes/web-main/{route}"));
+        assert_eq!(code, 200, "{body}");
+        let json = &body[body.find("\r\n\r\n").unwrap()..];
+        let json = &json[json.find('{').unwrap()..=json.rfind('}').unwrap()];
+        let said: serde_json::Value = serde_json::from_str(json).unwrap();
+        said[key].as_str().unwrap_or_default().to_string()
+    };
+    for (when, secs, session) in [
+        ("while it runs", 0, "in-the-terminal"),
+        ("once it has stopped", 280, "in-the-terminal"),
+        ("after a session with no mod", 500, "a-helper"),
+    ] {
+        beat(secs);
+        assert_eq!(shown("transcript", "session"), session, "{when}");
+        assert_eq!(
+            shown("transcript?before=2026-12-27T06:00:00Z", "session"),
+            session,
+            "what led up to a moment, {when}"
+        );
+        assert_eq!(shown("transcript/search?q=i", "current"), session, "{when}");
+    }
 }

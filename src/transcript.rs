@@ -42,7 +42,7 @@ pub struct TranscriptView {
     /// The record's session id — its file name without `.jsonl`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub session: String,
-    /// true when this is the box's newest record, the one its agent is writing
+    /// true when this is the record of the session the box runs ([`current_record`])
     pub current: bool,
     /// size of the record on disk
     pub size: u64,
@@ -329,7 +329,7 @@ fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptM
 
 /// Read a fleet box's conversation straight off the host.
 ///
-/// The box binds `~/.claude/projects` in from `box_state`, so the newest record under it is the same
+/// The box binds `~/.claude/projects` in from `box_state`, so the record under it is the same
 /// file the agent is writing — live, with no `sbx exec` in the way, and readable whether the box is
 /// running, stopped, or its whole sandbox is gone.
 ///
@@ -345,14 +345,9 @@ fn read_host_transcript(
 ) -> Result<TranscriptView, String> {
     use std::io::{Read, Seek, SeekFrom};
     let records = session_records(&box_records(name));
-    // Newest by mtime, across every project slug: a box has one tree, but a rebuilt box can carry an
-    // older slug beside the current one, and "most recently written" is what the agent is using.
-    let newest = records
-        .iter()
-        .max_by_key(|(_, mtime)| *mtime)
-        .map(|(path, _)| path.clone());
+    let current = current_record(name, &records);
     let chosen = match session {
-        None => newest.clone(),
+        None => current.clone(),
         Some(id) => records
             .iter()
             .filter(|(path, _)| session_of(path) == id)
@@ -436,7 +431,7 @@ fn read_host_transcript(
     Ok(TranscriptView {
         path: path.to_string_lossy().into_owned(),
         session: session_of(&path),
-        current: newest.as_ref() == Some(&path),
+        current: current.as_ref() == Some(&path),
         size,
         scanned: (buf.len() as u64).min(size),
         from,
@@ -490,8 +485,8 @@ fn empty_view(note: &str) -> TranscriptView {
 /// `<slug>/<session>/subagents/agent-*.jsonl` (the layout `crate::usage` documents, which counts
 /// them, as spend must). This walk stops at the slug, because a subagent that is running, or has
 /// just finished, writes the newest file in the tree: the Transcript tab, "what led up to this" and
-/// search each pick the newest record by mtime, and would open the subagent's turn in place of the
-/// box's own conversation. Measured on this box: one session record under the slug and 841
+/// search open the newest record where the box's engine names none ([`current_record`]), and would
+/// open the subagent's turn in place of the box's own conversation. Measured on this box: one session record under the slug and 841
 /// subagent records below it. Search's `all` reads every session the same way, and so
 /// no subagent's record: what a subagent said reaches the conversation as its result.
 ///
@@ -625,7 +620,7 @@ pub const BEFORE_MAX_STEPS: usize = 50;
 /// for the Inbox's "Leading up to this" (SKEIN-1590). The main thread only: a subagent's chatter is
 /// not a step the box took in front of the person.
 ///
-/// Read off the host like [`search_transcript`], from the newest record, and for the same reason
+/// Read off the host like [`search_transcript`], from the same record, and for the same reason
 /// only for a fleet box: the window has to reach back past whatever came after `before`, and only
 /// the host side can seek. It reads the tail and doubles it until it holds `steps` messages older
 /// than `before`, or the whole record, or [`TRANSCRIPT_MAX_BYTES`]. Every line in the window is
@@ -651,11 +646,7 @@ pub fn read_transcript_before(
             "what led up to a moment is read from a fleet box's record, and this box keeps its record inside itself",
         ));
     }
-    let Some(path) = session_records(&box_records(name))
-        .into_iter()
-        .max_by_key(|(_, mtime)| *mtime)
-        .map(|(path, _)| path)
-    else {
+    let Some(path) = current_record(name, &session_records(&box_records(name))) else {
         return Ok(empty_view(
             "no conversation record found for this box yet — the agent writes one as it runs",
         ));
@@ -751,7 +742,7 @@ pub fn read_transcript_before(
 ///
 /// `None` when it cannot be said: a runtime other than Claude, a box whose record is not on the
 /// host, no record, or a window of [`TRANSCRIPT_MAX_BYTES`] that is all after `since` and holds no
-/// turn of its own to compare with. The newest **session** record only, `<slug>/<session>.jsonl`:
+/// turn of its own to compare with. The box's own **session** record only, `<slug>/<session>.jsonl`:
 /// a subagent's record beside it, `<session>/subagents/agent-*.jsonl`, is not the box's turn, and a
 /// session record that begins after `since` is a new session, which is moving on.
 pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Option<bool> {
@@ -762,10 +753,7 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
     }
     let name = &name;
     let root = box_records(name);
-    let path = session_records(&root)
-        .into_iter()
-        .max_by_key(|(_, mtime)| *mtime)
-        .map(|(path, _)| path)?;
+    let path = current_record(name, &session_records(&root))?;
     let (mut file, meta) = open_record(&path).ok()?;
     let size = meta.len();
     let mut bytes = 256 * 1024u64;
@@ -839,7 +827,7 @@ pub fn session_ended(name: &str, session: &str) -> Option<bool> {
     if session.is_empty() {
         return None;
     }
-    let (running, beating) = ENGINE_SESSION.get()?(name)?;
+    let (running, beating, _) = ENGINE_SESSION.get()?(name)?;
     match (running.is_empty(), beating) {
         (true, _) => None,
         (false, true) => Some(running != session),
@@ -856,8 +844,44 @@ pub fn session_ended(name: &str, session: &str) -> Option<bool> {
 /// server, no session is ever read as ended, and only [`moved_on_since`] marks an answer late.
 pub static ENGINE_SESSION: std::sync::OnceLock<EngineSession> = std::sync::OnceLock::new();
 
-/// [`ENGINE_SESSION`]'s reader: box name in, the session its engine names and whether it beats out.
-pub type EngineSession = fn(&str) -> Option<(String, bool)>;
+/// [`ENGINE_SESSION`]'s reader: box name in, what its engine says of its session out.
+pub type EngineSession = fn(&str) -> Option<NamedSession>;
+
+/// The session a box's engine names, whether it beats, and when it last did. It is the one in the
+/// box's terminal: no other session of the box writes that signal (attention.ts, "One writer").
+pub type NamedSession = (String, bool, Option<std::time::SystemTime>);
+
+/// **The record of the session the box runs, or last ran** (SKEIN-2143): the one its engine names.
+/// A `claude -p` in the box, or one a person runs in its shell, is a session with a record beside it,
+/// and the newer file as long as it writes. With no engine signal, or a session named that has no
+/// record yet, the most recently written, across every project slug: a rebuilt box can carry an older
+/// slug beside the current one.
+fn current_record(
+    name: &Name,
+    records: &[(std::path::PathBuf, std::time::SystemTime)],
+) -> Option<std::path::PathBuf> {
+    let named = ENGINE_SESSION.get().and_then(|of| of(name.as_str()));
+    chosen_record(named, records)
+}
+
+/// How long after an engine's last beat something may still be written while its session runs.
+const STILL_ITS: Duration = Duration::from_secs(90);
+
+/// [`current_record`]'s choice. An engine that stopped beating names the box's last session only
+/// while nothing was written well after it: a session whose mod did not load says nothing.
+fn chosen_record(
+    named: Option<NamedSession>,
+    records: &[(std::path::PathBuf, std::time::SystemTime)],
+) -> Option<std::path::PathBuf> {
+    let newest = records.iter().max_by_key(|(_, at)| *at)?;
+    let named = named
+        .filter(|(_, beats, seen)| *beats || seen.is_some_and(|at| newest.1 <= at + STILL_ITS))
+        .and_then(|(session, ..)| {
+            let of_it = records.iter().filter(|(p, _)| session_of(p) == session);
+            of_it.max_by_key(|(_, at)| *at)
+        });
+    Some(named.unwrap_or(newest).0.clone())
+}
 
 /// **Whether an answer to what box `name` asked at `asked` (RFC 3339), from agent session
 /// `session`, comes late** (SKEIN-1566, TARGET 2d): the session that asked has ended
@@ -956,11 +980,11 @@ pub struct SearchHit {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TranscriptSearch {
-    /// Newest first: the newest session first, and the newest message first within each.
+    /// The session the box runs first, then the newest; and the newest message first within each.
     pub hits: Vec<SearchHit>,
     /// true when there were more matches than [`SEARCH_MAX_HITS`]
     pub capped: bool,
-    /// the newest record's session id, so a result can say "this session"
+    /// the id of the session the box runs ([`current_record`]), so a result can say "this session"
     pub current: String,
     /// how many records were read, and how many were left unread by [`SEARCH_MAX_SCAN`]
     pub sessions: usize,
@@ -970,7 +994,7 @@ pub struct TranscriptSearch {
 }
 
 /// Search a box's conversation for `query`: case-insensitive plain text, in `who`'s messages, in
-/// its newest session or — `all` — in every session it has. Only what the Transcript tab shows as
+/// the session it runs or — `all` — in every session it has. Only what the Transcript tab shows as
 /// text is read: tool calls, their output and thinking are not.
 ///
 /// Reads the same tree [`read_transcript`] does, the same way: off the host, through
@@ -1009,11 +1033,10 @@ pub fn search_transcript(
         ));
     }
     let mut records = session_records(&box_records(name));
-    records.sort_by_key(|r| std::cmp::Reverse(r.1));
-    let current = records
-        .first()
-        .map(|(p, _)| session_of(p))
-        .unwrap_or_default();
+    let of_the_box = current_record(name, &records);
+    // The box's own session first, then the newest.
+    records.sort_by_key(|(path, at)| (Some(path) != of_the_box.as_ref(), std::cmp::Reverse(*at)));
+    let current = of_the_box.as_deref().map(session_of).unwrap_or_default();
     if !all {
         records.truncate(1);
     }
@@ -1032,7 +1055,7 @@ pub fn search_transcript(
             out.capped = true;
             break;
         }
-        // The newest session is read whole whatever its size; an older one only while the budget
+        // The box's own session is read whole whatever its size; an older one only while the budget
         // lasts, and never begun past it.
         if i > 0 && budget == 0 {
             out.unread = records.len() - i;

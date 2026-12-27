@@ -741,7 +741,7 @@ impl<'h> Work<'h> {
 }
 
 /// `skein box-cgroup`: `--ceilings`, or `<box> <pid> <limits>`. Always exits 0, having said on
-/// stderr whatever was not written, and for a box printed its state on stdout.
+/// stderr, as notices, whatever was not written, and for a box printed its state on stdout.
 pub fn run(args: &[String]) -> ! {
     let named = Named::from_env();
     let mut kernel = Kernel::over(&named.mount);
@@ -766,7 +766,7 @@ pub fn run(args: &[String]) -> ! {
     let said = std::mem::take(&mut work.said);
     let mut err = std::io::stderr().lock();
     for line in said {
-        let _ = writeln!(err, "{line}");
+        let _ = writeln!(err, "{}", crate::place::notice(&line));
     }
     if let Some(state) = state {
         println!("{state}");

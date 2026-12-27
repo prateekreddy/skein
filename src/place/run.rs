@@ -31,6 +31,35 @@ pub fn step_named(line: &str) -> Option<&str> {
     (!words.is_empty() && words.chars().count() <= 80).then_some(words)
 }
 
+/// **How a script marks a line on stderr that is worth saying and is not why it failed**: the line
+/// begins with this ([`notice`]). Whoever writes a line knows which it is, so it is said there, and a
+/// failed script's reason is told from its notices by the mark alone ([`reason_of`]), never by what
+/// a line says.
+pub const NOTICE_MARK: &str = "skein-notice: ";
+
+/// `text` as a notice: each of its lines marked.
+pub fn notice(text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(|l| format!("{NOTICE_MARK}{l}")).collect();
+    lines.join("\n")
+}
+
+/// Why a script failed, from what it wrote to stderr: what is not a notice first, so that a reader of
+/// one line has the reason, then the notices, without their mark. The steps it named are left out.
+pub(crate) fn reason_of(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let (notices, reason): (Vec<&str>, Vec<&str>) = text
+        .lines()
+        .filter(|l| step_named(l).is_none())
+        .partition(|l| l.starts_with(NOTICE_MARK));
+    let bare = notices.iter().map(|l| &l[NOTICE_MARK.len()..]);
+    let all: Vec<&str> = reason.into_iter().chain(bare).collect();
+    all.join("\n").trim().to_string()
+}
+
+/// The most of what a script had said that is kept when it ran out of time: its end, which is where
+/// it was.
+const SAID_BY_THEN: usize = 2000;
+
 impl Place {
     fn command(&self, script: &str) -> Command {
         // The one place a fleet-scope command is turned into a process, and therefore the one place
@@ -74,13 +103,7 @@ impl Place {
         let out = crate::util::output_with_timeout_watched(&mut command, timeout, &mut see)
             .map_err(|why| format!("the crossing: {why}"))?;
         if !out.status.success() {
-            let detail = String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .filter(|l| step_named(l).is_none())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_string();
+            let detail = reason_of(&out.stderr);
             return Err(if detail.is_empty() {
                 format!("the crossing exited {}", out.status)
             } else {
@@ -139,9 +162,15 @@ impl Place {
     /// transport between the caller and the command.
     pub fn bytes(&self, script: &str, timeout: Duration) -> Result<Vec<u8>, String> {
         let mut command = self.command(script);
-        let out = bounded_output(&mut command, "the crossing", timeout)?;
+        let out =
+            crate::util::output_or_what_it_said(&mut command, timeout).map_err(|gave_up| {
+                let said = crate::util::keep_tail(&reason_of(&gave_up.said), SAID_BY_THEN);
+                format!("the crossing: {}\n{said}", gave_up.why)
+                    .trim_end()
+                    .to_string()
+            })?;
         if !out.status.success() {
-            let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let detail = reason_of(&out.stderr);
             return Err(if detail.is_empty() {
                 format!("the crossing exited {}", out.status)
             } else {
@@ -566,6 +595,38 @@ mod tests {
             !why.contains("start"),
             "a crossing that ran out of time was reported as one that did not start: {why}"
         );
+    }
+
+    /// **A failed script's reason comes before the notices it gave first, and one that ran out of time
+    /// says what it had said** (SKEIN-2143). A box's row shows one line of either.
+    ///
+    /// What makes it fail: stderr handed on in the order it was written; a mark or a step left in; or a
+    /// crossing given up answering only that it was.
+    #[test]
+    fn a_failed_script_gives_its_reason_first_and_a_slow_one_what_it_had_said() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        pins.set("SKEIN_HOME", dir.join("home"));
+        let here = sandbox_itself("skein-fleet");
+        let says = format!(
+            "printf '%s\\n' {} '{STEP_MARK}two' 'bwrap: no' 'and why' >&2; ",
+            crate::util::sh_quote(&notice("skein: no ceiling\nskein: uncovered"))
+        );
+        let run = |then: &str, timeout: Duration| {
+            let script = format!("{says}{then}");
+            let _stood_in = seam::install(Box::new(move |_: &[String]| {
+                Some(vec!["sh".to_string(), "-c".to_string(), script.clone()])
+            }));
+            here.exec("true", timeout).expect_err("the script fails")
+        };
+        let reason = "bwrap: no\nand why\nskein: no ceiling\nskein: uncovered";
+        assert_eq!(run("exit 1", Duration::from_secs(30)), reason);
+        let slow = run("exec sleep 60", Duration::from_secs(3));
+        let (first, rest) = slow.split_once('\n').unwrap_or((&slow, ""));
+        assert!(first.contains("did not finish within 3s"), "{slow}");
+        assert_eq!(rest, reason);
     }
 
     /// **A crossing that outruns its deadline loses the work, not only the shell in front of it.**

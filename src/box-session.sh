@@ -224,7 +224,8 @@ drop_new() {
 limits_state=$(env "${box_cgroup_env[@]}" "SKEIN_FLEET_LIMITS=$fleet_limits" \
   "$skein_exec" box-cgroup "$box" "$$" "$limits") && [ -n "$limits_state" ] || {
   limits_state="uncapped could-not-join-cgroup"
-  echo "skein: $box could not join its cgroup; it runs without a memory ceiling" >&2
+  # Marked as a notice, which a start that fails is not explained by (NOTICE_MARK in place/run.rs).
+  echo "skein-notice: skein: $box could not join its cgroup; it runs without a memory ceiling" >&2
 }
 unset box_cgroup_env
 open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
