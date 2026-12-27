@@ -338,8 +338,14 @@ fn a_running_box_moves_through_a_cut_link_and_a_stopped_server() {
     m.move_it();
     m.half_sent();
     m.link.cut();
+    let cut = Instant::now();
     let pr = m.ended();
     assert_eq!(pr["stage"], "failed", "{pr}");
+    let took = cut.elapsed();
+    assert!(
+        took < Duration::from_secs(30),
+        "it stood still for {took:?}"
+    );
     assert!(
         pr["said"]
             .as_str()

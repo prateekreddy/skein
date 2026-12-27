@@ -143,10 +143,10 @@ impl Link {
         self.send_while(route, len, write, &mut || Ok(()))
     }
 
-    /// [`Link::send`], waiting for the answer only while `go_on` says so: it is asked every [`LOOK`],
-    /// and its `Err` ends the wait and is what is answered. A connection that died without a word
-    /// reads as one that has not answered yet, so a long wait needs something else to say that it is
-    /// over.
+    /// [`Link::send`], waiting only while `go_on` says so, for the answer and for the far machine to
+    /// take more of the body: it is asked every [`LOOK`] of such a wait, and its `Err` ends the wait
+    /// and is what is answered. A connection that died without a word reads as one that has not
+    /// answered yet, so a long wait for the answer needs something else to say that it is over.
     pub fn send_while(
         &mut self,
         route: &Route,
@@ -200,7 +200,8 @@ pub type GoOn<'a> = &'a mut dyn FnMut() -> Result<(), String>;
 /// How often a wait is asked whether to go on.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// How long connecting may take, and each step of the handshake and of writing a request.
+/// How long connecting may take, and each step of the handshake and of writing a request
+/// ([`Upload`]).
 const CONNECT: Duration = Duration::from_secs(5);
 const STEP: Duration = Duration::from_secs(15);
 
@@ -297,11 +298,21 @@ impl Open {
              {PROTOCOL_HEADER}: {PROTOCOL}\r\n\r\n",
             route.path
         );
-        self.tls
+        self.tls.sock.set_write_timeout(Some(LOOK)).ok();
+        let mut upload = Upload {
+            tls: &mut self.tls,
+            go_on: &mut *go_on,
+            over: None,
+        };
+        let sent = upload
             .write_all(head.as_bytes())
-            .and_then(|_| write(&mut self.tls))
-            .and_then(|_| self.tls.flush())
-            .map_err(|e| format!("{at} stopped answering: {e}"))?;
+            .and_then(|_| write(&mut upload))
+            .and_then(|_| upload.flush());
+        if let Err(e) = sent {
+            return Err(upload
+                .over
+                .unwrap_or_else(|| format!("{at} stopped answering: {e}")));
+        }
         let look = LOOK.min(route.wait);
         self.tls.sock.set_read_timeout(Some(look)).ok();
         let mut heard = Instant::now();
@@ -330,6 +341,84 @@ impl Open {
                 Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
             }
         }
+    }
+}
+
+/// A request on its way to the far machine, which may stop taking it: its hanging up, `go_on`
+/// saying no, and nothing taken for [`STEP`] each end the write that waits.
+///
+/// Not rustls' own `Stream`: when a write times out that one reads, takes the end of what the far
+/// machine says for progress, and writes again. A far end that hung up with its window shut is only
+/// probed by the kernel, so a move whose link was cut then stood still for 92 s (SKEIN-2150).
+struct Upload<'a, 'g> {
+    tls: &'a mut rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    go_on: GoOn<'g>,
+    /// What `go_on` said when it ended the write.
+    over: Option<String>,
+}
+
+impl Upload<'_, '_> {
+    /// Nothing was taken since `since`: whether to try again.
+    fn wait(&mut self, since: Instant) -> std::io::Result<()> {
+        if self.hung_up()? {
+            return Err(std::io::Error::new(ErrorKind::BrokenPipe, "it hung up"));
+        }
+        if let Err(why) = (self.go_on)() {
+            self.over = Some(why.clone());
+            return Err(std::io::Error::other(why));
+        }
+        if since.elapsed() >= STEP {
+            let said = format!("it took nothing for {} seconds", STEP.as_secs());
+            return Err(std::io::Error::new(ErrorKind::TimedOut, said));
+        }
+        Ok(())
+    }
+
+    /// Whether the far machine has said its last. What it said before that is read on the way, as
+    /// the end comes after it.
+    fn hung_up(&mut self) -> std::io::Result<bool> {
+        let (conn, sock) = (&mut self.tls.conn, &mut self.tls.sock);
+        sock.set_nonblocking(true)?;
+        let mut ended = Ok(false);
+        while conn.wants_read() {
+            match conn.read_tls(sock) {
+                Ok(0) => ended = Ok(true),
+                Ok(_) => match conn.process_new_packets() {
+                    Ok(said) if said.peer_has_closed() => ended = Ok(true),
+                    Ok(_) => continue,
+                    Err(e) => ended = Err(std::io::Error::new(ErrorKind::InvalidData, e)),
+                },
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => ended = Err(e),
+            }
+            break;
+        }
+        sock.set_nonblocking(false)?;
+        ended
+    }
+}
+
+impl Write for Upload<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.flush()?;
+        self.tls.conn.writer().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut since = Instant::now();
+        while self.tls.conn.wants_write() {
+            match self.tls.conn.write_tls(&mut self.tls.sock) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(_) => since = Instant::now(),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    self.wait(since)?
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -391,6 +480,44 @@ pub(crate) mod tests {
     /// A paired machine called `mini-01` on loopback, recorded in `home`, whose machine port is
     /// `answers`, saying it speaks `protocol`.
     pub(crate) fn stand_in(home: &Path, protocol: Option<u32>, answers: Answers) -> Peer {
+        let answers = Arc::new(Mutex::new(answers));
+        port(home, move |mut tls| {
+            while let Some((path, body)) = request(&mut tls) {
+                let Some((status, said)) = answers.lock().unwrap()(&path, &body) else {
+                    return;
+                };
+                let speaks = protocol
+                    .map(|n| format!("{PROTOCOL_HEADER}: {n}\r\n"))
+                    .unwrap_or_default();
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\n{speaks}Content-Length: {}\r\n\r\n",
+                    said.len()
+                );
+                let _ = tls.write_all(&[head.as_bytes(), &said].concat());
+            }
+        })
+    }
+
+    /// [`stand_in`], whose machine port takes the first bytes of a request and then none, and
+    /// `hangs_up` or stays. Its window is shut and its end stays open either way, which is how the
+    /// kernel keeps a connection whose far end closed while it was full.
+    pub(crate) fn takes_no_more(home: &Path, hangs_up: bool) -> Peer {
+        port(home, move |mut tls| {
+            let _ = tls.read(&mut [0]);
+            // Long enough that all it can hold has come.
+            std::thread::sleep(Duration::from_millis(500));
+            if hangs_up {
+                let _ = tls.sock.shutdown(std::net::Shutdown::Write);
+            }
+            std::thread::sleep(Duration::from_secs(120));
+        })
+    }
+
+    type Served = rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>;
+
+    /// A paired machine recorded in `home`, each connection to whose machine port is `served` on a
+    /// thread of its own.
+    fn port(home: &Path, served: impl Fn(Served) + Send + Sync + 'static) -> Peer {
         let far = crate::testutil::tempdir();
         let dir = crate::state::home::machine(&far);
         std::fs::create_dir_all(&dir).unwrap();
@@ -408,26 +535,12 @@ pub(crate) mod tests {
         };
         let record = crate::state::home::machine(home).join("peers.json");
         crate::jobs::write_json(&record, &[&peer]).unwrap();
-        let answers = Arc::new(Mutex::new(answers));
+        let served = Arc::new(served);
         std::thread::spawn(move || {
             for sock in listener.incoming().flatten() {
                 let conn = rustls::ServerConnection::new(config.clone()).unwrap();
-                let (mut tls, answers) = (rustls::StreamOwned::new(conn, sock), answers.clone());
-                std::thread::spawn(move || {
-                    while let Some((path, body)) = request(&mut tls) {
-                        let Some((status, said)) = answers.lock().unwrap()(&path, &body) else {
-                            return;
-                        };
-                        let speaks = protocol
-                            .map(|n| format!("{PROTOCOL_HEADER}: {n}\r\n"))
-                            .unwrap_or_default();
-                        let head = format!(
-                            "HTTP/1.1 {status} X\r\n{speaks}Content-Length: {}\r\n\r\n",
-                            said.len()
-                        );
-                        let _ = tls.write_all(&[head.as_bytes(), &said].concat());
-                    }
-                });
+                let (tls, served) = (rustls::StreamOwned::new(conn, sock), served.clone());
+                std::thread::spawn(move || served(tls));
             }
         });
         peer
