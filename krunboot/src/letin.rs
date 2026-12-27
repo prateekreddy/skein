@@ -501,7 +501,9 @@ mod tests {
         assert!(r.host().contains("by another program"), "{}", r.host());
 
         // A warden's answer to a caller it does not know (`Warden::serve`, warden/src/serve.rs).
+        other.set_nonblocking(true).unwrap();
         drop(other.accept());
+        other.set_nonblocking(false).unwrap();
         let warden = std::thread::spawn(move || {
             let (mut s, _) = other.accept().unwrap();
             assert!(s.read(&mut [0u8; 64]).unwrap() > 0);
