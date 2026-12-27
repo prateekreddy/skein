@@ -33,7 +33,9 @@ const PASSES: u64 = 36;
 /// board is two seconds, so this is before the next.
 const AFTER_ROW: Duration = Duration::from_secs(1);
 
-/// Inboxes sent a minute.
+/// Inboxes sent a minute. One a turn, 30, though a look follows every turn: what it finds here is
+/// what it found before. Checks that list the boxes in the board's order send 60, the same faults
+/// in another order each time.
 const INBOXES: f64 = 45.0;
 
 /// The minute's end, when nothing changes: long enough for eight turns of the board.
@@ -125,17 +127,21 @@ impl Boxes {
         );
     }
 
+    fn engine(&self, i: usize, state: &str) {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.says(
+            i,
+            "mod.json",
+            serde_json::json!({"box": self.names[i], "from": "mod", "shape": "attention-1",
+                "state": state, "at": now, "seen": now, "session": format!("s-{i}")}),
+        );
+    }
+
     /// Box `i`'s `n`th change of state, with a turn's lines in its conversation.
     fn moves_on(&self, i: usize, n: usize, payload: &str) {
         let now = chrono::Utc::now().to_rfc3339();
         let name = &self.names[i];
-        let state = ["working", "permission", "working", "waiting"][n % 4];
-        self.says(
-            i,
-            "mod.json",
-            serde_json::json!({"box": name, "from": "mod", "shape": "attention-1", "state": state,
-                "at": now, "seen": now, "session": format!("s-{i}")}),
-        );
+        self.engine(i, ["working", "permission", "working", "waiting"][n % 4]);
         self.turn(i, name);
         self.says(
             i,
@@ -273,7 +279,11 @@ fn a_server_with_busy_boxes_reads_the_fleet_twice_a_turn() {
     stop.store(true, Relaxed);
     work.join().unwrap();
 
-    // Nothing changes now, once the last change has been told.
+    // Nothing changes now, once the last change has been told: each box has just said it waits, so
+    // none is taken for one that has stopped reporting.
+    for i in 0..BOXES {
+        boxes.engine(i, "waiting");
+    }
     std::thread::sleep(Duration::from_secs(5));
     let (quiet, looks) = (page.len(), passes(&addr)["boxes-check"]);
     std::thread::sleep(QUIET);
