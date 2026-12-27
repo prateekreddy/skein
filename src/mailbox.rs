@@ -782,12 +782,6 @@ pub fn one_line_cut(question: &str) -> String {
     }
 }
 
-/// [`one_line_cut`], written as a JSON string, so a `"` in the box's own words cannot end the
-/// quote early in the body a person reads.
-pub fn quoted_question(question: &str) -> String {
-    serde_json::to_string(&one_line_cut(question)).unwrap_or_else(|_| "\"\"".into())
-}
-
 /// The kind of a message the owner typed to a box in the Inbox (SKEIN-2085), which wakes an idle
 /// agent (`OWNER_WORDS_KIND` in src/plugin/hooks/wake.ts).
 pub const OWNER_WORDS_KIND: &str = "message";
@@ -2428,25 +2422,24 @@ mod tests {
         );
     }
 
-    /// **The question an answer quotes is one line, cut, and a JSON string**, so the box's own `"`
-    /// or line break cannot end the quote or the line (SKEIN-1634).
+    /// **The question an answer quotes is one line, cut**, so the box's own line break cannot end the
+    /// line (SKEIN-1634).
     ///
-    /// What would make it fail: `quoted_question` quoting the text raw (the `"` and the line
-    /// break are kept as they are), not making white space one space, or not cutting at
-    /// [`QUOTE_MAX`].
+    /// What would make it fail: `one_line_cut` keeping the line break, not making white space one
+    /// space, or not cutting at [`QUOTE_MAX`].
     #[test]
-    fn an_answer_quotes_its_question_as_one_cut_json_string() {
+    fn an_answer_quotes_its_question_as_one_cut_line() {
         assert_eq!(
-            quoted_question("keep the \"old\"\n  table?\\"),
-            r#""keep the \"old\" table?\\""#
+            one_line_cut("keep the \"old\"\n  table?"),
+            "keep the \"old\" table?"
         );
-        let long = quoted_question(&"é".repeat(QUOTE_MAX + 5));
-        assert_eq!(long, format!("\"{}…\"", "é".repeat(QUOTE_MAX)));
         assert_eq!(
-            quoted_question(&"é".repeat(QUOTE_MAX)),
-            format!("\"{}\"", "é".repeat(QUOTE_MAX))
+            one_line_cut(&"é".repeat(QUOTE_MAX + 5)),
+            format!("{}…", "é".repeat(QUOTE_MAX))
         );
+        assert_eq!(one_line_cut(&"é".repeat(QUOTE_MAX)), "é".repeat(QUOTE_MAX));
     }
+
     /// **An answer told in an older sentence, or quoting no question, is kept and not told
     /// again** (SKEIN-1517). Inboxes hold answers whose fields were added under the sentence they
     /// were first told in, and the oldest question answers quoted no question; [`write_answer`]

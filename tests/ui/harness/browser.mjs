@@ -173,17 +173,16 @@ export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS, putBack = 
 export function seeing(page, { within = 5000 } = {}) {
   return async function mustSee(sel, why) {
     const deadline = Date.now() + within;
-    let el = null;
+    const at = page.locator(sel).first();
     for (;;) {
-      el = await page.$(sel);
-      const box = el && (await el.boundingBox().catch(() => null));
-      if (box && box.width > 0 && box.height > 0) return page.locator(sel).first();
+      // Playwright's own answer: a box with a size, and not `visibility: hidden`.
+      if (await at.isVisible()) return at;
       if (Date.now() >= deadline) break;
       await page.waitForTimeout(50);
     }
-    if (!el) throw new Error(`${why}: no element matches ${sel} (waited ${within}ms)`);
+    if (!(await at.count())) throw new Error(`${why}: no element matches ${sel} (waited ${within}ms)`);
     throw new Error(
-      `${why}: ${sel} is in the DOM but not visible (zero box after ${within}ms) — a CSS rule is hiding it`);
+      `${why}: ${sel} is in the DOM but not visible after ${within}ms — a CSS rule is hiding it`);
   };
 }
 

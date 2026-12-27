@@ -61,13 +61,7 @@ REFUSES TO RUN RATHER THAN PASS QUIETLY, in every derivation it makes:
     answering a different question than the guards do — exit 2.
   * and the RUN has to have happened. cargo-nextest's `Summary` line is the positive evidence, and
     without it this reports **Unknown** and fails rather than reading an
-    all-clear into a silence (SKEIN-826). A `tools/gates.sh` exit code documented there as
-    neither-a-pass-nor-a-failure is reported as a REFUSAL and does NOT fail, because that is that
-    script's own contract — and WHICH codes those are is asked of that script rather than
-    remembered here (`tools/gates.sh --exit-codes`, SKEIN-945). This used to be the literal tuple
-    `(3, 4)`, which never learned about exit 5 or exit 6 and would have failed the build on either.
-    Deriving nothing, or a set with no refusals in it, would make every refusal a red again — so
-    that refuses too, like every other derivation above.
+    all-clear into a silence (SKEIN-826).
 
 A RUN THAT JUDGED ITS SKIPS MUST NOT READ GREEN OVER ITS FAILURES (SKEIN-1273). Under the switch a
 skip is a panic, so the run's exit status cannot tell a skip from a broken test, and this gate used
@@ -572,58 +566,6 @@ def attribute(root, path, lib):
     return None
 
 
-def non_verdict_codes(root):
-    """`{code: what it means}` — the `tools/gates.sh` exit codes that are refusals, read from it.
-
-    **This was a copy, and a copy of a set like this goes stale in one direction only: silently.**
-    It read `status in (3, 4)`, written when 3 and 4 were all there was. `tools/gates.sh` grew exit
-    5 (a gate's interpreter is missing, SKEIN-938) and exit 6 (a gate's artefacts are not on disk,
-    SKEIN-941), and this file learned about neither — so a run REFUSED at either fell through to
-    "the run reported on no test binary at all" and failed the build. That is the refusal rendered
-    as exactly the red it exists to prevent, one layer up from the defect, which is the shape those
-    codes were added to stop.
-
-    Adding `5, 6` here would have fixed today and been wrong again at 7. The tuple was the defect,
-    not its contents (SKEIN-945), so the set is asked of the script that owns it, whose header list
-    is where a person adding a refusal already writes one down.
-
-    Refuses rather than returning an empty set, like every other derivation in this file: a set
-    with no refusals in it turns every refusal back into a red, and "gates.sh never refuses" and
-    "I could not read what gates.sh refuses at" print the same nothing unless one of them says so.
-    """
-    path = os.path.join(root, "tools/gates.sh")
-    try:
-        proc = subprocess.run(
-            [path, "--exit-codes"],
-            cwd=root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-    except OSError as exc:
-        raise Refusal(f"cannot run `{path} --exit-codes`: {exc}") from exc
-    if proc.returncode != 0:
-        raise Refusal(
-            f"`tools/gates.sh --exit-codes` exited {proc.returncode} and said: "
-            f"{proc.stderr.strip() or '(nothing)'}"
-        )
-    codes = {}
-    for line in proc.stdout.splitlines():
-        parts = line.split("|", 2)
-        if len(parts) != 3 or not parts[0].isdigit():
-            raise Refusal(
-                f"`tools/gates.sh --exit-codes` printed a line this cannot read: {line!r}"
-            )
-        if parts[1] == "refused":
-            codes[int(parts[0])] = parts[2]
-    if not codes:
-        raise Refusal(
-            "`tools/gates.sh --exit-codes` named no refusal at all. Believing that would make "
-            "every refusal it can produce a build failure here, which is the whole of SKEIN-945."
-        )
-    return codes
-
-
 def run_suite(root):
     """`SKEIN_TESTS_NO_SKIP=1 tools/gates.sh run test` — the `test` gate's own command, not a copy.
 
@@ -733,10 +675,6 @@ def main(argv):
     caps = capabilities(root, consts)
     present = {t: probe(t, caps) for t in tools}
 
-    # Derived BEFORE the suite runs: a set this cannot read is worth knowing about in a second
-    # rather than after a full no-skip run (SKEIN-945).
-    refused = non_verdict_codes(root)
-
     missing = {b: [t for t in ts if not present[t]] for b, ts in declared.items()}
     hostable = sorted(b for b, m in missing.items() if not m)
     unhostable = sorted(b for b, m in missing.items() if m)
@@ -772,16 +710,11 @@ def main(argv):
         print(f"binaries this machine cannot fully host, report-only ({len(unhostable)}):")
         for b in unhostable:
             print(f"  {b} — missing {missing[b]}")
-        print()
-        print(
-            f"`tools/gates.sh` exit codes that are refusals rather than verdicts, read from its "
-            f"own header ({len(refused)}): {', '.join(str(c) for c in sorted(refused))}"
-        )
         return 0
 
     given = os.environ.get(FROM_ENV)
     if given:
-        # Judged, not run: `status` is no exit code of `tools/gates.sh`, so no refusal can match it.
+        # Judged, not run: there is no exit status.
         status, log, logpath = None, read_given_log(given), given
     else:
         status, log = run_suite(root)
@@ -800,41 +733,18 @@ def main(argv):
     # No test binary reported, so there is nothing to read a verdict out of — and the one thing
     # that must not happen here is reading an all-clear into that silence, which is what this step
     # did until SKEIN-826. It is a FAILURE: the switch asked for a run and did not get one.
-    #
-    # The exception is a code `tools/gates.sh` documents as neither a pass nor a failure. WHICH
-    # codes those are is read from that script (`non_verdict_codes`) and not remembered here, which
-    # is SKEIN-945: the literal `(3, 4)` that used to be on this line never learned about exit 5 or
-    # exit 6 and would have failed the build on either.
-    #
-    # `run` mode exits with the gate's own status, so it normally carries cargo's rather than any of
-    # them; they are honoured anyway, because the alternative is this gate deciding that a refusal
-    # is a red, one layer up from the defect it exists for.
-    if status in refused or binaries == 0:
-        if status in refused:
-            # **Said differently from the silence below it, and the difference is the point.** "the
-            # run reported on no test binary at all" tells a reader the switch asked for a run and
-            # did not get one, which sends them to the SUITE. A refusal is not that: gates.sh
-            # declined on purpose and named the missing interpreter, or the full disk. Wearing the
-            # Unknown wording, a deliberate refusal misdirects in the expensive direction.
-            out.append(f"**Refused, not run — `tools/gates.sh` exited {status} on purpose.**")
-            out.append(f"That script documents {status} as: {refused[status]}")
-            out.append(
-                "Neither a pass nor a failure, so this gate declines to make it one. Nothing here "
-                "is a statement about the suite — the refusal below says what stopped the run, "
-                "and that is what to act on."
-            )
-        else:
-            said = f"exit {status}" if status is not None else f"read from {logpath}"
-            out.append(f"**Unknown — the run reported on no test binary at all** ({said}).")
-            out.append(
-                "This is NOT an all-clear. The switch asked for a run with no skips and got no run."
-            )
+    if binaries == 0:
+        said = f"exit {status}" if status is not None else f"read from {logpath}"
+        out.append(f"**Unknown — the run reported on no test binary at all** ({said}).")
+        out.append(
+            "This is NOT an all-clear. The switch asked for a run with no skips and got no run."
+        )
         out.append("```")
         out += log.splitlines()[-20:]
         out.append("```")
         out.append(f"Full log: `{logpath}`")
         emit(out)
-        return 0 if status in refused else 1
+        return 1
 
     # A full gate run hands its log over too, and judges a skipped tier against its receipt's
     # allows (`judge_tiers`); the strict rule is for the run handed over without one, which is CI's.

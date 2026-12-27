@@ -11,6 +11,7 @@
 // - restarts.js posting other names than those shown, or not drawing the answer: "goes for the boxes
 //   it named".
 // - `rstTick` not running, or the Inbox's line not drawn: "counts down there and on the Inbox".
+// - Restart now sending nothing, or its answer not taken: "Restart now sends the restart".
 // - Cancel posting elsewhere, or the line left on the Inbox once the run is over: "Cancel ends it".
 // - `pressArchive` archiving without `repoArchiveAsk`: "Archive names the box with work running".
 //
@@ -55,12 +56,17 @@ await page.route("**/api/restarts/old", r => r.fulfill({ json: { boxes: [
 ] } }));
 const posts = [];
 // `quiet`: the server stops answering, so what still moves is the page's own count.
-let run = null, due = 0, quiet = false;
+let run = null, due = 0, quiet = false, refuseNow = false;
 await page.route(/\/api\/restarts(\/now|\/cancel)?$/, r => {
   const q = r.request();
   if (q.method() === "POST") {
     posts.push([new URL(q.url()).pathname, q.postDataJSON()]);
     const over = q.url().endsWith("/cancel");
+    if (q.url().endsWith("/now")) {
+      if (refuseNow) return r.fulfill({ status: 409, json: { error: "nothing is waiting" } });
+      run = { ...run, boxes: run.boxes.map(b => ({ ...b, state: b.state === "waiting" ? "restarting" : b.state })) };
+      return r.fulfill({ json: { run } });
+    }
     due = Date.now() + 100_000;
     run = { standing: !over, cancelled: over, boxes: [
       over ? { name: "acme-api", state: "cancelled", worked: true } : { name: "acme-api", state: "waiting", worked: true },
@@ -122,9 +128,24 @@ await check("the time counts down there and at the top of the Inbox", async () =
 await check("Cancel ends it: the Inbox lets it go, and Update says what had restarted", async () => {
   await page.locator('#inboxrestarts [data-rst="cancel"]').click();
   if (!(await until(async () => !(await visible("#inboxrestarts"))))) throw new Error("the Inbox still shows it");
-  if (posts[1][0] !== "/api/restarts/cancel") throw new Error(JSON.stringify(posts[1]));
+  if (posts.at(-1)[0] !== "/api/restarts/cancel") throw new Error(JSON.stringify(posts.at(-1)));
   await update();
   if (!(await until(async () => (await text("#updrestarts")) === "Cancelled. 1 box had already restarted."))) throw new Error(await text("#updrestarts"));
+});
+await check("Restart now sends the restart, says a refusal, and then has nothing left to press", async () => {
+  await page.locator("#updrestartall").click();
+  await page.locator('#updrestartask [data-rst="go"]').click();
+  const now = page.locator('#updrestarts [data-rst="now"]');
+  await now.waitFor();
+  refuseNow = true;
+  await now.click();
+  if (!(await until(() => visible("#updrestartsno")))) throw new Error("a refusal says nothing");
+  if (!(await text("#updrestartsno")).includes("nothing is waiting")) throw new Error(await text("#updrestartsno"));
+  if (posts.at(-1)[0] !== "/api/restarts/now") throw new Error(JSON.stringify(posts.at(-1)));
+  refuseNow = false;
+  await now.click();
+  if (!(await until(async () => (await now.count()) === 0))) throw new Error(`still offered: ${await text("#updrestarts")}`);
+  if (posts.filter(p => p[0] === "/api/restarts/now").length !== 2) throw new Error(JSON.stringify(posts));
 });
 await check("Archive names the box with work running, and stops nothing until it is confirmed", async () => {
   await page.evaluate(() => openRepo("acme"));

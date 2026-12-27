@@ -76,11 +76,6 @@ fn run_in_box(name: &str, workshop: bool, agent: &str, report: &str) -> String {
     }
     let said = fs::read_to_string(&report_path).unwrap_or_default();
     let _ = fs::remove_file(&report_path);
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     let _ = Command::new("tmux")
         .args([
             "-S",
@@ -91,16 +86,6 @@ fn run_in_box(name: &str, workshop: bool, agent: &str, report: &str) -> String {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
     said
 }
 
@@ -515,11 +500,6 @@ fn start_running(name: &str, sandbox_home: &Path, agent: &str, report: &str) -> 
 
 fn end_box(name: &str, anchor: u32) {
     forget_place(name);
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     let _ = Command::new("tmux")
         .args([
             "-S",
@@ -530,16 +510,6 @@ fn end_box(name: &str, anchor: u32) {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 }
 
 /// The links in a browsers directory, read from the sandbox's side without following any.

@@ -727,35 +727,13 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // The same rule with a worse failure: the box is not stopped but gone, and a gate serving its
     // last good answer leaves a destroyed box on the board for anyone to click.
     destroy_box(&skein::util::Name::new(name).unwrap()).expect("destroy the box");
-    // **The post-condition of a destroy, asked before the gate is.** `destroy_script` ends
-    // `rm -rf <root>/<name>; …; exit 0`, so a removal that failed — a straggler mount from the
-    // box's namespace is the way it can — is swallowed, and the box's directory is one of the two
-    // registers `fleet::live_box_names` and `place::local_liveness` both read. Without this the
-    // symptom is `Some(false)` where `None` was expected, sixty characters of Option that name
-    // neither the directory nor the removal. Asked with no wait: the removal is inside a script
-    // this call already waited for, so a directory still here is a defect and not a delay.
-    //
-    // **Except on a starved machine, which is the one thing it says (SKEIN-942).** Before its
-    // `rm -rf` the script waits on nothing but the clock: `namespace_sweep` gives the box's
-    // processes a fixed `sleep 2` after TERM and does not wait for the KILLed ones to be reaped,
-    // and `cgroup.kill` only signals. A machine that cannot run them in that time leaves a
-    // straggler holding the tree, and that read exactly like a broken removal in a loaded run.
+    // Asked with no wait: the removal is inside a script this call already waited for.
     let left = box_root(&skein::util::Name::new(name).unwrap());
-    if Path::new(&left).exists() {
-        panic!(
-            "{}",
-            common::unless_starved_at(
-                &common::loadavg_file(),
-                format!(
-                    "the destroy left {left} behind, so the box still reads as live to \
-                     `live_box_names` and to the sweep — the `rm -rf` in `destroy_script` failed \
-                     and its `exit 0` swallowed it"
-                ),
-                "whether the removal works on a machine that can run the box's teardown in the \
-                 two seconds `namespace_sweep` gives it"
-            )
-        );
-    }
+    assert!(
+        !Path::new(&left).exists(),
+        "the destroy said it was done and left {left} behind, so the box still reads as live to \
+         `live_box_names` and to the sweep"
+    );
     assert_eq!(
         fleet_liveness().get(name).copied(),
         None,

@@ -624,16 +624,6 @@ pub fn pty_freed() {
     let _ = producer().say.send(Tick::PtyFreed);
 }
 
-/// Everything as the producer last saw it.
-pub fn latest() -> Vec<BoxView> {
-    producer()
-        .latest
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_default()
-}
-
 /// Subscribe: what to start from — the board, the Inbox, the gauges and the reconcilers, each once
 /// the producer has one — and the ticks after it.
 ///

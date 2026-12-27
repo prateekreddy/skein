@@ -398,6 +398,82 @@ fn anchor_start(pid: u32) -> u64 {
         .unwrap_or_else(|| panic!("/proc/{pid}/stat has no start time: {stat}"))
 }
 
+/// A placement for `name` whose namespace a crossing can really enter, with `tree` as its home and
+/// its checkout. It lasts as long as what is returned.
+fn a_box_to_enter(home: &Path, tree: &Path, name: &str) -> Kid {
+    // The anchor the crossing guard checks, and the namespace the crossing actually enters. A bare
+    // `sleep` was enough while the hop stood in; a real `nsenter` needs a real user and mount
+    // namespace to join, so this is `bwrap` — the same thing a box is.
+    //
+    // `--dev-bind / /` so the namespace shares this filesystem: the write lands at a path this test
+    // can read back, which is what makes the body assertion possible from out here.
+    // `--die-with-parent` so killing the `Kid` below takes the inner process with it rather than
+    // orphaning it. `$SKEIN_HOME` rides in its environment so that if one ever did leak,
+    // `tests/ui/harness/leaks.mjs` would name it — a `sleep` says nothing about this fixture in its
+    // arguments, and the environment is the other half of that gate (SKEIN-687).
+    let anchor_at = home.join("anchor");
+    let bwrap_err = home.join("bwrap.err");
+    let anchor = Kid(Command::new("bwrap")
+        .args(["--dev-bind", "/", "/", "--die-with-parent", "--"])
+        .arg("bash")
+        .arg("-c")
+        .arg(format!("echo $$ > {}; exec sleep 300", anchor_at.display()))
+        .env("SKEIN_HOME", home)
+        .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
+        .stdout(Stdio::null())
+        // A FILE rather than `/dev/null`: a file holds no pipe open, so it costs nothing here and
+        // it is the only place bwrap's own refusal would be recorded.
+        .stderr(std::fs::File::create(&bwrap_err).expect("a file for bwrap's stderr"))
+        .spawn()
+        .expect("start a box-like namespace for the placement"));
+    // The pid INSIDE the namespace, not bwrap's own — `/proc/<it>/ns/user` is what the crossing
+    // joins, and bwrap's is this test's.
+    let ns_pid: u32 = {
+        let mut found = None;
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&anchor_at) {
+                if let Ok(pid) = text.trim().parse() {
+                    found = Some(pid);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        found.unwrap_or_else(|| {
+            let said = std::fs::read_to_string(&bwrap_err).unwrap_or_default();
+            panic!(
+                "the box-like namespace never reported its anchor; bwrap said: {}",
+                said.trim()
+            )
+        })
+    };
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/mnt").ok(),
+        std::fs::read_link(format!("/proc/{ns_pid}/ns/mnt")).ok(),
+        "the anchor is in this test's own namespace, so a crossing into it would prove nothing \
+         about entering a box"
+    );
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+
+    let places = home.join("places");
+    std::fs::create_dir_all(&places).unwrap();
+    std::fs::write(
+        places.join(format!("{name}.json")),
+        serde_json::json!({
+            "sandbox": "skein-fleet",
+            "ns_pid": ns_pid,
+            "home": tree.display().to_string(),
+            "tree": tree.display().to_string(),
+            "sock": home.join("box.sock").display().to_string(),
+            "generation": boot.trim(),
+            "ns_start": anchor_start(ns_pid),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    anchor
+}
+
 /// **The body streamed into a box rides the crossing's stdin, and is nowhere in that process's own
 /// `/proc/<pid>/cmdline`** (SKEIN-824). The third of the three payload-carrying spawns, and the
 /// only one no library test can ask about.
@@ -514,76 +590,8 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
         ),
     );
 
-    // The anchor the crossing guard checks, and the namespace the crossing actually enters. A bare
-    // `sleep` was enough while the hop stood in; a real `nsenter` needs a real user and mount
-    // namespace to join, so this is `bwrap` — the same thing a box is.
-    //
-    // `--dev-bind / /` so the namespace shares this filesystem: the write lands at a path this test
-    // can read back, which is what makes the body assertion possible from out here.
-    // `--die-with-parent` so killing the `Kid` below takes the inner process with it rather than
-    // orphaning it. `$SKEIN_HOME` rides in its environment so that if one ever did leak,
-    // `tests/ui/harness/leaks.mjs` would name it — a `sleep` says nothing about this fixture in its
-    // arguments, and the environment is the other half of that gate (SKEIN-687).
-    let anchor_at = home.join("anchor");
-    let bwrap_err = home.join("bwrap.err");
-    let _anchor = Kid(Command::new("bwrap")
-        .args(["--dev-bind", "/", "/", "--die-with-parent", "--"])
-        .arg("bash")
-        .arg("-c")
-        .arg(format!("echo $$ > {}; exec sleep 300", anchor_at.display()))
-        .env("SKEIN_HOME", home.path())
-        .stdout(Stdio::null())
-        // A FILE rather than `/dev/null`: a file holds no pipe open, so it costs nothing here and
-        // it is the only place bwrap's own refusal would be recorded.
-        .stderr(std::fs::File::create(&bwrap_err).expect("a file for bwrap's stderr"))
-        .spawn()
-        .expect("start a box-like namespace for the placement"));
-    // The pid INSIDE the namespace, not bwrap's own — `/proc/<it>/ns/user` is what the crossing
-    // joins, and bwrap's is this test's.
-    let ns_pid: u32 = {
-        let mut found = None;
-        for _ in 0..100 {
-            if let Ok(text) = std::fs::read_to_string(&anchor_at) {
-                if let Ok(pid) = text.trim().parse() {
-                    found = Some(pid);
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        found.unwrap_or_else(|| {
-            let said = std::fs::read_to_string(&bwrap_err).unwrap_or_default();
-            panic!(
-                "the box-like namespace never reported its anchor; bwrap said: {}",
-                said.trim()
-            )
-        })
-    };
-    assert_ne!(
-        std::fs::read_link("/proc/self/ns/mnt").ok(),
-        std::fs::read_link(format!("/proc/{ns_pid}/ns/mnt")).ok(),
-        "the anchor is in this test's own namespace, so a crossing into it would prove nothing \
-         about entering a box"
-    );
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-
     const BOX: &str = "thing-drop";
-    let places = home.join("places");
-    std::fs::create_dir_all(&places).unwrap();
-    std::fs::write(
-        places.join(format!("{BOX}.json")),
-        serde_json::json!({
-            "sandbox": "skein-fleet",
-            "ns_pid": ns_pid,
-            "home": tree.display().to_string(),
-            "tree": tree.display().to_string(),
-            "sock": home.join("box.sock").display().to_string(),
-            "generation": boot.trim(),
-            "ns_start": anchor_start(ns_pid),
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let _anchor = a_box_to_enter(&home, &tree, BOX);
 
     // `drop_dest` puts a dropped file under `/tmp/skein-drop-<batch>`, and the batch is the
     // client's to choose — so it is named the way `tests/common/mod.rs` names a scratch directory,
@@ -689,6 +697,81 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
         "the box was not handed the body on stdin, or not all of it"
     );
 
+    let _ = std::fs::remove_dir_all(&drop_dir);
+}
+
+/// **An attachment bigger than a request axum would buffer arrives whole, and one past skein's own
+/// limit is refused and leaves nothing in the box.**
+///
+/// What makes it fail: `api_upload` asking for its body whole (`Bytes`), which axum stops at 2 MB
+/// and answers 413; and `stream_upload` returning at the limit without `discard_partial`, which
+/// leaves the first bytes of a file nobody was told about.
+#[test]
+fn a_large_attachment_arrives_whole_and_one_past_the_limit_leaves_nothing() {
+    if !common::bwrap_works() {
+        return skip(
+            "bwrap cannot make a namespace here, so an upload has no box to be written into",
+        );
+    }
+    let home = token_home("bigupload");
+    let (tree, served_from) = (home.join("tree"), home.join("serverhome"));
+    for dir in [&tree, &served_from] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    const BOX: &str = "thing-big";
+    const CAP: usize = 4 * 1024 * 1024;
+    let _anchor = a_box_to_enter(&home, &tree, BOX);
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("HOME", &served_from)
+            .env("SKEIN_UPLOAD_CAP", CAP.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    // Named as the test above names its own, for the same sweep.
+    let batch = format!("bigupload-{}", std::process::id());
+    let drop_dir = PathBuf::from(format!("/tmp/skein-drop-{batch}"));
+    let send = |name: &str, body: &[u8]| {
+        http_post(
+            &addr,
+            &format!("/api/boxes/{BOX}/upload"),
+            &format!(
+                "Content-Type: application/octet-stream\r\nX-Skein-Name: {name}\r\n\
+                 X-Skein-Drop: {batch}\r\n"
+            ),
+            body,
+        )
+    };
+    // No two pages of it alike, so one lost or sent twice shows.
+    let large: Vec<u8> = (0..3 * 1024 * 1024u32 / 4)
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let (st, said) = send("clip.mp4", &large);
+    assert_eq!(st, 200, "a 3 MB attachment was refused: {said}");
+    let arrived = std::fs::read(drop_dir.join("clip.mp4")).expect("the attachment, in the box");
+    assert!(
+        arrived == large,
+        "{} bytes arrived of {}, or not the same ones",
+        arrived.len(),
+        large.len()
+    );
+
+    // One byte over, so the server has read all of it when it refuses and its answer is not lost
+    // to a connection closed on bytes it never took.
+    let (st, said) = send("runaway.bin", &vec![7u8; CAP + 1]);
+    assert_ne!(st, 200, "an attachment past the limit was taken: {said}");
+    assert!(
+        super::movestream::why_of(&said).contains("too large (cap 4 MB)"),
+        "{said}"
+    );
+    assert!(
+        !drop_dir.join("runaway.bin").exists(),
+        "what had arrived of an attachment that was refused is still in the box"
+    );
     let _ = std::fs::remove_dir_all(&drop_dir);
 }
 

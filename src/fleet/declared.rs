@@ -5,8 +5,7 @@ use super::*;
 
 /// Is this the workshop box — the one that may see every box's files and act at fleet scope?
 ///
-/// Ordinary boxes get a mount namespace that hides the other boxes' directories, and an empty file
-/// over the fleet agent's token. That is right for a box doing a repo's work and wrong for the box
+/// Ordinary boxes get a mount namespace that hides the other boxes' directories. That is right for a box doing a repo's work and wrong for the box
 /// used to debug and extend skein itself, which needs to read the fleet to be any use at all.
 ///
 /// **Off unless the file says exactly `1`.** Anything else — absent, empty, half-written, corrupted
@@ -68,9 +67,8 @@ pub fn allow_uncovered(name: &Name, on: bool) -> Result<(), String> {
 /// **Why it is a separate directory and not a file mode.** Four security-deciding answers used to
 /// live in `box_state`, beside the conversation, in a directory the box writes read-write:
 /// `privileged`, `git-scope`, `disk` and `identity`. From inside any box, `echo 1 > .../privileged`
-/// made it the workshop box at its next start — every isolation bind skipped and the fleet agent's
-/// token readable, which runs scripts as root at fleet scope and reaches every other box's
-/// credentials and conversations. `git-scope` was the same shape for the account-wide GitHub token,
+/// made it the workshop box at its next start — the binds that hide the other
+/// boxes skipped, and every other box's credentials and conversations readable. `git-scope` was the same shape for the account-wide GitHub token,
 /// `disk` for its own allowance on a shared disk, `identity` for who it commits as.
 ///
 /// None of those was a bug in how the file was read. Each was a decision stored where the party it
@@ -331,9 +329,8 @@ mod tests {
     ///
     /// This is the bug, stated as a property. All four of these used to sit in `box_state`, which is
     /// bound read-write into the box because the conversation and the git tokens live there. From
-    /// inside any box: `echo 1 > .../privileged`, and at its next start every isolation bind is
-    /// skipped and the fleet agent's token is readable — and that token runs scripts as root at
-    /// fleet scope, reaching every other box's credentials and conversations. `git-scope` was the
+    /// inside any box: `echo 1 > .../privileged`, and at its next start the binds that
+    /// hide the other boxes are skipped, and their credentials and conversations are readable. `git-scope` was the
     /// same shape for the account-wide GitHub token, `disk` for its own allowance on a shared disk,
     /// `identity` for who it commits as.
     ///

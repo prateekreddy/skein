@@ -375,7 +375,7 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
     if !pinned_claude() {
         return skip(NO_CLAUDE);
     }
-    let home = Home::new("claude-files-talk");
+    let home = Home::new("skein-claude-files-talk");
     home.sign_in(&login(3_600_000));
     let one = home.run(&["-p", "send someone"]);
     assert!(one.status.success(), "{one:?}");
@@ -522,7 +522,7 @@ fn what_is_typed_while_a_turn_runs_reads_as_the_persons_once() {
     if !pinned_claude() || !common::have("tmux") {
         return skip("the pinned Claude Code or tmux is not on this machine");
     }
-    let home = Home::new("claude-files-typed");
+    let home = Home::new("skein-claude-files-typed");
     home.sign_in(&login(3_600_000));
     let tree = home.tree();
     let quiet = &mut |said: &str| panic!("{said}");
@@ -616,7 +616,7 @@ fn what_the_cli_writes_again_as_it_compacts_is_shown_once() {
     if !pinned_claude() {
         return skip(NO_CLAUDE);
     }
-    let home = Home::new("claude-files-compacted");
+    let home = Home::new("skein-claude-files-compacted");
     home.sign_in(&login(3_600_000));
     let plugin = home.root.join("adds");
     let put = |rel: &str, text: &str| {
@@ -720,7 +720,7 @@ fn a_box_skein_signed_in_and_trusted_is_asked_nothing() {
     if !pinned_claude() || !common::have("tmux") {
         return skip("the pinned Claude Code or tmux is not on this machine");
     }
-    let home = Home::new("claude-files-trust");
+    let home = Home::new("skein-claude-files-trust");
     home.sign_in(&login(3_600_000));
     let tree = home.tree();
     let shown = home.open(&tree).until(&[WELCOME, ASKS_TRUST, READY]);
@@ -775,7 +775,7 @@ fn the_cli_and_skein_agree_on_which_file_is_a_login() {
     if !pinned_claude() {
         return skip(NO_CLAUDE);
     }
-    let home = Home::new("claude-files-login");
+    let home = Home::new("skein-claude-files-login");
     let file = home.at(".claude/.credentials.json");
     let agree = |what: &str, signed_in: bool| {
         let out = home.run(&["auth", "status"]);

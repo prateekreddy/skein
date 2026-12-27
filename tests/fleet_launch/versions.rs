@@ -102,10 +102,16 @@ fn publish_typescript(root: &Path) -> String {
 /// A stand-in for `tools/plugin-check.sh` in skein's source, as the mod's check (SKEIN-1359)
 /// behaves at its door: it refuses a `claude` on `PATH` other than `$CLAUDE_CODE_VERSION`, exits 2
 /// as the real one does when `$TSC` names no `tsc` it can run (SKEIN-1396), and says which `claude`
-/// and which `tsc` it ran.
+/// and which `tsc` it ran. Beside it, the plugin this build gives its boxes, as an update leaves it.
 fn plant_plugin_check(root: &Path) {
     let tools = root.join("boxes/.skein/src/tools");
     fs::create_dir_all(&tools).unwrap();
+    let plugin = root.join("boxes/.skein/src/src/plugin");
+    if !plugin.exists() {
+        fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugin");
+        std::os::unix::fs::symlink(ours, &plugin).unwrap();
+    }
     fs::write(
         tools.join("plugin-check.sh"),
         concat!(
@@ -208,11 +214,6 @@ fn start(
 
 /// End box `name`: its tmux server, then its cgroup if the launcher made one.
 fn end(name: &str, anchor: u32) {
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     let _ = Command::new("tmux")
         .args([
             "-S",
@@ -223,16 +224,6 @@ fn end(name: &str, anchor: u32) {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 }
 
 fn field(report: &str, key: &str) -> String {
@@ -538,6 +529,36 @@ fn a_claude_entry_waits_for_its_typescript_and_is_retested_when_it_arrives() {
         once.is_empty(),
         "an entry tested with the current TypeScript was tested again: {once:?}"
     );
+}
+
+/// **A Claude Code is not tested on a plugin no box is given.** After an update that did not finish,
+/// and after a roll back, the checkout holds another plugin than the running skein's; what a test of
+/// it comes to is no verdict on what the boxes run, so nothing is recorded.
+///
+/// What would make it fail: `test_cli` not comparing the checkout's plugin with this build's.
+#[test]
+fn a_claude_entry_is_not_tested_on_another_versions_plugin() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() {
+        return skip(
+            "this machine cannot make a bwrap namespace, so a claude entry's test beside another \
+             plugin was NOT exercised",
+        );
+    }
+    let (root, _prefix, _pins) = versions_fleet("otherplugin");
+    publish_typescript(&root);
+    let entry = stage_cli(&root, "claude", versions::pinned("claude").unwrap());
+    let plugin = root.join("boxes/.skein/src/src/plugin");
+    fs::remove_file(&plugin).unwrap();
+    fs::create_dir_all(&plugin).unwrap();
+    let why = versions::test_cli(FLEET, &entry).expect_err("tested on another plugin");
+    assert!(why.contains("another version of skein's plugin"), "{why}");
+    assert!(versions::rollouts().tested.is_empty());
+    fs::remove_dir_all(&plugin).unwrap();
+    plant_plugin_check(&root);
+    let tested = versions::test_cli(FLEET, &entry).expect("tested once the plugin is this one");
+    assert!(tested.ok, "{tested:?}");
 }
 
 /// Install `version` of a package skein does not manage into the fixture prefix the way the fleet

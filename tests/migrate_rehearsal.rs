@@ -557,7 +557,7 @@ mod linux {
         if !usable() {
             return None;
         }
-        let scratch = Scratch::temp(&format!("migrate-rehearsal-{tag}"));
+        let scratch = Scratch::temp(&format!("skein-migrate-rehearsal-{tag}"));
         let base = scratch.path().to_path_buf();
         let bin = base.join("bin");
         fs::create_dir_all(&bin).unwrap();

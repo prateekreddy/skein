@@ -62,8 +62,7 @@ const LOOKED_AT_EVERY: Duration = Duration::from_millis(50);
 
 /// The Acts (architecture §2.4), named — because leaving them unnamed is how they grow *beside* the primitives.
 ///
-/// Converse is the second-most-frequent job skein has and had no primitive at all. These have no
-/// `desired` and no `check`: they are streaming, non-idempotent, and **doing them twice is doing
+/// These have no `desired` and no `check`: they are streaming, non-idempotent, and **doing them twice is doing
 /// them twice**. Forcing them into Operation makes "ensure, never do" a lie.
 ///
 /// Every Act reports its outcome. Having no `check` is not having no result: an upload nobody
@@ -74,14 +73,8 @@ const LOOKED_AT_EVERY: Duration = Duration::from_millis(50);
 /// for the same reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
-    /// Sending a message to an agent, or answering the question it stopped on.
-    Say,
-    /// Interrupting a turn.
-    Interrupt,
     /// Putting a file into a box.
     Upload,
-    /// Attaching a terminal to a box's session.
-    Attach,
 }
 
 impl crate::signal::Disturbs for Act {
@@ -92,20 +85,12 @@ impl crate::signal::Disturbs for Act {
     /// person who just did it looking at the state from before they did. Three box acts had exactly
     /// this bug and nothing caught it.
     ///
-    /// Answering an agent changes what it is doing, which is a box's liveness-adjacent turn state —
-    /// but that arrives as an *edge* from the box's own hooks rather than from a gate, which is why
-    /// `Say` and `Interrupt` disturb nothing here. Saying so is the point: "nothing" is a
-    /// declaration, and an Act that quietly declared nothing because nobody thought about it is the
-    /// case this list exists to make visible.
-    ///
     /// **This list is what settles them**, not a description of something else that does:
     /// `fleet::performing` and `fleet::settle` read it, so a gate dropped from a row is a gate that
     /// act stops settling (SKEIN-1887). Starting, stopping and destroying a box are Operations, and
     /// declare theirs on `operation::BoxLifecycle` the same way (SKEIN-1893).
     fn disturbs(self) -> &'static [crate::signal::Remembered] {
         match self {
-            // The turn state comes back as an edge from the box, not from a gate skein holds.
-            Act::Say | Act::Interrupt => &[],
             // A file in the box is bytes on the shared disk — the box's `/tmp` is under the fleet
             // root the disk walk measures — and still nothing is settled, on purpose. The disk
             // figure is a five-minute signal because nobody watches it move (`fleet_disk_measured`),
@@ -113,10 +98,6 @@ impl crate::signal::Disturbs for Act {
             // fleet once per file of a folder drop. Production never settled it; the row used to
             // say `BoxDisk` while nothing read it (SKEIN-1887).
             Act::Upload => &[],
-            // Attaching reads; it changes nothing anybody has remembered. A box whose session is
-            // gone is relaunched on the way in, and the relaunch is an Operation that settles what
-            // it declares itself (`operation::BoxLifecycle::Relaunch`).
-            Act::Attach => &[],
         }
     }
 }

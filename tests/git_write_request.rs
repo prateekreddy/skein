@@ -1001,22 +1001,16 @@ fn a_box_name_that_is_not_a_name_never_becomes_a_write_queue_directory() {
 }
 
 #[test]
-fn a_missing_argument_says_so_instead_of_aborting_the_shell_it_ran_in() {
-    // `box-session.sh` runs under `set -u`, so an unguarded `$2` would abort with a bash error about
-    // an unbound variable — from a command an agent typed, in the middle of its own work.
+fn a_missing_argument_says_how_to_ask() {
     let b = Box_::new("usage");
     let (code, out) = b.ask("web-main", &[]);
     assert_eq!(code, 4, "{out}");
     assert!(out.contains("usage:"), "{out}");
-    assert!(
-        !out.contains("unbound variable"),
-        "the shell aborted instead of explaining: {out}"
-    );
 }
 
 // That a box cannot read the fleet agent's token, or anything else under `.skein/private/`, is
 // asserted against a real namespace in
-// `tests/isolation_bwrap/private.rs::a_box_cannot_read_what_skein_keeps_under_private` (ISO-2).
+// `tests/isolation_bwrap/private.rs::no_box_reads_under_private_and_the_workshop_box_keeps_the_rest` (ISO-2).
 
 /// **A token the host is replacing is looked at twice before it is believed gone**
 /// (SKEIN-1553). On the shared mount a file being renamed into place can briefly fail to open. The

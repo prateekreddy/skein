@@ -27,7 +27,7 @@ import { createServer } from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import { boxlikeNamespace, fixtureRoot, freshFixture, harness, openDoor } from "./lift.mjs";
-import { erring } from "./harness/browser.mjs";
+import { closeBrowser, erring } from "./harness/browser.mjs";
 import { processes, sighting } from "./harness/leaks.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -514,8 +514,7 @@ try {
 
   page.seen.sayBlips();
   t.check("the page raised no errors", page.seen.errors.slice(0, 5), []);
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  await browser.close();
+  await closeBrowser(browser);
 } catch (e) {
   // A suite that could not run is a failure, not a silence — `t.done()` exits 0 on an empty ledger,
   // so the failure has to be recorded in the ledger rather than beside it.

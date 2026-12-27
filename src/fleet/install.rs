@@ -1365,6 +1365,80 @@ mod tests {
         );
     }
 
+    /// **An update of the toolchain that was cut short, which leaves a cargo and no rustc, is
+    /// installed again whole**, and the build runs on it. Without that every Update fails in cargo's
+    /// words until somebody removes the toolchain by hand.
+    ///
+    /// What would make it fail: bootstrap.sh asking cargo alone whether the toolchain runs.
+    #[test]
+    fn a_toolchain_with_a_cargo_and_no_rustc_is_installed_again() {
+        let scratch = crate::testutil::tempdir();
+        let root = scratch.join("fleet");
+        let (bin, own) = (scratch.join("bin"), root.join(".skein/toolchain/cargo/bin"));
+        let half = root.join(".skein/toolchain/rustup/toolchains/stable/bin");
+        for dir in [&bin, &own, &half] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let log = scratch.join("ran.log");
+        let write = |at: std::path::PathBuf, body: String| {
+            crate::testutil::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
+        };
+        let good = good_cargo(&log, &root.join(".skein/src"));
+        crate::testutil::write_executable(own.join("cargo"), good);
+        // What rustup's own shim does: answers from its toolchain, and fails with none there.
+        write(
+            own.join("rustc"),
+            format!("exec {}/rustc \"$@\"", half.display()),
+        );
+        apt_has_nothing_to_do(&bin, &log);
+        sudo_refuses(&bin, &log);
+        write(
+            bin.join("git"),
+            "case \"$*\" in *rev-parse*) echo deadbee ;; esac".into(),
+        );
+        write(
+            bin.join("curl"),
+            format!(
+                "case \"$*\" in *sh.rustup.rs*) ;; *) exit 1 ;; esac\ncat <<'RUSTUP'\necho \
+                 rustup-init >> {log}\nmkdir -p {half}\nprintf '#!/bin/sh\\necho rustc 1.100.0\\n' \
+                 > {half}/rustc\nchmod 755 {half}/rustc\nRUSTUP",
+                log = log.display(),
+                half = half.display(),
+            ),
+        );
+        let install = || {
+            let _ = std::fs::remove_file(&log);
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(BOOTSTRAP_SH)
+                .env("PATH", format!("{}:{}", bin.display(), env!("PATH")))
+                .env_remove("BASH_ENV")
+                .env("SKEIN_FLEET_ROOT", &root)
+                .envs(stated_size(&bin, &scratch))
+                .env("SKEIN_HOME", scratch.join("home"))
+                .env("SKEIN_BOOTSTRAP_STOP_AFTER", "build")
+                .env_remove("SKEIN_SOURCE_REF")
+                .output()
+                .expect("bootstrap.sh ran");
+            let ran = std::fs::read_to_string(&log).unwrap_or_default();
+            never_escalated(&ran);
+            let said = String::from_utf8_lossy(&out.stderr).to_string();
+            assert!(out.status.success(), "{said}\nit ran:\n{ran}");
+            ran
+        };
+        let ran = install();
+        let at = |what: &str| ran.lines().position(|l| l.starts_with(what));
+        assert!(
+            at("rustup-init").is_some() && at("rustup-init") < at("cargo-good build"),
+            "the build ran on a toolchain with no rustc:\n{ran}"
+        );
+        let again = install();
+        assert!(
+            !again.contains("rustup-init"),
+            "a whole toolchain was installed again:\n{again}"
+        );
+    }
+
     /// The body of a `cargo` stub that can build: it records, and it leaves the two binaries the
     /// install renames into place. Shared by the arms above because in both of them it is what
     /// rustup-init writes, and the two arms differ only in what it takes to get there.

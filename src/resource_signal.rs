@@ -1429,8 +1429,8 @@ pub fn with_disk_ask(mut s: Signals, ask: Option<DiskAskView>) -> Signals {
 /// **The owner approved these texts on SKEIN-1055, 2026-09-24**, labelled (1a)–(6) in
 /// `feature-wording.md`. Two of the owner's decisions shape them: the `skein_top` and
 /// `skein_resources` sentences were left out until those tools shipped, and are in now that they
-/// have (SKEIN-1059), and `skein_top`'s now name `skein_resources` with `by: "memory"`, the one
-/// tool it folded into (SKEIN-1611); and the closing "This one command was held so you would see
+/// have (SKEIN-1059), and both name `skein_resources`, the one with `by: "memory"` for the first
+/// (SKEIN-1611); and the closing "This one command was held so you would see
 /// this; the next will run." stays. Every argument is a number skein measured, with one exception: the disk
 /// ask's [`words::clean_hint`] names the box's biggest cleanable items by path (SKEIN-1356), and a
 /// box names its own directories. Only a path of plain characters is named

@@ -219,11 +219,6 @@ pub(super) struct AddRepoReq {
     /// page sends one, and reuse is the choice that states its cost before it is made.
     #[serde(default)]
     credential: String,
-    /// What `credential` was called before identities (SKEIN-1231's "share"), still read so a
-    /// page loaded before the upgrade adds its repo rather than adding it with no token. Ignored
-    /// when `credential` is sent.
-    #[serde(default)]
-    share: String,
     /// The GitHub identity the owner picked in the add dialog, by id (SKEIN-1603). Recorded on
     /// the repo when the add itself gave it none: a credential chosen above already names its
     /// identity, and the one identity that alone reaches the repo is chosen by the add. What this
@@ -260,26 +255,23 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Answer<serde_
     // warned that such a repo cannot push, and pressed Add anyway.
     let source = r.source.trim().to_string();
     let token = r.token.trim().to_string();
-    let share = match r.credential.trim() {
-        "" => r.share.trim().to_string(),
-        chosen => chosen.to_string(),
-    };
+    let credential = r.credential.trim().to_string();
     let picked = r.identity.trim().to_string();
-    let chose = !token.is_empty() || !share.is_empty();
+    let chose = !token.is_empty() || !credential.is_empty();
     let token_note = match chose && skein::gitgate::slug_from_url(&source).is_none() {
         true => "no token was saved for it: this is not a GitHub repository, and skein files a \
                  write token under the GitHub repository it covers"
             .to_string(),
         false => String::new(),
     };
-    let (token, share) = match token_note.is_empty() {
-        true => (token, share),
+    let (token, credential) = match token_note.is_empty() {
+        true => (token, credential),
         false => (String::new(), String::new()),
     };
     let repo = blocking(move || {
         let id = (!r.id.trim().is_empty()).then(|| r.id.trim().to_string());
-        let chosen = match (share.is_empty(), token.is_empty()) {
-            (false, _) => skein::repos::AddToken::Credential(&share),
+        let chosen = match (credential.is_empty(), token.is_empty()) {
+            (false, _) => skein::repos::AddToken::Credential(&credential),
             (true, false) => skein::repos::AddToken::Paste(&token),
             (true, true) => skein::repos::AddToken::None,
         };
@@ -309,7 +301,6 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Answer<serde_json
         ("source", &r.source),
         ("token", &r.token),
         ("credential", &r.credential),
-        ("share", &r.share),
         ("identity", &r.identity),
         ("store", &r.store),
     ]

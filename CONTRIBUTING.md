@@ -138,7 +138,7 @@ version `.config/nextest.toml` names, prebuilt from its GitHub releases (nextest
 `cargo test --all --no-fail-fast` runs the same tests and is safe to use: the tests of one binary
 then share a process, and `env_lock()` and its gate are what keep them apart there. It is slower, for
 the same reason. `--no-fail-fast` matters in both, because one run that reports every failure beats
-two that each report the first: master was pushed red at `d5d0e95` on a run that stopped inside
+two that each report the first: master was once pushed red on a run that stopped inside
 `browser_suites`, hiding a second broken gate.
 
 The command used to begin `env -u SKEIN_IN_FLEET`, and the prefix is gone rather than optional
@@ -239,8 +239,9 @@ gate that reads the tree rather than running it), `test` (`submodule-check`, the
 doctests) and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
-names it. Ten of the workflow's `- run:` steps are not gates. None is in the `test` job or in
-`coverage`: both set up their machine with one composite action, `.github/actions/suite-machine`,
+names it. Eleven of the workflow's `- run:` steps are not gates. One is in the `test` job, the check
+that the suite left nothing running (`tests/ui/harness/leaks.mjs`). That job and `coverage` set up
+their machine with one composite action, `.github/actions/suite-machine`,
 so that a skip means the same in each — it installs the cargo-nextest release
 `.config/nextest.toml` names, checked by its checksum, tmux and node and Playwright's chromium, builds
 the bubblewrap release pinned there by its checksum (the runner's own is too old to overlay
@@ -264,7 +265,7 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 
 ```sh
 grep -c '^      - run:' .github/workflows/ci.yml     # → 39
-tools/gates.sh --list | wc -l                        # → 29
+tools/gates.sh --list | wc -l                        # → 28
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -284,8 +285,7 @@ tools/gates.sh --list | wc -l                        # → 29
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
-| `provision-budget-check` | every bound `src/kit/skein-startup.sh` allows itself (`timeout <n>`, `-k <n>`, a wait's `-lt <n>`), summed, is under `PROVISION_BUDGET`, and that under the setup wait (`PROVISION_BUDGET + SETUP_WAIT_MARGIN`), each read from `src/fleet/start.rs`; a bound it cannot read refuses | — |
-| `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
+| `verb-check` | every backticked `skein <verb>` under `src/`, in `cockpit/src` or in `bootstrap.sh` names a verb the CLI's dispatch has | — |
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
 | `state-paths-check` | every name `src/state/` owns under the skein home (the box, placement, start and declared directories, the settings, repos and identities files, the grants, `private/`, `rules/`, each repo's directory, the single-owner files and `locks/`) is joined only there, and `skein_home()` is called outside `src/state/` and `src/config.rs` only as a `state::` function's home or by a file `HOME_USERS` lists with its exact count and why; a join that is not the home's says so with a `state-paths:` comment; it runs its own sabotage in memory first (SKEIN-1974, SKEIN-1975) | — |
 | `route-check` | every `/api/` request the page and `src/web/vendor/` bundle make names a path `src/bin/skein-server`'s router registers, with a method that path registers; every registered handler no page asks for is declared with why | `DECLARED` in `tools/route-check.py`, for handlers reached by an EventSource, a WebSocket, the host or nobody |
@@ -347,11 +347,7 @@ Several gates read Rust source and need the same two cuts — comments are not c
 every invocation of every gate (`grep -l '^import rustcut' tools/*.py` names them). Do not
 write another cutter; the third copy counted braces without skipping strings and reported nothing
 at all for `src/fleet.rs`, whose test module opens with a shell fixture full of braces — and the
-gate saw none of them:
-
-```sh
-grep -rc 'set_var\|remove_var' src/fleet/*.rs | awk -F: '{s+=$2} END{print s}'     # → 244
-```
+gate saw none of them.
 
 ### Every test alone
 
@@ -612,16 +608,8 @@ touched (SKEIN-1529):
 
 ## Commit messages
 
-Conventional commits, `type(scope): …`, and 875 of the 878 in this history match that shape
-(`git log --format='%s' 02ad7cfb | grep -cE '^[a-z]+(\(.+\))?!?: '`). The types in use, most to
-least common, are `fix`, `feat`, `docs`, `refactor`, `test`, `perf`, `chore`, `build`, `ci`,
-`style`, and one each of `wip` and `tools`, which are the right shape and not conventional types.
-The three that are not the shape at all are two merges and one subject whose type has a space in
-it (`git log --format='%s' 02ad7cfb | grep -vE '^[a-z]+(\(.+\))?!?: '`).
-
-Every count in this section names `02ad7cfb`, because a count of a growing history is wrong by the
-next push otherwise. Naming the commit makes them reproduce for good; the version that did not is
-how the ones above them came to be off by twenty-three.
+Conventional commits, `type(scope): …`. The types in use, most to least common, are `fix`, `feat`,
+`docs`, `refactor`, `test`, `perf`, `chore`, `build`, `ci` and `style`.
 
 The **subject** is the part a contributor cannot guess, so read twenty of them before you write
 one:
@@ -631,9 +619,8 @@ git log -20 --format='%s'
 ```
 
 The shape is: **a sentence in the present tense saying what is now true for a user, not what moved
-in the code.** Lower case after the colon, no full stop at the end (none of the 878 has one), often
-two clauses joined by "and", and long — the median is 75 characters and the longest is 196, because
-naming the behaviour precisely matters more than fitting 50 columns.
+in the code.** Lower case after the colon, no full stop at the end, often
+two clauses joined by "and", and long, because naming the behaviour precisely matters more than fitting 50 columns.
 
 ```
 feat(gitgate): a stored token covers exactly one repo, enforced where it is used
@@ -650,8 +637,7 @@ and how; what you deliberately did not do. Bodies here routinely run twenty line
 a hundred, and that is the house style rather than an excess. If a test changed behaviour, say
 which sabotage you ran and what message it produced.
 
-A subject may end with a tracker reference in parentheses — `(SKEIN-576)` — where one exists. Only
-20 of 878 carry one, so its absence is normal.
+A subject may end with a tracker reference in parentheses — `(SKEIN-576)` — where one exists.
 
 ## Opening a pull request
 

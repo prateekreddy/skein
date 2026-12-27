@@ -185,24 +185,12 @@ impl Running {
     /// End the box and wait for its namespace to go.
     pub(super) fn end(self) {
         let box_name = skein::util::Name::new(&self.name).unwrap();
-        let limits = fs::read_to_string(format!("{}/limits.state", box_state(&box_name)))
-            .unwrap_or_default();
         let _ = Command::new("tmux")
             .args(["-S", &box_sock(&box_name), "kill-server"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
         anchor_gone(self.anchor);
-        if limits.starts_with("capped ") {
-            let _ = Command::new("sudo")
-                .args([
-                    "-n",
-                    "rmdir",
-                    &format!("/sys/fs/cgroup/skein/{}/box", self.name),
-                    &format!("/sys/fs/cgroup/skein/{}", self.name),
-                ])
-                .status();
-        }
     }
 }
 

@@ -211,15 +211,6 @@ pub struct Config {
     /// between the two is the difference between a slow box and a lost turn.
     #[serde(default)]
     pub box_memory_high: String,
-    /// Retired (SKEIN-1420): the heavy-work queue grants cores now, not slots, so a count of jobs
-    /// has nothing left to limit. Kept so a `config.json` that set it still parses; not read.
-    #[serde(default)]
-    pub jobs_fleet_slots: u32,
-    /// Retired (SKEIN-1420): a repo alone may now use every core, and another repo's waiting job
-    /// goes first instead of a fixed cap. Kept so a `config.json` that set it still parses; not
-    /// read.
-    #[serde(default)]
-    pub jobs_repo_cap: u32,
     /// The most cores one heavy job may ask for (`skein-job run --cores`). `0` ⇒
     /// `jobs::DEFAULT_MAX_CORES_PER_JOB`, 4.
     #[serde(default)]
@@ -318,8 +309,6 @@ impl Default for Config {
             browser_fill_cap: default_browser_fill_cap(),
             box_memory_max: String::new(),
             box_memory_high: String::new(),
-            jobs_fleet_slots: 0,
-            jobs_repo_cap: 0,
             jobs_max_cores_per_job: 0,
             jobs_oversubscribe: 0.0,
             holds_repos: true,

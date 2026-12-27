@@ -25,6 +25,7 @@ says it was the package that was missing rather than the browser (SKEIN-616).
 
 ```sh
 node tests/ui/smoke.mjs          # from the repo root; builds skein-server itself
+```
 
 Runnable **inside a box** now: chromium's system libraries used to need a working `sudo`, which a
 box does not have. Ask the fleet for them once — `sudo apt-get install libnspr4 libnss3
@@ -37,9 +38,8 @@ it omits `libatk1.0-0t64` and `libxkbcommon0`, and the only way to find that out
 It had been failing 10 of 52 for months while nobody could run it here. A suite that cannot run
 where the work happens does not merely go stale — it goes *wrong*, and it hid a real bug (⌥[ opening
 the microphone) behind nine tests describing features that no longer existed.
-```
 
-It launches the real binary against a throwaway workspace in `$TMPDIR` (a README, a `docs/` folder
+It launches the real binary against a throwaway workspace under `/var/tmp/skein-uifix` (a README, a `docs/` folder
 with a doc inside, a symlink pointing in, a symlink pointing out) on a free port, with `$SKEIN_HOME`
 and `$SKEIN_FLEET_ROOT` redirected — it never touches your real store, registry or boxes. Exit code
 is 0 or 1; on failure it prints a screenshot path and keeps the fixture for inspection.
@@ -47,11 +47,9 @@ is 0 or 1; on failure it prints a screenshot path and keeps the fixture for insp
 **Both of those variables, in every suite that starts a server.** `$SKEIN_HOME` alone is not enough:
 placement records, gitgate requests and box sessions live under the fleet root, and `$SKEIN_HOME`
 covers the store. `util::fleet_root` — `src/util.rs`, and it has never been in `config` — refuses
-an unpinned **test** process (SKEIN-690), which the server is when the Rust suite runs these
-through `tests/browser_suites.rs`; run one by hand and it answers `/boxes` instead, which on a
-machine running skein is a **real fleet** (SKEIN-530). `attach`, `connections` and `updatepane`
-pinned only the first, and read placement records and gitgate requests out of whoever's fleet was
-running.
+an unpinned **test** process (SKEIN-690), which the server is through `tests/browser_suites.rs` and
+by hand alike: `lift.mjs` sets `$SKEIN_TEST` in every suite. Without that it would answer `/boxes`,
+which on a machine running skein is a **real fleet** (SKEIN-530).
 
 ## How they are run
 

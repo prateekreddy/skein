@@ -346,20 +346,15 @@ fn launcher_says_there_is_a_login(claude: &Path) -> bool {
     Held::open_path(claude).is_ok_and(|held| has_login(&held))
 }
 
-/// What one of `skein box-start`'s steps did, as the output of a command: what it said on stderr,
-/// and success, since a step that writes a box's home never stops its start.
-pub(super) fn said_by(step: impl FnOnce(&mut dyn FnMut(&str))) -> std::process::Output {
-    use std::os::unix::process::ExitStatusExt;
+/// What one of `skein box-start`'s steps said, a line each. A step that writes a box's home never
+/// stops its start, so there is no outcome beside it.
+pub(super) fn said_by(step: impl FnOnce(&mut dyn FnMut(&str))) -> String {
     let mut said = String::new();
     step(&mut |line| {
         said.push_str(line);
         said.push('\n');
     });
-    std::process::Output {
-        status: std::process::ExitStatus::from_raw(0),
-        stdout: Vec::new(),
-        stderr: said.into_bytes(),
-    }
+    said
 }
 
 /// Hold a fixture's directory as `skein box-start` holds a box's.
@@ -369,7 +364,7 @@ pub(super) fn held(dir: &Path) -> skein::fleet::boxstart::Held {
 }
 
 /// Run `skein box-start`'s onboarding step against one fixture home, exactly as a box start runs it.
-fn run_onboarding_block(home: &Path) -> std::process::Output {
+fn run_onboarding_block(home: &Path) -> String {
     let (home_at, claude_at) = (held(home), held(&home.join(".claude")));
     said_by(|tell| skein::fleet::boxstart::say_onboarding("skein-test", &home_at, &claude_at, tell))
 }
@@ -472,13 +467,7 @@ fn a_box_that_has_a_login_is_never_asked_to_onboard() {
             fs::write(home.join(".claude.json"), body).unwrap();
         }
 
-        let out = run_onboarding_block(&home);
-        assert!(
-            out.status.success(),
-            "the launcher's onboarding block failed for `{case}`: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let said = run_onboarding_block(&home);
         let after = fs::read_to_string(home.join(".claude.json")).ok();
         let has_login = launcher_says_there_is_a_login(&home.join(".claude"));
         let was: Option<serde_json::Value> = before

@@ -18,17 +18,11 @@ use super::*;
 const PLUGIN: &str = "telemetry@builtin";
 
 /// Run `skein box-start`'s telemetry step against one fixture home, with `$SKEIN_BOX_TELEMETRY`
-/// set to `setting` or, for `None`, not set at all — which is what an older host passes, and which
-/// the launcher hands on as `0`.
-fn run_telemetry_block(home: &Path, setting: Option<&str>) -> std::process::Output {
+/// set to `setting`.
+fn run_telemetry_block(home: &Path, setting: &str) -> String {
     let claude_at = super::onboarding::held(&home.join(".claude"));
     super::onboarding::said_by(|tell| {
-        skein::fleet::boxstart::say_telemetry(
-            "skein-test",
-            &claude_at,
-            setting.unwrap_or("0"),
-            tell,
-        )
+        skein::fleet::boxstart::say_telemetry("skein-test", &claude_at, setting, tell)
     })
 }
 
@@ -37,7 +31,7 @@ fn run_telemetry_block(home: &Path, setting: Option<&str>) -> std::process::Outp
 /// (`None` for no entry).
 type Case = (
     &'static str,
-    Option<&'static str>,
+    &'static str,
     Option<&'static str>,
     Option<serde_json::Value>,
 );
@@ -65,17 +59,11 @@ fn settings_of(home: &Path) -> Option<serde_json::Value> {
 fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
     let off = || Some(serde_json::Value::Bool(false));
     let dir = scratch_named("telemetry");
-    let cases: [Case; 10] = [
-        ("a new box, no settings file", Some("0"), None, off()),
-        (
-            "an older host that never sets the variable",
-            None,
-            None,
-            off(),
-        ),
+    let cases: [Case; 9] = [
+        ("a new box, no settings file", "0", None, off()),
         (
             "a used file, with other settings and other plugins in it",
-            Some("0"),
+            "0",
             Some(
                 r#"{"crossSessionInbound":"accept","enabledPlugins":{"sync@sync":true},"env":{"SYNC_MCP_URL":"https://example.invalid"}}"#,
             ),
@@ -83,13 +71,13 @@ fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
         ),
         (
             "a file with somebody's own value, off",
-            Some("0"),
+            "0",
             Some(r#"{"enabledPlugins":{"telemetry@builtin":true}}"#),
             Some(serde_json::Value::Bool(true)),
         ),
         (
             "switched on, over skein's value and other plugins",
-            Some("1"),
+            "1",
             Some(
                 r#"{"crossSessionInbound":"accept","enabledPlugins":{"telemetry@builtin":false,"sync@sync":true}}"#,
             ),
@@ -97,26 +85,26 @@ fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
         ),
         (
             "switched on, over skein's value alone",
-            Some("1"),
+            "1",
             Some(r#"{"enabledPlugins":{"telemetry@builtin":false}}"#),
             None,
         ),
         (
             "switched on, over somebody's own value",
-            Some("1"),
+            "1",
             Some(r#"{"enabledPlugins":{"telemetry@builtin":"no"}}"#),
             Some(serde_json::Value::String("no".into())),
         ),
-        ("switched on, no settings file", Some("1"), None, None),
+        ("switched on, no settings file", "1", None, None),
         (
             "a file that is not JSON",
-            Some("0"),
+            "0",
             Some("not json at all"),
             None,
         ),
         (
             "a file whose enabledPlugins is not an object",
-            Some("0"),
+            "0",
             Some(r#"{"enabledPlugins":["telemetry@builtin"]}"#),
             None,
         ),
@@ -131,13 +119,7 @@ fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
         if let Some(body) = before {
             fs::write(home.join(".claude/settings.json"), body).unwrap();
         }
-        let out = run_telemetry_block(&home, *setting);
-        assert!(
-            out.status.success(),
-            "the launcher's telemetry-plugin block failed for `{case}`: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let said = run_telemetry_block(&home, setting);
         let after_text = fs::read_to_string(home.join(".claude/settings.json")).ok();
         let was: Option<serde_json::Value> = before.and_then(|b| serde_json::from_str(b).ok());
         let extendable = match &was {
@@ -234,7 +216,7 @@ fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
         }
     }
     assert!(
-        switched_off == 3 && switched_on == 3 && left_alone == 2,
+        switched_off == 2 && switched_on == 3 && left_alone == 2,
         "this table was read as {switched_off} switched off, {switched_on} switched on and \
          {left_alone} left alone, which is not the split its cases were written to have"
     );

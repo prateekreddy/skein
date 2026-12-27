@@ -335,6 +335,22 @@ pub(super) fn token_home(tag: &str) -> Scratch {
     with_token(Scratch::temp(&format!("skein-it-{tag}")))
 }
 
+/// End the boxes `home` was sent jobs in. One left running holds the test process's output open, and
+/// a failure would then be a run that never finishes.
+pub(super) fn end_visitors(home: &Scratch) {
+    let _env = common::env_lock();
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_HOME", home.path())
+        .set("SKEIN_FLEET_ROOT", fleet_root_in(home))
+        .set("SKEIN_WARDEN", "127.0.0.1:1")
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    let _real = skein::place::seam::real_crossings();
+    for v in skein::repos::visiting::all(home.path()) {
+        let _ = skein::sandbox::destroy_box(&skein::util::Name::new(&v.box_name).unwrap());
+    }
+}
+
 /// [`token_home`], for a server that starts a box.
 pub(super) fn token_home_for_boxes(tag: &str) -> Scratch {
     with_token(Scratch::boxes(&format!("skein-it-{tag}")))

@@ -1181,7 +1181,16 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
         .chars()
         .rev()
         .collect();
-    // The outcome lands on the ARTIFACT first, because that is skein's record.
+    // Recorded only once it actually installed. Recording on approval would put a package that
+    // apt could not find into every future launch, where it fails again each time. And before the
+    // outcome: a skein ended between the two finds the request still approved and installs it again,
+    // where the other way round nothing would ever put the package in the list.
+    let remembered = if state == "installed" && req.remember && req.kind != "playwright" {
+        record(&req)
+    } else {
+        Ok(())
+    };
+    // The outcome lands on the ARTIFACT before the box is told, because that is skein's record.
     let mut done = req.clone();
     done.state = state.into();
     done.log = tail.clone();
@@ -1189,11 +1198,7 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
     // box reads why its install failed in its inbox answer, `not installed: <why>`.
     crate::mailbox::with_inbox_lock(&req.box_name, || install_outcome_recorded(&path, &done))?;
 
-    // Recorded only once it actually installed. Recording on approval would put a package that
-    // apt could not find into every future launch, where it fails again each time.
-    if state == "installed" && req.remember && req.kind != "playwright" {
-        record(&req)?;
-    }
+    remembered?;
     match outcome {
         Ok(ran) if ran.code == 0 => Ok(done.clone()),
         Ok(_) => Err(format!(
@@ -1602,6 +1607,34 @@ mod tests {
         }));
         install("skein-fleet", "web-main", "20260924-110000-3").expect_err("not installed");
         assert_eq!(manifest().apt, ["libkept1"]);
+    }
+
+    /// **A skein ended after an install, before it wrote the outcome, has the package in the list a
+    /// rebuilt sandbox installs from, and tries the request again.** The outcome's write is refused
+    /// here, which leaves what an end at that moment leaves.
+    ///
+    /// What would make it fail: writing the outcome before the list.
+    #[test]
+    fn an_install_cut_short_before_its_outcome_is_in_the_list_and_is_tried_again() {
+        let (_g, _home, _env, _crossing, _installs) = counting_installs("0");
+        let id = "20260924-110000-1";
+        let rendered = Request {
+            id: id.into(),
+            ..req("apt", &["libcut1"])
+        };
+        decided(&rendered, true, true).expect("decided");
+        let (path, _) = decision_or_why("web-main", id).unwrap().unwrap();
+        let folder = path.parent().unwrap();
+        let mode = |m| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o555);
+        let ran = install("skein-fleet", "web-main", id);
+        mode(0o755);
+        ran.expect_err("the outcome was written into a folder nobody may write");
+        assert_eq!(manifest().apt, ["libcut1"]);
+        assert_eq!(decision("web-main", id).unwrap().state, "approved");
     }
 
     /// File `body` as `id` in `box_name`'s outbox, the way the launcher and `skein_withdraw` write

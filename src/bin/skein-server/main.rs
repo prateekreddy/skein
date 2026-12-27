@@ -497,10 +497,7 @@ fn routes() -> Router {
         .route("/api/repos/:id/move-progress", get(api_move_progress))
         .route("/api/repos/:id/move-cancel", post(api_move_cancel))
         .route("/api/repos/:id/move-file", get(api_move_file))
-        .route(
-            "/api/repo-imports",
-            post(api_receive_import).layer(axum::extract::DefaultBodyLimit::disable()),
-        )
+        .route("/api/repo-imports", post(api_receive_import))
         .route(
             "/api/repo-imports/:ticket",
             post(api_import_repo).delete(api_forget_import),
@@ -641,10 +638,10 @@ fn routes() -> Router {
         .route("/api/boxes/:name/destroy", post(api_destroy))
         .route(
             "/api/boxes/:name/upload",
-            // Attachments (screenshots, PDFs, videos, whole folders) dwarf axum's 2 MB default body
-            // cap. The handler streams the body straight into the box instead of buffering it, so the
-            // cap is disabled here and enforced per-upload by UPLOAD_CAP as the bytes go past.
-            post(api_upload).layer(axum::extract::DefaultBodyLimit::disable()),
+            // Attachments (screenshots, PDFs, videos, whole folders) are bigger than the 2 MB axum
+            // stops at, which it does only for a handler that asks for its body whole. This one
+            // takes the stream, and `upload_cap` is its limit as the bytes go past.
+            post(api_upload),
         )
         // The files of a folder a repo is to be started from, one a request, before the add
         // that names their ticket (SKEIN-1660). Streamed to disk, under the ticket's own limits
@@ -652,7 +649,6 @@ fn routes() -> Router {
         .route(
             "/api/repo-folders/:ticket",
             post(api_upload_repo_folder)
-                .layer(axum::extract::DefaultBodyLimit::disable())
                 // A folder the add dialog gave up on, removed at once (SKEIN-1690).
                 .delete(api_forget_repo_folder),
         )

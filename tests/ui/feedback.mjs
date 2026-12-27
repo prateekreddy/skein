@@ -6,7 +6,7 @@
 // * **A refusal's reason** (SKEIN-1299). A 500 once read "couldn't save: Internal Server Error"
 //   while its body said "Read-only file system", and an answer in Questions or Package requests
 //   said only "could not record that decision". On /next a refused Fleet setting says the server's
-//   words on its own row (`fsSave`, fleetset.js, through `fleetSaveRefused`), and a refused Inbox
+//   words on its own row (`fsSave`, fleetset.js), and a refused Inbox
 //   answer says them on the item (`ibSend`, inbox.js). Files says it is asking the box while it
 //   waits (`showFiles`, box-files.js).
 // * **Where an error is said** (SKEIN-1265). A failure went into a toast that hid after 3.5 seconds.
@@ -17,8 +17,8 @@
 //   drawn disabled while its request is out (`renderBoxEnd`).
 // * **A refusal taken for success** (SKEIN-1266). New box launched with defaults when the server
 //   refused a choice, and Box settings said nothing about which of its writes had failed. /next's
-//   New box (the repo page) opens nothing when the create is refused and says why; a box's settings
-//   save one at a time, each row saying whether it saved or the server's reason it did not.
+//   New box (the repo page) opens nothing when the create is refused and says why. A box setting that
+//   is refused, and what Delete would lose, are `next-box.mjs`.
 //
 // **What the old suite checked that /next does not have, and why it is not here**: the Diff pane's
 // refusal (Diff was dropped, B4), the New box dialog's agent, tracker and committer choices (A2,
@@ -42,7 +42,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
-import { ledger } from "./harness/browser.mjs";
+import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
@@ -90,8 +90,7 @@ const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
 const page = await context.newPage();
 page.setDefaultTimeout(5000);
-const noise = [];
-page.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
+const seen = erring(page);
 // No terminal reaches a server from here: a box's socket is stood in for.
 await page.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, () => {});
 // Every write under the fleet and the boxes is a stand-in's unless a check routes it itself.
@@ -188,11 +187,11 @@ const boxSettings = async () => {
 console.log("\na refusal says why");
 
 // Fails if `fsSave` says its own sentence in place of the body (or `r.statusText`, "Internal
-// Server Error"), or if `fleetSaveRefused` cuts the reason to its first line.
+// Server Error"), or cuts the reason to its first line.
 await check("a refused Fleet setting says the server's whole reason on its row, a line to each of its lines", async () => {
   const posts = [];
   await page.route("**/api/settings", r => r.request().method() === "POST"
-    ? (posts.push(r.request().postData()), r.fulfill({ status: 500, body: "the config could not be written\nRead-only file system\nfree some space and save again" }))
+    ? (posts.push(r.request().postData()), r.fulfill({ status: 500, json: { error: "the config could not be written\nRead-only file system\nfree some space and save again" } }))
     : r.fallback());
   try {
     await page.evaluate(() => go("settings"));
@@ -214,7 +213,7 @@ await check("a refused Fleet setting says the server's whole reason on its row, 
 // Fails if `ibSend` drops the refusal's body for its own words ("Not recorded (HTTP 500)"), or
 // leaves `IB.said` undrawn: the item looks as if nothing was pressed.
 await check("a refused answer to a question says the server's reason on the item, its lines kept", async () => {
-  await page.route(QUESTION_ANSWER, r => r.fulfill({ status: 500, body: "the box's drop-box is full\nempty it and answer again" }));
+  await page.route(QUESTION_ANSWER, r => r.fulfill({ status: 500, json: { error: "the box's drop-box is full\nempty it and answer again" } }));
   try {
     await inboxItem("Which port?");
     await page.locator("#inboxreply").fill("8080");
@@ -227,7 +226,7 @@ await check("a refused answer to a question says the server's reason on the item
 
 // The same reader, on the other kind of request.
 await check("a refused package approval says the server's reason on the item", async () => {
-  await page.route(PACKAGE_ANSWER, r => r.fulfill({ status: 409, body: "apt is busy in the sandbox" }));
+  await page.route(PACKAGE_ANSWER, r => r.fulfill({ status: 409, json: { error: "apt is busy in the sandbox" } }));
   try {
     await inboxItem("apt: libnss3");
     await page.locator("#inboxdetail button.opt", { hasText: "Approve" }).first().click();
@@ -337,30 +336,6 @@ await check("a box's settings say they are asking while the box's settings are r
   } finally { release(); await page.unroute(`**/api/boxes/${BOX}/settings`, hold); }
 });
 
-// Fails if `saveBoxSetting` goes back to sending every setting at once, or says one line for all
-// of them: the refused row must say why, and no other row may have been written or say anything.
-await check("a refused box setting says why on its own row, and nothing else was written", async () => {
-  const writes = [];
-  const save = async r => {
-    if (r.request().method() === "GET") return r.fallback();
-    writes.push(r.request().postDataJSON().setting);
-    await r.fulfill({ status: 400, json: { error: "not a size: lots" } });
-  };
-  await page.route(`**/api/boxes/${BOX}/settings`, save);
-  try {
-    await boxSettings();
-    const disk = page.locator('#boxset input[data-set="disk"]');
-    await disk.fill("lots");
-    await disk.press("Enter");
-    await disk.blur();
-    await until(() => (document.querySelector('[data-said="disk"]')?.textContent || "").startsWith("Not saved"));
-    const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#boxset [data-said]")].map(e => [e.dataset.said, e.textContent])));
-    if (rows.disk !== "Not saved: not a size: lots") throw new Error(`disk said ${JSON.stringify(rows.disk)}`);
-    if (Object.entries(rows).some(([k, v]) => k !== "disk" && v)) throw new Error(`other rows said ${JSON.stringify(rows)}`);
-    if (JSON.stringify(writes) !== JSON.stringify(["disk"])) throw new Error(`written: ${JSON.stringify(writes)}`);
-  } finally { await page.unroute(`**/api/boxes/${BOX}/settings`, save); }
-});
-
 // SKEIN-1333, save and warn: a tracking change whose old token could not be revoked goes through
 // and answers 200 with a `warning`. Fails if `saveBoxSetting` goes back to ignoring the body (the
 // row says only "Saved."), or reads the warning as a refusal ("Not saved").
@@ -409,11 +384,10 @@ await check("Stop pressed twice sends one request, says Stopping… meanwhile, a
     { status: 500, json: { error: "sbx stop failed\nthe sandbox is busy resizing; try again in a minute" } }, 800);
   try {
     await boxSettings();
-    // A box whose agent is at work is asked about first, so the question's own button is the one pressed.
-    if (await page.evaluate(() => !!boxStopAsk(boxNamed(NX.box), groupOf))) {
-      await page.locator("#bsstop").click();
-      await page.locator("#bsstopyes").dblclick();
-    } else await page.locator("#bsstop").dblclick();
+    // The box's agent is at work (`ROW`), so it is asked about first: the question's own button is
+    // the one pressed, and with no question asked this waits for it and fails.
+    await page.locator("#bsstop").click();
+    await page.locator("#bsstopyes").dblclick();
     await page.waitForTimeout(200);
     const during = await page.evaluate(() => ({ label: document.getElementById("bsstop").textContent, disabled: document.getElementById("bsstop").disabled }));
     await until(() => (document.getElementById("bsendsaid")?.textContent || "").startsWith("Not stopped"));
@@ -426,40 +400,11 @@ await check("Stop pressed twice sends one request, says Stopping… meanwhile, a
   } finally { await page.unroute(`**/api/boxes/${BOX}/stop`); }
 });
 
-// ---------- what Delete would lose (SKEIN-1313) ----------
-console.log("\nwhat Delete would lose");
-
-// Fails if Delete says a general sentence instead of asking the box (`/api/boxes/<name>/unpushed`),
-// or reads a box it could not ask as having nothing to lose.
-await check("Delete says what THIS box would lose, and never reads an unanswered box as losing nothing", async () => {
-  let reply = {};
-  await page.route(`**/api/boxes/${BOX}/unpushed`, r => r.fulfill({ json: reply }));
-  const ask = async r => {
-    reply = r;
-    await page.locator("#bsrecheck").click();
-    await page.waitForTimeout(300);
-    await page.locator("#bslosssays").waitFor();
-    return text("#bslosssays");
-  };
-  try {
-    await boxSettings();
-    reply = { known: true, commits: 2, changes: 1 };
-    await page.locator("#bsdel").click();
-    await page.locator("#bslosssays").waitFor();
-    const lots = await text("#bslosssays");
-    if (!lots.includes("2 commits no remote has and 1 uncommitted change")) throw new Error(`with work: ${lots}`);
-    const none = await ask({ known: true, commits: 0, changes: 0 });
-    if (!none.includes("deleting it loses only the box")) throw new Error(`with none: ${none}`);
-    const unknown = await ask({ known: false, why: "the box did not answer" });
-    if (!unknown.includes("could not tell") || unknown.includes("loses only the box")) throw new Error(`unasked: ${unknown}`);
-    await page.locator("#bsdel").click();
-  } finally { await page.unroute(`**/api/boxes/${BOX}/unpushed`); }
-});
-
 await page.evaluate(() => go("inbox"));
 
 await check("no page errors while feedback was driven", () => {
-  if (noise.length) throw new Error(noise.slice(0, 5).join(" | "));
+  seen.sayBlips();
+  if (seen.errors.length) throw new Error(seen.errors.slice(0, 5).join(" | "));
 });
 
 // ---------- report ----------

@@ -14,6 +14,7 @@
 mod common;
 #[path = "common/tls_github.rs"]
 mod tls_github;
+use common::Scratch;
 use tls_github::{reply, serve_tls, Body, FakeCa, Seen};
 
 use http_body_util::BodyExt as _;
@@ -185,7 +186,7 @@ fn git(dir: &Path, args: &[&str]) {
 struct Rig {
     /// Holds the fake servers and the broker; they stop when it drops.
     _rt: tokio::runtime::Runtime,
-    tmp: PathBuf,
+    tmp: Scratch,
     home: PathBuf,
     proxy: String,
     ca_for_box: PathBuf,
@@ -196,16 +197,8 @@ struct Rig {
     other_seen: Seen,
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.tmp);
-    }
-}
-
 fn rig(name: &str) -> Rig {
-    let tmp = std::env::temp_dir().join(format!("skein-ghbroker-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = Scratch::temp(&format!("skein-ghbroker-{name}"));
     let home = tmp.join("home");
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -427,17 +420,16 @@ fn a_walled_git_push_and_gh_api_succeed_holding_only_a_placeholder() {
         &["remote", "add", "origin", "https://github.com/o/r.git"],
     );
 
-    // The wall holds: the real token is not where the process can read it, and what it holds is
-    // the placeholder.
+    // What the process holds is the placeholder. That a box cannot reach the real token is the
+    // launcher's wall and not this test's: `fleet_launch/ghbroker.rs`.
     let looked = rig.walled(
         &work,
         &[
             "sh",
             "-c",
-            "cat \"$1\"/*; ls \"$2\" 2>&1",
+            "cat \"$1\"/*",
             "-",
             &rig.home.join("boxes/alpha/git-tokens").to_string_lossy(),
-            &rig.home.join("private/ghbroker").to_string_lossy(),
         ],
         &[],
     );
@@ -446,10 +438,6 @@ fn a_walled_git_push_and_gh_api_succeed_holding_only_a_placeholder() {
         seen.contains(&rig.placeholder),
         "the box does not hold its placeholder: {}",
         text(&looked)
-    );
-    assert!(
-        !seen.contains(REAL),
-        "the walled process read the real token"
     );
 
     let pushed = rig.walled(&work, &["git", "push", "-q", "origin", "main"], &[]);

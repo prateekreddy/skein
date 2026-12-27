@@ -657,9 +657,7 @@ which binds it an outbox; a request it left in a drop-box is not carried, and it
 `a_lost_package_answer_comes_back_and_the_same_ask_files_again` (`tests/plugin_tools.rs`) is the
 package half of §2.5 beside the question half, `five_lost_answers_come_back_and_a_sixth_question_goes_through`.
 *Sabotage*: the inbox pass skipping package records. The lost denial stays lost, and the third ask
-is swallowed as already asked. The launcher's own fallback for a box with no outbox
-(`fleet::boxrequest`, `Asker::package` and `Asker::write`) still files in the old drop-box,
-which skein no longer reads.
+is swallowed as already asked.
 
 **Not in this item, said so on purpose:**
 

@@ -853,6 +853,16 @@ pub fn plugin_build() -> String {
     h.finish()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Does the checkout at `source`, whose plugin `tools/plugin-check.sh` tests, hold the plugin this
+/// build hands its boxes? An update that did not finish leaves a newer one there, and a roll back
+/// does.
+fn checkout_has_this_plugin(source: &str) -> bool {
+    let plugin = Path::new(source).join("src/plugin");
+    crate::runtime::PLUGIN_FILES
+        .iter()
+        .all(|(rel, body)| std::fs::read(plugin.join(rel)).is_ok_and(|b| b == body.as_bytes()))
+}
+
 /// Does `entry`'s record say it passed, **against what a test of it would use now**: for
 /// claude-code, the pinned TypeScript and this build's plugin. A pass from before either moved is
 /// not a pass.
@@ -1172,7 +1182,8 @@ fn typescript_for(cli: &Cli) -> Option<String> {
 ///
 /// A claude-code entry is not tested at all until the pinned TypeScript is published: its mod's
 /// check would only say a tool is missing, and that is no verdict on the build, so nothing is
-/// recorded and the next pass tries again. Neither is a check that could not be run, or was ended
+/// recorded and the next pass tries again. Nor is it while the checkout's plugin is not this build's
+/// ([`checkout_has_this_plugin`]). Neither is a check that could not be run, or was ended
 /// before it had its answer: by `timeout`, whose own status is 124 or 137, or by a signal.
 pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
     let (cli, version) =
@@ -1188,6 +1199,13 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
         return Err(format!(
             "{entry} waits for {ts}, which its mod's check needs and the fleet's store does not \
              have yet"
+        ));
+    }
+    let source = skein_source_path();
+    if cli.runtime == "claude" && !checkout_has_this_plugin(&source) {
+        return Err(format!(
+            "{entry} is not tested: the source in {source} holds another version of skein's plugin \
+             than this skein gives its boxes. Update skein, and it is"
         ));
     }
     let ts_dir = depot::kind_dir(&TYPESCRIPT).join(typescript.as_deref().unwrap_or_default());
@@ -1208,7 +1226,6 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
             said: why,
         });
     } else {
-        let source = skein_source_path();
         for check in checks_for(cli, version, &ts_dir) {
             let ran = crate::place::sandbox_itself(sandbox).attempt(
                 &check_script(&dir.display().to_string(), &source, &check),
@@ -1986,7 +2003,11 @@ pub struct BoxNow {
 /// When each box was first seen idle in the current stretch, so the grace is a stretch of idleness
 /// and not one reading.
 #[derive(Debug, Default)]
-pub struct IdleMemory(std::sync::Mutex<BTreeMap<String, std::time::Instant>>);
+pub struct IdleMemory(
+    std::sync::Mutex<BTreeMap<String, std::time::Instant>>,
+    /// Said already that the record of rollouts cannot be read.
+    std::sync::atomic::AtomicBool,
+);
 
 /// **What the restart pass reads of a box, and what it does to one**: the board and the box, as
 /// skein-server hands them over, and as a test stands in for them.
@@ -2075,6 +2096,16 @@ pub fn restart_onto_rollouts(
 ) -> Vec<String> {
     let is_idle = |b: &BoxNow| held_back(b, fleet).is_none();
     let mut said = Vec::new();
+    // Read as empty, such a record makes every box look behind, and its start refuses it.
+    if let Err(why) = crate::state::versions::read(&crate::config::skein_home()) {
+        if !memory.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            said.push(format!(
+                "no box is restarted onto a rolled-out version until this can be read: {why}"
+            ));
+        }
+        return said;
+    }
+    memory.1.store(false, std::sync::atomic::Ordering::Relaxed);
     let mut since = memory.0.lock().unwrap_or_else(|e| e.into_inner());
     since.retain(|n, _| boxes.iter().any(|b| &b.name == n));
     for b in boxes {
@@ -3345,6 +3376,11 @@ mod tests {
         let _seam = crate::place::seam::install(Box::new(move |_| Some(vec![ran.clone()])));
         publish_fixture(&AGENT_CLI, &floor);
         publish_fixture(&TYPESCRIPT, &typescript_entry());
+        // The plugin this build gives its boxes, in the checkout as an update leaves it.
+        let source = dir.join("fleet/.skein/src/src");
+        std::fs::create_dir_all(&source).unwrap();
+        let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/src/plugin");
+        std::os::unix::fs::symlink(ours, source.join("plugin")).unwrap();
         let start = |body: &str| {
             crate::testutil::write_executable(&check, format!("#!/bin/sh\n{body}\n"));
             ensure_claude(&crate::place::fleet_sandbox(), &|_| {})
@@ -3831,6 +3867,44 @@ mod tests {
             2,
             "a box that ran nothing was told"
         );
+    }
+
+    /// **A record of rollouts that cannot be read restarts no box, and is said once** until it can
+    /// be read again. Read as empty it makes every box look behind, and each idle one was asked to
+    /// restart every minute, which its start then refused.
+    ///
+    /// What would make it fail: the pass reading such a record as nothing rolled out.
+    #[test]
+    fn an_unreadable_record_of_rollouts_restarts_no_box_and_is_said_once() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let record = crate::state::home::versions(&crate::config::skein_home());
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let boxes = [BoxNow {
+            name: "idle-not-asked".into(),
+            state: "waiting".into(),
+            exact: AT_REST,
+        }];
+        let (memory, fleet) = (IdleMemory::default(), Fake::default());
+        let t0 = std::time::Instant::now();
+        let pass =
+            |secs| restart_onto_rollouts(&boxes, t0 + Duration::from_secs(secs), &memory, &fleet);
+        let grace = IDLE_GRACE.as_secs();
+        std::fs::write(&record, "{").unwrap();
+        let said = pass(0);
+        assert!(
+            said.len() == 1 && said[0].contains("versions.json"),
+            "{said:?}"
+        );
+        assert_eq!(pass(grace), Vec::<String>::new(), "said again");
+        assert!(fleet.restarted.borrow().is_empty());
+        std::fs::remove_file(&record).unwrap();
+        pass(grace + 1);
+        pass(2 * grace + 1);
+        assert_eq!(*fleet.restarted.borrow(), ["idle-not-asked"]);
     }
 
     /// A sandbox this skein is not standing in, so a fetch is refused before anything runs.

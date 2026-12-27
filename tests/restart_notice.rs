@@ -78,7 +78,7 @@ fn hook(dir: &Path, args: &[&str], session: &str) -> String {
 /// still said; or a session that was never told of it told it was called off.
 #[test]
 fn an_agent_hears_of_a_restart_once() {
-    let scratch = Scratch::temp("restart-notice");
+    let scratch = Scratch::temp("skein-restart-notice");
     let dir = scratch.path();
     let monitor = ["monitor", "--passes", "1"];
     assert_eq!(hook(dir, &["pre-tool-use"], "a"), "", "no notice");
@@ -124,7 +124,7 @@ fn an_agent_hears_of_a_restart_once() {
 /// monitor prints).
 #[test]
 fn the_monitor_follows_the_engine_to_the_next_session() {
-    let scratch = Scratch::temp("monitor-follows");
+    let scratch = Scratch::temp("skein-monitor-follows");
     let dir = scratch.path();
     let reports = dir.join("fleet/.skein/reports/web");
     fs::create_dir_all(&reports).unwrap();
@@ -188,7 +188,7 @@ fn ask(dir: &Path, args: &[&str], state: &str, why: &str) -> (Output, serde_json
 /// time given, its reason left out, or an ask filed for something that is not a number of minutes.
 #[test]
 fn more_time_says_what_skein_answered() {
-    let scratch = Scratch::temp("more-time");
+    let scratch = Scratch::temp("skein-more-time");
     let dir = scratch.path();
     give(dir, Duration::minutes(9), |_| {});
     let (out, body) = ask(dir, &["7", "tests are\nfinishing"], "granted", "");

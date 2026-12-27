@@ -264,8 +264,8 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
     }
 }
 
-/// The live grants for one box, which is what the token refresher acts on.
-pub fn live_grants_for(box_name: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<Grant> {
+/// The live grants for one box.
+pub(super) fn live_grants_for(box_name: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<Grant> {
     grants()
         .into_iter()
         .filter(|g| g.box_name == box_name && g.is_live(now))

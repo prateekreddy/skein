@@ -120,8 +120,8 @@ const github = await stub(({ url, req, send }) => {
 const common = {
   SKEIN_HOME: fx.home,
   // Pinned, or the fleet root is the machine's own (SKEIN-530). `util::fleet_root` — `src/util.rs`,
-  // never `config` — refuses an unpinned test process, which the server is under `cargo test`
-  // (SKEIN-690), and answers `/boxes` when this suite is run by hand.
+  // never `config` — refuses an unpinned test process (SKEIN-690), which the server is however this
+  // suite is run: `lift.mjs` sets `$SKEIN_TEST`.
   SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
   SKEIN_GITHUB_API: github.url,
   PATH: `${fx.bin}:${process.env.PATH}`,

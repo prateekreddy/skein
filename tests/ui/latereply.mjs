@@ -12,6 +12,7 @@
 // - The `REPLY_TOO_LATE` branch dropped from `quiesceOnExit`: the first two.
 // - `quiesceOnExit([])` dropped from `ledger`: the same two, since these start no server.
 // - Every rejection let through: "a failure of another kind still ends it".
+// - `REPLY_TOO_LATE` matching the words with no call before them: "a fake that answers one request twice".
 //
 //   node tests/ui/latereply.mjs
 import { spawnSync } from "node:child_process";
@@ -30,6 +31,9 @@ const END = {
   "closes the browser on a handler asking the real server": async browser => {
     await browser.close();
   },
+  "has a fake that answers twice": async browser => {
+    await browser.close();
+  },
   "ends on a failure of another kind": async (browser, page) => {
     Promise.reject(new Error("page.click: Target page, context or browser has been closed"));
     await page.waitForTimeout(200);
@@ -45,6 +49,11 @@ if (process.argv[2]) {
   const held = new Promise(r => { answer = r; });
   const started = new Promise(r => { asked = r; });
   await page.route("http://late.test/", route => route.fulfill({ contentType: "text/html", body: "<p>up</p>" }));
+  await page.route("http://late.test/twice", async route => {
+    asked();
+    await route.fulfill({ body: "one" });
+    route.fulfill({ body: "two" });
+  });
   await page.route("http://late.test/slow", async route => {
     asked();
     await held;
@@ -59,9 +68,11 @@ if (process.argv[2]) {
   });
   await check("the page asks", async () => {
     await page.goto("http://late.test/");
-    const what = process.argv[2].includes("real server") ? "/real" : "/slow";
+    const how = process.argv[2];
+    const what = how.includes("real server") ? "/real" : how.includes("twice") ? "/twice" : "/slow";
     await page.evaluate(at => { fetch(at).catch(() => {}); }, what);
     await started;
+    if (what === "/twice") await page.waitForTimeout(300);
   });
   const failed = report();
   await END[process.argv[2]](browser, page, answer);
@@ -82,6 +93,10 @@ for (const how of Object.keys(END).slice(0, 2)) {
     if (!said.includes("a fake reply had nowhere to go")) throw new Error(`no reply came late, so nothing was tested:\n${said}`);
   });
 }
+await check("a fake that answers one request twice while the suite runs ends it", () => {
+  const { status, said } = ends("has a fake that answers twice");
+  if (status !== 1 || !said.includes("Route is already handled!")) throw new Error(`it exited ${status}:\n${said}`);
+});
 await check("a failure of another kind still ends it", () => {
   const { status, said } = ends("ends on a failure of another kind");
   if (status !== 1 || !said.includes("page.click")) throw new Error(`it exited ${status}:\n${said}`);

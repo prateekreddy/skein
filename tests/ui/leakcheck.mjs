@@ -134,8 +134,9 @@ const probeBasis = { marker: markerName, worktree };
 //
 // `--no-checkout --detach` because nothing here reads a file in it: what is wanted is a path git
 // calls a worktree of this repository and a directory a process can stand in. Removed on every way
-// out, `--force` because a worktree git considers unclean is still this file's to take away, and
-// pruned after, so a removal that raced another lane's `git` leaves no registration behind.
+// out, `--force` because a worktree git considers unclean is still this file's to take away. Never
+// `git worktree prune`: this is the developer's own repository, and it would forget every worktree of
+// theirs on a disk that is not mounted now, with what was staged there.
 const LANE = path.join(os.tmpdir(), `${prefix}leakcheck-lane-${process.pid}`);
 const git = (...args) =>
   spawnSync("git", ["-C", worktree || ".", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -143,7 +144,6 @@ const laneAdded = git("worktree", "add", "--no-checkout", "--detach", LANE);
 const dropLane = () => {
   git("worktree", "remove", "--force", LANE);
   rmSync(LANE, { recursive: true, force: true });
-  git("worktree", "prune");
 };
 quiesceOnExit([], dropLane);
 check("a second checkout of this repository can be made for the attribution probes to belong to",
@@ -302,7 +302,11 @@ function reportOver(what) {
 const ppidOf = pid => {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return Number(stat.slice(stat.lastIndexOf(") ") + 2).trim().split(/\s+/)[1]);
+    const parent = Number(stat.slice(stat.lastIndexOf(") ") + 2).trim().split(/\s+/)[1]);
+    // In a desktop session `systemd --user` adopts what init does elsewhere.
+    const adopts = readFileSync(`/proc/${parent}/comm`, "utf8").trim() === "systemd"
+      && readFileSync(`/proc/${parent}/cmdline`, "utf8").split("\0").includes("--user");
+    return adopts ? 1 : parent;
   } catch {
     return null;
   }
@@ -841,6 +845,44 @@ const classifyAnchor = pid => {
   }
   return { bucket: "in none of the four lists", ...probeBasis };
 };
+
+// --- a run's leftover in a desktop session ------------------------------------------------------
+// There a `systemd --user` adopts orphans, so a leaked process has its pid for a parent and not 1.
+// Stood in for by a process that adopts them as it does (`PR_SET_CHILD_SUBREAPER`), under its name.
+// The fixture's name reaches it on stdin: in its own argv it would be a live process of the fixture.
+// It ends what it adopted when its stdin closes, which this suite's end does whatever way it comes.
+//
+// Fails on: `parentOf` answering with the adopter's own pid ("attached": a leak on every Linux
+// desktop read as a run in flight).
+{
+  const adopter = spawn("python3", ["-c", `
+import ctypes, os, signal, subprocess, sys
+libc = ctypes.CDLL(None)
+libc.prctl(36, 1, 0, 0, 0)
+libc.prctl(15, b"systemd", 0, 0, 0)
+root, manifest = sys.stdin.readline().strip(), sys.stdin.readline().strip()
+said = subprocess.run(["sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True,
+    env={"PATH": os.environ["PATH"], "SKEIN_HOME": root, "CARGO_MANIFEST_DIR": manifest})
+left = int(said.stdout)
+print(left, flush=True)
+sys.stdin.read()
+os.kill(left, signal.SIGKILL)
+os.waitpid(left, 0)
+`, "--user"], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH } });
+  quiesceOnExit([], () => { try { adopter.kill("SIGKILL"); } catch { /* already gone */ } });
+  adopter.stdin.write(`/tmp/${prefix}leakcheck-desktop-${process.pid}\n${worktree || "/nonexistent-worktree"}\n`);
+  const left = await new Promise(r => {
+    adopter.stdout.once("data", d => r(Number(String(d).trim())));
+    adopter.once("exit", () => r(null));
+  });
+  const parent = left && Number(readFileSync(`/proc/${left}/stat`, "utf8").split(") ")[1].split(" ")[1]);
+  check("what a run leaves in a desktop session is its leak, though init is not what adopted it",
+    { ...classifyAnchor(left), adopted: parent === adopter.pid },
+    { bucket: "orphans", where: "environment", named: prefix, argv: "sleep 30", adopted: true });
+  adopter.stdin.end();
+  await new Promise(r => (adopter.exitCode === null ? adopter.once("exit", r) : r()));
+}
+
 if (!bwrapWorks()) {
   const asked = noSkipAsked();
   const said = "bwrap cannot make a namespace here, so the anchor a box-like namespace leaves " +

@@ -23,7 +23,7 @@ struct Volume {
 
 /// A volume with no owner record, as every install before the fence has.
 fn volume(tag: &str) -> Volume {
-    let scratch = Scratch::temp(&format!("migrate-fence-{tag}"));
+    let scratch = Scratch::temp(&format!("skein-migrate-fence-{tag}"));
     let base = scratch.path().to_path_buf();
     let home = base.join("volume");
     fs::create_dir_all(&home).unwrap();

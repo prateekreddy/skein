@@ -3730,7 +3730,7 @@ mod tests {
             "another repo's box lost its token to this archive"
         );
         assert_eq!(
-            live_grants_for("worker", chrono::Utc::now()).len(),
+            grants().iter().filter(|g| g.box_name == "worker").count(),
             1,
             "the archive deleted the grant instead of not serving it"
         );

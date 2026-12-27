@@ -146,11 +146,6 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
                 .collect()
         })
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     // Ended before asserting, so a failure leaves no box running; `Scratch` would stop it too.
     let _ = Command::new("tmux")
         .args([
@@ -162,16 +157,6 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 
     assert!(
         !report.is_empty(),

@@ -1134,15 +1134,15 @@ fn a_job_and_a_repos_first_question_go_through_the_tunnel() {
     );
 }
 
-/// **Every job and repo route refuses a paired machine that speaks another protocol, or does not
-/// say which it speaks, before the route runs; the status is still answered.**
+/// **A paired machine that speaks another protocol, or does not say which it speaks, is told which of
+/// the two needs an update; its status is still answered.** Which routes ask for the protocol is
+/// `callers.rs`.
 ///
-/// What would make it fail: a route left out of `same_protocol`'s layer (its own answer to `{}`
-/// comes back), or the hello put under it (a machine could not learn that the other's differs).
+/// What would make it fail: the refusal naming the wrong machine, or the hello put under the same
+/// question (a machine could not learn that the other's differs).
 #[test]
-fn a_machine_of_another_protocol_is_refused_on_every_job_and_repo_route() {
+fn a_machine_of_another_protocol_is_told_which_skein_to_update() {
     use skein::machine::pair::{PROTOCOL, PROTOCOL_HEADER};
-    use skein::{machine::repo, remotejob};
     let (mini_home, max_home) = (token_home("proto-mini"), token_home("proto-max"));
     let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
     let (_max, max) = machine(&max_home, "m3-max", None);
@@ -1150,31 +1150,15 @@ fn a_machine_of_another_protocol_is_refused_on_every_job_and_repo_route() {
     pair_through_the_pages(&mini, &max, &port);
     let identity = max_home.join("private/machine");
     let other = format!("{PROTOCOL_HEADER}: {}\r\n", PROTOCOL + 1);
-    let same = format!("{PROTOCOL_HEADER}: {PROTOCOL}\r\n");
-    for path in [
-        remotejob::OFFER_PATH,
-        remotejob::SEND_PATH,
-        remotejob::OUTPUT_PATH,
-        remotejob::STOP_PATH,
-        repo::ROOM_PATH,
-        repo::SEND_PATH,
-        repo::START_PATH,
-    ] {
-        for says in ["", other.as_str()] {
-            let (status, raw) = machine_req_saying(&port, &identity, "POST", path, says, "{}");
-            assert_eq!(status, 426, "{path} was served to {says:?}: {raw}");
-            let older = match says {
-                "" => "the machine asking it",
-                _ => "mini-01",
-            };
-            let told = format!(
-                "mini-01 runs a different skein from the machine asking it, so no job or repo goes \
-                 between them until skein is updated on {older} too"
-            );
-            assert!(raw.contains(&told), "{raw}");
-        }
-        let (status, raw) = machine_req_saying(&port, &identity, "POST", path, &same, "{}");
-        assert!(status != 426 && status != 0, "{path}: {raw}");
+    let path = skein::remotejob::OFFER_PATH;
+    for (says, older) in [("", "the machine asking it"), (other.as_str(), "mini-01")] {
+        let (status, raw) = machine_req_saying(&port, &identity, "POST", path, says, "{}");
+        assert_eq!(status, 426, "{path} was served to {says:?}: {raw}");
+        let told = format!(
+            "mini-01 runs a different skein from the machine asking it, so no job or repo goes \
+             between them until skein is updated on {older} too"
+        );
+        assert!(raw.contains(&told), "{raw}");
     }
     assert_eq!(
         hello_from(&port, &identity, &fleet_id(&max_home)).0,

@@ -129,7 +129,7 @@ struct Move {
 
 impl Move {
     fn new(tag: &str) -> Move {
-        let scratch = Scratch::temp(&format!("migrate-fleetmove-{tag}"));
+        let scratch = Scratch::temp(&format!("skein-migrate-fleetmove-{tag}"));
         // Canonical, so the paths the fixture's git records are the ones skein resolves.
         let base = scratch.path().canonicalize().unwrap();
         let bin = base.join("bin");

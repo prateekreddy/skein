@@ -19,9 +19,6 @@ use super::*;
 /// outbox), which the second GET would not read; the route not wired.
 #[test]
 fn a_box_written_state_is_never_shown_as_an_answer() {
-    if !have("jq") {
-        return skip("no jq, so the ask queue cannot be read at all");
-    }
     let home = token_home("asks");
     std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
     std::fs::write(home.join("repos.json"), "[]").unwrap();

@@ -72,7 +72,6 @@ pub(super) async fn api_queue_answer(
             if let Some(then) = done.then {
                 tokio::task::spawn_blocking(then);
             }
-            let _ = blocking(move || skein::reply::mark_answered(&r)).await;
             return Ok(Json(done.said));
         }
         Ok(Err(Unanswered::NotAnAnswer(why))) => return Err(bad(why)),

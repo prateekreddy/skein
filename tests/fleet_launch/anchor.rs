@@ -6,11 +6,6 @@ use skein::fleet::stamp_anchor;
 
 /// End a box this file started, and wait for its anchor to be gone.
 fn end_box(name: &str, anchor: Option<u32>) {
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     let _ = Command::new("tmux")
         .args([
             "-S",
@@ -22,16 +17,6 @@ fn end_box(name: &str, anchor: Option<u32>) {
         .status();
     if let Some(anchor) = anchor {
         anchor_gone(anchor);
-    }
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
     }
 }
 
