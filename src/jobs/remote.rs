@@ -15,7 +15,7 @@
 //!
 //! **A `sent` job is still active** (SKEIN-1744): it holds no cores, but its wrapper is waiting for
 //! the far job's output and status, so the owner can stop it, a wrapper killed under it ends it as
-//! `gone`, and it ends when its wrapper writes `done` with the status that came back. While it is
+//! `gone` and has it stopped there, and it ends when its wrapper writes `done` with the status that came back. While it is
 //! `sent`, the loop hands it to the follower too ([`to_send`], `follow` set), which brings its output
 //! into [`remote_dir`].
 
@@ -144,8 +144,15 @@ pub fn write_outcome(
     write_json(&dir.join(format!("{id}.json")), outcome)
 }
 
+/// Whether a job in `state` is over here while the other machine may still run it: the owner
+/// stopped it, its wrapper cancelled it, or its wrapper is gone, and then nobody can read what comes
+/// back. That machine is told to stop it.
+pub fn over_here(state: &str) -> bool {
+    matches!(state, "stopped" | "cancelled" | "gone")
+}
+
 /// Apply every send's outcome to its job, if the job is still being sent, and remove it. A job
-/// stopped or cancelled while it was being sent keeps its state and is given only where it went,
+/// stopped, cancelled or left by its wrapper while it was being sent keeps its state and is given only where it went,
 /// so [`to_send`] has a follower tell that machine to stop it.
 ///
 /// A send's note is shown as its job's reason while the job is being sent. A job stopped meanwhile
@@ -178,10 +185,7 @@ pub fn apply_results(queue: &mut Queue, dir: &Path) {
                         job.reason = std::fs::read_to_string(&path).unwrap_or_default();
                         continue;
                     }
-                    Some(job)
-                        if job.sent.is_none()
-                            && matches!(job.state.as_str(), "stopped" | "cancelled") =>
-                    {
+                    Some(job) if job.sent.is_none() && over_here(&job.state) => {
                         job.sent = Some(Sent {
                             machine: job.on.clone(),
                             unsure: true,
@@ -207,9 +211,7 @@ pub fn apply_results(queue: &mut Queue, dir: &Path) {
             let _ = std::fs::remove_file(&path);
             let Some(outcome) = outcome else { continue };
             let Some(job) = queue.jobs.iter_mut().find(|j| {
-                j.box_name == name
-                    && j.id == id
-                    && matches!(j.state.as_str(), "sending" | "stopped" | "cancelled")
+                j.box_name == name && j.id == id && (j.state == "sending" || over_here(&j.state))
             }) else {
                 continue;
             };
@@ -248,7 +250,7 @@ pub struct ToSend {
 
 /// The jobs the queue holds as `sending`, less those of a box about to restart, whose wrapper would
 /// not be there to read them, and those `sent` whose output is still to come. With
-/// them, every job stopped or cancelled while it was `sent`: the far machine has still to be told,
+/// them, every job that was `sent` and is [`over_here`]: the far machine has still to be told,
 /// and a server restarted since has no follower left to tell it, so one is started again
 /// (SKEIN-1830). The queue is on disk, so the stop is not lost; the follower ends at its `<id>.end`,
 /// and the dispatcher starts none for a job that has one.
@@ -259,7 +261,7 @@ pub fn to_send(queue: &Queue) -> Vec<ToSend> {
         .filter(|j| {
             (j.state == "sending" && !j.box_restarts)
                 || j.state == "sent"
-                || (j.sent.is_some() && matches!(j.state.as_str(), "stopped" | "cancelled"))
+                || (j.sent.is_some() && over_here(&j.state))
         })
         .map(|j| ToSend {
             box_name: j.box_name.clone(),
@@ -304,11 +306,13 @@ pub(crate) mod tests {
 
     pub(crate) fn file_request(places: &Places, box_name: &str, id: &str) {
         let drop = places.requests.join(box_name);
+        let fleet = places.requests.ancestors().nth(3).unwrap();
+        let tree = fleet.join(box_name).join("tree");
         std::fs::create_dir_all(&drop).unwrap();
         std::fs::write(
             drop.join(format!("{id}.json")),
-            serde_json::json!({"id": id, "argv": ["cargo", "test"], "cwd": "/", "pid": 1,
-                               "state": "waiting", "on": "mini-01"})
+            serde_json::json!({"id": id, "argv": ["cargo", "test"], "cwd": tree, "top": tree,
+                               "pid": 1, "state": "waiting", "on": "mini-01"})
             .to_string(),
         )
         .unwrap();
@@ -433,7 +437,7 @@ pub(crate) mod tests {
         assert!(!note.exists());
     }
 
-    /// **A job stopped or cancelled while it was being sent stays so, and once its send says it
+    /// **A job stopped, cancelled or left by its wrapper while it was being sent stays so, and once its send says it
     /// went, is followed, which is what tells the other machine to stop it.** One whose send came
     /// back is not. What would make it fail: `apply_results` dropping the outcome of a job no
     /// longer `sending` (nobody is told, and the job runs on there), or making it `sent` again.
@@ -442,7 +446,11 @@ pub(crate) mod tests {
         let (_g, _env, home) = pinned();
         let dir = results_dir(&places(&home));
         let mut queue = Queue::default();
-        for (id, state) in [("j-stop", "stopped"), ("j-ctrlc", "cancelled")] {
+        for (id, state) in [
+            ("j-stop", "stopped"),
+            ("j-ctrlc", "cancelled"),
+            ("j-left", "gone"),
+        ] {
             queue.jobs.push(Job {
                 id: id.into(),
                 box_name: "demo-one".into(),
@@ -455,7 +463,7 @@ pub(crate) mod tests {
         write("j-stop", Outcome::Here("no; running here".into()));
         apply_results(&mut queue, &dir);
         assert_eq!(to_send(&queue), []);
-        for id in ["j-stop", "j-ctrlc"] {
+        for id in ["j-stop", "j-ctrlc", "j-left"] {
             write(id, Outcome::Sent(Sent::default()));
         }
         apply_results(&mut queue, &dir);
@@ -463,8 +471,9 @@ pub(crate) mod tests {
             .into_iter()
             .map(|j| (j.id, j.follow))
             .collect();
-        assert_eq!(told, [("j-stop".into(), true), ("j-ctrlc".into(), true)]);
+        let all = ["j-stop", "j-ctrlc", "j-left"].map(|id| (id.to_string(), true));
+        assert_eq!(told, all);
         let states: Vec<_> = queue.jobs.iter().map(|j| j.state.as_str()).collect();
-        assert_eq!(states, ["stopped", "cancelled"]);
+        assert_eq!(states, ["stopped", "cancelled", "gone"]);
     }
 }

@@ -326,7 +326,7 @@ the measurements as rows, with the commands that repeat them.
   wrapper's own lines on stderr as `skein-job: on mini-01: …` and the command's on stdout, and
   exits with the status.
 - **A `sent` job is active** on the sending machine: it holds no cores, the owner can stop it, a
-  killed wrapper ends it `gone`, and it ends `done` with the status its wrapper writes. Heavy jobs
+  killed wrapper ends it `gone` and has it stopped there, and it ends `done` with the status its wrapper writes. Heavy jobs
   lists it as running "on mini-01", and the far machine lists its job as "from m3-max ·
   synapse/amber-fox", from skein's own record of the visiting box. **Stop** on either row stops it:
   here it is told there (`POST /machine/jobs/stop`, the far machine's own Stop), and so is Ctrl-C on
@@ -439,6 +439,26 @@ record alone is read. The record and both files go 24 h after the end.
   lasts until a person acts, and until then whoever waits for the job learns nothing. mini-01 stops
   the job once nobody has read its output for 30 minutes, and it is never run here as well.
 
+**As built (SKEIN-2160): a job is of the worktree it was started in.** Agents work in git worktrees,
+so that is where most jobs come from.
+
+- **The box says which checkout, and skein looks it up itself.** The request carries the top of the
+  checkout or worktree its list of files is of. skein takes that for a name only: it has to be this
+  box's `tree`, below it, or in the box's own `/var/tmp`, where `skein_lane` makes worktrees, and
+  every folder down to it is opened without following a link (`Checkout`, `src/remotejob.rs`). From
+  anywhere else, the box's HOME with its logins included, the job runs here and says why. So it does
+  when the folder it was started in is not in that checkout; it is never run at the top instead.
+- **It goes to the same place in the visiting box**, so the jobs of two worktrees share no files and
+  no build output there. A worktree the box no longer has is removed there with the box's next job.
+- **A job's files do not change under it.** While a job runs in a checkout there, one whose files
+  differ is refused, before they cross and again once they are there; one with the same files is
+  taken. None starts unless every file is then there with the size, time and mode its list says.
+- **A killed wrapper has its job stopped there.** It left the job running until nobody had read it for
+  30 minutes, but that is for a sending machine that went away. Here the machine is there and knows,
+  nobody can read the output any more, and until the job ends a rerun with other files is refused.
+- **What is gone is deleted before the new files are put in place**, with the folders that empties, so a
+  folder can become a file and a file a folder. Times are compared to the nanosecond.
+
 ## Which primitives it composes
 
 - **State.** Declared: the two switches, the repo's switch, the peer records. Requested: the box's
@@ -469,6 +489,9 @@ record alone is read. The record and both files go 24 h after the end.
 | mini-01 refuses to say how the job is, as after only one of the two was updated | its row says so, for how long and why; waits 60 s, then exits 75 with the output so far: "mini-01 refused to say how this job is: ", its reason, "The job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
 | The visiting box does not start | "its visiting box would not start: " and why; running here. The job on m3-max keeps it, and mini-01's record of the job keeps it for a sender that lost the answer (`FarJob::why`); mini-01's board shows no visiting box, so it says nothing there |
+| The job was started in a checkout that is not the box's own, nor in its `tree` or `/var/tmp` | "it was started in the checkout at /home/agent/x, and files are sent only from this box's own checkout, from worktrees inside it, and from those in its /var/tmp; running here" |
+| An earlier job of the same checkout still runs on mini-01 and this one's files differ | "mini-01 still runs this checkout's job j-1a2b3c4d, and this job's files differ, so they would change under it; running here" |
+| Its wrapper is killed | mini-01 is told to stop the job |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |
 | The job reads git history | no `.git` is sent, so git commands in it fail; said in the job's first line |
 | The two machines run different skein versions | "mini-01 runs a different skein from the machine asking it, so no job or repo goes between them until skein is updated on mini-01 too; running here", or "on the machine asking it", whichever is older (no older protocol is spoken) |

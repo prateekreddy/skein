@@ -38,8 +38,8 @@
 //!   `signals/remote/<id>.out` (`jobs::remote::remote_dir`), and on the end writes `<id>.end`
 //!   ([`End`]). A dropped link loses nothing: the next ask starts where the file ends. The wrapper
 //!   prints the file as it grows and exits with the status.
-//! - **Stop.** The owner's Stop of the `sent` job here, or the wrapper cancelled (Ctrl-C), is told
-//!   to the far machine ([`STOP_PATH`], [`stop`]), which stops its job as its own cockpit's Stop
+//! - **Stop.** The owner's Stop of the `sent` job here, or the wrapper cancelled (Ctrl-C) or gone, is
+//!   told to the far machine ([`STOP_PATH`], [`stop`]), which stops its job as its own cockpit's Stop
 //!   does; the far wrapper says so and exits 137, and that comes back as any end does. Stop on the
 //!   far machine's own Heavy jobs is that same Stop.
 //! - **Lost touch.** While a machine does not answer, or answers with a refusal, the job's row says
@@ -57,6 +57,7 @@
 //! Visiting jobs rank after local ones (item 8) by their repo, `visiting-…`
 //! (`jobs::repo_of_box`), SKEIN-1745.
 
+use crate::boxfile::Beneath;
 use crate::jobs::remote::{
     remote_dir, results_dir, write_outcome, Outcome, Quiet, Sent, ToSend, QUIET,
 };
@@ -64,7 +65,7 @@ use crate::jobs::{Places, Request, CLASSES};
 use crate::machine::call::{Link, Reply, Route, Who};
 use crate::volume::jobfiles::{self, Entry};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -232,6 +233,14 @@ pub fn dispatch(
         };
         let (going, places, find) = (going.clone(), places.clone(), find.clone());
         std::thread::spawn(move || {
+            // A box deleted with its job on the way back has nowhere to bring it. That machine is
+            // told once, and stops it itself if it does not hear ([`UNREAD_STOP`]).
+            if job.follow && !places.states.join(&job.box_name).exists() {
+                if let Some(mut runner) = find(&job) {
+                    let _ = runner.stop();
+                }
+                return;
+            }
             match job.follow {
                 true => follow_live(&places, &*find, &job),
                 false => send_live(&places, &*find, &job),
@@ -266,6 +275,8 @@ pub struct OfferAsk {
     pub id: String,
     pub from_box: String,
     pub from_repo: String,
+    /// Which checkout of the box they are of ([`Checkout`]).
+    pub top: String,
     pub files: Vec<Entry>,
 }
 
@@ -276,6 +287,10 @@ pub struct OfferAnswer {
     pub arch: String,
     pub takes_jobs: bool,
     pub lacking: Vec<String>,
+    /// The box's worktrees kept here, by their tops: what the sender knows to be gone, it says with
+    /// the job ([`SendJob::ended`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<String>,
     /// The job as it is here, when it was sent before: nothing is to be sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<FarJob>,
@@ -293,11 +308,48 @@ pub struct SendJob {
     #[serde(default)]
     pub min: Option<u32>,
     pub argv: Vec<String>,
-    /// Where it runs, relative to the checkout; empty for its top.
+    /// Which checkout of the box it is of ([`Checkout`]), and so where its files go there.
+    pub top: String,
+    /// Where it runs, relative to that checkout; empty for its top.
     #[serde(default)]
     pub cwd: String,
-    /// Every path the job has: what is not among them is deleted there.
-    pub files: Vec<String>,
+    /// Every file the job has: what is not among them is deleted there, and none starts unless
+    /// each is there as this says.
+    pub files: Vec<Entry>,
+    /// The worktrees kept there ([`OfferAnswer::worktrees`]) that the box no longer has.
+    #[serde(default)]
+    pub ended: Vec<String>,
+}
+
+/// A checkout of a box by the path of its top below the box's folder: `tree`, a worktree inside it
+/// (`tree/.worktrees/x`), or one in the box's own `/var/tmp`, where `skein_lane` makes them
+/// (`vartmp/skein-lanes/x`). A job's files are read there on the machine that sends it and put at
+/// the same place in its visiting box, so the jobs of two worktrees share no files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Checkout(String);
+
+impl Checkout {
+    /// `None` for anywhere else. Another machine, or a box, may have said it.
+    fn new(top: &str) -> Option<Checkout> {
+        let names: Vec<&str> = top.split('/').collect();
+        let plain = |n: &&str| !n.is_empty() && *n != "." && *n != ".." && !n.contains('\0');
+        let place = matches!(names[..], ["tree", ..] | ["vartmp", _, ..]);
+        (place && names.iter().all(plain)).then(|| Checkout(top.to_string()))
+    }
+
+    /// Its top in the box whose folder is `box_dir`, held open: every name down to it a real folder,
+    /// never a link, since a box can swap either for the other. Made first when `make`.
+    fn open(&self, box_dir: &Path, make: bool) -> std::io::Result<Beneath> {
+        let mut at = Beneath::root(box_dir)?;
+        for name in self.0.split('/') {
+            at = at.dir(name, make)?;
+        }
+        Ok(at)
+    }
+}
+
+fn the_tree() -> String {
+    "tree".into()
 }
 
 /// How far a job another machine sent has come here.
@@ -336,6 +388,9 @@ pub struct FarJob {
     pub at: u64,
     pub read_at: u64,
     pub visiting_box: String,
+    /// Which checkout there it runs in ([`Checkout`]).
+    #[serde(default = "the_tree")]
+    pub top: String,
     pub window: String,
     pub deleted: u64,
     /// Why nothing was deleted, when what to delete could not be known; empty otherwise.
@@ -464,7 +519,8 @@ impl Runner for Paired {
                                 return here(format!("the send could not be noted here ({e})"));
                             }
                         }
-                        match send_files(self, with, &crossing) {
+                        let ended = with.gone_among(&answer.worktrees);
+                        match send_files(self, with, &crossing, ended) {
                             Went::Taken(there) => return went(&name, ready.ok(), changed, there),
                             Went::No(said) if !unsure => return here(said),
                             Went::No(said) => refusal = Some(said),
@@ -594,8 +650,57 @@ fn still_asked(places: &Places, job: &ToSend) -> bool {
 pub struct Ready {
     req: Request,
     repo_id: String,
-    tree: PathBuf,
+    box_dir: PathBuf,
+    top: Checkout,
+    /// That checkout, held open.
+    root: Beneath,
+    /// Where in it the job was started.
+    cwd: String,
     listed: jobfiles::Listed,
+}
+
+impl Ready {
+    /// Which of `worktrees` this box no longer has.
+    fn gone_among(&self, worktrees: &[String]) -> Vec<String> {
+        let gone = |top: &&String| {
+            Checkout::new(top).is_some_and(|c| {
+                c.open(&self.box_dir, false)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            })
+        };
+        worktrees.iter().filter(gone).cloned().collect()
+    }
+}
+
+/// The checkout a request says it was started in, and the folder below its top, or why skein sends
+/// nothing from there. The box says both, so they are only names to look up in its own folder
+/// `box_dir`.
+fn started_in(box_dir: &Path, req: &Request) -> Result<(Checkout, String), String> {
+    if req.top.is_empty() {
+        return Err("it did not say which checkout its files are of".into());
+    }
+    let in_box = |seen: &str| crate::boxfile::fleet_path(box_dir, None, seen);
+    let top = in_box(&req.top)
+        .and_then(|at| Checkout::new(at.strip_prefix(box_dir).ok()?.to_str()?))
+        .ok_or_else(|| {
+            format!(
+                "it was started in the checkout at {}, and files are sent only from this box's own \
+                 checkout, from worktrees inside it, and from those in its /var/tmp",
+                req.top
+            )
+        })?;
+    let cwd = in_box(&req.cwd)
+        .and_then(|at| {
+            let below = at.strip_prefix(box_dir.join(&top.0)).ok()?;
+            Some(below.to_str()?.to_string())
+        })
+        .ok_or_else(|| {
+            format!(
+                "the folder it was started in, {}, is not in the checkout at {}",
+                req.cwd, req.top
+            )
+        })?;
+    Ok((top, cwd))
 }
 
 /// Read what a send needs, or why the job runs here: everything this machine can tell without
@@ -626,13 +731,19 @@ fn ready(places: &Places, job: &ToSend, known: bool) -> Result<Ready, String> {
         .map_err(|_| "this box sent no list of its files")?;
     let name = crate::util::Name::new(&job.box_name)
         .ok_or_else(|| crate::util::box_name_refusal(&job.box_name))?;
-    let tree = PathBuf::from(format!("{}/tree", crate::fleet::box_root(&name)));
-    let listed = jobfiles::listed(&tree, &list)
-        .map_err(|e| format!("this box's checkout could not be read ({e})"))?;
+    let box_dir = PathBuf::from(crate::fleet::box_root(&name));
+    let (top, cwd) = started_in(&box_dir, &req)?;
+    let root = top
+        .open(&box_dir, false)
+        .map_err(|e| format!("the checkout at {} could not be read ({e})", req.top))?;
+    let listed = jobfiles::listed(&root, Path::new(&top.0), &list);
     Ok(Ready {
         req,
         repo_id,
-        tree,
+        box_dir,
+        top,
+        root,
+        cwd,
         listed,
     })
 }
@@ -655,6 +766,7 @@ fn ask_offer(far: &mut Paired, ready: Option<&Ready>) -> Asked {
         id: far.id.to_string(),
         from_box: far.from_box.to_string(),
         from_repo: ready.map(|r| r.repo_id.clone()).unwrap_or_default(),
+        top: ready.map_or_else(the_tree, |r| r.top.0.clone()),
         files: ready.map(|r| r.listed.entries.clone()).unwrap_or_default(),
     };
     let machine = &far.link.peer.name.clone();
@@ -683,15 +795,9 @@ enum Went {
     Unknown(String),
 }
 
-/// Send the job with the files `crossing`.
-fn send_files(far: &mut Paired, ready: &Ready, crossing: &[Entry]) -> Went {
+/// Send the job with the files `crossing`, and which worktrees kept there have `ended`.
+fn send_files(far: &mut Paired, ready: &Ready, crossing: &[Entry], ended: Vec<String>) -> Went {
     let req = &ready.req;
-    let cwd = Path::new(&req.cwd)
-        .strip_prefix(&ready.tree)
-        .ok()
-        .and_then(|p| p.to_str())
-        .unwrap_or("")
-        .to_string();
     let header = SendJob {
         id: far.id.to_string(),
         from_box: far.from_box.to_string(),
@@ -700,13 +806,10 @@ fn send_files(far: &mut Paired, ready: &Ready, crossing: &[Entry]) -> Went {
         cores: req.cores,
         min: req.min,
         argv: req.argv.clone(),
-        cwd,
-        files: ready
-            .listed
-            .entries
-            .iter()
-            .map(|e| e.path.clone())
-            .collect(),
+        top: ready.top.0.clone(),
+        cwd: ready.cwd.clone(),
+        files: ready.listed.entries.clone(),
+        ended,
     };
     let Ok(head) = serde_json::to_vec(&header) else {
         return Went::No("the job could not be written".into());
@@ -716,7 +819,7 @@ fn send_files(far: &mut Paired, ready: &Ready, crossing: &[Entry]) -> Went {
     let reply = far.link.send(&SEND, len, &mut |w| {
         w.write_all(&(head.len() as u64).to_be_bytes())?;
         w.write_all(&head)?;
-        let written = jobfiles::write_tar(&ready.tree, crossing, w);
+        let written = jobfiles::write_tar(&ready.root, crossing, w);
         all_went = written.is_ok();
         written
     });
@@ -778,6 +881,7 @@ impl FarJob {
             at,
             read_at: at,
             visiting_box: v.box_name.clone(),
+            top: the_tree(),
             ..FarJob::default()
         }
     }
@@ -888,20 +992,103 @@ fn not_taking(machine: &str) -> Refused {
     )
 }
 
-/// Where the list of a visiting box's files from its last job is kept, to know what is gone.
+/// Where the list of a visiting box's files from the last job of its `tree` is kept, to know what is
+/// gone.
 fn last_files(home: &Path, box_name: &str) -> PathBuf {
     crate::state::home::machine(home)
         .join("visiting-files")
         .join(format!("{box_name}.json"))
 }
 
-/// The visiting box's checkout, as skein reaches it.
-fn tree_of(v: &crate::repos::visiting::Visiting) -> Result<PathBuf, (u16, String)> {
+/// The same for its worktrees: each one's list by its top, which is also which ones it has.
+fn worktree_files(home: &Path, box_name: &str) -> PathBuf {
+    crate::state::home::machine(home)
+        .join("visiting-worktrees")
+        .join(format!("{box_name}.json"))
+}
+
+fn worktrees_of(home: &Path, box_name: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let kept = crate::util::read_json_or_why(&worktree_files(home, box_name))?;
+    Ok(kept.unwrap_or_default())
+}
+
+/// What the last job of checkout `top` left there. `Err` when its list is there and cannot be read,
+/// in words for the machine that sent it: only that list says which files came from it.
+fn last_of(home: &Path, box_name: &str, top: &Checkout) -> Result<Vec<String>, String> {
+    match top.0 == the_tree() {
+        true => crate::util::read_json_or_why(&last_files(home, box_name))
+            .map(Option::unwrap_or_default),
+        false => worktrees_of(home, box_name).map(|mut all| all.remove(&top.0).unwrap_or_default()),
+    }
+    .map_err(|why| {
+        format!(
+            "it cannot read the list of what your last job left in its checkout ({why}), so \
+             files you deleted since then may still be there. Once that checkout is as you \
+             want it, remove that list there"
+        )
+    })
+}
+
+/// Keep `files` as what checkout `top` has from its jobs. A list that cannot be read is left.
+fn keep_last(home: &Path, box_name: &str, top: &Checkout, files: &BTreeSet<String>) {
+    let _ = match top.0 == the_tree() {
+        true => crate::jobs::write_json(&last_files(home, box_name), files),
+        false => worktrees_of(home, box_name).and_then(|mut all| {
+            all.insert(top.0.clone(), files.iter().cloned().collect());
+            crate::jobs::write_json(&worktree_files(home, box_name), &all)
+        }),
+    };
+}
+
+/// The visiting box's folder, as skein reaches it.
+fn box_dir_of(v: &crate::repos::visiting::Visiting) -> Result<PathBuf, Refused> {
     let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
-    Ok(PathBuf::from(format!(
-        "{}/tree",
-        crate::fleet::box_root(&name)
-    )))
+    Ok(PathBuf::from(crate::fleet::box_root(&name)))
+}
+
+fn checkout_named(top: &str) -> Result<Checkout, Refused> {
+    Checkout::new(top).ok_or_else(|| (400, "a job of no checkout this machine takes".into()))
+}
+
+/// Which job other than `id`, in a checkout of `v` that is `one_of_these`, has not ended. Asked before
+/// anything there is changed: a job whose files change under it says what is true of neither.
+fn job_in(
+    home: &Path,
+    v: &crate::repos::visiting::Visiting,
+    id: &str,
+    one_of_these: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let names = std::fs::read_dir(records(home).join(&v.box_name)).ok()?;
+    let ids = names
+        .flatten()
+        .filter_map(|n| Some(n.file_name().to_str()?.strip_suffix(".json")?.to_string()));
+    let there = |other: &String| {
+        if other == id || !crate::jobs::id_is_nameable(other) {
+            return false;
+        }
+        let one = one_job(&v.from_fleet, &v.from_box, other);
+        // One being answered for this long is taken to be there.
+        let Some(_one) = Held::within(&one, STOP_WAIT / 4) else {
+            return true;
+        };
+        match FarJob::look(home, v, other, std::time::SystemTime::now()) {
+            Ok(Some(job)) => !job.over() && one_of_these(&job.top),
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    };
+    ids.filter(|other| there(other)).min()
+}
+
+fn still_in_use(by: &str) -> Refused {
+    let machine = crate::machine::status().machine;
+    (
+        409,
+        format!(
+            "{machine} still runs this checkout's job {by}, and this job's files differ, so they \
+             would change under it"
+        ),
+    )
 }
 
 /// Answer the paired machine `peer` which of its files the visiting box of its box lacks, with
@@ -921,6 +1108,7 @@ pub fn offer(
         arch: status.arch.to_string(),
         takes_jobs: true,
         lacking: Vec::new(),
+        worktrees: Vec::new(),
         job: None,
     };
     let has = |job| {
@@ -949,8 +1137,10 @@ pub fn offer(
     if let (Err(_), Some(v)) = (&lacking, &known) {
         let _ = FarJob::new(v, &ask.id, State::GivenUp, unix(now)).keep(home);
     }
+    let worktrees = known.and_then(|v| worktrees_of(home, &v.box_name).ok());
     Ok(OfferAnswer {
         lacking: lacking?,
+        worktrees: worktrees.unwrap_or_default().into_keys().collect(),
         ..answer
     })
 }
@@ -977,12 +1167,19 @@ fn lacks(
         &ask.from_box,
     )
     .map_err(|e| (400, e))?;
-    let tree = tree_of(&v)?;
-    let lacking = match jobfiles::lacking(&tree, &ask.files) {
-        Ok(l) => l,
-        // No checkout yet: the box has never run a job. Everything is lacked.
+    let (box_dir, top) = (box_dir_of(&v)?, checkout_named(&ask.top)?);
+    let lacking = match top.open(&box_dir, false) {
+        Ok(root) => jobfiles::lacking(&root, &ask.files),
+        // No checkout yet: it has never run a job. Everything is lacked.
         Err(_) => ask.files.iter().map(|e| e.path.clone()).collect(),
     };
+    let before = last_of(home, &v.box_name, &top).unwrap_or_default();
+    if !lacking.is_empty() || !gone_from(before, &ask.files).is_empty() {
+        // Before the files cross; asked again once they are here ([`start_sent`]).
+        if let Some(by) = job_in(home, &v, &ask.id, &|at| at == top.0) {
+            return Err(still_in_use(&by));
+        }
+    }
     let wanted: BTreeSet<&String> = lacking.iter().collect();
     let need: u64 = ask
         .files
@@ -990,7 +1187,7 @@ fn lacks(
         .filter(|e| wanted.contains(&e.path))
         .map(|e| e.size)
         .sum();
-    match no_room(&status.machine, &tree, need) {
+    match no_room(&status.machine, &box_dir.join(&top.0), need) {
         Some(why) => Err((507, why)),
         None => Ok(lacking),
     }
@@ -1130,23 +1327,22 @@ fn start_sent(
     job: &SendJob,
     body: &mut dyn std::io::Read,
 ) -> Result<FarJob, Refused> {
+    let top = checkout_named(&job.top)?;
     let staged = jobfiles::stage(&incoming(home, &v.box_name).join(&job.id), body)
         .map_err(|e| (422, format!("its files were refused: {e}")))?;
     crate::fleet::start_visiting_box(v)
         .map_err(|e| (503, format!("its visiting box would not start: {e}")))?;
     let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
-    let tree = tree_of(v)?;
+    let box_dir = box_dir_of(v)?;
     // One job's files at a time, until its window is open: the checkout is every job's of that box.
     let _placing = Held::wait(&v.box_name);
-    staged
-        .place(&tree)
-        .map_err(|e| (422, format!("its files were refused: {e}")))?;
-    let (deleted, not_deleted) = match delete_gone(home, &v.box_name, &tree, &job.files) {
-        Ok(deleted) => (deleted, String::new()),
-        Err(why) => (0, why),
-    };
-    let cwd = folder_of(&tree, &job.cwd)?;
+    let root = top
+        .open(&box_dir, true)
+        .map_err(|e| (422, format!("its checkout there could not be opened: {e}")))?;
+    let (deleted, not_deleted) = put_in_place(home, v, job, &top, &root, &staged)?;
+    let cwd = folder_of(&root, &box_dir.join(&top.0), &job.cwd)?;
     let mut started = FarJob {
+        top: top.0.clone(),
         deleted,
         not_deleted,
         ..FarJob::new(
@@ -1177,23 +1373,123 @@ fn start_sent(
             }
         }
     }
+    remove_ended(home, v, &box_dir, job);
     Ok(started)
 }
 
-/// The folder of the visiting box's checkout `tree` a job runs in: the one it was started in, `cwd`
-/// below the top of the sending box's checkout. Refused when that folder is not there, so the job
-/// runs on the sending machine instead of in another folder (SKEIN-2142): only the files git lists
-/// cross, and a folder with none of them stays behind.
-fn folder_of(tree: &Path, cwd: &str) -> Result<PathBuf, Refused> {
-    if cwd.is_empty() {
-        return Ok(tree.to_path_buf());
+/// Make checkout `top`, held open as `root`, what the job was sent: what is gone deleted, what
+/// arrived put in place. Nothing is touched while another job is in it, unless nothing changes.
+/// Refused unless every file is then there as the job's list says, so none runs on another's: what
+/// crossed was chosen by what was there when it was offered. Answers how many files went, and why
+/// none did when that could not be known.
+fn put_in_place(
+    home: &Path,
+    v: &crate::repos::visiting::Visiting,
+    job: &SendJob,
+    top: &Checkout,
+    root: &Beneath,
+    staged: &jobfiles::Staged,
+) -> Result<(u64, String), Refused> {
+    let (before, not_deleted) = match last_of(home, &v.box_name, top) {
+        Ok(before) => (before, String::new()),
+        Err(why) => (Vec::new(), why),
+    };
+    let gone = gone_from(before, &job.files);
+    if !staged.is_empty() || !gone.is_empty() {
+        if let Some(by) = job_in(home, v, &job.id, &|at| at == top.0) {
+            return Err(still_in_use(&by));
+        }
     }
-    let at = tree.join(cwd);
+    let files: BTreeSet<String> = job.files.iter().map(|e| e.path.clone()).collect();
+    let keep = |files: &BTreeSet<String>| {
+        if not_deleted.is_empty() {
+            keep_last(home, &v.box_name, top, files);
+        }
+    };
+    // Both until it is done, so what a stop part way leaves is known to have been sent.
+    keep(&files.iter().chain(&gone).cloned().collect());
+    let deleted = jobfiles::delete(root, &gone);
+    staged
+        .place(root, &job.files)
+        .map_err(|e| (422, format!("its files were refused: {e}")))?;
+    if let Some(path) = jobfiles::lacking(root, &job.files).first() {
+        return Err((
+            409,
+            format!("its checkout there changed while its files were on their way ({path})"),
+        ));
+    }
+    keep(&files);
+    Ok((deleted, not_deleted))
+}
+
+/// What `before` has and `files` do not.
+fn gone_from(before: Vec<String>, files: &[Entry]) -> Vec<String> {
+    let now: BTreeSet<&str> = files.iter().map(|e| e.path.as_str()).collect();
+    let mut gone = before;
+    gone.retain(|p| !now.contains(p.as_str()));
+    gone
+}
+
+/// Remove the worktrees the box that sent a job no longer has, with their build output: nothing
+/// else would, and a lane's is as large as the checkout's. Only what a job was sent for is known here
+/// and so removed, and never one a job is still in; what cannot be removed is tried again with the
+/// next job.
+fn remove_ended(home: &Path, v: &crate::repos::visiting::Visiting, box_dir: &Path, job: &SendJob) {
+    let Ok(mut kept) = worktrees_of(home, &v.box_name) else {
+        return;
+    };
+    let known = kept.len();
+    for top in job.ended.iter().filter_map(|t| Checkout::new(t)) {
+        let within = |at: &str| Path::new(at).starts_with(&top.0);
+        if !kept.contains_key(&top.0)
+            || within(&job.top)
+            || job_in(home, v, &job.id, &within).is_some()
+        {
+            continue;
+        }
+        let Some((above, name)) = top.0.rsplit_once('/') else {
+            continue;
+        };
+        let removed = Checkout(above.to_string())
+            .open(box_dir, false)
+            .and_then(|above| above.remove_tree(name));
+        match removed {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!(
+                "skein: {}'s worktree {} could not be removed: {e}",
+                v.box_name, top.0
+            ),
+            _ => {
+                kept.remove(&top.0);
+            }
+        }
+    }
+    if kept.len() != known {
+        let _ = crate::jobs::write_json(&worktree_files(home, &v.box_name), &kept);
+    }
+}
+
+/// The folder of the visiting box's checkout a job runs in: the one it was started in, `cwd` below
+/// the top of the sending box's checkout. `root` is that checkout, held open, and `at` its path.
+/// Refused when that folder is not there, so the job runs on the sending machine instead of in
+/// another folder (SKEIN-2142): only the files git lists cross, and a folder with none of them stays
+/// behind.
+fn folder_of(root: &Beneath, at: &Path, cwd: &str) -> Result<PathBuf, Refused> {
+    if cwd.is_empty() {
+        return Ok(at.to_path_buf());
+    }
     let below = cwd
         .split('/')
-        .all(|p| !p.is_empty() && p != "." && p != "..");
-    match below && at.is_dir() {
-        true => Ok(at),
+        .try_fold(None::<Beneath>, |above, name| match name {
+            "." => None,
+            _ => above
+                .as_ref()
+                .unwrap_or(root)
+                .dir(name, false)
+                .ok()
+                .map(Some),
+        });
+    match below.is_some() {
+        true => Ok(at.join(cwd)),
         false => Err((
             422,
             format!(
@@ -1202,28 +1498,6 @@ fn folder_of(tree: &Path, cwd: &str) -> Result<PathBuf, Refused> {
             ),
         )),
     }
-}
-
-/// Delete from the visiting box's checkout `tree` what its last job had and this one's `files` do
-/// not, and record `files` for the next. Answers how many went. While the last job's list is there
-/// and cannot be read, nothing is deleted and the list is left, since only it says which files here
-/// came from the other machine; `Err` is that, in words for that machine.
-fn delete_gone(home: &Path, box_name: &str, tree: &Path, files: &[String]) -> Result<u64, String> {
-    let list = last_files(home, box_name);
-    let before: Vec<String> = crate::util::read_json_or_why(&list)
-        .map_err(|why| {
-            format!(
-                "it cannot read the list of what your last job left in its checkout ({why}), so \
-                 files you deleted since then may still be there. Once that checkout is as you \
-                 want it, remove that list there"
-            )
-        })?
-        .unwrap_or_default();
-    let now: BTreeSet<&String> = files.iter().collect();
-    let gone: Vec<String> = before.into_iter().filter(|p| !now.contains(p)).collect();
-    let deleted = jobfiles::delete(tree, &gone).unwrap_or(0);
-    let _ = crate::jobs::write_json(&list, &files);
-    Ok(deleted)
 }
 
 /// Remove every visiting box the paired machine `fleet_id` has here, and its record: what goes
@@ -1251,6 +1525,7 @@ pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
                     kept.push(format!("{} is gone, but {warning}", v.box_name));
                 }
                 let _ = std::fs::remove_file(last_files(home, &v.box_name));
+                let _ = std::fs::remove_file(worktree_files(home, &v.box_name));
                 let _ = std::fs::remove_dir_all(records(home).join(&v.box_name));
                 if let Err(e) = crate::repos::visiting::forget(home, &v.box_name) {
                     kept.push(format!("{}: {e}", v.box_name));
@@ -1432,7 +1707,7 @@ pub struct Watch<'a> {
 /// for a twelfth of `watch.lost_after`, 5 s, or has refused to, is noted as `<id>.quiet` until it
 /// does ([`note_unheard`]). Tells the far machine to stop it once `watch.stopped` says so, which is checked before whether its wrapper is still here, so a wrapper
 /// cancelled and gone still has its job stopped. Answers the end written, or `None` when its
-/// wrapper left first: nobody is reading, and the far machine stops it in [`UNREAD_STOP`].
+/// wrapper left first: the next tick finds it gone, and the job is followed again as one to stop.
 pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Option<End> {
     use std::io::Write;
     let out = dir.join(format!("{id}.out"));
@@ -1582,16 +1857,15 @@ fn note_unheard(quiet: &Path, dir: &Path, since: chrono::DateTime<chrono::Utc>, 
     }
 }
 
-/// Whether the owner stopped `job` here, or its wrapper cancelled it: the queue says so, or, before
+/// Whether the owner stopped `job` here, its wrapper cancelled it, or its wrapper is gone, when nobody
+/// can read what comes back and a rerun may be on its way: the queue says so, or, before
 /// the tick has read it, the wrapper's own request does. An error naming the queue when it cannot
 /// be read and the request does not say so: a Stop may stand in it, and this cannot tell.
 fn stopped_here(places: &Places, job: &ToSend) -> Result<bool, String> {
     let queue = crate::jobs::read_queue(&places.queue);
     let stopped = |q: &crate::jobs::Queue| {
         q.jobs.iter().any(|j| {
-            j.box_name == job.box_name
-                && j.id == job.id
-                && (j.state == "stopped" || j.state == "cancelled")
+            j.box_name == job.box_name && j.id == job.id && crate::jobs::remote::over_here(&j.state)
         })
     };
     let cancelled = crate::boxfile::read_in(
@@ -2633,6 +2907,7 @@ mod tests {
             arch: arch.into(),
             takes_jobs,
             lacking: vec![],
+            worktrees: vec![],
             job: None,
         };
         assert_eq!(
@@ -2673,10 +2948,12 @@ mod tests {
             id: format!("j-{size}"),
             from_box: "synapse-amber".into(),
             from_repo: "synapse".into(),
+            top: the_tree(),
             files: vec![Entry {
                 path: "big.bin".into(),
                 size,
                 mtime: 1,
+                nanos: 0,
                 mode: 0o644,
                 link: None,
             }],
@@ -2720,10 +2997,12 @@ mod tests {
             id: "j-1".into(),
             from_box: "synapse-amber".into(),
             from_repo: "synapse".into(),
+            top: the_tree(),
             files: vec![Entry {
                 path: "Cargo.toml".into(),
                 size: 1,
                 mtime: 1,
+                nanos: 0,
                 mode: 0o644,
                 link: None,
             }],
@@ -2754,6 +3033,7 @@ mod tests {
         let name = crate::util::Name::new("demo-one").unwrap();
         let tree = PathBuf::from(format!("{}/tree", crate::fleet::box_root(&name)));
         std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir_all(places.states.join("demo-one")).unwrap();
         std::fs::write(tree.join("Cargo.toml"), "[package]\n").unwrap();
         file_request(&places, "demo-one", "j-1");
         let job = ToSend {
@@ -2928,6 +3208,7 @@ mod tests {
                 arch: std::env::consts::ARCH.into(),
                 takes_jobs: true,
                 lacking: vec!["Cargo.toml".into()],
+                worktrees: vec![],
                 job,
             };
             let lacks = serde_json::to_vec(&answer(None)).unwrap();
@@ -3075,19 +3356,22 @@ mod tests {
                 cores: None,
                 min: None,
                 argv: vec!["true".into()],
+                top: the_tree(),
                 cwd: String::new(),
                 files: vec![],
+                ended: vec![],
             })
             .unwrap();
             let mut body = (head.len() as u64).to_be_bytes().to_vec();
             body.extend(head);
-            jobfiles::write_tar(&home, &[], &mut body).unwrap();
+            jobfiles::write_tar(&Beneath::root(&home).unwrap(), &[], &mut body).unwrap();
             receive(&home, &peer, &mut body.as_slice())
         };
         let ask = |id: &str| OfferAsk {
             id: id.into(),
             from_box: "web-amber".into(),
             from_repo: "web".into(),
+            top: the_tree(),
             files: vec![],
         };
         let offered = |id: &str| {
@@ -3171,7 +3455,8 @@ mod tests {
         for f in ["a.rs", "b.rs"] {
             std::fs::write(from.join(f), f.repeat(2000)).unwrap();
         }
-        let files = jobfiles::listed(&from, b"a.rs\0b.rs\0").unwrap().entries;
+        let held = Beneath::root(&from).unwrap();
+        let files = jobfiles::listed(&held, Path::new("tree"), b"a.rs\0b.rs\0").entries;
         let body = |id: &str| {
             let head = serde_json::to_vec(&SendJob {
                 id: id.into(),
@@ -3181,13 +3466,15 @@ mod tests {
                 cores: None,
                 min: None,
                 argv: vec!["true".into()],
+                top: the_tree(),
                 cwd: String::new(),
-                files: files.iter().map(|e| e.path.clone()).collect(),
+                files: files.clone(),
+                ended: vec![],
             })
             .unwrap();
             let mut body = (head.len() as u64).to_be_bytes().to_vec();
             body.extend(head);
-            jobfiles::write_tar(&from, &files, &mut body).unwrap();
+            jobfiles::write_tar(&held, &files, &mut body).unwrap();
             body
         };
         /// A body whose next bytes come when the sender gives them.
@@ -3247,32 +3534,302 @@ mod tests {
         other.join().unwrap();
     }
 
+    /// A job of checkout `top` of the visiting box of `web-amber`, whose files are those `names` of
+    /// the folder `from`, put in place there as [`start_sent`] does, all of them having crossed.
+    fn put(
+        home: &Path,
+        from: &Path,
+        id: &str,
+        top: &str,
+        names: &[&str],
+    ) -> Result<(u64, String), Refused> {
+        let v =
+            crate::repos::visiting::ensure(home, "f1ee7abc", "m3-max", "web", "web-amber").unwrap();
+        let held = Beneath::root(from).unwrap();
+        let list = names.join("\0").into_bytes();
+        let files = jobfiles::listed(&held, Path::new(top), &list).entries;
+        let (box_dir, checkout) = (box_dir_of(&v).unwrap(), Checkout::new(top).unwrap());
+        std::fs::create_dir_all(&box_dir).unwrap();
+        let root = checkout.open(&box_dir, true).unwrap();
+        let lacks = jobfiles::lacking(&root, &files);
+        let crossing: Vec<Entry> = (files.iter().filter(|e| lacks.contains(&e.path)))
+            .cloned()
+            .collect();
+        let mut tar = Vec::new();
+        jobfiles::write_tar(&held, &crossing, &mut tar).unwrap();
+        let staged = jobfiles::stage(&home.join("stage"), &mut tar.as_slice()).unwrap();
+        let job = SendJob {
+            id: id.into(),
+            from_box: "web-amber".into(),
+            from_repo: "web".into(),
+            class: "test".into(),
+            cores: None,
+            min: None,
+            argv: vec!["true".into()],
+            top: top.into(),
+            cwd: String::new(),
+            files,
+            ended: vec![],
+        };
+        put_in_place(home, &v, &job, &checkout, &root, &staged)
+    }
+
     /// **While the list of what the last job left cannot be read, nothing in the visiting checkout
-    /// is deleted, the list is left, and it says so; once it reads, what is gone is deleted.**
+    /// is deleted, the list is left, and it says so; once it reads, what is gone is deleted.** So for
+    /// a worktree's as for the checkout's.
     /// What would make it fail: the damaged list read as none, which writes this job's over it, so
     /// the file deleted there is never deleted here.
     #[test]
     fn a_last_job_whose_list_cannot_be_read_has_nothing_deleted_and_says_so() {
-        let home = crate::testutil::tempdir();
-        let tree = home.join("tree");
-        std::fs::create_dir_all(&tree).unwrap();
+        let (_g, _env, home) = pinned();
+        let from = crate::testutil::tempdir();
         for f in ["kept.rs", "gone.rs"] {
-            std::fs::write(tree.join(f), "x").unwrap();
+            std::fs::write(from.join(f), "x").unwrap();
         }
-        let both = ["kept.rs".to_string(), "gone.rs".to_string()];
-        assert_eq!(delete_gone(&home, "visiting-one", &tree, &both), Ok(0));
-        let list = last_files(&home, "visiting-one");
-        let good = std::fs::read(&list).unwrap();
-        std::fs::write(&list, &good[..good.len() / 2]).unwrap();
+        let name = "visiting-f1ee7abc-web-amber";
+        for (top, list) in [
+            ("tree", last_files(&home, name)),
+            ("vartmp/skein-lanes/x", worktree_files(&home, name)),
+        ] {
+            let there = home.join("fleet").join(name).join(top);
+            let put = |names: &[&str]| put(&home, &from, "j-1", top, names).unwrap();
+            assert_eq!(put(&["kept.rs", "gone.rs"]).0, 0);
+            let good = std::fs::read(&list).unwrap();
+            std::fs::write(&list, &good[..good.len() / 2]).unwrap();
 
-        let why = delete_gone(&home, "visiting-one", &tree, &both[..1]).unwrap_err();
-        assert!(why.contains(&list.display().to_string()), "{why}");
-        assert!(tree.join("gone.rs").exists());
-        assert_eq!(std::fs::read(&list).unwrap(), &good[..good.len() / 2]);
+            let (_, why) = put(&["kept.rs"]);
+            assert!(why.contains(&list.display().to_string()), "{why}");
+            assert!(there.join("gone.rs").exists());
+            assert_eq!(std::fs::read(&list).unwrap(), &good[..good.len() / 2]);
 
-        std::fs::write(&list, &good).unwrap();
-        assert_eq!(delete_gone(&home, "visiting-one", &tree, &both[..1]), Ok(1));
-        assert!(!tree.join("gone.rs").exists() && tree.join("kept.rs").exists());
+            std::fs::write(&list, &good).unwrap();
+            assert_eq!(put(&["kept.rs"]), (1, String::new()));
+            assert!(!there.join("gone.rs").exists() && there.join("kept.rs").exists());
+        }
+    }
+
+    /// **While a job runs, no other changes the files of its checkout**: one with other files is
+    /// refused, at the offer and once it is here, and says which job is in the way. One with the same
+    /// files is taken, one of another worktree is, and so is a change once the job has ended.
+    ///
+    /// What would make it fail: a rerun putting its files under the job it was meant to replace, or a
+    /// job of one worktree holding up another's.
+    #[test]
+    fn a_running_jobs_files_are_not_changed_by_the_next_job() {
+        let (_g, _env, home) = pinned();
+        std::fs::write(crate::state::home::config(&home), r#"{"takes_jobs":true}"#).unwrap();
+        let from = crate::testutil::tempdir();
+        std::fs::write(from.join("a.rs"), "one").unwrap();
+        let put = |id: &str, top: &str| put(&home, &from, id, top, &["a.rs"]);
+        put("j-runs", "tree").unwrap();
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        let mut runs = FarJob::new(&v, "j-runs", State::Starting, just_now());
+        runs.keep(&home).unwrap();
+        put("j-same", "tree").expect("nothing changes under it");
+
+        std::fs::write(from.join("a.rs"), "three").unwrap();
+        let (status, why) = put("j-other", "tree").unwrap_err();
+        assert!(
+            status == 409 && why.contains("still runs this checkout's job j-runs"),
+            "{why}"
+        );
+        let there = home.join("fleet").join(&v.box_name);
+        let read = |top: &str| std::fs::read_to_string(there.join(top).join("a.rs")).unwrap();
+        assert_eq!(read("tree"), "one");
+        let peer = crate::machine::pair::Peer {
+            fleet_id: "f1ee7abc".into(),
+            name: "m3-max".into(),
+            address: None,
+            first_address: None,
+            paired_at: 0,
+            fingerprint: "ab".repeat(32),
+            ssh: None,
+        };
+        let ask = OfferAsk {
+            id: "j-offered".into(),
+            from_box: "web-amber".into(),
+            from_repo: "web".into(),
+            top: the_tree(),
+            files: jobfiles::listed(&Beneath::root(&from).unwrap(), Path::new("tree"), b"a.rs")
+                .entries,
+        };
+        assert_eq!(offer(&home, &peer, &ask).unwrap_err(), (409, why));
+
+        put("j-lane", "tree/.worktrees/x").unwrap();
+        assert_eq!(read("tree/.worktrees/x"), "three");
+        runs.state = State::Ended(0);
+        runs.keep(&home).unwrap();
+        put("j-other", "tree").unwrap();
+        assert_eq!(read("tree"), "three");
+    }
+
+    /// **What was there when a job was offered may not be there when it arrives, and then it does not
+    /// start.** Here nothing crosses, as after an offer that lacked nothing, and the checkout holds
+    /// another job's file by then.
+    ///
+    /// What would make it fail: the job started on the other one's files, its status said of its own.
+    #[test]
+    fn a_job_is_not_started_on_another_jobs_files() {
+        let (_g, _env, home) = pinned();
+        let from = crate::testutil::tempdir();
+        std::fs::write(from.join("a.rs"), "another job's").unwrap();
+        put(&home, &from, "j-1", "tree", &["a.rs"]).unwrap();
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        std::fs::write(from.join("a.rs"), "its own").unwrap();
+        let held = Beneath::root(&from).unwrap();
+        let job = SendJob {
+            id: "j-2".into(),
+            from_box: "web-amber".into(),
+            from_repo: "web".into(),
+            class: "test".into(),
+            cores: None,
+            min: None,
+            argv: vec!["true".into()],
+            top: the_tree(),
+            cwd: String::new(),
+            files: jobfiles::listed(&held, Path::new("tree"), b"a.rs").entries,
+            ended: vec![],
+        };
+        let top = Checkout::new("tree").unwrap();
+        let root = top.open(&box_dir_of(&v).unwrap(), false).unwrap();
+        let mut tar = Vec::new();
+        jobfiles::write_tar(&held, &[], &mut tar).unwrap();
+        let staged = jobfiles::stage(&home.join("stage"), &mut tar.as_slice()).unwrap();
+        let (status, why) = put_in_place(&home, &v, &job, &top, &root, &staged).unwrap_err();
+        assert!(status == 409 && why.contains("(a.rs)"), "{why}");
+    }
+
+    /// **A worktree the box no longer has goes from its visiting box, build output and all, and one
+    /// a job is still in, or that no job was sent for, stays.** What would make it fail: a lane's
+    /// folder left there for good, or a name another machine said removed unasked.
+    #[test]
+    fn a_worktree_the_box_no_longer_has_is_removed_there() {
+        let (_g, _env, home) = pinned();
+        let from = crate::testutil::tempdir();
+        std::fs::write(from.join("a.rs"), "a").unwrap();
+        let tops = ["vartmp/skein-lanes/old", "vartmp/skein-lanes/busy"];
+        for top in tops {
+            put(&home, &from, "j-1", top, &["a.rs"]).unwrap();
+        }
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
+            .unwrap();
+        let box_dir = box_dir_of(&v).unwrap();
+        let lanes = box_dir.join("vartmp/skein-lanes");
+        std::fs::create_dir_all(lanes.join("old/target/debug")).unwrap();
+        std::fs::create_dir_all(lanes.join("unsent")).unwrap();
+        let busy = FarJob {
+            top: tops[1].into(),
+            ..FarJob::new(&v, "j-busy", State::Starting, just_now())
+        };
+        busy.keep(&home).unwrap();
+        let job = SendJob {
+            id: "j-2".into(),
+            from_box: "web-amber".into(),
+            from_repo: "web".into(),
+            class: "test".into(),
+            cores: None,
+            min: None,
+            argv: vec!["true".into()],
+            top: the_tree(),
+            cwd: String::new(),
+            files: vec![],
+            ended: [tops[0], tops[1], "vartmp/skein-lanes/unsent", "tree"]
+                .map(String::from)
+                .to_vec(),
+        };
+        std::fs::create_dir_all(box_dir.join("tree")).unwrap();
+        remove_ended(&home, &v, &box_dir, &job);
+        assert!(
+            !lanes.join("old").exists(),
+            "the lane that ended is still there"
+        );
+        assert!(lanes.join("busy/a.rs").exists() && lanes.join("unsent").exists());
+        assert!(box_dir.join("tree").exists());
+        let kept: Vec<String> = worktrees_of(&home, &v.box_name)
+            .unwrap()
+            .into_keys()
+            .collect();
+        assert_eq!(kept, [tops[1]]);
+    }
+
+    /// **A job is of the checkout or worktree it was started in, read in the box's own folder, and
+    /// one started anywhere else is not sent, saying where that was.** The box's words are only names:
+    /// a link where a folder should be is not followed, so nothing outside the box is read.
+    ///
+    /// What would make it fail: a worktree's job read from `tree`, a folder outside its checkout taken
+    /// for the top, `/var/tmp` read as this machine's own, or a link on the way to a worktree followed.
+    #[test]
+    fn a_job_is_read_from_the_worktree_it_was_started_in_or_not_sent() {
+        let (_g, _env, home) = pinned();
+        let (places, job) = one_to_send(&home);
+        let box_dir = home.join("fleet/demo-one");
+        let outside = crate::testutil::tempdir();
+        std::fs::write(outside.join("Cargo.toml"), "not the box's").unwrap();
+        for top in ["tree/.worktrees/in", "vartmp/skein-lanes/out", "home/wt"] {
+            std::fs::create_dir_all(box_dir.join(top).join("sub")).unwrap();
+            std::fs::write(box_dir.join(top).join("Cargo.toml"), top).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, box_dir.join("tree/.worktrees/link")).unwrap();
+        let asked = |top: &str, cwd: &str| {
+            let request = serde_json::json!({"id": "j-1", "argv": ["true"], "cwd": cwd, "top": top,
+                "pid": 1, "state": "waiting", "on": "mini-01"});
+            crate::jobs::write_json(&places.requests.join("demo-one/j-1.json"), &request).unwrap();
+            ready(&places, &job, true).map(|r| {
+                let mut tar = Vec::new();
+                jobfiles::write_tar(&r.root, &r.listed.entries, &mut tar).unwrap();
+                (r.top.0, r.cwd, String::from_utf8_lossy(&tar).into_owned())
+            })
+        };
+        let tree = box_dir.join("tree");
+        let spelt = |p: &str| tree.join(p).display().to_string();
+        let lane = "/var/tmp/skein-lanes/out";
+        for (top, cwd, want) in [
+            (
+                spelt(".worktrees/in"),
+                spelt(".worktrees/in/sub"),
+                ("tree/.worktrees/in", "sub"),
+            ),
+            (lane.into(), lane.into(), ("vartmp/skein-lanes/out", "")),
+        ] {
+            let (at, below, sent) = asked(&top, &cwd).unwrap();
+            assert_eq!((at.as_str(), below.as_str()), want);
+            assert!(sent.contains(want.0), "another checkout's file was sent");
+        }
+        let main = tree.display().to_string();
+        let wt = box_dir.join("home/wt").display().to_string();
+        let link = spelt(".worktrees/link");
+        for (top, cwd, why) in [
+            (
+                &wt,
+                &wt,
+                format!("it was started in the checkout at {wt}, and files are sent only"),
+            ),
+            (
+                &main,
+                &wt,
+                format!("the folder it was started in, {wt}, is not in the checkout at {main}"),
+            ),
+            (
+                &link,
+                &link,
+                format!("the checkout at {link} could not be read"),
+            ),
+            (
+                &"/etc".to_string(),
+                &"/etc".to_string(),
+                "it was started in the checkout at /etc,".into(),
+            ),
+            (
+                &String::new(),
+                &main,
+                "it did not say which checkout".into(),
+            ),
+        ] {
+            let said = asked(top, cwd).err().expect("it was sent");
+            assert!(said.starts_with(&why), "{said}");
+        }
     }
 
     /// **A kind of machine skein does not know is added with a [`Runner`] and the line that finds
@@ -3337,10 +3894,12 @@ mod tests {
 
         let (_g, _env, home) = pinned();
         let (places, _) = one_to_send(&home);
+        let tree = home.join("fleet/demo-one/tree");
         // Its wrapper: this process, which is there throughout.
         let request = places.requests.join("demo-one/j-1.json");
         let ask = |more: serde_json::Value| {
-            let mut r = serde_json::json!({"id": "j-1", "argv": ["cargo", "test"], "cwd": "/",
+            let mut r = serde_json::json!({"id": "j-1", "argv": ["cargo", "test"],
+                "cwd": tree, "top": tree,
                 "pid": std::process::id(), "state": "waiting", "on": "cloud-1"});
             r.as_object_mut()
                 .unwrap()

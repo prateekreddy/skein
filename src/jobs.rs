@@ -229,6 +229,11 @@ pub struct Request {
     /// as it paired, or its fleet id. Empty for a job run here. An ask: `remotejob::send` decides.
     #[serde(default)]
     pub on: String,
+    /// With `on`: the top of the git checkout or worktree it was started in, which the list of files
+    /// beside it is of. Said by the box, so skein looks up itself what it opens there
+    /// (`remotejob::ready`).
+    #[serde(default)]
+    pub top: String,
 }
 
 /// One job, as the queue holds it. Every field but the box's words (`class`, `command`, `cwd`) is

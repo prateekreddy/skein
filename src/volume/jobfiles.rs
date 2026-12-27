@@ -42,8 +42,10 @@ pub struct Entry {
     /// Relative to the checkout, `/`-separated.
     pub path: String,
     pub size: u64,
-    /// Unix seconds.
+    /// Unix seconds, and the nanoseconds past them: an edit that keeps a file's size may come within
+    /// the second of the last one.
     pub mtime: u64,
+    pub nanos: u32,
     /// The permission bits, set-uid and set-gid never among them.
     pub mode: u32,
     /// Where a link points, for a link; `None` for a file.
@@ -92,6 +94,7 @@ fn entry_at(root: &Beneath, path: &str, parts: &[&str]) -> Result<Entry, &'stati
         .map_err(|_| "not there, or a link on the way")?;
     let st = dir.stat(name).map_err(|_| "not there")?;
     let mtime = st.st_mtime.max(0) as u64;
+    let nanos = u32::try_from(st.st_mtime_nsec).unwrap_or(0);
     // `mode_t` is `u32` on Linux and `u16` on a Mac: the cast is the same type only here.
     #[allow(clippy::unnecessary_cast)]
     let mode = (st.st_mode & 0o777) as u32;
@@ -100,6 +103,7 @@ fn entry_at(root: &Beneath, path: &str, parts: &[&str]) -> Result<Entry, &'stati
             path: path.to_string(),
             size: st.st_size.max(0) as u64,
             mtime,
+            nanos,
             mode,
             link: None,
         })
@@ -109,6 +113,7 @@ fn entry_at(root: &Beneath, path: &str, parts: &[&str]) -> Result<Entry, &'stati
             path: path.to_string(),
             size: to.len() as u64,
             mtime,
+            nanos,
             mode: 0o777,
             link: Some(to),
         })
@@ -117,10 +122,9 @@ fn entry_at(root: &Beneath, path: &str, parts: &[&str]) -> Result<Entry, &'stati
     }
 }
 
-/// The files of a box's checkout at `tree` that a job sends, from the box's own NUL-separated
-/// list of them.
-pub fn listed(tree: &Path, list: &[u8]) -> io::Result<Listed> {
-    let root = Beneath::root(tree)?;
+/// The files of a box's checkout `root`, which is at `at` in the box, that a job sends, from the
+/// box's own NUL-separated list of them.
+pub(crate) fn listed(root: &Beneath, at: &Path, list: &[u8]) -> Listed {
     let mut out = Listed::default();
     let mut seen = std::collections::BTreeSet::new();
     for raw in list.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -137,7 +141,7 @@ pub fn listed(tree: &Path, list: &[u8]) -> io::Result<Listed> {
         if !seen.insert(path.to_string()) {
             continue;
         }
-        let mut parent = PathBuf::new();
+        let mut parent = at.to_path_buf();
         let secret = parts.iter().any(|p| {
             let never = super::plan::never_moves(OsStr::new(p), &parent);
             parent.push(p);
@@ -148,31 +152,27 @@ pub fn listed(tree: &Path, list: &[u8]) -> io::Result<Listed> {
                 .push(format!("{path} (never leaves this machine)"));
             continue;
         }
-        match entry_at(&root, path, &parts) {
+        match entry_at(root, path, &parts) {
             Ok(e) => out.entries.push(e),
             Err(why) => out.left_out.push(format!("{path} ({why})")),
         }
     }
-    Ok(out)
+    out
 }
 
-/// Which of `entries` the checkout at `tree` lacks: absent, or of another kind, size, modification
+/// Which of `entries` the checkout `root` lacks: absent, or of another kind, size, modification
 /// time or permission bits (a `chmod` changes nothing else), or a link to elsewhere. A path that is not one is lacked, and refused later.
-pub fn lacking(tree: &Path, entries: &[Entry]) -> io::Result<Vec<String>> {
-    let root = Beneath::root(tree)?;
-    Ok(entries
+pub(crate) fn lacking(root: &Beneath, entries: &[Entry]) -> Vec<String> {
+    entries
         .iter()
         .filter(|want| {
             let Some(parts) = names(&want.path) else {
                 return true;
             };
-            entry_at(&root, &want.path, &parts).map_or(true, |have| {
-                (have.size, have.mtime, have.mode, &have.link)
-                    != (want.size, want.mtime, want.mode, &want.link)
-            })
+            entry_at(root, &want.path, &parts).map_or(true, |have| have != **want)
         })
         .map(|e| e.path.clone())
-        .collect())
+        .collect()
 }
 
 /// The tar of `entries`'s length in bytes, to the byte: what [`write_tar`] writes.
@@ -188,11 +188,10 @@ pub fn tar_len(entries: &[Entry]) -> u64 {
         + 1024
 }
 
-/// Write `entries` of the checkout at `tree` as a tar, each file at the size its entry says: a
+/// Write `entries` of the checkout `root` as a tar, each file at the size its entry says: a
 /// file that grew is cut there and one that shrank is padded with zeros, so the length is the one
 /// [`tar_len`] said; the far side's next comparison sends it again.
-pub fn write_tar(tree: &Path, entries: &[Entry], out: &mut dyn Write) -> io::Result<()> {
-    let root = Beneath::root(tree)?;
+pub(crate) fn write_tar(root: &Beneath, entries: &[Entry], out: &mut dyn Write) -> io::Result<()> {
     for e in entries {
         let parts = names(&e.path).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
         let name = format!("{TOP}{}", e.path);
@@ -286,11 +285,20 @@ pub fn stage(at: &Path, tar: &mut dyn Read) -> Result<Staged, String> {
 }
 
 impl Staged {
-    /// Put every file into the checkout at `tree`. Answers how many.
-    pub fn place(&self, tree: &Path) -> Result<u64, String> {
-        let root = Beneath::root(tree).map_err(|e| format!("opening the checkout: {e}"))?;
+    /// Whether anything arrived.
+    pub fn is_empty(&self) -> bool {
+        std::fs::read_dir(self.0.join(TOP)).is_ok_and(|mut d| d.next().is_none())
+    }
+
+    /// Put every file into the checkout `root`, dated as the job's `entries` say, which name every
+    /// one of them. Answers how many.
+    pub(crate) fn place(&self, root: &Beneath, entries: &[Entry]) -> Result<u64, String> {
+        let dated = entries
+            .iter()
+            .map(|e| (e.path.as_str(), (e.mtime, e.nanos)))
+            .collect();
         let mut placed = 0;
-        place_all(&root, &self.0.join(TOP), "", &mut placed)?;
+        place_all(root, &self.0.join(TOP), "", &dated, &mut placed)?;
         Ok(placed)
     }
 }
@@ -309,9 +317,18 @@ impl Read for ReadRef<'_> {
     }
 }
 
+/// When each path of a job was last changed: seconds, and the nanoseconds past them.
+type Dated<'a> = std::collections::HashMap<&'a str, (u64, u32)>;
+
 /// Put every file and link under `staged` (the stage's own, made by the extractor and seen by no
 /// box) into the checkout at the same relative path.
-fn place_all(root: &Beneath, staged: &Path, rel: &str, placed: &mut u64) -> Result<(), String> {
+fn place_all(
+    root: &Beneath,
+    staged: &Path,
+    rel: &str,
+    dated: &Dated,
+    placed: &mut u64,
+) -> Result<(), String> {
     let unread = |e| format!("reading what arrived: {e}");
     for item in std::fs::read_dir(staged).map_err(unread)? {
         let item = item.map_err(unread)?;
@@ -325,10 +342,12 @@ fn place_all(root: &Beneath, staged: &Path, rel: &str, placed: &mut u64) -> Resu
         };
         let meta = std::fs::symlink_metadata(item.path()).map_err(|e| e.to_string())?;
         if meta.is_dir() {
-            place_all(root, &item.path(), &path, placed)?;
+            place_all(root, &item.path(), &path, dated, placed)?;
             continue;
         }
-        place(root, &item.path(), &path, &meta)
+        let at = *(dated.get(path.as_str()))
+            .ok_or_else(|| format!("{path} arrived and is not in the job's list"))?;
+        place(root, &item.path(), &path, &meta, at)
             .map_err(|e| format!("putting {path} in place: {e}"))?;
         *placed += 1;
     }
@@ -337,13 +356,21 @@ fn place_all(root: &Beneath, staged: &Path, rel: &str, placed: &mut u64) -> Resu
 
 /// One staged file or link into the checkout: made under a temporary name in its directory, given
 /// its time, then renamed over whatever was there (a file or a link, never a directory).
-fn place(root: &Beneath, staged: &Path, path: &str, meta: &std::fs::Metadata) -> io::Result<()> {
+fn place(
+    root: &Beneath,
+    staged: &Path,
+    path: &str,
+    meta: &std::fs::Metadata,
+    (mtime, nanos): (u64, u32),
+) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let parts = names(path).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let (dir, name) = root.parent_of(&parts, true)?;
     if let Ok(st) = dir.stat(name) {
         if is_kind(&st, libc::S_IFDIR) {
-            return Err(io::Error::other("a directory is there"));
+            return Err(io::Error::other(
+                "a folder is there that still holds files no job sent",
+            ));
         }
     }
     let temp = format!(".skein-incoming-{}", std::process::id());
@@ -357,14 +384,14 @@ fn place(root: &Beneath, staged: &Path, path: &str, meta: &std::fs::Metadata) ->
         // The extractor already took set-uid and set-gid off; this keeps it so.
         file.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o777))?;
     }
-    dir.set_mtime(&temp, meta.mtime().max(0) as u64)?;
+    dir.set_mtime(&temp, mtime, nanos)?;
     dir.rename(&temp, name)
 }
 
-/// Delete `paths` from the checkout at `tree`: files and links only, never through a link, and a
-/// path that is not there is already gone. Answers how many went.
-pub fn delete(tree: &Path, paths: &[String]) -> io::Result<u64> {
-    let root = Beneath::root(tree)?;
+/// Delete `paths` from the checkout `root`: files and links only, never through a link, and a path
+/// that is not there is already gone. A folder this empties goes too, so a file can take its place.
+/// Answers how many files and links went.
+pub(crate) fn delete(root: &Beneath, paths: &[String]) -> u64 {
     let mut gone = 0;
     for path in paths {
         let Some(parts) = names(path) else { continue };
@@ -375,11 +402,21 @@ pub fn delete(tree: &Path, paths: &[String]) -> io::Result<u64> {
         if is_kind(&st, libc::S_IFDIR) {
             continue;
         }
-        if dir.unlink(name).is_ok() {
-            gone += 1;
+        if dir.unlink(name).is_err() {
+            continue;
+        }
+        gone += 1;
+        // The innermost first, until one still holds something.
+        for depth in (1..parts.len()).rev() {
+            let Ok((above, folder)) = root.parent_of(&parts[..depth], false) else {
+                break;
+            };
+            if above.rmdir(folder).is_err() {
+                break;
+            }
         }
     }
-    Ok(gone)
+    gone
 }
 
 #[cfg(test)]
@@ -426,6 +463,7 @@ mod tests {
         }
         symlink("Cargo.toml", from.join("link")).unwrap();
         symlink(&outside, from.join("escape")).unwrap();
+        let (held_from, held_to) = (Beneath::root(&from).unwrap(), Beneath::root(&to).unwrap());
         let list = nul(&[
             "Cargo.toml",
             "src/deep/lib.rs",
@@ -436,7 +474,7 @@ mod tests {
             "../outside/secret",
             "/etc/passwd",
         ]);
-        let got = listed(&from, &list).unwrap();
+        let got = listed(&held_from, Path::new("tree"), &list);
         let paths: Vec<&str> = got.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -452,7 +490,7 @@ mod tests {
 
         // The receiving checkout holds a link where a directory will go: nothing may go through it.
         symlink(&outside, to.join("src")).unwrap();
-        let wanted = lacking(&to, &got.entries).unwrap();
+        let wanted = lacking(&held_to, &got.entries);
         assert_eq!(wanted.len(), 4);
         let send: Vec<Entry> = got
             .entries
@@ -461,17 +499,22 @@ mod tests {
             .cloned()
             .collect();
         let mut tar = Vec::new();
-        write_tar(&from, &send, &mut tar).unwrap();
+        write_tar(&held_from, &send, &mut tar).unwrap();
         assert_eq!(
             tar.len() as u64,
             tar_len(&send),
             "the announced length is the tar's"
         );
-        let unpack = |mut tar: &[u8]| super::stage(&stage, &mut tar)?.place(&to);
+        let unpack = |mut tar: &[u8], entries: &[Entry]| {
+            super::stage(&stage, &mut tar)?.place(&held_to, entries)
+        };
         for cut in [tar.len() - 1, tar.len() - 512, tar.len() / 2] {
-            assert!(unpack(&tar[..cut]).is_err(), "taken cut at {cut}");
+            assert!(
+                unpack(&tar[..cut], &got.entries).is_err(),
+                "taken cut at {cut}"
+            );
         }
-        let refused = unpack(&tar);
+        let refused = unpack(&tar, &got.entries);
         assert!(
             refused.is_err(),
             "a link on the way in the receiving checkout is refused"
@@ -481,7 +524,7 @@ mod tests {
             "nothing was written through the link"
         );
         std::fs::remove_file(to.join("src")).unwrap();
-        assert_eq!(unpack(&tar).unwrap(), 4);
+        assert_eq!(unpack(&tar, &got.entries).unwrap(), 4);
         assert!(!stage.exists(), "the stage goes once used");
         assert_eq!(
             std::fs::read_to_string(to.join("src/deep/lib.rs")).unwrap(),
@@ -497,7 +540,7 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o7777, 0o755, "no set-uid bit is restored");
         assert!(
-            lacking(&to, &got.entries).unwrap().is_empty(),
+            lacking(&held_to, &got.entries).is_empty(),
             "times were kept"
         );
 
@@ -507,21 +550,103 @@ mod tests {
             std::fs::Permissions::from_mode(0o755),
         )
         .unwrap();
-        let chmod = listed(&from, &list).unwrap();
-        assert_eq!(lacking(&to, &chmod.entries).unwrap(), ["Cargo.toml"]);
+        let chmod = listed(&held_from, Path::new("tree"), &list);
+        assert_eq!(lacking(&held_to, &chmod.entries), ["Cargo.toml"]);
         let mut tar = Vec::new();
-        write_tar(&from, &chmod.entries[..1], &mut tar).unwrap();
-        assert_eq!(unpack(&tar).unwrap(), 1);
-        assert!(lacking(&to, &chmod.entries).unwrap().is_empty());
+        write_tar(&held_from, &chmod.entries[..1], &mut tar).unwrap();
+        assert_eq!(unpack(&tar, &chmod.entries).unwrap(), 1);
+        assert!(lacking(&held_to, &chmod.entries).is_empty());
 
         // A change, and a deletion.
         std::fs::write(from.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-        let again = listed(&from, &list).unwrap();
-        assert_eq!(lacking(&to, &again.entries).unwrap(), ["Cargo.toml"]);
+        let again = listed(&held_from, Path::new("tree"), &list);
+        assert_eq!(lacking(&held_to, &again.entries), ["Cargo.toml"]);
         assert_eq!(
-            delete(&to, &["run.sh".to_string(), "../x".to_string()]).unwrap(),
+            delete(&held_to, &["run.sh".to_string(), "../x".to_string()]),
             1
         );
         assert!(!to.join("run.sh").exists());
+    }
+
+    /// One checkout sent whole into another as a job's is, whatever is there from the job before.
+    fn send(from: &Path, to: &Path, gone: &[&str], paths: &[&str]) -> Result<Vec<String>, String> {
+        let base = crate::testutil::tempdir();
+        let (held_from, held_to) = (Beneath::root(from).unwrap(), Beneath::root(to).unwrap());
+        let got = listed(&held_from, Path::new("tree"), &nul(paths)).entries;
+        let lacks = lacking(&held_to, &got);
+        let crossing: Vec<Entry> = (got.iter().filter(|e| lacks.contains(&e.path)))
+            .cloned()
+            .collect();
+        let mut tar = Vec::new();
+        write_tar(&held_from, &crossing, &mut tar).unwrap();
+        let gone: Vec<String> = gone.iter().map(|p| p.to_string()).collect();
+        delete(&held_to, &gone);
+        super::stage(&base.join("stage"), &mut tar.as_slice())?.place(&held_to, &got)?;
+        Ok(lacks)
+    }
+
+    /// **A folder that became a file, and a file that became a folder, cross; and a folder that
+    /// still holds something no job sent is named.** What would make it fail: a folder the deletion
+    /// emptied left there, or one that holds build output removed with it.
+    #[test]
+    fn a_folder_that_became_a_file_and_a_file_that_became_a_folder_cross() {
+        let base = crate::testutil::tempdir();
+        let (from, to) = (base.join("from"), base.join("to"));
+        for dir in [&from.join("data/deep"), &to] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(from.join("data/deep/a"), "a").unwrap();
+        std::fs::write(from.join("mod"), "m").unwrap();
+        send(&from, &to, &[], &["data/deep/a", "mod"]).unwrap();
+
+        std::fs::remove_dir_all(from.join("data")).unwrap();
+        std::fs::remove_file(from.join("mod")).unwrap();
+        std::fs::write(from.join("data"), "a file now").unwrap();
+        std::fs::create_dir(from.join("mod")).unwrap();
+        std::fs::write(from.join("mod/b"), "b").unwrap();
+        send(&from, &to, &["data/deep/a", "mod"], &["data", "mod/b"]).unwrap();
+        let read = |p: &str| std::fs::read_to_string(to.join(p)).unwrap();
+        assert_eq!(
+            (read("data"), read("mod/b")),
+            ("a file now".into(), "b".into())
+        );
+
+        std::fs::write(to.join("mod/built"), "output").unwrap();
+        std::fs::remove_dir_all(from.join("mod")).unwrap();
+        std::fs::write(from.join("mod"), "a file again").unwrap();
+        let why = send(&from, &to, &["mod/b"], &["data", "mod"]).unwrap_err();
+        assert!(
+            why.contains("mod in place: a folder is there that still holds"),
+            "{why}"
+        );
+        assert_eq!(read("mod/built"), "output");
+    }
+
+    /// **An edit in the same second that keeps a file's size crosses, and lands with its own time.**
+    /// What would make it fail: whole seconds compared, or put on the file that arrives (it would
+    /// then cross again with every job).
+    #[test]
+    fn an_edit_of_the_same_size_in_the_same_second_crosses() {
+        let base = crate::testutil::tempdir();
+        let (from, to) = (base.join("from"), base.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let edit = |what: &str, nanos: u32| {
+            std::fs::write(from.join("a.rs"), what).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(from.join("a.rs"))
+                .unwrap()
+                .set_modified(
+                    std::time::UNIX_EPOCH + std::time::Duration::new(1_000_000_000, nanos),
+                )
+                .unwrap();
+        };
+        edit("one", 5);
+        assert_eq!(send(&from, &to, &[], &["a.rs"]).unwrap(), ["a.rs"]);
+        edit("two", 6);
+        assert_eq!(send(&from, &to, &[], &["a.rs"]).unwrap(), ["a.rs"]);
+        assert_eq!(std::fs::read_to_string(to.join("a.rs")).unwrap(), "two");
+        assert!(send(&from, &to, &[], &["a.rs"]).unwrap().is_empty());
     }
 }

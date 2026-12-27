@@ -196,12 +196,17 @@ impl Machines {
 
     /// [`Machines::job`], from `folder` of the checkout.
     fn job_in(&self, folder: &str, id: &str, script: &str) -> Job {
+        self.job_at(&self.web().join(folder), id, script)
+    }
+
+    /// [`Machines::job`], from the folder `at`.
+    fn job_at(&self, at: &Path, id: &str, script: &str) -> Job {
         let mut child = Command::new("python3")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugin/bin/skein-job"))
             .args([
                 "run", "--on", "mini-01", "--id", id, "--", "sh", "-c", script,
             ])
-            .current_dir(self.web().join(folder))
+            .current_dir(at)
             .env("SKEIN_BOX", "web-main")
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&self.max_home))
             .env("SKEIN_HOME", self.max_home.path())
@@ -395,6 +400,125 @@ fn a_job_from_a_folder_the_other_machine_lacks_runs_here_and_says_why() {
         "{said}"
     );
     assert_eq!(status, Some(7), "{said}");
+}
+
+/// **A job from a git worktree runs that worktree's files in the matching folder of the other
+/// machine**, a worktree inside the checkout and one in the box's own `/var/tmp` alike, while the
+/// checkout's own job runs there on its own; a worktree that is gone here goes there too. One from a
+/// checkout skein sends nothing from runs here, on its own files, and says why.
+///
+/// What would make it fail: a worktree's job run on the checkout's files (`hello from m3-max`, with
+/// the status of code nobody asked about), at the top instead of in its folder, or over the files of
+/// the job that runs there.
+#[test]
+fn a_job_from_a_worktree_runs_that_worktrees_files() {
+    let Some(m) = machines("lanes") else { return };
+    let git = |args: &[&str]| {
+        let run = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(m.web())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+    };
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let outside = fleet_root_in(&m.max_home).join("web-main/vartmp/skein-lanes/out");
+    let elsewhere = m.max_home.join("elsewhere");
+    let inside = m.web().join(".worktrees/in");
+    for (branch, at) in [("in", &inside), ("out", &outside), ("else", &elsewhere)] {
+        git(&["worktree", "add", "-qb", branch, at.to_str().unwrap()]);
+        std::fs::write(at.join("greeting.txt"), format!("hello from {branch}\n")).unwrap();
+    }
+
+    let mut main = m.job("j-main", &talker());
+    main.until_says("\nwaiting\n");
+    let there = m.visiting();
+    let read = |at: PathBuf| std::fs::read_to_string(at.join("greeting.txt")).unwrap();
+    // The visiting box's own heavy jobs wait for each other, so each of these is let go in turn.
+    let mut lanes = vec![
+        (
+            m.job_in(
+                ".worktrees/in/sub",
+                "j-in",
+                "cat ../greeting.txt here.txt; exit 4",
+            ),
+            "in",
+        ),
+        (
+            m.job_at(
+                &outside.join("sub"),
+                "j-out",
+                "cat ../greeting.txt here.txt; exit 4",
+            ),
+            "out",
+        ),
+    ];
+    for (job, _) in &mut lanes {
+        job.until_says("sent 2 files");
+    }
+    assert_eq!(read(there.clone()), "hello from m3-max\n");
+    m.go();
+    let (status, said) = main.ended(60);
+    came_back_whole(status, &said);
+    for (job, name) in lanes {
+        let (status, said) = job.ended(60);
+        assert_eq!(status, Some(4), "{said}");
+        assert!(
+            said.contains(&format!("hello from {name}\nin sub\n")),
+            "{said}"
+        );
+    }
+
+    let lane_there = there.parent().unwrap().join("vartmp/skein-lanes/out");
+    assert_eq!(read(lane_there.clone()), "hello from out\n");
+    git(&["worktree", "remove", "--force", outside.to_str().unwrap()]);
+    let (status, said) = m.job("j-next", "exit 5").ended(60);
+    assert_eq!(status, Some(5), "{said}");
+    assert!(
+        !lane_there.exists(),
+        "a worktree that is gone here is kept there"
+    );
+
+    let (status, said) = m
+        .job_at(&elsewhere, "j-else", "cat greeting.txt; exit 6")
+        .ended(60);
+    assert_eq!(status, Some(6), "{said}");
+    assert!(
+        said.contains("not sent to mini-01: it was started in the checkout at ")
+            && said.contains("hello from else\n"),
+        "{said}"
+    );
+}
+
+/// **A wrapper that is killed has its job stopped on the other machine, and a rerun with other files
+/// changes nothing under a job that still runs there.**
+///
+/// What would make it fail: the job running on with nobody to read it, or the rerun's files put in
+/// the checkout while it does.
+#[test]
+fn a_job_whose_wrapper_was_killed_is_stopped_there() {
+    let Some(m) = machines("killed") else { return };
+    let mut first = m.job("j-first", SLEEPER);
+    first.until_says("\nsleeping\n");
+    let pid = m.far_sleeper();
+    std::fs::write(m.web().join("greeting.txt"), "changed\n").unwrap();
+    let (status, said) = m.job("j-second", "exit 9").ended(60);
+    assert_eq!(status, Some(9), "{said}");
+    assert!(
+        said.contains("not sent to mini-01: ")
+            && said.contains("still runs this checkout's job j-first"),
+        "{said}"
+    );
+    assert!(sleeps(pid));
+    let there = std::fs::read_to_string(m.visiting().join("greeting.txt")).unwrap();
+    assert_eq!(there, "hello from m3-max\n");
+
+    // SAFETY: the wrapper this test started and has not reaped.
+    unsafe { libc::kill(first.kid.0.id() as i32, libc::SIGKILL) };
+    first.ended(10);
+    until("it was left running there", || !sleeps(pid));
 }
 
 /// **Stopped from the machine that asked, a job is stopped where it runs**: by the owner's Stop on
