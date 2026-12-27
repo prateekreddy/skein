@@ -1265,7 +1265,7 @@ mod tests {
         // against the live fleet and asserted the wrong arm.
         //
         // A login to hand over, where the one just made is: the sandbox's own HOME.
-        let ahead = |hours: i64| (chrono::Utc::now().timestamp_millis() + hours * 3_600_000);
+        let ahead = |hours: i64| chrono::Utc::now().timestamp_millis() + hours * 3_600_000;
         let made = home.join(LOGIN_FILES[0]);
         std::fs::create_dir_all(made.parent().unwrap()).unwrap();
         std::fs::write(
