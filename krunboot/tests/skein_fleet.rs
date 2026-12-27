@@ -1158,10 +1158,11 @@ fn after_an_update_cut_short_a_rollback_goes_to_a_release_that_ran() {
     nothing_wrong(&wrong);
 }
 
-/// **A rollback cut short at any step is finished by the next**, and so is an update after it.
+/// **A rollback cut short at any step is finished by the next**, and an update after it leaves the
+/// newest release running, though that is the one the rollback was to leave.
 ///
 /// What would make it fail: both links on one release, so that the next goes nowhere; the next
-/// going forward again, as the links had changed places.
+/// going forward again, as the links had changed places; "already on" said over a VM that is stopped.
 #[test]
 fn a_rollback_cut_short_is_finished_by_the_next() {
     let mut wrong = vec![];
@@ -1169,7 +1170,6 @@ fn a_rollback_cut_short_is_finished_by_the_next() {
         let r = Rig::with_two(&format!("cutrollback{os}"), os);
         r.walk(&["rollback"], &["rollback"], &mut wrong);
         let r = Rig::with_two(&format!("cutforward{os}"), os);
-        r.serve("3");
         r.walk(&["rollback"], &UPDATE, &mut wrong);
     }
     nothing_wrong(&wrong);
