@@ -553,21 +553,21 @@ pub fn stop_serving(sandbox: &str) -> Result<String, String> {
 /// the directories under the volume a box is given, while the sandbox mounted the volume whole; the
 /// cover SKEIN-219 built for the volume root fired only in its own test, whose manifest named the
 /// volume, and every covered box read and wrote the top of skein's home.
-pub fn fleet_serve_mounts() -> Vec<String> {
+pub fn fleet_serve_mounts() -> Result<Vec<String>, String> {
     fleet_serve_mounts_telling(&mut |said| eprintln!("skein: {said}"))
 }
 
 /// [`fleet_serve_mounts`], handing what [`fleet_mounts_telling`] has to say to `tell`.
-pub fn fleet_serve_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
+pub fn fleet_serve_mounts_telling(tell: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
     let home = skein_home().to_string_lossy().into_owned();
     let mut mounts = vec![home.clone()];
-    for mount in fleet_mounts_telling(tell) {
+    for mount in fleet_mounts_telling(tell)? {
         if under(&mount, &home) || mounts.iter().any(|m| under(&mount, m)) {
             continue; // already visible through the volume root
         }
         mounts.push(mount);
     }
-    mounts
+    Ok(mounts)
 }
 
 #[cfg(test)]

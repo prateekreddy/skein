@@ -129,11 +129,14 @@ fn save_repo_settings(
 /// entry registered before a path stopped being registrable holds a path, and the remote it really
 /// fetches lives in the mirror's `origin` — a `git` call only the host can make. A browser parsing
 /// `source` alone disagreed with the host about the same repo. Empty string ⇒ no GitHub remote.
-pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
+///
+/// A list that cannot be read is a 500 with the reason, and the page keeps the repos it has.
+pub(super) async fn api_repos() -> Answer<Vec<serde_json::Value>> {
     // Why each repository's CI is not watched, from what the last tick kept (SKEIN-1920).
     let ci = skein::ci::not_watched();
-    Json(
+    Ok(Json(
         skein::repos::load_repos()
+            .map_err(failed)?
             .into_iter()
             .map(|r| {
                 let slug = skein::gitgate::repo_slug(&r).unwrap_or_default();
@@ -163,7 +166,7 @@ pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
                 value
             })
             .collect(),
-    )
+    ))
 }
 
 /// The add of a repo that lives only on this machine (SKEIN-1660): what to call it and what it
@@ -403,12 +406,14 @@ fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repo
 
 /// The repo's boxes as the board lists them: the one list both Remove and Archive act on, and the
 /// one `skein remove` reads too (`cmd_remove`), so the page and the command delete the same boxes.
-fn boxes_of_repo(id: &str) -> Vec<String> {
-    load_views()
+/// `Err` when the repo list cannot be read, since the board then leaves boxes out of their repo.
+fn boxes_of_repo(id: &str) -> Result<Vec<String>, String> {
+    let boxes = load_views()
         .into_iter()
         .filter(|v| v.repo == id)
         .map(|v| v.name)
-        .collect()
+        .collect();
+    skein::repos::load_repos().map(|_| boxes)
 }
 
 /// Remove a repo from skein (SKEIN-1604): [`skein::repos::remove_repo_and_boxes`], its boxes
@@ -442,13 +447,10 @@ pub(super) async fn api_remove_repo(
         said(refused.why())
     };
     answered(refuse, move || {
-        skein::repos::remove_repo_and_boxes(
-            &id,
-            &boxes_of_repo(&id),
-            typed.as_deref(),
-            how,
-            |name: &str| skein::sandbox::destroy_box(&skein::util::Name::checked(name)?),
-        )
+        let boxes = boxes_of_repo(&id).map_err(RemoveRefused::Unwritten)?;
+        skein::repos::remove_repo_and_boxes(&id, &boxes, typed.as_deref(), how, |name: &str| {
+            skein::sandbox::destroy_box(&skein::util::Name::checked(name)?)
+        })
     })
     .await
 }
@@ -463,7 +465,7 @@ pub(super) async fn api_archive_repo(
 ) -> Answer<impl serde::Serialize> {
     answered(bad, move || match req.archived {
         true => {
-            let boxes = boxes_of_repo(&id);
+            let boxes = boxes_of_repo(&id)?;
             let running = skein::fleet::may_be_running(boxes.iter().cloned());
             skein::repos::archive_repo(&id, &boxes, &running, |name: &str| {
                 skein::sandbox::stop_box(
@@ -517,7 +519,7 @@ pub(super) async fn api_accept_history(
 }
 
 fn machine_only_repo(id: &str) -> Result<skein::repos::Repo, String> {
-    skein::repos::load_repos()
+    skein::repos::load_repos()?
         .into_iter()
         .find(|r| r.id == id && r.machine_only)
         .ok_or_else(|| format!("skein has no repo called {id} that lives only on this machine."))
@@ -572,7 +574,7 @@ pub(super) async fn api_finish_arrival(
 /// lists it in ([`skein::repos::sized`]). Refused for a repo whose move has not arrived.
 pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Answer<serde_json::Value> {
     answered(bad, move || {
-        let boxes = skein::volume::repo_boxes(&id);
+        let boxes = skein::volume::repo_boxes(&id)?;
         let listed = skein::repos::copy_left_behind(&id, &boxes)?;
         let total: u64 = listed.iter().map(|(_, bytes)| bytes).sum();
         let paths: Vec<serde_json::Value> = listed
@@ -613,7 +615,7 @@ pub(super) async fn api_delete_copy(
     Json(req): Json<MovedReq>,
 ) -> Answer<impl serde::Serialize> {
     answered(bad, move || {
-        let boxes = skein::volume::repo_boxes(&id);
+        let boxes = skein::volume::repo_boxes(&id)?;
         let only_here = skein::volume::only_here(&id, &boxes)?;
         skein::sandbox::delete_copy_left_behind(&id, &boxes, &only_here, Some(&req.name))
     })
@@ -683,6 +685,7 @@ pub(super) async fn api_create_github_repo(
 /// Asked for when the card opens, since reading the mirror is a `git` call.
 pub(super) async fn api_repo_kinds(Path(id): Path<String>) -> Answer<serde_json::Value> {
     let repo = skein::repos::load_repos()
+        .map_err(failed)?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| missing(skein::repos::no_such_repo(&id)))?;
@@ -703,7 +706,7 @@ pub(super) async fn api_repo_kinds(Path(id): Path<String>) -> Answer<serde_json:
 /// open and never on the board's tick.
 pub(super) async fn api_repo_ci_builds(Path(id): Path<String>) -> Answer<serde_json::Value> {
     answered(bad, move || {
-        if !skein::repos::load_repos().iter().any(|r| r.id == id) {
+        if !skein::repos::load_repos()?.iter().any(|r| r.id == id) {
             return Err(format!("{id} is not a registered repo"));
         }
         Ok::<_, String>(serde_json::json!({
@@ -761,7 +764,7 @@ mod tests {
             answer_of(api_set_repo_settings(Path("web".into()), Json(req))).0
         };
         let kept = || {
-            let repo = skein::repos::reread_repos().remove(0);
+            let repo = skein::repos::reread_repos().unwrap().remove(0);
             (repo.base_branch, repo.jobs_may_leave)
         };
         for refused in [
@@ -814,7 +817,7 @@ mod tests {
         for handed in [&declined, &unchosen] {
             let repo = record_picked_identity(handed.clone(), &work);
             assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
-            let kept = skein::repos::load_repos().remove(0);
+            let kept = skein::repos::load_repos().unwrap().remove(0);
             assert!(kept.no_identity && kept.identity.is_none(), "{kept:?}");
         }
         skein::repos::save_repos(std::slice::from_ref(&unchosen)).unwrap();

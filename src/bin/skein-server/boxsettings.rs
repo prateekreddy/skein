@@ -97,9 +97,12 @@ static SETTINGS: &[Setting] = &[
         label: "Work tracking",
         when: "When its token is next minted. Changing it revokes the old token at once.",
         row: |name| {
-            let repos = skein::repos::repo_for_box(name)
-                .and_then(|repo| skein::tracking::connection_for_repo(&repo))
-                .map_or("not tracked".into(), |c| c.label);
+            let repos = match skein::repos::repo_for_box(name) {
+                Err(_) => "cannot be read".into(),
+                Ok(repo) => repo
+                    .and_then(|repo| skein::tracking::connection_for_repo(&repo))
+                    .map_or("not tracked".into(), |c| c.label),
+            };
             let mut options = vec![
                 json!({ "value": "", "label": format!("Repo default: {repos}") }),
                 json!({ "value": "none", "label": "Not tracked" }),
@@ -161,12 +164,18 @@ static SETTINGS: &[Setting] = &[
         when: NEXT_START,
         row: |name| {
             let (value, hint) = match skein::fleet::box_exposure(name) {
-                Exposure::Covered => ("on", "This box sees only its own repo's folders."),
-                Exposure::Workshop => (
+                Err(why) => {
+                    let hint = format!("{why}, so this box is not started until it can.");
+                    return Some(json!({ "kind": "fact", "value": "not known", "hint": hint }));
+                }
+                Ok(Exposure::Covered) => ("on", "This box sees only its own repo's folders."),
+                Ok(Exposure::Workshop) => (
                     "off",
                     "This is the skein developer box, and it sees every repo.",
                 ),
-                Exposure::Uncovered => ("off", "This box matches no repo, so it sees every repo."),
+                Ok(Exposure::Uncovered) => {
+                    ("off", "This box matches no repo, so it sees every repo.")
+                }
             };
             Some(json!({ "kind": "fact", "value": value, "hint": hint }))
         },
@@ -182,15 +191,18 @@ static SETTINGS: &[Setting] = &[
         row: |name| {
             let on = skein::fleet::uncovered_is_allowed(name);
             let hint = match (skein::fleet::box_exposure(name), on) {
-                (Exposure::Uncovered, true) => {
+                (Ok(Exposure::Uncovered), true) => {
                     "On: skein starts this box with no mount cover, so it reads and writes every \
                      repo's files. Adding the repo it is for gives it its cover, and then this no \
                      longer matters."
                 }
-                (Exposure::Uncovered, false) => {
+                (Ok(Exposure::Uncovered), false) => {
                     "Off: skein will not start this box. The fix is its repo: add the repo it is \
                      for, or name the box after one. On starts it anyway, reading and writing every \
                      repo's files."
+                }
+                (Err(_), true) => {
+                    "On. Whether it matters is not known while skein cannot read your repo list."
                 }
                 (_, true) => {
                     "On, but it no longer matters: this box matches a repo now, so it starts with \
@@ -278,7 +290,7 @@ fn box_settings(name: &Name) -> Value {
         "name": name.as_str(),
         "settings": rows.collect::<Vec<_>>(),
         "agent": skein::repos::agent_for_box(name),
-        "effective_connection": skein::tracking::connection_for_box(name).map(|c| c.label).unwrap_or_default(),
+        "effective_connection": skein::tracking::connection_for_box(name).ok().flatten().map(|c| c.label).unwrap_or_default(),
         // Asked of the box, because nothing host-side records it: the token lands in the box's own
         // `~/.config/sync/env`. One round trip, and only when someone opens this panel.
         "wired": skein::place::located(name)
@@ -356,7 +368,7 @@ mod tests {
             json!([{ "id": "web", "source": "https://github.com/acme/web.git", "store": "" }]);
         std::fs::write(skein::state::home::repos(&home), repos.to_string()).unwrap();
         // The list is kept for a second, so another test's could be answered here.
-        skein::repos::reread_repos();
+        skein::repos::reread_repos().unwrap();
         (home, env)
     }
 

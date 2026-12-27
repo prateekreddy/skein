@@ -10,7 +10,7 @@ use skein::memories::{FileView, Listing, Memory, Refused as Kept, Watch, LOOK_EV
 /// The memory of the repo in the URL. The repo is looked up by its id and the directory taken from
 /// its own record, so no request can name a directory.
 fn memory_of(id: &str) -> Result<Memory, Refused> {
-    let repos = skein::repos::load_repos();
+    let repos = skein::repos::load_repos().map_err(failed)?;
     let repo = repos.iter().find(|r| r.id == id);
     repo.map(|r| Memory::of(&r.id, &r.store))
         .ok_or_else(|| missing(skein::repos::no_such_repo(id)))
@@ -38,7 +38,7 @@ impl skein::reconcile::Reconciler for Memories {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
-        let memories: Vec<Memory> = skein::repos::load_repos()
+        let memories: Vec<Memory> = skein::repos::load_repos()?
             .iter()
             .map(|r| Memory::of(&r.id, &r.store))
             .collect();

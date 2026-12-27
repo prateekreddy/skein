@@ -295,6 +295,7 @@ pub fn finish_arrival(
 /// The move of repo `id` from here, when it has arrived, or why there is none.
 fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
     let repo = load_repos()
+        .map_err(|why| format!("{why}. Nothing was changed."))?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| format!("{}. Nothing was changed.", no_such_repo(id)))?;
@@ -611,7 +612,7 @@ mod tests {
         }])
         .unwrap();
         bring_back("acme", Some("acme")).unwrap();
-        let back = load_repos().remove(0);
+        let back = load_repos().unwrap().remove(0);
         assert!(back.moving.is_none(), "it was not brought back: {back:?}");
         assert!(back.no_identity && back.identity.is_none(), "{back:?}");
         assert!(crate::gitgate::identity_questions().is_empty());
@@ -663,11 +664,11 @@ mod tests {
         });
         let wrong = confirm_arrival("acme", "fedcba9876543210").unwrap_err();
         assert!(wrong.contains("not the code"), "{wrong}");
-        assert!(!load_repos()[0].moving.as_ref().unwrap().arrived);
+        assert!(!load_repos().unwrap()[0].moving.as_ref().unwrap().arrived);
 
         let answer = confirm_arrival("acme", " 0123456789ABCDEF ").expect("its own code refused");
         assert_eq!(answer, arrived_code(BUNDLE));
-        assert!(load_repos()[0].moving.as_ref().unwrap().arrived);
+        assert!(load_repos().unwrap()[0].moving.as_ref().unwrap().arrived);
         assert_eq!(confirm_arrival("acme", "0123456789abcdef").unwrap(), answer);
 
         let refused = set_archived("acme", false).unwrap_err();
@@ -676,7 +677,7 @@ mod tests {
                 && refused.contains("Bring it back here, on its page"),
             "{refused}"
         );
-        assert!(load_repos()[0].archived);
+        assert!(load_repos().unwrap()[0].archived);
 
         one(Repo {
             archived: true,
@@ -713,14 +714,14 @@ mod tests {
         assert!(why.contains("being called off"), "{why}");
         assert!(update_move("acme", &at, |on| on.whole = true).is_err());
         call_off("acme", &at, "back".into()).unwrap();
-        let back = load_repos().remove(0);
+        let back = load_repos().unwrap().remove(0);
         assert!(!back.archived && back.moving.is_none(), "{back:?}");
         assert_eq!(back.move_ended.unwrap().said, "back");
 
         one(going(false));
         record_arrival("acme", &code, Stage::Start).unwrap();
         assert!(call_off("acme", &at, String::new()).is_err());
-        let gone = load_repos().remove(0);
+        let gone = load_repos().unwrap().remove(0);
         assert!(
             gone.archived
                 && gone
@@ -757,7 +758,7 @@ mod tests {
                     .contains("type 0123456789abcdef into Record the arrival, on acme's page"),
             "{by_hand}"
         );
-        assert!(load_repos()[0].archived);
+        assert!(load_repos().unwrap()[0].archived);
 
         let mut asked = Vec::new();
         let shown = finish_arrival("acme", &arrival_code(BUNDLE), |n| {
@@ -766,7 +767,7 @@ mod tests {
         })
         .unwrap_err();
         assert!(shown.contains("not the answer"), "{shown}");
-        assert!(asked.is_empty() && load_repos()[0].archived);
+        assert!(asked.is_empty() && load_repos().unwrap()[0].archived);
 
         let done = finish_arrival("acme", &arrived_code(BUNDLE), |n| {
             asked.push(n.to_string());
@@ -780,7 +781,7 @@ mod tests {
         assert_eq!(asked, ["acme-one", "acme-three"]);
         assert_eq!(done.started, ["acme-one"]);
         assert!(done.warnings[0].contains("acme-three") && done.warnings[0].contains("no room"));
-        let row = &load_repos()[0];
+        let row = &load_repos().unwrap()[0];
         assert!(!row.archived && row.arrival.is_none(), "{row:?}");
     }
 
@@ -816,7 +817,7 @@ mod tests {
                     && why.contains("both machines will work on it"),
                 "{why}"
             );
-            assert!(load_repos()[0].archived);
+            assert!(load_repos().unwrap()[0].archived);
         }
         let back = bring_back("acme", Some("acme")).expect("its name was refused");
         assert!(!back.archived && back.moving.is_none());
@@ -902,7 +903,9 @@ mod tests {
             stayed.contains("acme-one could not be deleted (busy)"),
             "{stayed}"
         );
-        assert!(crate::state::home::repo(&home, "acme").exists() && load_repos().len() == 1);
+        assert!(
+            crate::state::home::repo(&home, "acme").exists() && load_repos().unwrap().len() == 1
+        );
 
         let done = delete_copy("acme", &boxes, &[], Some("acme"), |_| Ok(None)).expect("deleted");
         assert_eq!(done.removed.len(), 4);
@@ -917,6 +920,6 @@ mod tests {
         assert!(crate::state::home::repo_mirror(&home, "acme-api")
             .join("HEAD")
             .exists());
-        assert!(load_repos().is_empty());
+        assert!(load_repos().unwrap().is_empty());
     }
 }

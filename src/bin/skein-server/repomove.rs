@@ -169,7 +169,7 @@ fn already_moving(id: &str) -> Response {
 /// Record the move `on` of the repo `driver` holds, and drive it on a thread of its own.
 async fn begin(driver: Driver, on: Move, pass: Option<String>) -> Result<(), String> {
     blocking(move || {
-        let boxes = skein::volume::repo_boxes(&driver.id);
+        let boxes = skein::volume::repo_boxes(&driver.id)?;
         let running = skein::fleet::may_be_running(boxes);
         skein::repos::begin_move(&driver.id, on, &running)?;
         std::thread::spawn(move || drive(&driver, pass, false));
@@ -778,16 +778,16 @@ pub(super) async fn api_move_file(Path(id): Path<String>) -> Response {
 
 /// The repo waiting here to start whose arrival's code is `of` this import, and that code. The code is
 /// its bundle's, so another repo that arrives meanwhile is never taken for it (SKEIN-2159).
-fn arrived_with(of: impl Fn(&str) -> bool) -> Option<(String, String)> {
-    skein::repos::reread_repos().into_iter().find_map(|r| {
+fn arrived_with(of: impl Fn(&str) -> bool) -> Result<Option<(String, String)>, String> {
+    Ok(skein::repos::reread_repos()?.into_iter().find_map(|r| {
         let code = skein::repos::arrival_code(&r.arrival?.bundle);
         (!code.is_empty() && of(&code)).then_some((r.id, code))
-    })
+    }))
 }
 
 /// What an import that ended by saying `said` answers the machine that sent it.
 fn landed(said: String) -> Result<link::Landed, String> {
-    let (repo, code) = arrived_with(|code| said.contains(code))
+    let (repo, code) = arrived_with(|code| said.contains(code))?
         .ok_or("the import ended without a repo waiting to start")?;
     Ok(link::Landed { repo, code, said })
 }
@@ -1114,7 +1114,9 @@ pub(super) async fn api_import_repo(
         }
         let _ = std::fs::remove_file(&path);
         // The command wrote the list; this server's copy of it is up to a second older.
-        let repo = arrived_with(|code| said.contains(code)).map(|(id, _)| id);
+        // The import is done whether or not the list reads now, so the page is told what it said.
+        let arrived = arrived_with(|code| said.contains(code)).ok().flatten();
+        let repo = arrived.map(|(id, _)| id);
         Ok(serde_json::json!({ "repo": repo, "said": said }))
     })
     .await;
@@ -1220,7 +1222,8 @@ pub(super) async fn machine_repo_room(Json(ask): Json<link::RoomAsk>) -> Respons
         for said in abandoned_imports() {
             eprintln!("skein-server: {said}");
         }
-        skein::repos::reread_repos();
+        // Read again for what follows, which refuses a list that cannot be read.
+        let _ = skein::repos::reread_repos();
         still_taking(&ask.id).or_else(|| {
             let root = &ask.fleet_root;
             skein::volume::import_refusal(

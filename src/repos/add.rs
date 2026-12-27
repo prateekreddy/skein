@@ -138,10 +138,10 @@ fn add_repo_with_token_with(
     // Before anything is written: the store and the mirror are both named by the id, so going on
     // would fetch this repository into the other one's mirror (SKEIN-1505), or start it with the
     // files of one that was removed (SKEIN-2137).
-    if let Some(why) = id_collision(&load_repos(), &id, source) {
+    if let Some(why) = id_collision(&load_repos()?, &id, source) {
         return Err(why);
     }
-    let had = load_repos().into_iter().find(|r| r.id == id);
+    let had = load_repos()?.into_iter().find(|r| r.id == id);
     if let Some(why) = had.as_ref().and_then(add_refused) {
         return Err(why);
     }
@@ -228,7 +228,7 @@ fn add_repo_with_token_with(
     let mirror = ensure_mirror_at_add(&repo, offered, true, git_env)?;
     drop(given);
     // Another add of the same id may have made that mirror since this one looked.
-    if let Some(why) = id_collision(&load_repos(), &id, source) {
+    if let Some(why) = id_collision(&load_repos()?, &id, source) {
         return Err(why);
     }
     // After the clone, so an add that fails there leaves nothing under the id to be told apart
@@ -262,7 +262,7 @@ fn add_repo_with_token_with(
     // none and say why. Asked outside the lock, since it asks GitHub, and only when a repository
     // re-added without a token has no identity of its own to keep.
     // Nor when the owner said none acts for it, which adding it again does not take back.
-    let kept = load_repos()
+    let kept = load_repos()?
         .into_iter()
         .find(|r| r.id == id)
         .is_some_and(|r| r.identity.is_some() || r.no_identity);
@@ -395,7 +395,10 @@ fn id_for(source: &str, given: Option<&str>) -> Result<String, String> {
 /// (SKEIN-2137).
 pub fn new_repo_refusal(source: &str) -> Option<String> {
     let why = match id_for(source, None) {
-        Ok(id) => id_collision(&load_repos(), &id, source)?,
+        Ok(id) => match load_repos() {
+            Ok(repos) => id_collision(&repos, &id, source)?,
+            Err(why) => return Some(format!("{why}. Nothing was made on GitHub.")),
+        },
         Err(why) => why,
     };
     // Its own name is the person's to choose still, so no command is needed for another id.
@@ -549,7 +552,7 @@ mod tests {
                 "the refused add wrote a store or a mirror"
             );
         }
-        assert!(load_repos().is_empty(), "the registry changed");
+        assert!(load_repos().unwrap().is_empty(), "the registry changed");
     }
 
     /// **A repo refused for want of an id, or for a kept mirror git would not repoint, says what to
@@ -573,7 +576,7 @@ mod tests {
              (https://github.com/<owner>/<repo>.git), or, adding it from a command, name it \
              yourself with `--id <name>` (the add dialog names a repo after its address only)."
         );
-        assert!(load_repos().is_empty(), "the registry changed");
+        assert!(load_repos().unwrap().is_empty(), "the registry changed");
         assert_eq!(
             set_url_refusal(
                 " https://github.com/acme/tools.git ",
@@ -703,7 +706,7 @@ mod tests {
             "the refusal does not say what to pass instead, so it cannot be acted on: {why}"
         );
         assert!(
-            load_repos().is_empty(),
+            load_repos().unwrap().is_empty(),
             "the repo was refused and registered anyway"
         );
 
@@ -716,7 +719,7 @@ mod tests {
                 && !why.contains("registers repos by remote"),
             "{why}"
         );
-        assert!(load_repos().is_empty() && !mirror_path("thing").exists());
+        assert!(load_repos().unwrap().is_empty() && !mirror_path("thing").exists());
 
         // Non-vacuity, WITHOUT touching the network: a URL gets past the path check and fails
         // later, at the clone. What matters is which check rejected it — a bare `is_err()` here
@@ -775,7 +778,7 @@ mod tests {
         };
         save_repos(std::slice::from_ref(&had)).unwrap();
         add_repo(typed, Some("tools")).expect("the same repository");
-        let now = load_repos();
+        let now = load_repos().unwrap();
         let wanted = Repo {
             source: typed.into(),
             ..had.clone()
@@ -827,7 +830,7 @@ mod tests {
             save_repos(std::slice::from_ref(&guarded)).unwrap();
             let why = add_repo(typed, Some("tools")).expect_err("it is guarded");
             assert!(why.contains(step), "no step in: {why}");
-            assert_eq!(as_json(&load_repos()[0]), as_json(&guarded));
+            assert_eq!(as_json(&load_repos().unwrap()[0]), as_json(&guarded));
         }
     }
 
@@ -864,7 +867,7 @@ mod tests {
             Some(typed),
             "the kept mirror still fetches from the address it was cloned from"
         );
-        assert_eq!(load_repos().len(), 1);
+        assert_eq!(load_repos().unwrap().len(), 1);
     }
 
     /// **skein's own default store is under the volume and is NOT refused** — the one store a
@@ -1144,7 +1147,10 @@ mod tests {
             ),
             "the refusal does not name the next step: {why}"
         );
-        assert!(load_repos().is_empty(), "a failed add was registered");
+        assert!(
+            load_repos().unwrap().is_empty(),
+            "a failed add was registered"
+        );
 
         // A token the repository does not let in: refused, and nothing of it kept anywhere.
         let wrong = "skein-test-token-for-some-other-repo";
@@ -1163,7 +1169,10 @@ mod tests {
             crate::gitgate::write_credentials().is_empty() && stored_token_files(&home) == 0,
             "a token GitHub turned down was saved"
         );
-        assert!(load_repos().is_empty(), "a failed add was registered");
+        assert!(
+            load_repos().unwrap().is_empty(),
+            "a failed add was registered"
+        );
 
         // The retry, over what the two failures left behind (`repos/private/` with its store and
         // the mirror lock): the add works, with the token the person pasted.
@@ -1173,7 +1182,7 @@ mod tests {
         assert_eq!(repo.id, "private");
         assert!(mirror_is_made(&mirror_path("private")));
         assert_eq!(
-            load_repos().len(),
+            load_repos().unwrap().len(),
             1,
             "the add worked and was not registered"
         );
@@ -1235,7 +1244,7 @@ mod tests {
             crate::gitgate::write_credentials().is_empty() && stored_token_files(&home) == 0,
             "a token saved without reaching the remote"
         );
-        assert!(load_repos().is_empty());
+        assert!(load_repos().unwrap().is_empty());
     }
 
     /// **A token for a remote that is not on GitHub is refused before anything is written**: it has
@@ -1339,7 +1348,7 @@ mod tests {
             "the refusal carries the token: {why}"
         );
         assert!(
-            !mirror_is_made(&mirror_path("private")) && load_repos().is_empty(),
+            !mirror_is_made(&mirror_path("private")) && load_repos().unwrap().is_empty(),
             "a refused share cloned or registered the repo"
         );
         assert!(crate::gitgate::credential_for("acme/private").is_none());
@@ -1367,7 +1376,10 @@ mod tests {
         assert!(c.shared && c.repos == ["acme/first", "acme/private"]);
         // Recorded under the identity holding the token it was added with (SKEIN-1599). What fails
         // it: `add_repo_with_token` not setting `Repo::identity` from the saved credential.
-        let recorded = load_repos().into_iter().find(|r| r.id == "private");
+        let recorded = load_repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == "private");
         assert_eq!(
             recorded.and_then(|r| r.identity),
             crate::gitgate::identity_of_credential(&first),
@@ -1446,7 +1458,7 @@ mod tests {
             .add(Some("private"), AddToken::None)
             .unwrap_or_else(|why| panic!("the add failed: {why}"));
         assert_eq!(repo.identity.as_deref(), Some("work"), "{repo:?}");
-        assert_eq!(load_repos()[0].identity.as_deref(), Some("work"));
+        assert_eq!(load_repos().unwrap()[0].identity.as_deref(), Some("work"));
 
         // Forgotten, and added again when two identities reach it.
         save_repos(&[]).unwrap();
@@ -1476,7 +1488,7 @@ mod tests {
                 repo.identity.is_none() && repo.no_identity && repo.identity_note.is_empty(),
                 "adding it again gave it an identity: {repo:?}"
             );
-            assert!(load_repos()[0].no_identity);
+            assert!(load_repos().unwrap()[0].no_identity);
         }
         assert!(crate::gitgate::identity_questions().is_empty());
     }

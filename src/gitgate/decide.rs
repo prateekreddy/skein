@@ -826,7 +826,7 @@ fn decide_locked(
 /// stands and only the next box's ask will not be answered for it. A standing grant is one to push,
 /// so a request for reading only is refused one.
 pub fn decide_for_pair(rendered: &Request) -> Result<Request, String> {
-    let from = box_repo_slug(&rendered.box_name);
+    let from = box_repo_slug(&rendered.box_name)?;
     if from.is_empty() {
         return Err(format!(
             "{} has no GitHub repository of its own, so there is no pair of repositories to allow. \
@@ -877,7 +877,7 @@ pub fn answer_by_pairs() -> Vec<(String, String)> {
         .into_iter()
         .filter(|r| r.is_pending() && r.problem().is_none())
         .filter_map(|r| {
-            let from = box_repo_slug(&r.box_name);
+            let from = box_repo_slug(&r.box_name).ok()?;
             let pair = pairs.iter().find(|p| pair_covers(p, &from, &r.repo))?;
             let shown = Request {
                 id: r.id.clone(),
@@ -2050,7 +2050,7 @@ mod tests {
     #[test]
     fn a_machine_only_box_is_refused_by_identity_whatever_tokens_exist() {
         let (_lock, dir, _env) = fleet_with_no_way_to_mint();
-        let mut repos = crate::repos::load_repos();
+        let mut repos = crate::repos::load_repos().unwrap();
         repos.push(crate::repos::Repo {
             id: "notes".into(),
             source: dir.join("notes-on-disk").display().to_string(),
@@ -2083,7 +2083,7 @@ mod tests {
     #[test]
     fn a_box_whose_repo_has_no_identity_is_refused_as_unassigned() {
         let (_lock, _dir, _env) = fleet_with_no_way_to_mint();
-        let mut repos = crate::repos::load_repos();
+        let mut repos = crate::repos::load_repos().unwrap();
         repos.retain(|r| r.id != "web");
         repos.push(crate::repos::Repo {
             id: "web".into(),
@@ -2172,7 +2172,7 @@ mod tests {
         let (_lock, _home, _env) = fresh_home();
         web_main_has_an_identity();
         tokens_for(&["acme/thing"]);
-        let mut repos = crate::repos::load_repos();
+        let mut repos = crate::repos::load_repos().unwrap();
         repos.push(crate::repos::Repo {
             id: "notes".into(),
             machine_only: true,

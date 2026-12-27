@@ -12,29 +12,34 @@ use super::*;
 /// prefix gives the same answer it always did; the record only decides where the prefix would be
 /// wrong — a box `api-x` of repo `web` is keyed `web-api-x`, which the prefix hands to `web-api`.
 /// A recorded repo that is no longer registered is no repo, never a prefix guess.
-pub fn repo_for_box(name: &str) -> Option<Repo> {
+///
+/// `Ok(None)` for a box of no repo, and `Err` when that cannot be told, because the repo list
+/// ([`load_repos`]) or the box's own record cannot be read. The two are never one answer: a box of
+/// no repo is given no token and no cover (SKEIN-2174).
+pub fn repo_for_box(name: &str) -> Result<Option<Repo>, String> {
     // A visiting box first (SKEIN-1742): its repo is skein's own and not in the registry, and only
     // a name with the visiting prefix reads its record.
     if let Some(visiting) = super::visiting::for_box(name) {
-        return Some(visiting.as_repo());
+        return Ok(Some(visiting.as_repo()));
     }
-    let repos = load_repos();
+    let repos = load_repos()?;
     if repos.is_empty() {
-        return None;
+        return Ok(None);
     }
-    if let Some(id) = crate::fleet::recorded_repo(name) {
-        return repos.into_iter().find(|r| r.id == id);
+    if let Some(id) = crate::fleet::recorded_repo(name)? {
+        return Ok(repos.into_iter().find(|r| r.id == id));
     }
-    repos
+    Ok(repos
         .into_iter()
         .filter(|r| name == r.id || name.starts_with(&format!("{}-", r.id)))
-        .max_by_key(|r| r.id.len())
+        .max_by_key(|r| r.id.len()))
 }
 
 /// Is `store` the one box `name`'s own repo keeps? Every box of a repo can write its store, so what
-/// a store holds under a box's name is that box's only when this says so.
+/// a store holds under a box's name is that box's only when this says so: not when the box's repo cannot be told.
 pub(crate) fn kept_in(name: &str, store: &std::path::Path) -> bool {
-    let own = repo_for_box(name).map(|repo| PathBuf::from(repo.store));
+    let own = repo_for_box(name).ok().flatten();
+    let own = own.map(|repo| PathBuf::from(repo.store));
     own.is_some_and(|own| match (own.canonicalize(), store.canonicalize()) {
         (Ok(own), Ok(store)) => own == store,
         _ => false,
@@ -97,8 +102,9 @@ pub fn branch_of(name: &str) -> Option<String> {
     }
     // A box of a registered repo stops here, with or without an answer. `lookup_dir` for it is the
     // shared host clone, whose branch is somebody else's — the reason the comment above exists —
-    // and a branch guessed from the name would be a guess shaped like an answer.
-    if repo_for_box(name).is_some() {
+    // and a branch guessed from the name would be a guess shaped like an answer. So does one whose
+    // repo cannot be told.
+    if !matches!(repo_for_box(name), Ok(None)) {
         return launch_spec_branch(name);
     }
     git_branch_for(&lookup_dir(name)?)
@@ -145,11 +151,11 @@ mod tests {
         ];
         save_repos(&repos).unwrap();
         // longest matching id wins, so "web-api-feat-x" is web-api/feat-x, not web/api-feat-x.
-        let r = repo_for_box("web-api-feat-x").unwrap();
+        let r = repo_for_box("web-api-feat-x").unwrap().unwrap();
         assert_eq!(r.id, "web-api");
-        let r2 = repo_for_box("web-login").unwrap();
+        let r2 = repo_for_box("web-login").unwrap().unwrap();
         assert_eq!(r2.id, "web");
-        assert!(repo_for_box("other-x").is_none());
+        assert!(repo_for_box("other-x").unwrap().is_none());
     }
 
     fn repo_with_store(id: &str, home: &std::path::Path) -> Repo {
@@ -190,18 +196,21 @@ mod tests {
 
         crate::fleet::record_repo("web-api-x", "web").unwrap();
         assert_eq!(
-            repo_for_box("web-api-x").map(|r| r.id).as_deref(),
+            repo_for_box("web-api-x").unwrap().map(|r| r.id).as_deref(),
             Some("web"),
             "a box recorded as web's was read by its name's prefix"
         );
         assert_eq!(
-            repo_for_box("web-api-old").map(|r| r.id).as_deref(),
+            repo_for_box("web-api-old")
+                .unwrap()
+                .map(|r| r.id)
+                .as_deref(),
             Some("web-api"),
             "a box with no record must keep the prefix's answer"
         );
         crate::fleet::record_repo("web-gone-y", "gone").unwrap();
         assert_eq!(
-            repo_for_box("web-gone-y").map(|r| r.id),
+            repo_for_box("web-gone-y").unwrap().map(|r| r.id),
             None,
             "a box recorded in a repo that is no longer registered was handed to another one"
         );
@@ -274,6 +283,7 @@ mod tests {
 
         assert_eq!(
             load_repos()
+                .unwrap()
                 .iter()
                 .map(|r| r.id.as_str())
                 .collect::<Vec<_>>(),

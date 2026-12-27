@@ -1736,9 +1736,9 @@ pub struct ProbeResult {
 /// revoked PAT would report **ok**. That is exactly the wrong way round: the App path renews itself
 /// hourly and cannot quietly rot, while a PAT carries an expiry its owner chose months ago and
 /// fails silently. The credential most in need of checking is the PAT.
-pub fn probe_credentials() -> Vec<ProbeResult> {
+pub fn probe_credentials() -> Result<Vec<ProbeResult>, String> {
     let mut out = Vec::new();
-    for repo in crate::repos::load_repos() {
+    for repo in crate::repos::load_repos()? {
         // One that is not on GitHub has nothing GitHub could be asked.
         let Some(slug) = repo_slug(&repo) else {
             continue;
@@ -1805,7 +1805,7 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
             },
         });
     }
-    out
+    Ok(out)
 }
 
 /// An optional read-only PAT covering everything its owner chose.
@@ -2705,7 +2705,7 @@ mod tests {
         }])
         .unwrap();
         store_repo_token("a/one", "skein-test-reads-only").unwrap();
-        let checked = || probe_credentials().remove(0);
+        let checked = || probe_credentials().unwrap().remove(0);
         let said = checked();
         assert!(!said.ok, "{said:?}");
         assert!(said.detail.contains("cannot write a/one"), "{said:?}");

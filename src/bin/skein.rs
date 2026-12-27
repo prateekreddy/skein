@@ -742,7 +742,7 @@ fn cmd_archive(id: &str, now: bool) -> Result<(), String> {
 /// `Err` naming the running boxes of repo `id` that have work running, each with what it runs, and
 /// `go`, the line that stops them anyway; `Ok` when none has any.
 fn refuse_over_work(id: &str, go: &str) -> Result<(), String> {
-    let boxes = skein::fleet::may_be_running(skein::volume::repo_boxes(id));
+    let boxes = skein::fleet::may_be_running(skein::volume::repo_boxes(id)?);
     let working: Vec<(String, Vec<String>)> = boxes
         .into_iter()
         .map(|name| (name.clone(), skein::board::work_now(&name)))
@@ -885,7 +885,7 @@ fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
             serde_json::json!({ "name": confirm.unwrap_or_default() }),
         )?,
         None => {
-            let boxes = skein::volume::repo_boxes(id);
+            let boxes = skein::volume::repo_boxes(id)?;
             let only_here = skein::volume::only_here(id, &boxes)?;
             skein::sandbox::delete_copy_left_behind(id, &boxes, &only_here, confirm)?
         }
@@ -901,7 +901,7 @@ fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
 }
 
 fn cmd_repos() -> Result<(), String> {
-    let repos = skein::repos::load_repos();
+    let repos = skein::repos::load_repos()?;
     if repos.is_empty() {
         println!("{DIM}no repos yet — add one with: skein add <git-url>{RESET}");
         return Ok(());
@@ -978,18 +978,13 @@ struct FleetBoxes {
 }
 
 impl skein::volume::RollbackBoxes for FleetBoxes {
-    fn running(&self) -> Vec<String> {
+    fn running(&self) -> Result<Vec<String>, String> {
         let mut names: std::collections::BTreeSet<String> =
             skein::fleet::fleet_liveness().into_keys().collect();
-        let placed = skein::place::placed_boxes(&skein::place::fleet_sandbox());
-        names.extend(
-            placed
-                .unwrap_or_default()
-                .boxes
-                .into_iter()
-                .map(|(name, _)| name.to_string()),
-        );
-        skein::fleet::may_be_running(names)
+        // A box whose record cannot be read may be one of this fleet's, and working.
+        let placed = skein::place::placed_boxes(&skein::place::fleet_sandbox())?;
+        names.extend(placed.names().map(|name| name.to_string()));
+        Ok(skein::fleet::may_be_running(names))
     }
     fn idle(&self, name: &str) -> skein::fleet::idle::Idle {
         let (state, exact, _) = skein::board::engine_now(name);
@@ -1059,7 +1054,7 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     if !now {
         refuse_over_work(id, &format!("skein send-repo {} --now", args.join(" ")))?;
     }
-    let boxes = skein::volume::repo_boxes(id);
+    let boxes = skein::volume::repo_boxes(id)?;
     let running = skein::fleet::may_be_running(boxes.iter().cloned());
     let to = match machine {
         Some(name) => skein::repos::MoveTo::Machine(name),
@@ -1463,7 +1458,8 @@ fn cmd_doctor() -> Result<(), String> {
         println!("{mark} github token  {line}");
         // Per repository, which credential skein's own calls about it read with — its CI and update
         // checks and its mirror (SKEIN-953) — and which a write would run on, from the one resolver.
-        for repo in skein::repos::load_repos() {
+        // None while the list cannot be read, which the repos line says.
+        for repo in skein::repos::load_repos().unwrap_or_default() {
             let Some(slug) = skein::gitgate::repo_slug(&repo) else {
                 continue;
             };
@@ -1571,12 +1567,14 @@ fn cmd_doctor() -> Result<(), String> {
     // skein-managed repos. No kit line: the fleet kit is the one kit now (SKEIN-1513), and
     // `create_line` below writes it through `ensure_fleet_kit` on every run and says so when it
     // cannot, so a line asking whether it exists would only repeat that (SKEIN-1929).
-    let repos = skein::repos::load_repos();
-    println!(
-        "{} repos         {DIM}{} managed{RESET}",
-        if repos.is_empty() { WARN } else { OK },
-        repos.len()
-    );
+    match skein::repos::load_repos() {
+        Ok(repos) => println!(
+            "{} repos         {DIM}{} managed{RESET}",
+            if repos.is_empty() { WARN } else { OK },
+            repos.len()
+        ),
+        Err(why) => println!("{BAD} repos         {why}"),
+    }
     let cfg = skein::config::load_config();
     // Before the settings line, because it invalidates everything on it. A config skein cannot
     // parse is thrown away whole, so every value below is a default it fell back to rather than
@@ -1665,8 +1663,7 @@ fn cmd_doctor() -> Result<(), String> {
         // lives outside it. Printing the other one would leave out `~/.skein` and reproduce the
         // exact bug this line exists to prevent.
         //
-        // Always printed: `create_line` is a `String` (SKEIN-787), since its only fallible call,
-        // `ensure_fleet_kit`, is said rather than propagated.
+        // Always printed, unless the repo list cannot be read: a line made without it is short.
         //
         // Only where a create is what gives the machine its mounts: elsewhere what shows it a
         // directory is printed instead.
@@ -1676,10 +1673,10 @@ fn cmd_doctor() -> Result<(), String> {
                 show("<dir>")
             );
         } else {
-            println!(
-                "{DIM}·{RESET} create line   {}",
-                skein::fleet::create_line(&fleet)
-            );
+            match skein::fleet::create_line(&fleet) {
+                Ok(line) => println!("{DIM}·{RESET} create line   {line}"),
+                Err(why) => println!("{BAD} create line   none can be given: {why}"),
+            }
             println!(
                 "{DIM}              {} fixes mounts at create, so a repo registered later \
                  from outside ~/.skein needs this line run again{RESET}",
@@ -1826,6 +1823,10 @@ fn cmd_doctor() -> Result<(), String> {
         let mountinfo = probe("awk '{print $5}' /proc/self/mountinfo 2>/dev/null");
         let rows = skein::fleet::mount_rows(&mountinfo, |path| {
             probe(&format!("test -d '{path}' && echo yes")) == "yes"
+        })
+        .unwrap_or_else(|why| {
+            println!("{BAD} mounts        not known: {why}");
+            Vec::new()
         });
         let rebuild = format!(
             "Run `skein save` to copy every box's work out, then `skein resize {}` for the destroy \

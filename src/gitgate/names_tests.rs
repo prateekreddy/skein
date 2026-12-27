@@ -131,7 +131,7 @@ fn files(home: &std::path::Path) -> Vec<String> {
 }
 
 fn source_of(id: &str) -> String {
-    let mut repos = crate::repos::load_repos().into_iter();
+    let mut repos = crate::repos::load_repos().unwrap().into_iter();
     repos.find(|r| r.id == id).unwrap().source
 }
 
@@ -432,7 +432,7 @@ fn a_rename_does_not_join_two_identities() {
         Ok(())
     })
     .unwrap();
-    let mut repos = crate::repos::load_repos();
+    let mut repos = crate::repos::load_repos().unwrap();
     repos.push(crate::repos::Repo {
         id: "uno".into(),
         source: "https://github.com/b/uno.git".into(),

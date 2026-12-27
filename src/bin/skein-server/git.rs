@@ -16,7 +16,9 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
     // describe a credential the calls do not use. Blocking because the last source is
     // the host's `gh` login, which is a subprocess the first time it is asked.
     let identity = blocking(|| {
+        // None while the list cannot be read, which `/api/repos` answers with the reason.
         let repos: Vec<serde_json::Value> = skein::repos::load_repos()
+            .unwrap_or_default()
             .iter()
             .filter_map(|repo| {
                 let slug = skein::gitgate::repo_slug(repo)?;
@@ -447,7 +449,7 @@ pub(super) async fn api_git_credential_remove(
 /// Its own route rather than a field on the panel's GET, because it spends real round trips — one
 /// per repo — and the panel is polled. This only ever runs on a click.
 pub(super) async fn api_git_probe() -> Answer<Vec<skein::gitgate::ProbeResult>> {
-    let tried = blocking(skein::gitgate::probe_credentials).await.map(Json);
+    let tried = answered(failed, skein::gitgate::probe_credentials).await;
     skein::reconcile::happened(skein::reconcile::Happened::Credentials);
     tried
 }
@@ -584,18 +586,18 @@ mod tests {
         let (status, why) = settings(serde_json::json!({ "identity": "nobody" }));
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(why.contains("not one of your GitHub identities"), "{why}");
-        assert_eq!(skein::repos::load_repos()[0].identity, None);
+        assert_eq!(skein::repos::load_repos().unwrap()[0].identity, None);
         let (status, body) = settings(serde_json::json!({ "identity": "work" }));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
-            skein::repos::load_repos()[0].identity.as_deref(),
+            skein::repos::load_repos().unwrap()[0].identity.as_deref(),
             Some("work")
         );
         // A save that does not name an identity leaves it.
         let (status, body) = settings(serde_json::json!({}));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
-            skein::repos::load_repos()[0].identity.as_deref(),
+            skein::repos::load_repos().unwrap()[0].identity.as_deref(),
             Some("work")
         );
 
@@ -603,7 +605,7 @@ mod tests {
         let (status, body) = settings(serde_json::json!({ "identity": "" }));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("\"no_identity\":true"), "{body}");
-        assert_eq!(skein::repos::load_repos()[0].identity, None);
+        assert_eq!(skein::repos::load_repos().unwrap()[0].identity, None);
         let (status, body) = settings(serde_json::json!({ "identity": "work" }));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(!body.contains("no_identity"), "{body}");
@@ -715,6 +717,7 @@ mod tests {
         };
         let notes = || {
             let r = skein::repos::load_repos()
+                .unwrap()
                 .into_iter()
                 .find(|r| r.id == "notes")
                 .unwrap();
@@ -748,6 +751,7 @@ mod tests {
             "{why}"
         );
         let alpha = skein::repos::load_repos()
+            .unwrap()
             .into_iter()
             .find(|r| r.id == "alpha")
             .unwrap();

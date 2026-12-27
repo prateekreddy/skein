@@ -196,10 +196,12 @@ pub fn ensure_volume() -> Result<(), String> {
 pub fn ensure_volume_unfenced() -> Result<(), String> {
     let home = skein_home();
     refuse_unusable(&home)?;
-    // What follows stamps the volume, which is its owner's to do.
+    // What follows stamps the volume, which is its owner's to do, once that can be told.
     if matches!(
         crate::fence::standing(&home),
-        crate::fence::Standing::Fenced(_) | crate::fence::Standing::Receiving
+        crate::fence::Standing::Fenced(_)
+            | crate::fence::Standing::Receiving
+            | crate::fence::Standing::Unreadable(_)
     ) {
         return Ok(());
     }

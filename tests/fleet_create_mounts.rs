@@ -38,7 +38,7 @@ fn the_create_line_mounts_the_volume_root() {
     pins.set("SKEIN_HOME", &home)
         .set("SKEIN_FLEET_ROOT", &fleet);
 
-    let line = skein::fleet::create_line("skein-fleet");
+    let line = skein::fleet::create_line("skein-fleet").unwrap();
     let words: Vec<&str> = line
         .split_whitespace()
         .map(|w| w.trim_matches('\''))
@@ -67,6 +67,7 @@ fn skein_doctor_has_a_row_for_the_volume_root_and_sees_it_hollow() {
 
     let row = |mountinfo: &str| {
         skein::fleet::mount_rows(mountinfo, |_| true)
+            .unwrap()
             .into_iter()
             .find(|(path, _)| *path == home)
             .map(|(_, seen)| seen)

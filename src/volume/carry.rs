@@ -98,7 +98,11 @@ fn bytes_under(path: &Path, skip: &HashSet<PathBuf>) -> u64 {
 
 /// Why repo `id` is not one to move from here, or `None` when it is.
 pub fn move_refusal(id: &str) -> Option<String> {
-    let Some(repo) = load_repos().into_iter().find(|r| r.id == id) else {
+    let repos = match load_repos() {
+        Ok(repos) => repos,
+        Err(why) => return Some(format!("{why}, so {id} was not moved.")),
+    };
+    let Some(repo) = repos.into_iter().find(|r| r.id == id) else {
         return Some(format!("There is no repo called {id} here."));
     };
     if repo.arrival.is_some() {
@@ -130,7 +134,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
     if let Some(why) = move_refusal(id) {
         return Err(why);
     }
-    let repo = load_repos()
+    let repo = load_repos()?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| format!("There is no repo called {id} here."))?;
@@ -155,7 +159,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         .sum();
 
     let mut boxes = Vec::new();
-    for key in repo_boxes(id) {
+    for key in repo_boxes(id)? {
         let root = fleet.join(&key);
         let box_cache = box_caches(&root);
         caches += box_cache
@@ -291,7 +295,7 @@ pub fn send_repo_sealed(
     let _ = fs::remove_file(&plain);
     sealed_said?;
     let bytes = fs::metadata(sealed).map(|m| m.len()).unwrap_or(0);
-    let left = match super::repo::only_here(id, &repo_boxes(id))? {
+    let left = match super::repo::only_here(id, &repo_boxes(id)?)? {
         left if left.is_empty() => String::new(),
         left => format!("\nNot in the file, so only here: {}.", left.join(", ")),
     };

@@ -880,7 +880,7 @@ fn repo_cache_given(
     id: &str,
     liveness: &std::collections::HashMap<String, bool>,
 ) -> Result<Option<RepoCache>, String> {
-    let repo = crate::repos::load_repos()
+    let repo = crate::repos::load_repos()?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| format!("{id} is not a registered repo"))?;
@@ -913,7 +913,7 @@ fn repo_cache_given(
     }
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
     let (mut running, mut unknown) = (Vec::new(), Vec::new());
-    for name in boxes_of_repo(id) {
+    for name in boxes_of_repo(id)? {
         match liveness.get(&name) {
             Some(false) => {}
             Some(true) => running.push(name),
@@ -930,19 +930,28 @@ fn repo_cache_given(
 
 /// Every box directory in the fleet that belongs to repo `id`, by the rule the board uses
 /// (`repos::repo_for_box`: the longest registered id the name starts with).
-pub(super) fn boxes_of_repo(id: &str) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(fleet_root()) else {
-        return Vec::new();
+///
+/// `Err` when that cannot be told of one of them, or the fleet's directory cannot be listed: a clean
+/// waits for these boxes to stop, so one left out is one it would delete under.
+pub(super) fn boxes_of_repo(id: &str) -> Result<Vec<String>, String> {
+    let rd = match std::fs::read_dir(fleet_root()) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("listing {}: {e}", fleet_root())),
     };
-    let mut out: Vec<String> = rd
+    let names = rd
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| crate::util::valid_name(n))
-        .filter(|n| crate::repos::repo_for_box(n).is_some_and(|r| r.id == id))
-        .collect();
+        .filter(|n| crate::util::valid_name(n));
+    let mut out = Vec::new();
+    for name in names {
+        if crate::repos::repo_for_box(&name)?.is_some_and(|r| r.id == id) {
+            out.push(name);
+        }
+    }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// The shared download cache of box `name`'s repo, as [`repo_cache_given`] measures it, for the box's own
@@ -957,7 +966,7 @@ pub fn repo_cache_for_box(
     liveness: &std::collections::HashMap<String, bool>,
     measured: &mut std::collections::BTreeMap<String, Option<RepoCache>>,
 ) -> Result<Option<RepoCache>, String> {
-    let Some(repo) = crate::repos::repo_for_box(name) else {
+    let Some(repo) = crate::repos::repo_for_box(name)? else {
         return Ok(None);
     };
     let mut found = match measured.get(&repo.id) {
@@ -969,7 +978,7 @@ pub fn repo_cache_for_box(
         }
     };
     if let Some(rc) = found.as_mut() {
-        let (running, unknown) = others_of_box(name, liveness);
+        let (running, unknown) = others_of_box(name, liveness)?;
         rc.running = running;
         rc.unknown = unknown;
     }
@@ -978,15 +987,16 @@ pub fn repo_cache_for_box(
 
 /// The other boxes of box `name`'s repo that are running, and those skein cannot tell about, by
 /// the rule a clean of the repo's cache uses: every box of the repo shares it. Cheap: a directory listing and a liveness map, no walk.
+/// `Err` when which boxes those are cannot be told.
 pub fn others_of_box(
     name: &str,
     liveness: &std::collections::HashMap<String, bool>,
-) -> (Vec<String>, Vec<String>) {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let (mut running, mut unknown) = (Vec::new(), Vec::new());
-    let Some(repo) = crate::repos::repo_for_box(name) else {
-        return (running, unknown);
+    let Some(repo) = crate::repos::repo_for_box(name)? else {
+        return Ok((running, unknown));
     };
-    for other in boxes_of_repo(&repo.id) {
+    for other in boxes_of_repo(&repo.id)? {
         if other == name {
             continue;
         }
@@ -996,7 +1006,7 @@ pub fn others_of_box(
             None => unknown.push(other),
         }
     }
-    (running, unknown)
+    Ok((running, unknown))
 }
 
 /// Whether every component from `box_dir` down to `path` is a real directory on `dev`, never a

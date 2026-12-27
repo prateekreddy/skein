@@ -105,20 +105,29 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
 /// record existed.
 ///
 /// Read straight from [`box_declared`]; [`crate::repos::repo_for_box`] asks this first, for every
-/// box.
-pub fn recorded_repo(key: &str) -> Option<String> {
-    let name = Name::new(key)?;
-    std::fs::read_to_string(box_declared(&name).join(REPO_FLAG))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+/// box. `Err` for a record that is there and cannot be read: guessing from the name instead can give
+/// the box another repo's.
+pub fn recorded_repo(key: &str) -> Result<Option<String>, String> {
+    let Some(name) = Name::new(key) else {
+        return Ok(None);
+    };
+    let path = box_declared(&name).join(REPO_FLAG);
+    match std::fs::read_to_string(&path) {
+        Ok(said) => Ok(Some(said.trim().to_string()).filter(|s| !s.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "skein cannot read which repo {key} is of ({}: {e})",
+            path.display()
+        )),
+    }
 }
 
 /// The repo a box was made in, live or destroyed: the declared record, else the copy in its state
 /// directory. For the cost reader; everything that acts on a live box asks
 /// [`crate::repos::repo_for_box`].
 pub fn made_in_repo(key: &str) -> Option<String> {
-    recorded_repo(key).or_else(|| {
+    // One that cannot be read has the same answer in the copy.
+    recorded_repo(key).ok().flatten().or_else(|| {
         let name = Name::new(key)?;
         std::fs::read_to_string(crate::state::boxes::repo_id(&skein_home(), name.as_str()))
             .ok()
@@ -182,6 +191,7 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
         )));
     }
     let repo = load_repos()
+        .map_err(Refused::Bad)?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| {
@@ -268,11 +278,13 @@ pub fn admit_again(key: &str) -> Result<crate::state::launch::LaunchSpec, Refuse
             "skein has no failed start of a box called {key} to run again."
         )));
     }
-    let repo = crate::repos::repo_for_box(key).ok_or_else(|| {
-        Refused::Bad(format!(
-            "{key} belongs to no repo skein has, so there is nothing to make it from."
-        ))
-    })?;
+    let repo = crate::repos::repo_for_box(key)
+        .map_err(Refused::Bad)?
+        .ok_or_else(|| {
+            Refused::Bad(format!(
+                "{key} belongs to no repo skein has, so there is nothing to make it from."
+            ))
+        })?;
     crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
     Ok(crate::repos::launch_spec(key).unwrap_or_default())
 }
@@ -406,20 +418,23 @@ mod tests {
 
         let overlapping = admit_new_box("web-api-x", "web").expect("admitted");
         assert_eq!(overlapping.id, "web", "admitted in web");
-        assert_eq!(recorded_repo("web-api-x").as_deref(), Some("web"));
+        assert_eq!(recorded_repo("web-api-x").unwrap().as_deref(), Some("web"));
         assert_eq!(
-            repo_for_box("web-api-x").map(|r| r.id).as_deref(),
+            repo_for_box("web-api-x").unwrap().map(|r| r.id).as_deref(),
             Some("web"),
             "a box made in web was not read as web's"
         );
         let admitted = admit_new_box("web-swift-otter", "web").expect("admitted");
         assert_eq!(admitted.id, "web");
-        assert_eq!(recorded_repo("web-swift-otter").as_deref(), Some("web"));
+        assert_eq!(
+            recorded_repo("web-swift-otter").unwrap().as_deref(),
+            Some("web")
+        );
         std::fs::remove_dir_all(box_declared(
             &crate::util::Name::new("web-swift-otter").unwrap(),
         ))
         .unwrap();
-        assert_eq!(recorded_repo("web-swift-otter"), None);
+        assert_eq!(recorded_repo("web-swift-otter").unwrap(), None);
         assert_eq!(
             made_in_repo("web-swift-otter").as_deref(),
             Some("web"),
@@ -430,7 +445,7 @@ mod tests {
             admit_new_box("web-api-feat-x", " "),
             Err(Refused::Bad(_))
         ));
-        assert_eq!(recorded_repo("web-api-feat-x"), None);
+        assert_eq!(recorded_repo("web-api-feat-x").unwrap(), None);
     }
 
     /// **Two boxes of one repo may be made on the same branch, and two boxes may not share a name.**
@@ -564,7 +579,7 @@ mod tests {
             Err(Refused::Bad(why)) => assert!(why.contains("web, which is archived"), "{why}"),
             other => panic!("admitted into an archived repo: {other:?}"),
         }
-        assert_eq!(recorded_repo("web-swift-otter"), None);
+        assert_eq!(recorded_repo("web-swift-otter").unwrap(), None);
     }
 
     /// **No box is admitted on a machine set to hold no repos, and the sentence names the machine
@@ -591,7 +606,7 @@ mod tests {
             Err(Refused::Bad(why)) => assert_eq!(why, said),
             other => panic!("a box was admitted with Holds off: {other:?}"),
         }
-        assert_eq!(recorded_repo("web-swift-otter"), None);
+        assert_eq!(recorded_repo("web-swift-otter").unwrap(), None);
         std::fs::write(crate::state::home::config(&home), r#"{"holds_repos":true}"#).unwrap();
         admit_new_box("web-swift-otter", "web").expect("admitted with Holds on");
     }

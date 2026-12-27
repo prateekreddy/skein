@@ -249,7 +249,7 @@ fn the_volume_mount_is_the_volume_root_plus_the_strays_outside_it() {
     pins.set("SKEIN_HOME", &home);
     pins.set("SKEIN_FLEET_ROOT", root.join("boxes"));
 
-    let mounts = fleet_serve_mounts();
+    let mounts = fleet_serve_mounts().unwrap();
     assert_eq!(
         mounts.first().map(String::as_str),
         Some(home.to_string_lossy().as_ref()),

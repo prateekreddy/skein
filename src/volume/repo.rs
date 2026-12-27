@@ -78,17 +78,23 @@ pub struct RepoSendOptions {
 
 /// The boxes of repo `id` on this fleet, by key: each directory under the fleet root whose repo,
 /// read as every start reads it ([`repo_for_box`]), is this one.
-pub fn repo_boxes(id: &str) -> Vec<String> {
-    let mut keys: Vec<String> = sorted_names(Path::new(&fleet_root()))
-        .unwrap_or_default()
+///
+/// `Err` when that cannot be told of one of them: a move that went by a short list would leave a box
+/// behind, or read its files while it runs.
+pub fn repo_boxes(id: &str) -> Result<Vec<String>, String> {
+    let names = sorted_names(Path::new(&fleet_root()))?
         .into_iter()
         .filter_map(|name| name.into_string().ok())
         .filter(|name| !name.starts_with('.') && valid_name(name))
-        .filter(|name| real_dir(&Path::new(&fleet_root()).join(name)))
-        .filter(|name| repo_for_box(name).is_some_and(|repo| repo.id == id))
-        .collect();
+        .filter(|name| real_dir(&Path::new(&fleet_root()).join(name)));
+    let mut keys = Vec::new();
+    for name in names {
+        if repo_for_box(&name)?.is_some_and(|repo| repo.id == id) {
+            keys.push(name);
+        }
+    }
     keys.sort();
-    keys
+    Ok(keys)
 }
 
 /// The branch heads of the checkout whose git directory is `git_dir`, by ref (`refs/heads/…`),
@@ -406,7 +412,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
             crate::state::home::migrating(&skein_home()).display()
         ));
     }
-    let repo = load_repos()
+    let repo = load_repos()?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| format!("{}. Nothing was written.", crate::repos::no_such_repo(id)))?;
@@ -432,7 +438,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         Some(target) => target,
         None => check_destination(Path::new(file))?,
     };
-    let boxes = repo_boxes(id);
+    let boxes = repo_boxes(id)?;
     let heads = boxes
         .iter()
         .map(|key| {
@@ -535,7 +541,7 @@ fn path_here(home: &str, tar: &str) -> PathBuf {
 /// for in each of `boxes`' checkouts and in the repo's store.
 pub fn only_here(id: &str, boxes: &[String]) -> Result<Vec<String>, String> {
     let fleet = PathBuf::from(fleet_root());
-    let Some(repo) = load_repos().into_iter().find(|r| r.id == id) else {
+    let Some(repo) = load_repos()?.into_iter().find(|r| r.id == id) else {
         return Ok(Vec::new());
     };
     let left = match repo.moving.and_then(|on| on.left) {
@@ -800,7 +806,11 @@ pub fn import_refusal(
             return Some(format!("{why} So {id} was not moved to {machine}."));
         }
     }
-    if load_repos().iter().any(|r| r.id == id) {
+    let repos = match load_repos() {
+        Ok(repos) => repos,
+        Err(why) => return Some(format!("On {machine}, {why}, so {id} was not moved.")),
+    };
+    if repos.iter().any(|r| r.id == id) {
         return Some(format!(
             "{machine} already has a repo called {id}, so it was not moved: importing it under a \
              second name would rename every box. Remove it there first, then move it again."
@@ -1132,7 +1142,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
     }
     let import = Import::here(&id, &note.boxes);
     let bundle_id = hex(&digest);
-    let registered = load_repos().iter().any(|r| r.id == id);
+    let registered = load_repos()?.iter().any(|r| r.id == id);
 
     let held: Option<Receipt> = match fs::read(import.receipt()) {
         Ok(text) => Some(serde_json::from_slice(&text).map_err(|_| {
@@ -1637,7 +1647,7 @@ mod tests {
         assert!(why.starts_with(&said), "{why}");
         assert!(why.contains("not registered here"), "{why}");
         assert!(
-            load_repos().is_empty(),
+            load_repos().unwrap().is_empty(),
             "the row was written over the switch"
         );
 
@@ -1646,7 +1656,7 @@ mod tests {
             record_row(row, false, Rerun::SameFile).is_ok(),
             "refused with the switch on"
         );
-        assert_eq!(load_repos().len(), 1);
+        assert_eq!(load_repos().unwrap().len(), 1);
     }
 
     /// **A machine that once took a repo, and no longer has it, is asked to take it again and

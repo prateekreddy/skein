@@ -78,8 +78,9 @@ pub fn tools_area_id(store: &str) -> String {
 
 impl BoxSpec {
     /// The spec skein would start `name` with now. What [`mount_manifest`] has to say about the
-    /// box's cover goes to `tell`.
-    pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
+    /// box's cover goes to `tell`. `Err` when the box's repo cannot be told, and then with it its
+    /// mounts, its store and its GitHub repository.
+    pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<BoxSpec, String> {
         // A per-box size that does not parse is never handed over (`box_limits`); the start says
         // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
         if let Some(why) = super::limits::box_limits_problem() {
@@ -93,26 +94,26 @@ impl BoxSpec {
         if let Some(why) = super::declared::box_disk_problem(name) {
             tell(&why);
         }
-        BoxSpec {
+        Ok(BoxSpec {
             limits: box_limits(),
             fleet_limits: fleet_limits(),
             guarantees: fleet_guarantees(),
             cgroup_root: crate::util::cgroup_root(),
             gh_broker: gh_broker(name),
-            ..BoxSpec::decided(name, tell)
-        }
+            ..BoxSpec::decided(name, tell)?
+        })
     }
 
     /// The spec skein would start `name` with now, for [`why_cover_is_stale`] to hold against the
     /// one it was started with: nothing written, nothing said and nothing run, since the board
     /// asks it for every running box on every tick. Without the ceilings, which are empty here:
     /// they are applied to a running box without a restart, so there is nothing to compare.
-    pub(super) fn now(name: &Name) -> BoxSpec {
+    pub(super) fn now(name: &Name) -> Result<BoxSpec, String> {
         BoxSpec::decided(name, &mut |_| {})
     }
 
     /// Everything of the spec but the ceilings, with no key made for the broker it names.
-    fn decided(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
+    fn decided(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<BoxSpec, String> {
         let home = crate::config::skein_home();
         let visiting = crate::repos::visiting::for_box(name);
         // By either record: one that cannot be read does not make another machine's box this one's.
@@ -120,21 +121,21 @@ impl BoxSpec {
             || crate::place::shared_record(name)
                 .is_some_and(|r| r.purpose == crate::place::Purpose::Visiting);
         let brokered = crate::ghbroker::on_for(&home, name.as_str());
-        let store = repo_for_box(name).map(|r| r.store).unwrap_or_default();
-        BoxSpec {
+        let store = repo_for_box(name)?.map(|r| r.store).unwrap_or_default();
+        Ok(BoxSpec {
             start_bin: super::boxstart::box_start_bin(),
             // A visiting box is never the workshop box.
             privileged: !is_visiting && box_is_privileged(name),
             visiting: is_visiting,
-            mounts: mount_manifest(name, tell),
+            mounts: mount_manifest(name, tell)?,
             tools: Some(tools_area_id(&store))
                 .filter(|id| !id.is_empty())
                 .or_else(|| visiting.as_ref().map(|v| v.repo_id.clone()))
                 .unwrap_or_default(),
             store,
-            master: crate::repos::box_master_copy(name),
+            master: crate::repos::box_master_copy(name)?,
             telemetry: crate::config::telemetry_plugin_allowed(),
-            repo: crate::gitgate::box_repo_slug(name),
+            repo: crate::gitgate::box_repo_slug(name)?,
             fleet_name: crate::place::fleet_sandbox(),
             versions: super::versions::wanted_versions(name),
             kinds: box_kinds(name).map(|k| k.join(" ")),
@@ -156,7 +157,7 @@ impl BoxSpec {
             brokered,
             gh_broker: gh_broker_named(&home, name),
             ..BoxSpec::default()
-        }
+        })
     }
 
     /// **Who this box is, for everything that runs inside it** (slice 2): five names,
@@ -415,7 +416,7 @@ mod tests {
             ("web-main", crate::place::Purpose::Manual),
         ] {
             crate::fleet::testkit::place_box(name, purpose);
-            let spec = BoxSpec::for_box(&Name::new(name).unwrap(), &mut |_| {});
+            let spec = BoxSpec::for_box(&Name::new(name).unwrap(), &mut |_| {}).unwrap();
             assert_eq!(spec.visiting, purpose == crate::place::Purpose::Visiting);
         }
     }
@@ -796,7 +797,7 @@ mod tests {
         let good = "claude@1.0.0";
         let own = "../lib/node_modules/@anthropic-ai/claude-code/bin/cli.exe";
         publish_cli(good, own, true);
-        let spec = BoxSpec::for_box(&name, &mut |_| {});
+        let spec = BoxSpec::for_box(&name, &mut |_| {}).unwrap();
         let want = std::collections::BTreeMap::from([("claude".to_string(), good.to_string())]);
         assert_eq!(spec.versions, want);
         assert_eq!(spec.born("web-main").spec.versions, want);
@@ -821,7 +822,7 @@ mod tests {
             ("claude@1.0.3", own, false),
         ] {
             publish_cli(entry, link, package);
-            let spec = BoxSpec::for_box(&name, &mut |_| {});
+            let spec = BoxSpec::for_box(&name, &mut |_| {}).unwrap();
             assert!(
                 spec.versions.is_empty(),
                 "{entry}, whose command is `{link}`, was named: {:?}",
@@ -858,7 +859,7 @@ mod tests {
         std::fs::create_dir_all(listen.parent().unwrap()).unwrap();
         std::fs::write(&listen, "4321 1\n").unwrap();
 
-        let spec = BoxSpec::for_box(&on, &mut |_| {});
+        let spec = BoxSpec::for_box(&on, &mut |_| {}).unwrap();
         assert!(spec.gh_broker.starts_with("4321 "), "{:?}", spec.gh_broker);
         for gone in BROKERED_REMOVES {
             assert!(
@@ -866,7 +867,7 @@ mod tests {
                 "the box inherits {gone}"
             );
         }
-        let beside = BoxSpec::for_box(&off, &mut |_| {});
+        let beside = BoxSpec::for_box(&off, &mut |_| {}).unwrap();
         assert_eq!(
             beside.gh_broker, "",
             "the box beside it was sent to the broker"
@@ -881,14 +882,14 @@ mod tests {
         // spec goes by the listen file alone (`ghbroker::configured` without `ghbroker::running`).
         std::fs::write(&listen, "4321 2147483647\n").unwrap();
         assert_eq!(
-            BoxSpec::for_box(&on, &mut |_| {}).gh_broker,
+            BoxSpec::for_box(&on, &mut |_| {}).unwrap().gh_broker,
             "",
             "a box was sent to the broker of a server that is gone"
         );
 
         // No broker started: no route to one, and still nothing of the sandbox's GitHub routes.
         std::fs::remove_file(&listen).unwrap();
-        let spec = BoxSpec::for_box(&on, &mut |_| {});
+        let spec = BoxSpec::for_box(&on, &mut |_| {}).unwrap();
         assert_eq!(spec.gh_broker, "");
         for gone in BROKERED_REMOVES {
             assert!(

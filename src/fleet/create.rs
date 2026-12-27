@@ -75,10 +75,10 @@ pub fn create_argv(sandbox: &str, mounts: &[String]) -> Vec<String> {
 /// why this lives here rather than in the CLI: a second renderer beside the first is exactly the
 /// drift the prompt was built to avoid, and it kept `bin/skein` out of `warden_client`.
 ///
-/// A `String` and not a `Result` (SKEIN-787): its one fallible step, writing the kit, is said and
-/// not propagated, so there is no failure to hand back and no caller has an arm to write for one.
-pub fn create_line(sandbox: &str) -> String {
-    let mounts = fleet_serve_mounts();
+/// `Err` only when the repo list cannot be read: a line short of a mount cannot be repaired. Writing
+/// the kit is said and not propagated (SKEIN-787).
+pub fn create_line(sandbox: &str) -> Result<String, String> {
+    let mounts = fleet_serve_mounts()?;
     // The kit before the line that names it. This one is going to be READ and typed by a person, so
     // a `--kit` pointing at a directory nothing has written is a command that fails in their hands
     // for a reason they did not cause. Best-effort: a fleet they cannot create at all is worse than
@@ -87,12 +87,12 @@ pub fn create_line(sandbox: &str) -> String {
     if let Err(e) = ensure_fleet_kit() {
         eprintln!("{}", kit_not_written(&e));
     }
-    crate::warden_client::Act::Create {
+    Ok(crate::warden_client::Act::Create {
         sandbox: sandbox.to_string(),
         argv: create_argv(sandbox, &mounts),
         env: create_env(),
     }
-    .command()
+    .command())
 }
 
 /// Why the fleet's lifecycle cannot be driven from in here, what destroying it costs, and the lines
@@ -178,10 +178,13 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
         }
         why.push_str(&match remake.steps {
             Some(steps) => format!(" Then create it again with {steps}."),
-            None => format!(
-                " Then create it on the host with: `{}`.",
-                create_line(&fleet)
-            ),
+            None => match create_line(&fleet) {
+                Ok(line) => format!(" Then create it on the host with: `{line}`."),
+                Err(why) => format!(
+                    " Do not destroy it yet: the line that creates it again names each repo's \
+                     folder, and {why}. Fix or move that file, then ask again."
+                ),
+            },
         });
     }
     why.push_str(&format!("\n\nIf you don't: {declined}"));
@@ -368,9 +371,12 @@ pub enum MountSeen {
 ///
 /// Mountinfo escapes space, tab, newline and backslash as octal, so each path is escaped the same
 /// way rather than the field unescaped: that direction is total, the other guesses.
-pub fn mount_rows(mountinfo: &str, is_dir: impl Fn(&str) -> bool) -> Vec<(String, MountSeen)> {
+pub fn mount_rows(
+    mountinfo: &str,
+    is_dir: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, MountSeen)>, String> {
     let mounted_at: std::collections::HashSet<&str> = mountinfo.lines().collect();
-    fleet_serve_mounts()
+    Ok(fleet_serve_mounts()?
         .into_iter()
         .map(|path| {
             let escaped = path
@@ -392,7 +398,7 @@ pub fn mount_rows(mountinfo: &str, is_dir: impl Fn(&str) -> bool) -> Vec<(String
             };
             (path, seen)
         })
-        .collect()
+        .collect())
 }
 
 /// Every host directory the fleet sandbox must be able to see.
@@ -409,7 +415,9 @@ pub fn mount_rows(mountinfo: &str, is_dir: impl Fn(&str) -> bool) -> Vec<(String
 /// And filtered by [`volume_exposure`], which is the rule that keeps every credential skein holds
 /// out of every box: the two directories under `~/.skein` that boxes are given are mounted, and the
 /// volume itself is not.
-pub fn fleet_mounts() -> Vec<String> {
+///
+/// `Err` when the repo list cannot be read, since the set is then not known to be whole.
+pub fn fleet_mounts() -> Result<Vec<String>, String> {
     fleet_mounts_telling(&mut |said| eprintln!("skein: {said}"))
 }
 
@@ -417,7 +425,7 @@ pub fn fleet_mounts() -> Vec<String> {
 /// printing it (SKEIN-1837). A box's relaunch reaches this through [`session_script_telling`], and
 /// when the cockpit's terminal is what relaunched it, that terminal is the only screen anyone is
 /// looking at.
-pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
+pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
     let workspace = fleet_workspace();
     // The box-state parent too: boxes keep their conversation there, on the host, so it survives the
     // sandbox rather than only surviving a planned resize.
@@ -427,7 +435,7 @@ pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
             .display()
             .to_string(),
     ];
-    for repo in load_repos() {
+    for repo in load_repos()? {
         // The store, and NOT the checkout. A repo's working tree used to be mounted so that boxes
         // could clone from it and read a list of gitignored files out of it; they clone from the
         // mirror now (which is under the workspace above), and that list is gone (SKEIN-1619): a
@@ -455,7 +463,7 @@ pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
             mounts.push(path);
         }
     }
-    mounts
+    Ok(mounts)
 }
 
 /// Would mounting `path` hand a box skein's own volume?
@@ -786,11 +794,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            crate::repos::load_repos().len(),
+            crate::repos::load_repos().unwrap().len(),
             1,
             "the fixture repo did not load, so this would assert nothing about mounts"
         );
-        let line = create_line("skein-fleet");
+        let line = create_line("skein-fleet").unwrap();
         std::env::remove_var("SKEIN_HOME");
 
         // As its OWN argument, quoted, and not merely as a substring. A first draft of this
@@ -1061,7 +1069,7 @@ mod tests {
         )
         .unwrap();
 
-        let mounts = fleet_mounts();
+        let mounts = fleet_mounts().unwrap();
         let shared = [
             fleet_workspace(),
             crate::state::boxes::root(&crate::config::skein_home())
@@ -1145,7 +1153,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            fleet_mounts(),
+            fleet_mounts().unwrap(),
             vec![
                 fleet_workspace(),
                 crate::state::boxes::root(&crate::config::skein_home())
@@ -1187,7 +1195,7 @@ mod tests {
         }])
         .unwrap();
 
-        let mounts = fleet_mounts();
+        let mounts = fleet_mounts().unwrap();
         assert!(
             mounts.iter().any(|m| under(&store.to_string_lossy(), m)),
             "a box cannot reach its own repo's store: {mounts:?}"

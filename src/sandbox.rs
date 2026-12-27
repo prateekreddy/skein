@@ -49,8 +49,12 @@ pub(crate) fn native_launch_command(
     agent_override: Option<&str>,
 ) -> String {
     match repo_for_box(name) {
-        Some(repo) => repo_launch_command_as(name, &repo, branch, agent_override),
-        None => format!(
+        Ok(Some(repo)) => repo_launch_command_as(name, &repo, branch, agent_override),
+        Err(why) => format!(
+            "echo {} >&2; exit 1",
+            sh_quote(&format!("skein: {why}, so {name} was not started."))
+        ),
+        Ok(None) => format!(
             "echo 'skein: {} belongs to no registered repo, so there is nothing to create it from. \
              Register its repository with Add a repo, in the cockpit.' >&2; exit 1",
             name
@@ -401,7 +405,7 @@ fn all_removed(name: &Name, said: &str) -> Result<(), String> {
 /// repo's directory ([`crate::state::runs`]): **the box's own repo** ([`crate::repos::repo_for_box`]).
 /// Before what skein keeps for the box is removed, since both are read there.
 pub(crate) fn file_last_run(name: &Name) -> Result<(), String> {
-    match crate::repos::repo_for_box(name) {
+    match crate::repos::repo_for_box(name)? {
         // A visiting box's repo is another machine's, and has no directory here to keep a record in.
         Some(repo) if repo.store.is_empty() => Ok(()),
         Some(repo) => {
@@ -688,6 +692,10 @@ fn destroy_box_inner(
     // was told of the box, unless its checkout may be left for the next start to carry on from.
     // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
     // until this a destroy refused the name and the row stayed until a later start of it worked.
+    // A record that is there and cannot be read is a box that was placed, not a start that failed.
+    if let Some(why) = crate::place::record_unread(name) {
+        return Err(why);
+    }
     // Nothing in the fleet is touched: with no placement there is no checkout skein can address as
     // this box's, and a start that got past its clone left one that the next start of the name
     // carries on from — said to the person, since it is disk they may want back.
@@ -1185,7 +1193,7 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
     // what is missing here: there is no remote to clone from and no store to link, so there is no
     // box to start however exposed anyone is willing to have it. The step that works is the name or
     // the registration, and this says both rather than leaving `skein repos` to be interpreted.
-    let repo = repo_for_box(name).ok_or_else(|| {
+    let repo = repo_for_box(name)?.ok_or_else(|| {
         format!(
             "no registered repo for box {name}, so skein has nothing to clone it from, no store \
              to link into it, and no mounts it could name as the box's own.\n\
@@ -2878,7 +2886,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert!(
-                !crate::repos::load_repos()[0].archived,
+                !crate::repos::load_repos().unwrap()[0].archived,
                 "{case}: it never got to its box"
             );
             restart_box_held(

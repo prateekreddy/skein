@@ -310,7 +310,12 @@ pub(super) fn look_at_the_boxes() -> Found {
         // kernel's global OOM killer picks a victim by badness rather than by blame.
         None => no_memory_ceiling(),
     };
-    let repos = load_repos();
+    // What reads per repo below has none to look at while the list cannot be read, and the probes
+    // line says that.
+    let (repos, repos_unread) = match load_repos() {
+        Ok(repos) => (repos, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
     let mut probe_errors = Vec::new();
     let mut mailbox_errors = Vec::new();
     let mut trust_asking: Vec<(String, TrustPrompt)> = Vec::new();
@@ -330,13 +335,8 @@ pub(super) fn look_at_the_boxes() -> Found {
         // missing mailbox — it is a repo that never finished being added, and listing its
         // consequences separately buries the one fact that would fix all of them. Nine complaints
         // across two checks was the measured shape.
-        if !store.is_dir() {
-            probe_errors.push(format!(
-                "{}: its store does not exist at {} — nothing is installed there because there is \
-                 no there",
-                repo.id,
-                store.display()
-            ));
+        if let Some(why) = store_fault(store) {
+            probe_errors.push(format!("{}: {why}", repo.id));
             continue;
         }
         for relative in [
@@ -417,7 +417,10 @@ pub(super) fn look_at_the_boxes() -> Found {
             }
         }
     }
-    let mut probes = probes_line(repos.len(), &probe_errors);
+    let mut probes = match &repos_unread {
+        Some(why) => repos_unread_line(why),
+        None => probes_line(repos.len(), &probe_errors),
+    };
     let mailbox = mailbox_line(&mailbox_errors);
     let BoxFaults {
         dark_boxes,
@@ -488,7 +491,10 @@ pub(super) fn github_health() -> HealthCheck {
         return without.unwrap_or(down);
     }
     let fleet = crate::place::fleet_sandbox();
+    // None while the list cannot be read: the refusal then names no repo, and the probes line says
+    // the list cannot be read.
     let slugs: Vec<String> = load_repos()
+        .unwrap_or_default()
         .iter()
         .filter_map(crate::gitgate::repo_slug)
         .collect();
@@ -548,6 +554,35 @@ fn no_curl() -> HealthCheck {
 }
 
 /// The probes line over `repos` managed repos, with what is missing from their stores and boxes.
+/// What is wrong with the store at `store`, or `None` when it is a directory. One that is not there
+/// and one that cannot be looked at are different faults with different ways out.
+fn store_fault(store: &Path) -> Option<String> {
+    match fs::metadata(store) {
+        Ok(meta) if meta.is_dir() => None,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!(
+            "its store at {} cannot be read: {e}",
+            store.display()
+        )),
+        _ => Some(format!(
+            "its store does not exist at {} — nothing is installed there because there is no there",
+            store.display()
+        )),
+    }
+}
+
+/// The probes line while the repo list cannot be read, `why`: whether anything is installed for a
+/// repo is not known, and this is where the list is said to be the fault.
+fn repos_unread_line(why: &str) -> HealthCheck {
+    HealthCheck::unsatisfied(
+        format!("{why}. Nothing about your repos has changed: skein leaves the file as it is"),
+        "make that file readable by the user skein runs as, or if its contents are damaged, repair \
+         them or put back a copy. skein reads it again by itself, with no restart. Do not delete \
+         it: it is the only record of your repos and their settings",
+        "no box starts, no repo's page opens and no GitHub token is renewed until it reads. Boxes \
+         that are running go on, with the tokens they have",
+    )
+}
+
 fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {
     match errors.is_empty() {
         true => HealthCheck::satisfied(format!("installed for {repos} managed repos")),

@@ -100,7 +100,7 @@ fn checked_dir(raw: &str) -> Result<String, String> {
 /// Set repo `id`'s CI build directories and cap. The owner's call, through the cockpit's API; no
 /// box reaches it. An empty list with no cap forgets the setting.
 pub fn set_ci_builds(id: &str, dirs: &[String], cap: Option<&str>) -> Result<CiBuilds, String> {
-    if !load_repos().iter().any(|r| r.id == id) {
+    if !load_repos()?.iter().any(|r| r.id == id) {
         return Err(format!("{id} is not a registered repo"));
     }
     if dirs.len() > MAX_DIRS {
@@ -191,7 +191,8 @@ pub fn repo_ci_output(id: &str) -> RepoCiOutput {
     };
     let mut dirs = Vec::new();
     if !declared.dirs.is_empty() {
-        for name in boxes_of_repo(id) {
+        // Measured for a figure: none while its boxes cannot be told.
+        for name in boxes_of_repo(id).unwrap_or_default() {
             let box_dir = Path::new(&fleet_root()).join(&name);
             use std::os::unix::fs::MetadataExt;
             let Ok(meta) = std::fs::symlink_metadata(&box_dir) else {
@@ -273,7 +274,8 @@ fn ci_output_lately(id: &str) -> RepoCiOutput {
 /// otherwise each is listed as the box's build output. Empty when the box has no repo or its repo
 /// declares nothing.
 pub fn box_ci_dirs(name: &str) -> (Vec<CiDir>, bool) {
-    let Some(repo) = repo_for_box(name) else {
+    // Charged to the box, as with no cap, while its repo cannot be told.
+    let Ok(Some(repo)) = repo_for_box(name) else {
         return (Vec::new(), false);
     };
     let out = ci_output_lately(&repo.id);
@@ -295,13 +297,17 @@ pub fn box_ci_dirs(name: &str) -> (Vec<CiDir>, bool) {
 /// is rounded up, so what comes off it is rounded down.
 pub(super) fn charge_ci_builds(usage: &mut std::collections::HashMap<String, u64>) {
     const MIB: u64 = 1024 * 1024;
+    // While the repo list cannot be read no cap is known, and each box is charged all it holds.
+    let Ok(repos) = load_repos() else {
+        return;
+    };
     // Only the repos of the boxes in hand: `usage` may be one box walked on its own.
     let of: std::collections::BTreeSet<String> = usage
         .keys()
-        .filter_map(|name| repo_for_box(name))
+        .filter_map(|name| repo_for_box(name).ok().flatten())
         .map(|repo| repo.id)
         .collect();
-    for repo in load_repos().into_iter().filter(|r| of.contains(&r.id)) {
+    for repo in repos.into_iter().filter(|r| of.contains(&r.id)) {
         let mut covered: std::collections::HashMap<String, u64> = Default::default();
         for d in repo_ci_output(&repo.id).dirs {
             *covered.entry(d.box_name).or_default() += d.covered;

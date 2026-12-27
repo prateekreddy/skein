@@ -363,7 +363,7 @@ impl Reconciler for Tokens {
         // And CI on each repository's default branch: a red commit becomes one Inbox row naming
         // its jobs, and a later passing one clears it (SKEIN-1554). This pass rather than a timer
         // of its own, because it is the one that already asks GitHub.
-        said.extend(skein::ci::watch_pass());
+        said.extend(skein::ci::watch_pass().unwrap_or_else(|why| vec![why]));
         Ok(said)
     }
 }

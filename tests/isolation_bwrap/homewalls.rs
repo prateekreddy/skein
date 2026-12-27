@@ -145,7 +145,7 @@ impl HomeFleet {
         // limits) answers nothing: the walls are what is under test, not the limits.
         let _seam = skein::place::seam::expecting(&[crate::common::crossings::READINGS]);
         let name = skein::util::Name::new("web-main").unwrap();
-        let mut spec = skein::fleet::BoxSpec::for_box(&name, &mut |_| {});
+        let mut spec = skein::fleet::BoxSpec::for_box(&name, &mut |_| {}).unwrap();
         drop(env);
         spec.privileged = privileged;
         spec.home = String::new();

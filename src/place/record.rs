@@ -364,7 +364,18 @@ pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
 }
 
 fn read_place_record(name: &str) -> Option<PlaceRecord> {
-    serde_json::from_str(&crate::util::read_settled(&place_record_path(name)).ok()?).ok()
+    place_record_or_why(name).ok().flatten()
+}
+
+/// The record of box `name`, `None` when there is none, and why one that is there cannot be read.
+fn place_record_or_why(name: &str) -> Result<Option<PlaceRecord>, String> {
+    match crate::util::read_settled(&place_record_path(name)) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// [`place_of`], for a caller that cannot go on without the place, refusing in words that say why.
@@ -418,19 +429,33 @@ pub fn reopen_or_stop_first(name: &str) -> String {
 
 /// Why `place_of` said no, phrased for whoever is reading the failure.
 ///
-/// It answers two questions in one `Option`: the name is unusable, or the name is fine and skein has
-/// not placed a box by it. Both used to read "invalid box name", which was true of the first and
-/// misleading for the second — it sent people checking their typing when the answer was that the box
-/// does not exist or its start failed.
+/// It answers three questions in one `Option`: the name is unusable, the record of where the box
+/// runs cannot be read, or the name is fine and skein has not placed a box by it. Each is said for
+/// what it is, so nobody checks their typing over a box that does not exist, or takes one whose
+/// record is damaged for gone.
 pub fn unplaced(name: &str) -> String {
     match valid_name(name) {
         false => crate::util::box_name_refusal(name),
-        true => format!(
-            "skein has not placed a box called {name}, so it does not know where it runs \
+        true => record_unread(name).unwrap_or_else(|| {
+            format!(
+                "skein has not placed a box called {name}, so it does not know where it runs \
              (its start may have failed, or it may be a sandbox skein did not create). The rail \
              lists the boxes there are"
-        ),
+            )
+        }),
     }
+}
+
+/// What is said of a box whose record of where it runs is there and cannot be read, and `None` for
+/// any other.
+pub fn record_unread(name: &str) -> Option<String> {
+    let why = valid_name(name).then(|| place_record_or_why(name))?.err()?;
+    Some(format!(
+        "skein cannot read its record of where {name} runs ({why}), at {}. The box and its files are \
+         as they were, and may still be running. If the file is damaged, press Start on the box, \
+         which writes it again",
+        place_record_path(name).display()
+    ))
 }
 
 /// Resolve a box to where it runs.

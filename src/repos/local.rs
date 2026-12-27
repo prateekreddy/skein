@@ -54,9 +54,14 @@ pub fn master_path(id: &str) -> PathBuf {
 /// Asked of the directory's own files and never of git, for the reason on [`master_path`].
 pub fn master_copy(repo: &Repo) -> Result<PathBuf, String> {
     let at = master_path(&repo.id);
-    match mirror_is_made(&at) {
-        true => Ok(at),
-        false => Err(format!(
+    match mirror_or_why(&at) {
+        Ok(true) => Ok(at),
+        Err(why) => Err(format!(
+            "{} lives only on this machine, and its master copy could not be used: {why}. Nothing \
+             was changed",
+            repo.id
+        )),
+        Ok(false) => Err(format!(
             "{id} lives only on this machine, and its master copy at {at} is gone. skein has no \
              other remote to bring it back from. Its mirror at {mirror} and each of its boxes' \
              checkouts hold what they had fetched: `git clone --bare {mirror} {at}` on the fleet \
@@ -136,11 +141,11 @@ pub fn guard_master_copy(at: &Path) -> Result<(), String> {
 /// Where the launcher binds a box's master copy, read-write, or empty for a box whose repo has a
 /// remote (`fleet::session_script`, `SKEIN_BOX_MASTER`). No box is given a mirror, its own
 /// repo's included.
-pub fn box_master_copy(box_name: &str) -> String {
-    repo_for_box(box_name)
+pub fn box_master_copy(box_name: &str) -> Result<String, String> {
+    Ok(repo_for_box(box_name)?
         .filter(|r| r.machine_only)
         .map(|r| master_path(&r.id).to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// **Add a repo that lives only on this machine** (SKEIN-1660): make its master copy at
@@ -195,7 +200,7 @@ fn add_machine_only_repo_with(
             }
         }
     }
-    if let Some(why) = name_collision(&load_repos(), &id) {
+    if let Some(why) = name_collision(&load_repos()?, &id) {
         return Err(why);
     }
     let store = crate::state::home::repo_store(&skein_home(), &id).join(crate::kit::STORE_NAME);
@@ -282,12 +287,14 @@ fn make_master_copy(
     let mirror = mirror_path(id);
     let at = master.to_string_lossy();
     // Asked again under the lock: another add may have made the mirror since.
-    if let Some(why) = name_collision(&load_repos(), id) {
+    if let Some(why) = name_collision(&load_repos()?, id) {
         return Err(why);
     }
     // The mirror of a master copy that is no longer there: the mirror is then the fullest copy
     // left, and a new, empty master copy under it would have its branches pruned at the next fetch.
-    if mirror_is_made(&mirror) && !mirror_is_made(master) {
+    let has_master = mirror_or_why(master)
+        .map_err(|why| format!("the master copy kept for {id} could not be used: {why}"))?;
+    if mirror_is_made(&mirror) && !has_master {
         return Err(format!(
             "a repo called {id} lived only on this machine before, and its master copy at {at} \
              is gone while its mirror at {} remains. Nothing was changed.\n  `git clone --bare \
@@ -296,7 +303,7 @@ fn make_master_copy(
             mirror.display()
         ));
     }
-    if mirror_is_made(master) {
+    if has_master {
         return match start {
             LocalStart::Empty => Ok(Some(format!(
                 "{id} was here before: its master copy at {at}, kept from a repo that was removed \
@@ -732,7 +739,10 @@ mod tests {
                 ),
             "{why}"
         );
-        assert!(load_repos().is_empty(), "a refused add left a repo");
+        assert!(
+            load_repos().unwrap().is_empty(),
+            "a refused add left a repo"
+        );
         assert!(
             !master_path("notes").exists(),
             "a refused add left a master copy"
@@ -789,7 +799,10 @@ mod tests {
              added.\n  git's words say what stopped it; once that is put right, add notes again, \
              or start it empty."
         );
-        assert!(load_repos().is_empty(), "a refused commit left a repo");
+        assert!(
+            load_repos().unwrap().is_empty(),
+            "a refused commit left a repo"
+        );
         assert!(
             !master_path("notes").exists(),
             "a refused commit left a master copy"
@@ -843,7 +856,7 @@ mod tests {
                 "{path} was not refused"
             );
         }
-        assert!(load_repos().is_empty());
+        assert!(load_repos().unwrap().is_empty());
         assert!(
             !master_path("notes").exists(),
             "the refused add left a master copy"
@@ -919,6 +932,7 @@ mod tests {
         assert!(repo.machine_only && repo.source.is_empty(), "{repo:?}");
         assert_eq!(
             load_repos()
+                .unwrap()
                 .iter()
                 .map(|r| r.id.as_str())
                 .collect::<Vec<_>>(),
@@ -1043,7 +1057,7 @@ mod tests {
             .expect_err("an empty folder was added");
         assert!(why.contains("no files to start blank from"), "{why}");
         assert!(
-            !load_repos().iter().any(|r| r.id == "blank"),
+            !load_repos().unwrap().iter().any(|r| r.id == "blank"),
             "a refused add was registered"
         );
         let left: Vec<String> = fs::read_dir(crate::state::home::repo(&home, "blank"))
@@ -1129,6 +1143,7 @@ mod tests {
         assert!(repo.source.is_empty() && repo.machine_only, "{repo:?}");
         assert_eq!(
             load_repos()
+                .unwrap()
                 .iter()
                 .find(|r| r.id == "copy")
                 .map(|r| r.copied_from.as_str()),
@@ -1214,7 +1229,7 @@ mod tests {
             .expect_err("a remote was added over a machine-only repo");
         assert!(why.contains("lives only on this machine"), "{why}");
         assert_eq!(in_bare(&master, &["rev-parse", "main"]), first);
-        assert!(load_repos()[0].machine_only);
+        assert!(load_repos().unwrap()[0].machine_only);
 
         // Removed, its files stay; added again empty, it is the same repo with its history.
         remove_repo("notes").unwrap();
@@ -1238,7 +1253,7 @@ mod tests {
         let why = add_machine_only_repo("web", LocalStart::Empty)
             .expect_err("a removed repo's mirror became this repo's history");
         assert!(why.contains("called \"web\" before"), "{why}");
-        assert!(!load_repos().iter().any(|r| r.id == "web"));
+        assert!(!load_repos().unwrap().iter().any(|r| r.id == "web"));
 
         assert!(
             !master_path("web").exists(),
@@ -1247,7 +1262,11 @@ mod tests {
 
         // A mirror that is gone is made again from the master copy. A master copy that is gone
         // is said, in skein's words: nothing could remake it.
-        let repo = load_repos().into_iter().find(|r| r.id == "notes").unwrap();
+        let repo = load_repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == "notes")
+            .unwrap();
         fs::remove_dir_all(mirror_path("notes")).unwrap();
         ensure_mirror(&repo).expect("a lost mirror is remade from the master copy");
         assert_eq!(

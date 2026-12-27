@@ -605,7 +605,8 @@ impl Period {
 /// outlives a destroy — and a destroyed box's spend is still on the books), else, for a box made
 /// before the record existed, the name's prefix through [`crate::repos::repo_for_box`].
 fn repo_of_box(name: &str) -> Option<String> {
-    crate::fleet::made_in_repo(name).or_else(|| crate::repos::repo_for_box(name).map(|r| r.id))
+    let by_name = || crate::repos::repo_for_box(name).ok().flatten();
+    crate::fleet::made_in_repo(name).or_else(|| by_name().map(|r| r.id))
 }
 
 /// What the reading itself was, as opposed to what it found: none of it depends on the period.

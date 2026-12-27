@@ -139,7 +139,8 @@ pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {
     blocked(box_name, slug).map(|b| match b {
         Blocked::Identity(why) | Blocked::Credential(why) | Blocked::Unread(why) => why,
         Blocked::Unassigned(why) | Blocked::Declined(why) => {
-            format!("{why}. {}", choose_identity_step(&box_repo_slug(box_name)))
+            let own = box_repo_slug(box_name).unwrap_or_default();
+            format!("{why}. {}", choose_identity_step(&own))
         }
     })
 }
@@ -163,7 +164,8 @@ enum Blocked {
 /// of the kinds of [`Blocked`] says none may.
 fn serving_identity(box_name: &str, slug: &str, reads: bool) -> Result<RepoIdentity, Blocked> {
     grant_identity_for(box_name, slug, reads).map_err(|why| {
-        let own = box_repo_slug(box_name);
+        // Empty when it cannot be told, which the first arm answers.
+        let own = box_repo_slug(box_name).unwrap_or_default();
         match box_own_identity(box_name) {
             RepoIdentity::Unread(why) => Blocked::Unread(why),
             _ if own.is_empty() => Blocked::Identity(why),
@@ -279,7 +281,7 @@ fn access_named(reads: bool) -> &'static str {
 /// by the same rules, but that a repo given its identity for reading only is refused the first
 /// alone.
 fn grant_identity_for(box_name: &str, slug: &str, reads: bool) -> Result<RepoIdentity, String> {
-    let own = box_repo_slug(box_name);
+    let own = box_repo_slug(box_name)?;
     let access = access_named(reads);
     if own.is_empty() {
         return local_grant_identity(box_name, slug, reads);
@@ -341,7 +343,7 @@ fn within_identity(
 /// on this machine, which acts as the identity the owner gave it on its page, if one in full
 /// (SKEIN-1605), and any other box with no repository, which acts as none.
 fn local_grant_identity(box_name: &str, slug: &str, reads: bool) -> Result<RepoIdentity, String> {
-    let Some(repo) = crate::repos::repo_for_box(box_name).filter(|r| r.machine_only) else {
+    let Some(repo) = crate::repos::repo_for_box(box_name)?.filter(|r| r.machine_only) else {
         return Err(format!(
             "{box_name} belongs to no GitHub repository, so it has no GitHub identity to act as"
         ));
@@ -404,7 +406,7 @@ fn declined_reason(box_name: &str, own: &str) -> String {
 /// `None` for every other box, one whose repository is waiting for its identity included: choosing
 /// one lets that ask be granted.
 pub(super) fn no_identity_refusal(box_name: &str) -> Option<String> {
-    let own = box_repo_slug(box_name);
+    let own = box_repo_slug(box_name).unwrap_or_default();
     match box_own_identity(box_name) {
         RepoIdentity::Declined => Some(format!(
             "{}. {}",
@@ -442,7 +444,10 @@ fn local_without_identity(box_name: &str) -> Option<String> {
                 .into(),
         );
     }
-    let repo = crate::repos::repo_for_box(box_name).filter(|r| r.machine_only)?;
+    let repo = crate::repos::repo_for_box(box_name)
+        .ok()
+        .flatten()
+        .filter(|r| r.machine_only)?;
     Some(format!(
         "its repo {} lives only on this machine and has no GitHub identity, so its boxes get no \
          GitHub access. Only the owner can change that, by giving it one in the GitHub identity \
@@ -457,7 +462,7 @@ fn local_without_identity(box_name: &str) -> Option<String> {
 /// repository has an identity, and for one holding no token for another reason. One whose identity
 /// cannot be read is told that.
 fn no_identity_note(box_name: &str) -> Option<String> {
-    let own = box_repo_slug(box_name);
+    let own = box_repo_slug(box_name).unwrap_or_default();
     match box_own_identity(box_name) {
         RepoIdentity::Declined => Some(format!(
             "the owner set this box's own repository, {own}, to No identity, so its boxes get no \
@@ -508,10 +513,10 @@ fn place_identity_note(dir: &std::path::Path, note: Option<&str>) -> Result<(), 
 pub fn unchosen_said_once(box_name: &str, mut problems: Vec<String>) -> Vec<String> {
     static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let Some(repo) = crate::repos::repo_for_box(box_name) else {
+    let Ok(Some(repo)) = crate::repos::repo_for_box(box_name) else {
         return problems;
     };
-    let own = box_repo_slug(box_name);
+    let own = repo_slug(&repo).unwrap_or_default();
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if box_own_identity(box_name) != RepoIdentity::Unassigned {
         said.remove(&repo.id);
@@ -537,7 +542,7 @@ pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
         "unassigned" | "declined" => format!(
             "{} {}, then grant this.",
             r.says,
-            choose_identity_step(&box_repo_slug(box_name))
+            choose_identity_step(&box_repo_slug(box_name).unwrap_or_default())
         ),
         _ => r.says,
     })
@@ -599,7 +604,7 @@ pub(super) fn read_refusal(box_name: &str, slug: &str) -> Option<String> {
     let whose = match serving_identity(box_name, slug, true) {
         Ok(whose) => whose,
         Err(Blocked::Unassigned(why) | Blocked::Declined(why)) => {
-            let step = choose_identity_step(&box_repo_slug(box_name));
+            let step = choose_identity_step(&box_repo_slug(box_name).unwrap_or_default());
             return Some(format!("{why}. {step}."));
         }
         Err(Blocked::Identity(why) | Blocked::Credential(why) | Blocked::Unread(why)) => {
@@ -615,17 +620,22 @@ pub(super) fn read_refusal(box_name: &str, slug: &str) -> Option<String> {
         }
     }
     let to_push: Vec<String> = match plan_now(box_name, &Default::default()) {
-        crate::state::access::Plan::WithdrawAll => Vec::new(),
-        crate::state::access::Plan::Hold { hold, .. } => hold.push,
+        Ok(crate::state::access::Plan::WithdrawAll) => Vec::new(),
+        Ok(crate::state::access::Plan::Hold { hold, .. }) => hold.push,
+        Err(why) => return Some(format!("{why}.")),
     };
     if to_push.iter().any(|held| same_repo(held, slug)) {
-        return Some(match same_repo(&box_repo_slug(box_name), slug) {
-            true => format!("{slug} is this box's own repository, which it can push to already."),
-            false => format!(
-                "{box_name} may push to {slug} already. Withdraw that access first, under \
+        return Some(
+            match same_repo(&box_repo_slug(box_name).unwrap_or_default(), slug) {
+                true => {
+                    format!("{slug} is this box's own repository, which it can push to already.")
+                }
+                false => format!(
+                    "{box_name} may push to {slug} already. Withdraw that access first, under \
                  Settings → GitHub identities."
-            ),
-        });
+                ),
+            },
+        );
     }
     // An App's token is for the one repository it was made for. A stored one is whatever its owner
     // made on GitHub, and the box can use it for all of that.
@@ -919,9 +929,12 @@ fn box_repo_is_archived(box_name: &str) -> bool {
 }
 
 /// The id of this box's repo when that repo is archived: what [`shown_access`] names, so a grant
-/// such a box holds says which repo to unarchive (SKEIN-1684).
+/// such a box holds says which repo to unarchive (SKEIN-1684). `None` too when its repo cannot be
+/// told, which withdraws nothing ([`plan_now`]).
 fn archived_repo_of(box_name: &str) -> Option<String> {
     crate::repos::repo_for_box(box_name)
+        .ok()
+        .flatten()
         .filter(|r| r.archived)
         .map(|r| r.id)
 }
@@ -1445,13 +1458,20 @@ fn withdraw_everything(box_name: &str, dir: &std::path::Path) -> Vec<String> {
 /// and no read token. One given an identity is served below as that identity: never a token of
 /// its own repository (it has no slug), its grants to push only when the identity is in full, and
 /// the identity's read tokens and its grants for reading only either way.
-fn plan_now(box_name: &str, placed: &crate::state::access::Tokens) -> crate::state::access::Plan {
+///
+/// **`Err` when the box's repo cannot be told** (SKEIN-2174). It then has no repository of its own to
+/// go by, and every token it was given for that one would read as one it should not hold.
+fn plan_now(
+    box_name: &str,
+    placed: &crate::state::access::Tokens,
+) -> Result<crate::state::access::Plan, String> {
+    let own = box_repo_slug(box_name)?;
     let holds_none = box_repo_is_archived(box_name)
         || !box_takes_tokens(box_name)
         || box_goes_without_identity(box_name);
     let wanted = crate::state::access::Wanted {
         holds_none,
-        own: &box_repo_slug(box_name),
+        own: &own,
         // A box given its identity for reading only is given write access to nothing, so a grant
         // it holds from when that identity was in full is not served, and its token goes.
         reads_only: !holds_none && box_reads_only(box_name),
@@ -1462,12 +1482,15 @@ fn plan_now(box_name: &str, placed: &crate::state::access::Tokens) -> crate::sta
         .into_iter()
         .filter(|g| g.box_name == box_name)
         .collect();
-    crate::state::access::reconcile(&wanted, &on_record, placed, chrono::Utc::now())
+    let now = chrono::Utc::now();
+    Ok(crate::state::access::reconcile(
+        &wanted, &on_record, placed, now,
+    ))
 }
 
 /// Take out of box `box_name`'s token directory, `dir`, what [`plan_now`] says it should not hold,
 /// asking GitHub nothing. The repositories it should hold a token for, `None` when it should hold
-/// no token at all, and what could not be done.
+/// no token at all or that cannot be told, and what could not be done.
 fn withdraw_unheld(
     box_name: &str,
     dir: &std::path::Path,
@@ -1512,8 +1535,9 @@ fn withdraw_unheld(
         // Everything goes, which is the largest withdrawal there is — so it is reported, and
         // only when there was something to take: such a box is refreshed on every pass and has
         // no tokens on all but the first.
-        crate::state::access::Plan::WithdrawAll => (None, withdraw_everything(box_name, dir)),
-        crate::state::access::Plan::Hold { hold, remove } => {
+        Ok(crate::state::access::Plan::WithdrawAll) => (None, withdraw_everything(box_name, dir)),
+        Err(why) => (None, vec![keeps_what_it_has(box_name, &why)]),
+        Ok(crate::state::access::Plan::Hold { hold, remove }) => {
             let take = |files: &[(String, std::path::PathBuf)], remove: &[String]| -> Vec<String> {
                 files
                     .iter()
@@ -1527,6 +1551,15 @@ fn withdraw_unheld(
             (Some(hold), Vec::new())
         }
     }
+}
+
+/// What is said of box `box_name` while its repo cannot be told, `why`: no token is given and none
+/// taken out, a grant ended meanwhile included.
+fn keeps_what_it_has(box_name: &str, why: &str) -> String {
+    format!(
+        "{why}, so skein cannot tell what {box_name} may reach: it keeps the GitHub tokens it has, \
+         ones withdrawn since included, until that file reads again"
+    )
 }
 
 /// The repository a file is named for, `<owner>%2F<name>`, or `None` when it is named for none.
@@ -1647,6 +1680,10 @@ fn refresh_once(box_name: &str) -> Vec<String> {
     // The home, for the GitHub broker's half of a box's tokens (`crate::ghbroker::book`), which
     // reads the box's token directory and its own `private/ghbroker/` both.
     let home = crate::config::skein_home();
+    // Before anything beside the tokens is touched either: the notes on why one is missing.
+    if let Err(why) = box_repo_slug(box_name) {
+        return vec![keeps_what_it_has(box_name, &why)];
+    }
     let mut problems = Vec::new();
     // What changed about what this box can reach, for the host audit log (docs/decisions/the-warden-is-a-separate-host-service.md, R6). **Changes
     // only**: this runs on a cadence and rewrites every token as it rotates, so reporting each
@@ -1736,7 +1773,7 @@ fn refresh_once(box_name: &str) -> Vec<String> {
     // reads and cannot write, and the credential helper says it. Not for the box's own repository:
     // that one was never asked for, and its failure is the fleet's setup, which the cockpit already
     // shows.
-    let own_slug = box_repo_slug(box_name);
+    let own_slug = box_repo_slug(box_name).unwrap_or_default();
     let explain = |path: &std::path::Path, why: Option<&str>| -> Result<(), String> {
         match why {
             None => match std::fs::remove_file(path) {
@@ -1777,12 +1814,12 @@ fn refresh_once(box_name: &str) -> Vec<String> {
     let write = |to: Placing, path: &std::path::Path, token: &Secret| -> Result<bool, String> {
         let among = |held: &[String], slug: &str| held.iter().any(|h| same_repo(h, slug));
         let held = match (plan_now(box_name, &Default::default()), to) {
-            (crate::state::access::Plan::WithdrawAll, _) => false,
+            (Ok(crate::state::access::Plan::WithdrawAll) | Err(_), _) => false,
             (_, Placing::Identitys) => true,
-            (crate::state::access::Plan::Hold { hold, .. }, Placing::Push(slug)) => {
+            (Ok(crate::state::access::Plan::Hold { hold, .. }), Placing::Push(slug)) => {
                 among(&hold.push, slug)
             }
-            (crate::state::access::Plan::Hold { hold, .. }, Placing::Read(slug)) => {
+            (Ok(crate::state::access::Plan::Hold { hold, .. }), Placing::Read(slug)) => {
                 among(&hold.read, slug)
             }
         };
@@ -2691,7 +2728,7 @@ mod tests {
         assert!(why.contains("not installed on b/two"), "{why}");
 
         // And the credential check says so, rather than reporting a healthy token alone.
-        let checked = probe_credentials();
+        let checked = probe_credentials().unwrap();
         let b = checked.iter().find(|p| p.repo == "b/two").unwrap();
         assert!(
             b.detail.contains("the GitHub App could not") && b.detail.contains("b/two"),
@@ -3075,7 +3112,7 @@ mod tests {
 
         // Answered on its card: a token of its own, which records its identity.
         store_repo_token("both/x", "skein-test-pat-x").unwrap();
-        let repo = crate::repos::load_repos().remove(0);
+        let repo = crate::repos::load_repos().unwrap().remove(0);
         assert!(repo.identity.is_some(), "{repo:?}");
         assert!(
             repo.identity_candidates.is_empty() && repo.identity_note.is_empty(),

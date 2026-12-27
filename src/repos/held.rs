@@ -72,7 +72,7 @@ fn kept(id: &str) -> Vec<PathBuf> {
             let (path, name) = (entry.path(), entry.file_name());
             let name = name.to_string_lossy();
             let nothing = name.starts_with('.')
-                || ["mirror", "mirror.new"].contains(&&*name)
+                || ["mirror", "mirror.new", "mirror.old"].contains(&&*name)
                 || (path == store && !crate::kit::store_is_used(&store));
             if !nothing {
                 found.push(path);

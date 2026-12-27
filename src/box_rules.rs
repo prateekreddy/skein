@@ -438,9 +438,9 @@ fn append(path: &Path, lines: &[String]) -> Result<(), String> {
         .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
-/// The repo a box belongs to, or `None` for a box in none.
-fn repo_of(name: &str) -> Option<String> {
-    crate::repos::repo_for_box(name).map(|r| r.id)
+/// The repo a box belongs to, `None` for a box in none, or why that cannot be told.
+fn repo_of(name: &str) -> Result<Option<String>, String> {
+    Ok(crate::repos::repo_for_box(name)?.map(|r| r.id))
 }
 
 /// Every box skein keeps state for.
@@ -457,11 +457,14 @@ fn every_box() -> Vec<Name> {
 }
 
 /// Every box skein keeps state for that belongs to `repo`.
-fn boxes_of(repo: &str) -> Vec<Name> {
-    every_box()
-        .into_iter()
-        .filter(|n| repo_of(n).as_deref() == Some(repo))
-        .collect()
+fn boxes_of(repo: &str) -> Result<Vec<Name>, String> {
+    let mut out = Vec::new();
+    for name in every_box() {
+        if repo_of(&name)?.as_deref() == Some(repo) {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 /// Copy into one box's owner record every record for every box, and every repo-wide record of its
@@ -472,7 +475,7 @@ fn boxes_of(repo: &str) -> Vec<Name> {
 /// is replaced by a record for every box that names it, which [`fold`] applies only to a rule it
 /// has already met.
 pub fn catch_up(name: &Name) -> Result<(), String> {
-    let mut wanted = match repo_of(name) {
+    let mut wanted = match repo_of(name)? {
         Some(repo) => read_lines(&repo_record(&repo)),
         None => Vec::new(),
     };
@@ -1179,7 +1182,7 @@ fn write_records(
     for r in planned {
         let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
         let (record, reached) = match (r.scope.as_str(), repo) {
-            ("repo", Some(repo)) => (Some(repo_record(repo)), boxes_of(repo)),
+            ("repo", Some(repo)) => (Some(repo_record(repo)), boxes_of(repo)?),
             ("person", _) => (Some(person_record()), every_box()),
             _ => (None, Vec::new()),
         };
@@ -1231,7 +1234,7 @@ fn change_against(
     let (rules, in_box) = fold(own.as_ref().map(|o| o.0.as_slice()).unwrap_or(&[]), &owner);
     let shown = copied_asks(name, &owner);
     let asks: Vec<Proposal> = shown.iter().map(|a| a.proposal.clone()).collect();
-    let repo = repo_of(name);
+    let repo = repo_of(name)?;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let planned =
         plan(c, &rules, &asks, repo.is_some(), &now, &mut || new_id("o")).map_err(|e| {
@@ -1303,7 +1306,7 @@ pub struct SharedRules {
 }
 
 fn known_repo(repo: &str) -> Result<(), String> {
-    if !crate::repos::load_repos().iter().any(|r| r.id == repo) {
+    if !crate::repos::load_repos()?.iter().any(|r| r.id == repo) {
         return Err(crate::repos::no_such_repo(repo));
     }
     Ok(())
@@ -1324,7 +1327,7 @@ pub fn read_shared_rules(repo: &str) -> Result<SharedRules, String> {
         person,
         repo_rules,
         boxes: every_box().len(),
-        repo_boxes: boxes_of(repo).len(),
+        repo_boxes: boxes_of(repo)?.len(),
     })
 }
 
@@ -2186,7 +2189,7 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            repo_of("other-main").is_none(),
+            repo_of("other-main").unwrap().is_none(),
             "the fixture needs a box in no repo"
         );
         let rules_of = |n: &str| read_box_rules(&name(n)).unwrap();

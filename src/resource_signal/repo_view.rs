@@ -181,11 +181,11 @@ pub(crate) struct Places<'a> {
 }
 
 /// Write every member's view of its repo. `repo_of` names a box's repo, `None` for a box in none,
-/// whose file is removed. `procs` is the tick's process table; its queue jobs are not used here,
+/// whose file is removed; the file of one whose repo cannot be told stays as it is. `procs` is the tick's process table; its queue jobs are not used here,
 /// since the queue is read whole from `queue`, `None` while it cannot be read.
 pub(crate) fn write_views(
     members: &[Member],
-    repo_of: &dyn Fn(&str) -> Option<String>,
+    repo_of: &dyn Fn(&str) -> Result<Option<String>, String>,
     places: &Places,
     liveness: &HashMap<String, bool>,
     queue: Option<&crate::jobs::Queue>,
@@ -196,8 +196,11 @@ pub(crate) fn write_views(
     let mut failed = Vec::new();
     for m in members {
         match repo_of(m.name) {
-            Some(repo) => by_repo.entry(repo).or_default().push(m),
-            None => {
+            Ok(Some(repo)) => by_repo.entry(repo).or_default().push(m),
+            // Said once for all the boxes one unreadable repo list leaves so.
+            Err(why) if failed.contains(&why) => {}
+            Err(why) => failed.push(why),
+            Ok(None) => {
                 let path = view_path(m.state);
                 if let Err(e) = std::fs::remove_file(&path) {
                     if e.kind() != std::io::ErrorKind::NotFound {
@@ -569,7 +572,7 @@ mod tests {
                 liveness.iter().map(|(b, l)| (b.to_string(), *l)).collect();
             write_views(
                 &members,
-                &|b| repos.get(b).cloned(),
+                &|b| Ok(repos.get(b).cloned()),
                 &Places {
                     destroyed: &|_| false,
                     box_dir: &box_dir,

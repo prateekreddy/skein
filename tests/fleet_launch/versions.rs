@@ -246,7 +246,9 @@ fn field(report: &str, key: &str) -> String {
 /// The depot entries the spec for box `name` names, which the placement record of its start keeps
 /// (SKEIN-1518 slice 4). Read right after a start, so it is the spec that start rendered.
 fn given(name: &str) -> std::collections::BTreeMap<String, String> {
-    skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {}).versions
+    skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {})
+        .unwrap()
+        .versions
 }
 
 /// The record a start writes, with the entries its spec named.

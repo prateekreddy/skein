@@ -727,6 +727,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         // make these fail: the spec reading the switch's input rather than deciding.
         let born =
             skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {})
+                .unwrap()
                 .born(name);
         assert_eq!(
             (born.spec.exposure().spelled(), born.spec.telemetry),
@@ -1290,7 +1291,7 @@ fn session_and_crossing_report_state_and_scratch(
                   \"$([ -d \"${SKEIN_STATE-}\" ] && echo yes || echo no)\" \
                   \"${CLAUDE_CODE_TMPDIR-none}\"";
     let box_name = skein::util::Name::new(name).unwrap();
-    let mut spec = skein::fleet::BoxSpec::for_box(&box_name, &mut |_| {});
+    let mut spec = skein::fleet::BoxSpec::for_box(&box_name, &mut |_| {}).unwrap();
     if no_scratch {
         spec.model_scratch.clear();
     }

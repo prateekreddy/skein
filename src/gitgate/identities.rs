@@ -165,7 +165,7 @@ pub(super) fn update_credentials<R>(
     update_identities(|ids| {
         let mut flat = flat_stored_tokens(ids);
         let out = f(&mut flat)?;
-        put_back(ids, flat, None);
+        put_back(ids, flat, None)?;
         Ok(out)
     })
 }
@@ -203,14 +203,18 @@ pub(super) fn update_credentials_under<R>(
         }
         let mut flat = flat_stored_tokens(ids);
         let out = f(&mut flat)?;
-        put_back(ids, flat, Some(home));
+        put_back(ids, flat, Some(home))?;
         Ok(out)
     })
 }
 
 /// Put the stored tokens back where each came from. One that is new goes to `home` when the caller
 /// named an identity for it, and otherwise where [`home_for`] says.
-fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>, home: Option<usize>) {
+fn put_back(
+    ids: &mut Identities,
+    flat: Vec<WriteCredential>,
+    home: Option<usize>,
+) -> Result<(), String> {
     let owner: Vec<(String, usize)> = ids
         .identities
         .iter()
@@ -231,29 +235,32 @@ fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>, home: Option<usize
             Some((_, n)) => *n,
             None => match home {
                 Some(n) => n,
-                None => home_for(ids, &c),
+                None => home_for(ids, &c)?,
             },
         };
         ids.identities[n].credentials.push(c);
     }
+    Ok(())
 }
 
 /// Where a new credential goes: the identity its first ticked repository is recorded under, else
-/// the first identity, else a new one.
-fn home_for(ids: &mut Identities, c: &WriteCredential) -> usize {
-    let recorded = c.repos.first().and_then(|slug| {
-        crate::repos::load_repos()
+/// the first identity, else a new one. `Err` when the repo list cannot be read: a token filed under
+/// the wrong identity would serve that one's boxes.
+fn home_for(ids: &mut Identities, c: &WriteCredential) -> Result<usize, String> {
+    let recorded = match c.repos.first() {
+        None => None,
+        Some(slug) => crate::repos::load_repos()?
             .into_iter()
             .find(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
-            .and_then(|r| r.identity)
-    });
+            .and_then(|r| r.identity),
+    };
     if let Some(n) = recorded.and_then(|id| ids.identities.iter().position(|i| i.id == id)) {
-        return n;
+        return Ok(n);
     }
     if ids.identities.is_empty() {
         ids.identities.push(new_identity(&[], None));
     }
-    0
+    Ok(0)
 }
 
 /// An identity for `login`, or the one for credentials whose login skein could not ask, with an
@@ -366,11 +373,15 @@ impl RepoIdentity {
 /// The identity repository `slug` belongs to, read fresh: the first registered repository with
 /// this slug that has one, else [`RepoIdentity::Declined`] when the owner said none acts for one of
 /// them. An unreadable `identities.json` answers [`RepoIdentity::Unread`] for one that has an
-/// identity recorded.
+/// identity recorded, and an unreadable repo list for every one.
 pub fn repo_identity(slug: &str) -> RepoIdentity {
+    let repos = match crate::repos::load_repos() {
+        Ok(repos) => repos,
+        Err(why) => return RepoIdentity::Unread(why),
+    };
     let mut declined = false;
     let mut recorded = None;
-    for r in crate::repos::load_repos() {
+    for r in repos {
         if repo_slug(&r).is_some_and(|s| same_repo(&s, slug)) {
             declined |= has_declined(&r);
             recorded = recorded.or(r.identity);
@@ -397,10 +408,11 @@ fn is_unset(identity: &Option<String>) -> bool {
 /// reach. Whether a machine-only repo's identity is for reading only is [`box_reads_only`]'s.
 pub fn box_own_identity(box_name: &str) -> RepoIdentity {
     match crate::repos::repo_for_box(box_name) {
-        Some(r) if r.machine_only => recorded_identity(r.identity),
+        Err(why) => RepoIdentity::Unread(why),
+        Ok(Some(r)) if r.machine_only => recorded_identity(r.identity),
         // By its own record, so another registration of the same repository lends it nothing.
-        Some(r) if has_declined(&r) => RepoIdentity::Declined,
-        _ => repo_identity(&box_repo_slug(box_name)),
+        Ok(Some(r)) if has_declined(&r) => RepoIdentity::Declined,
+        Ok(repo) => repo_identity(&repo.and_then(|r| repo_slug(&r)).unwrap_or_default()),
     }
 }
 
@@ -409,6 +421,8 @@ pub fn box_own_identity(box_name: &str) -> RepoIdentity {
 /// commits as it, and is given write access to nothing ([`grant_identity`]).
 pub fn box_reads_only(box_name: &str) -> bool {
     crate::repos::repo_for_box(box_name)
+        .ok()
+        .flatten()
         .is_some_and(|r| r.machine_only && r.identity_reads_only && r.identity.is_some())
 }
 
@@ -500,9 +514,11 @@ pub(super) fn tokens_ticked_for(slug: &str, whose: &RepoIdentity) -> Vec<WriteCr
     ticked
 }
 
-/// The token the owner chose for the repository `slug` pushes with (`Repo::token`), if any.
+/// The token the owner chose for the repository `slug` pushes with (`Repo::token`), if any. None
+/// while the repo list cannot be read, when no token is handed out for it ([`RepoIdentity::Unread`]).
 fn repo_token(slug: &str) -> Option<String> {
     crate::repos::load_repos()
+        .unwrap_or_default()
         .into_iter()
         .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
         .find_map(|r| r.token)
@@ -811,9 +827,11 @@ pub(super) fn arrive_with(
 /// repository with none, whose boxes therefore get no GitHub access at all (SKEIN-1643) — each as
 /// the question to put, for its Inbox row and the health report. The note kept at add says why it
 /// has none when there is one; reached by more than one identity, the question names them. One the
-/// owner said no identity acts for is not waiting. Reads `repos.json` only; no network.
+/// owner said no identity acts for is not waiting. Reads `repos.json` only; no network. While that
+/// cannot be read nothing is asked, and health says so.
 pub fn identity_questions() -> Vec<IdentityQuestion> {
     crate::repos::load_repos()
+        .unwrap_or_default()
         .into_iter()
         .filter(|r| is_unset(&r.identity) && !has_declined(r))
         .filter(|r| r.identity_candidates.len() > 1 || repo_slug(r).is_some())
@@ -842,9 +860,11 @@ pub struct IdentityQuestion {
 
 /// Every repository recorded under an identity skein no longer has, as `(repo, identity)`: its
 /// boxes are given nothing ([`RepoIdentity::Unknown`]) until another is chosen. Empty when the
-/// identities cannot be read: then nobody knows, and [`identities_unread`] is what is said.
+/// identities or the repo list cannot be read: then nobody knows, and that is what is said
+/// ([`identities_unread`], and health's line on the repo list).
 pub fn identities_gone() -> Vec<(String, String)> {
     let recorded: Vec<(String, String)> = crate::repos::load_repos()
+        .unwrap_or_default()
         .into_iter()
         .filter(|r| !is_unset(&r.identity))
         .filter_map(|r| r.identity.map(|i| (r.id, i)))
@@ -1432,7 +1452,7 @@ mod tests {
             Ok::<_, String>(())
         })
         .unwrap();
-        let checked = probe_credentials();
+        let checked = probe_credentials().unwrap();
         assert!(checked.is_empty(), "{checked:?}");
         assert!(credential_for("acme/web").is_none());
         assert_eq!(identity_committer("web-main").0, "");
@@ -1464,14 +1484,14 @@ mod tests {
             .unwrap();
         share_credential("second", "acme/web").unwrap();
         set_write_credential_under(Some("work"), "work-pat", "work", &["acme/web".into()]).unwrap();
-        let repo = crate::repos::load_repos().remove(0);
+        let repo = crate::repos::load_repos().unwrap().remove(0);
         assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
         assert_eq!(refresh_tokens("web-main"), Vec::<String>::new());
         assert!(!token.exists(), "a ticked token was placed");
 
         // Nor is a token stored for it.
         store_repo_token("acme/web", "skein-test-pat-web").unwrap();
-        let repo = crate::repos::load_repos().remove(0);
+        let repo = crate::repos::load_repos().unwrap().remove(0);
         assert!(repo.no_identity && repo.identity.is_none(), "{repo:?}");
         assert_eq!(refresh_tokens("web-main"), Vec::<String>::new());
         assert!(!token.exists(), "storing a token gave the box one");
@@ -1704,7 +1724,7 @@ mod tests {
                 && why.contains("Settings → GitHub identities lists"),
             "{why}"
         );
-        let repos = crate::repos::load_repos();
+        let repos = crate::repos::load_repos().unwrap();
         assert!(repos.iter().all(|r| !r.identity_reads_only), "{repos:?}");
         assert_eq!(repos[0].identity, None);
     }

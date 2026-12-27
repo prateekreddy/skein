@@ -354,7 +354,7 @@ mod tests {
         );
         // And not merely covered inside a namespace — not in the sandbox at all, so a launcher that
         // skipped a cover could not hand it over either.
-        for mount in fleet_mounts() {
+        for mount in fleet_mounts().unwrap() {
             assert!(
                 !declared.starts_with(&mount),
                 "{} is mounted into the sandbox, so {} is reachable from a box",
@@ -915,7 +915,7 @@ mod tests {
         let name = Name::new("web-main").unwrap();
         let start_says = || {
             let mut said = Vec::new();
-            crate::fleet::BoxSpec::for_box(&name, &mut |line| said.push(line.to_string()));
+            crate::fleet::BoxSpec::for_box(&name, &mut |line| said.push(line.to_string())).unwrap();
             said.retain(|line| line.contains("own disk share"));
             said
         };

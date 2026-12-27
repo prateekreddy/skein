@@ -211,13 +211,13 @@ const CASES: &[(&str, Plant)] = &[
         write(&f.home().join("identities.json"), "{ damaged");
     }),
     ("a repo's identity is gone", |f| {
-        let mut repos = skein::repos::load_repos();
+        let mut repos = skein::repos::load_repos().unwrap();
         repos[0].identity = Some("work".into());
         skein::repos::save_repos(&repos).unwrap();
         write(&f.home().join("identities.json"), r#"{"identities":[]}"#);
     }),
     ("no identity is chosen for a repo", |_| {
-        let mut repos = skein::repos::load_repos();
+        let mut repos = skein::repos::load_repos().unwrap();
         repos[0].source = "https://github.com/a/app".into();
         skein::repos::save_repos(&repos).unwrap();
     }),

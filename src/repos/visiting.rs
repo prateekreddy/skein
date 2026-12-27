@@ -248,12 +248,14 @@ mod tests {
             .unwrap(),
             v
         );
-        let repo = repo_for_box(&v.box_name).expect("a visiting box resolves to its repo");
+        let repo = repo_for_box(&v.box_name)
+            .unwrap()
+            .expect("a visiting box resolves to its repo");
         assert_eq!(repo.id, v.repo_id);
         assert!(repo.store.is_empty() && repo.source.is_empty(), "{repo:?}");
         assert!(repo.identity.is_none() && repo.machine_only, "{repo:?}");
         assert!(
-            load_repos().is_empty(),
+            load_repos().unwrap().is_empty(),
             "a visiting repo is not one this machine holds"
         );
         // Another fleet whose id starts the same is refused rather than handed this box.
@@ -262,7 +264,7 @@ mod tests {
         assert_eq!(of_fleet(&home, "F1EE7-abcdef-99").unwrap().len(), 2);
         forget(&home, &v.box_name).unwrap();
         assert!(for_box(&v.box_name).is_none());
-        assert!(repo_for_box(&v.box_name).is_none());
+        assert!(repo_for_box(&v.box_name).unwrap().is_none());
     }
 
     /// **A visiting record skein cannot read is refused, naming the file, and never written over.**

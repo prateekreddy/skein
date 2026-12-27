@@ -2216,9 +2216,12 @@ fn say_unread(
     }
 }
 
-/// The repo a box's jobs count against: its repo's id, or the box's own name for a box in none.
+/// The repo a box's jobs count against: its repo's id, or the box's own name for a box in none and
+/// for one whose repo cannot be told, so that its jobs still run.
 pub fn repo_of_box(name: &str) -> String {
     crate::repos::repo_for_box(name)
+        .ok()
+        .flatten()
         .map(|r| r.id)
         .unwrap_or_else(|| name.to_string())
 }
