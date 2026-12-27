@@ -185,7 +185,11 @@ pub fn credential_for(slug: &str) -> Option<(WriteCredential, Secret)> {
 pub(super) fn credential_of(slug: &str, whose: &RepoIdentity) -> Option<(WriteCredential, Secret)> {
     // A credential is handed out for exactly the repositories ticked on it, and one with a
     // problem for none. This is the check that actually holds: the file behind it can be
-    // hand-edited, and this is the last point before a token is placed inside a box.
+    // hand-edited, and this is the last point before a token is placed inside a box. For none at
+    // all while the name is another repository's now.
+    if taken(slug).is_some() {
+        return None;
+    }
     tokens_ticked_for(slug, whose).into_iter().find_map(|c| {
         let token = crate::secret::read(&credential_token_path(&c.id))
             .ok()
@@ -503,6 +507,7 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
     if token.trim().is_empty() {
         return Err("no token was given".into());
     }
+    meant(slug)?;
     let own = repo_credential_id(slug);
     let mut emptied = Vec::new();
     let id = update_credentials(|all: &mut Vec<WriteCredential>| {

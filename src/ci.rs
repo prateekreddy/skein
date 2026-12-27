@@ -332,6 +332,15 @@ pub fn watch_pass() -> Vec<String> {
         .collect();
     let now = chrono::Utc::now().to_rfc3339();
     let said = crate::state::locks::update_json_lossy(&watch_path(), |kept: &mut Watches| {
+        // A repo renamed on GitHub keeps what was known of it.
+        for (repo, slug, ..) in &readings {
+            let was = kept.iter().find(|(_, w)| w.repo == *repo);
+            if let Some(was) = was.map(|(s, _)| s.clone()).filter(|s| s != slug) {
+                if let Some(watch) = kept.remove(&was).filter(|_| !kept.contains_key(slug)) {
+                    kept.insert(slug.clone(), watch);
+                }
+            }
+        }
         kept.retain(|slug, _| readings.iter().any(|(_, s, ..)| s == slug));
         let mut said = Vec::new();
         for (repo, slug, branch, reading, with) in readings.iter().cloned() {
@@ -840,5 +849,38 @@ mod tests {
         assert_eq!(and_list(&jobs), "j1, j2, j3, j4, j5 and 2 more");
         assert_eq!(and_list(&jobs[..1]), "j1");
         assert_eq!(and_list(&jobs[..3]), "j1, j2 and j3");
+    }
+
+    /// **A repo renamed on GitHub keeps the red commit skein knew of**, under its new name.
+    ///
+    /// What fails it: `watch_pass` forgetting the old name before it looks at whose it was.
+    #[test]
+    fn a_renamed_repo_keeps_what_its_ci_said() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let github = crate::testutil::FakeGithub::start(Vec::new());
+        env.set("SKEIN_GITHUB_API", &github.url);
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/site.git".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let red = Watch {
+            repo: "web".into(),
+            failing: Some(Failing {
+                sha: "abc".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let kept = Watches::from([("acme/web".to_string(), red)]);
+        std::fs::write(watch_path(), serde_json::to_vec(&kept).unwrap()).unwrap();
+        watch_pass();
+        let now = watches();
+        assert_eq!(now.keys().collect::<Vec<_>>(), ["acme/site"]);
+        assert_eq!(now["acme/site"].failing.as_ref().unwrap().sha, "abc");
     }
 }

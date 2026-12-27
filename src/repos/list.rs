@@ -253,67 +253,33 @@ pub fn unless_holding<T>(
     }
 }
 
-/// Record that a repository was renamed on GitHub, rewriting the name wherever skein spells it.
+/// Every repo recorded at the GitHub repository `was` is recorded at `now`, and its mirror fetches
+/// from there. The half of `gitgate::record_rename` that is this list's.
 ///
-/// A repository NAME is not an identifier, and skein stored one as if it were. Everything downstream
-/// is keyed on it — `gitgate`'s per-repo write credentials, what a box is allowed to push to, the CI
-/// and update checks that ask GitHub about it — so following the rename in one place and not the
-/// others would leave a credential scoped to a repository nobody can name any more.
-///
-/// **The id is untouched, deliberately.** `Repo::id` is what box names, box roots, store paths and
-/// placement records are built from; renaming it would rename running boxes and orphan their state,
-/// for a change GitHub made to a label. `source` is the URL, and the URL is the thing that moved.
-///
-/// Substring replacement on the URL rather than reconstruction, because skein does not own the
-/// shape: `git@github.com:o/n.git`, `https://github.com/o/n`, and `https://github.com/o/n.git` are
-/// all in use, and rebuilding one would quietly change a repo's transport along with its name.
-pub fn follow_rename(id: &str, was: &str, now: &str) -> Result<(), String> {
-    if was.eq_ignore_ascii_case(now) {
-        return Ok(());
-    }
-    if now.split('/').count() != 2 || now.split('/').any(|part| part.is_empty()) {
-        return Err(format!("{now:?} is not an owner/name"));
-    }
-    update_repos(|repos| {
-        let repo = repos
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or_else(|| no_such_repo(id))?;
-        if repo.source.contains(was) {
-            repo.source = repo.source.replace(was, now);
-        }
-        Ok(())
-    })?;
-    // The mirror's origin too, so a fetch stops relying on GitHub's redirect. Best-effort: the name
-    // above is what the queue needed, and a mirror that keeps working through the redirect is not a
-    // reason to fail the rename that just fixed it.
-    let _ = repoint_mirror(id);
-    eprintln!("skein: {was} is now {now}; recorded");
-    Ok(())
-}
-
-/// Point a mirror's `origin` at the URL now recorded for the repo — which `follow_rename` has
-/// just rewritten, so this reads it back rather than being told the name twice.
-fn repoint_mirror(id: &str) -> Result<(), String> {
-    let Some(repo) = load_repos().into_iter().find(|r| r.id == id) else {
-        return Err(no_such_repo(id));
+/// **The id is untouched.** `Repo::id` is what box names, box roots and store paths are built from.
+/// Only the name in the address changes, however the rest of the address is spelled.
+pub fn follow_rename(was: &str, now: &str) -> Result<(), String> {
+    let at = |repo: &Repo, slug: &str| {
+        crate::gitgate::repo_slug(repo).is_some_and(|s| crate::gitgate::same_repo(&s, slug))
     };
-    let mirror = mirror_path(id);
-    // A master copy has no origin to point anywhere (`Repo::machine_only`).
-    if !mirror.exists() || repo.machine_only {
-        return Ok(());
+    if load_repos().iter().any(|r| at(r, was)) {
+        update_repos(|repos| {
+            for repo in repos.iter_mut().filter(|r| at(r, was)) {
+                if let Some(moved) = crate::gitgate::readdressed(&repo.source, was, now) {
+                    repo.source = moved;
+                }
+            }
+            Ok(())
+        })?;
     }
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(&mirror)
-        .args(["remote", "set-url", "origin", &repo.source]);
-    let out = bounded_output(&mut command, "git remote set-url", Duration::from_secs(20))
-        .map_err(|e| e.to_string())?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    for repo in load_repos().iter().filter(|r| at(r, now)) {
+        let mirror = mirror_path(&repo.id);
+        if !repo.machine_only && mirror_is_made(&mirror) {
+            point_mirror(&mirror, repo.source.trim())
+                .map_err(|git| format!("{}'s mirror: {git}", repo.id))?;
+        }
     }
+    Ok(())
 }
 
 /// Update a repo's own settings. Every field is optional: `None` leaves it alone, `Some("")` clears

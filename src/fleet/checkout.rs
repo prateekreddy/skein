@@ -155,16 +155,10 @@ pub(super) fn confined_clone(name: &Name, source: &str, script: &str) -> String 
 /// what it did, a sentence each.
 pub fn repair_origin(name: &Name, source: &str, upstream: &str) -> Vec<String> {
     let mut did = Vec::new();
-    let root = PathBuf::from(box_root(name));
-    let Some((git_dir, lock)) = Beneath::root(&root)
-        .and_then(|held| held.parent_of(&["tree", ".git", "config.lock"], false))
-        .ok()
-        .filter(|(git_dir, lock)| git_dir.create_new(lock).is_ok())
-    else {
-        return did;
-    };
-    let wrote = boxgit::rewrite_config(&root, boxgit::CHECKOUT_CONFIG, true, |text| {
-        let edited = boxgit::edit_config(text, |config| {
+    let wrote = edit_checkout_config(
+        name,
+        |_| true,
+        |config| {
             if config.get(&["--get", "remote.local.url"]) == source
                 && config.set(&["--remove-section", "remote.local"])
             {
@@ -187,17 +181,93 @@ pub fn repair_origin(name: &Name, source: &str, upstream: &str) -> Vec<String> {
                 ));
             }
             !did.is_empty()
-        });
+        },
+    );
+    match wrote {
+        Ok(true) => did,
+        _ => Vec::new(),
+    }
+}
+
+/// Edit box `name`'s checkout's git config with `how`, under git's own lock, when its text is one
+/// `wanted` asks for: whether it was changed. See [`repair_origin`] for why git is not run there.
+fn edit_checkout_config(
+    name: &Name,
+    wanted: impl Fn(&str) -> bool,
+    how: impl FnOnce(&boxgit::Config) -> bool,
+) -> Result<bool, String> {
+    let root = PathBuf::from(box_root(name));
+    let read = |text: &mut String| {
+        boxgit::rewrite_config(&root, boxgit::CHECKOUT_CONFIG, false, |found| {
+            *text = found.to_string();
+            (String::new(), 0)
+        })
+    };
+    let mut text = String::new();
+    read(&mut text)?;
+    if !wanted(&text) {
+        return Ok(false);
+    }
+    let Ok((git_dir, lock)) = Beneath::root(&root)
+        .and_then(|held| held.parent_of(&["tree", ".git", "config.lock"], false))
+    else {
+        return Ok(false);
+    };
+    git_dir
+        .create_new(lock)
+        .map_err(|e| format!("{name}'s git config is in use: {e}"))?;
+    let mut how = Some(how);
+    let wrote = boxgit::rewrite_config(&root, boxgit::CHECKOUT_CONFIG, true, |text| {
+        let edited = how.take().and_then(|how| boxgit::edit_config(text, how));
         match edited {
             Some(new) => (new, 1),
             None => (text.to_string(), 0),
         }
     });
     let _ = git_dir.unlink(lock);
-    match wrote {
-        Ok(1..) => did,
-        _ => Vec::new(),
-    }
+    wrote.map(|changed| changed > 0)
+}
+
+/// Point box `name`'s checkout at the names its repositories have now: each remote whose address
+/// names a repository `present` gives another name for, given the remote's name and that repository.
+/// The box may be running, so it is done as [`repair_origin`] does it. Other addresses are left as
+/// they are, whoever set them.
+pub fn follow_renames(
+    name: &Name,
+    present: impl Fn(&str, &str) -> Option<String>,
+) -> Result<bool, String> {
+    let moved = |remote: &str, url: &str| {
+        let was = crate::gitgate::slug_from_url(url)?;
+        crate::gitgate::readdressed(url, &was, &present(remote, &was)?)
+    };
+    // The text first, since nearly every checkout has nothing to change and each edit runs git.
+    let names_one = |text: &str| {
+        let mut remote = String::new();
+        text.lines().map(str::trim).any(|line| {
+            if let Some(section) = line.strip_prefix('[') {
+                let named = section.strip_prefix("remote \"");
+                remote = named
+                    .and_then(|r| r.split_once('"'))
+                    .map_or(String::new(), |(r, _)| r.to_string());
+            }
+            line.split_once('=')
+                .is_some_and(|(_, url)| moved(&remote, url.trim().trim_matches('"')).is_some())
+        })
+    };
+    edit_checkout_config(name, names_one, |config| {
+        let urls = config.get(&["--get-regexp", r"^remote\..*\.(url|pushurl)$"]);
+        let mut changed = false;
+        for (key, url) in urls.lines().filter_map(|line| line.split_once(' ')) {
+            let remote = key
+                .strip_prefix("remote.")
+                .and_then(|k| k.rsplit_once('.'))
+                .map_or("", |(remote, _)| remote);
+            if let Some(new) = moved(remote, url) {
+                changed |= config.set(&["--replace-all", "--fixed-value", key, &new, url]);
+            }
+        }
+        changed
+    })
 }
 
 /// What a box clones from: **the repo's mirror on the volume**, whatever the repo was registered as.

@@ -280,6 +280,17 @@ fn host_is_not_a_host(first: &str) -> bool {
     !first.contains('.')
 }
 
+/// `url`, an address of the repository `was`, as the address of `now`, spelled as it was
+/// otherwise. `None` when it is not an address of `was`.
+pub fn readdressed(url: &str, was: &str, now: &str) -> Option<String> {
+    if !same_repo(&slug_from_url(url)?, was) {
+        return None;
+    }
+    let at = url.to_ascii_lowercase().rfind(&was.to_ascii_lowercase())?;
+    let new = format!("{}{now}{}", &url[..at], &url[at + was.len()..]);
+    same_repo(&slug_from_url(&new)?, now).then_some(new)
+}
+
 /// `owner/name` from the path part of a URL or git's credential query.
 ///
 /// Exactly two segments, never a prefix of a longer path. Taking the first two would turn any deep

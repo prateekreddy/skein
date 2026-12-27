@@ -334,15 +334,18 @@ impl Reconciler for Tokens {
         Duration::ZERO
     }
     fn pass(&self) -> Result<Vec<String>, String> {
+        // First, so the tokens below are for each repository by the name it has now.
+        let mut said = skein::gitgate::follow_names();
         // The board's own list, so a destroyed box is not minted for and a box skein cannot
         // currently see is simply skipped this round rather than losing its token. Skein's boxes
         // only: a sandbox skein did not place has none of this mounted, so a token minted for it is
         // written to a host directory nothing will ever read. The same loop a stored or forgotten
         // token runs (SKEIN-1278).
-        let mut said: Vec<String> = refresh_every_box_for_the_log()
-            .into_iter()
-            .map(|problem| format!("git token for {problem}"))
-            .collect();
+        said.extend(
+            refresh_every_box_for_the_log()
+                .into_iter()
+                .map(|problem| format!("git token for {problem}")),
+        );
         // A token saved while GitHub could not be asked is asked about here, and its card cleared
         // or told what GitHub said (SKEIN-1239). Nothing is asked when none is.
         said.extend(skein::gitgate::recheck_unchecked());

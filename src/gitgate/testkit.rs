@@ -79,3 +79,52 @@ pub(super) fn filed(r: &super::Request) -> super::Request {
     std::fs::write(dir.join(format!("{}.json", r.id)), envelope.to_string()).unwrap();
     r.clone()
 }
+
+/// A server on this machine that answers each request with what `answer` says of its head and its
+/// body, a status and JSON: where a made-up GitHub is.
+pub(super) fn serve(
+    mut answer: impl FnMut(&str, &[u8]) -> (u16, String) + Send + 'static,
+) -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+            let (head, body) = loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                got.extend_from_slice(&buf[..n]);
+                let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    if n == 0 {
+                        break (String::from_utf8_lossy(&got).to_string(), Vec::new());
+                    }
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&got[..at]).to_string();
+                let long: usize = header(&head, "content-length").parse().unwrap_or(0);
+                if got.len() >= at + 4 + long || n == 0 {
+                    break (head, got[at + 4..].to_vec());
+                }
+            };
+            let (status, reply) = answer(&head, &body);
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// The header `name` of a request, or nothing.
+pub(super) fn header(head: &str, name: &str) -> String {
+    head.lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default()
+}

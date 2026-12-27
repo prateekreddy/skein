@@ -274,6 +274,9 @@ pub(super) fn fetch_mirror_with(repo: &Repo, git_env: &[(&str, &Path)]) -> Resul
     if repo.machine_only {
         master_copy(repo)?;
     }
+    if let Some(why) = crate::gitgate::repo_slug(repo).and_then(|s| crate::gitgate::taken(&s)) {
+        return Err(why);
+    }
     let mirror = ensure_mirror(repo)?;
     // A master copy its boxes can rewrite is fetched without prune and without force, so the
     // mirror keeps a branch's old tip when the master copy moves it backwards, and says so

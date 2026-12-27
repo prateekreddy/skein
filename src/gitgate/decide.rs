@@ -73,7 +73,7 @@ pub(super) fn granted_request_ids(box_name: &str, repo: &str) -> Vec<String> {
                 .flatten()
         })
         .map(|Decision(d)| d)
-        .filter(|d| d.state == "granted" && same_repo(&d.repo, repo))
+        .filter(|d| d.state == "granted" && same_repo(&present_name(&d.repo), repo))
         .filter(|d| decision_path(box_name, &d.id).is_some())
         .map(|d| d.id)
         .collect();
@@ -231,7 +231,11 @@ pub fn request_of(
     };
     match r.problem() {
         Some(why) => Err(refused(why)),
-        None => Ok(r),
+        // Asked by a name the repository had before, it is for that repository still.
+        None => Ok(Request {
+            repo: present_name(&r.repo),
+            ..r
+        }),
     }
 }
 
@@ -454,7 +458,7 @@ fn decided_over(asked: Vec<Request>) -> Vec<Request> {
             Some(host) => {
                 asked.state = host.state;
                 asked.decided = host.decided;
-                asked.repo = host.repo;
+                asked.repo = present_name(&host.repo);
                 asked.revoked = host.revoked;
                 asked.given_reads_only = host.given_reads_only;
                 asked

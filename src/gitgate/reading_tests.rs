@@ -9,9 +9,9 @@ use super::*;
 use crate::util::Name;
 use std::sync::{Arc, Mutex};
 
-const BOX: &str = "a-one-main";
-const OWN: &str = "a/one";
-const LIB: &str = "a/lib";
+pub(super) const BOX: &str = "a-one-main";
+pub(super) const OWN: &str = "a/one";
+pub(super) const LIB: &str = "a/lib";
 
 /// What the made-up GitHub lets each token do. A token an App minted is let do what it was minted
 /// for, and is spelled so that a test can read that off it.
@@ -33,41 +33,10 @@ struct GitHub(Arc<Mutex<Rights>>, String);
 
 impl GitHub {
     fn start() -> GitHub {
-        use std::io::{Read as _, Write as _};
         let rights = Arc::new(Mutex::new(Rights::default()));
         let theirs = rights.clone();
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
-                let (head, body) = loop {
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    got.extend_from_slice(&buf[..n]);
-                    let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
-                        if n == 0 {
-                            break (String::from_utf8_lossy(&got).to_string(), Vec::new());
-                        }
-                        continue;
-                    };
-                    let head = String::from_utf8_lossy(&got[..at]).to_string();
-                    let long: usize = header(&head, "content-length").parse().unwrap_or(0);
-                    if got.len() >= at + 4 + long || n == 0 {
-                        break (head, got[at + 4..].to_vec());
-                    }
-                };
-                let (status, reply) = answer(&mut theirs.lock().unwrap(), &head, &body);
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                        reply.len()
-                    )
-                    .as_bytes(),
-                );
-            }
-        });
-        GitHub(rights, format!("http://127.0.0.1:{port}"))
+        let url = serve(move |head, body| answer(&mut theirs.lock().unwrap(), head, body));
+        GitHub(rights, url)
     }
 
     fn now(&self) -> std::sync::MutexGuard<'_, Rights> {
@@ -75,16 +44,8 @@ impl GitHub {
     }
 }
 
-fn header(head: &str, name: &str) -> String {
-    head.lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(n, _)| n.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.trim().to_string())
-        .unwrap_or_default()
-}
-
 /// How git spells a token, which is what its two endpoints are asked with.
-fn basic(token: &str) -> String {
+pub(super) fn basic(token: &str) -> String {
     let mut said = b64url(format!("x-access-token:{token}").as_bytes())
         .replace('-', "+")
         .replace('_', "/");
@@ -171,16 +132,16 @@ fn answer(rights: &mut Rights, head: &str, body: &[u8]) -> (u16, String) {
 
 /// A credential to be stored for the box's identity: its id, what it is ticked for, and whether it
 /// is stored for reading only.
-type Stored<'a> = (&'a str, &'a [&'a str], bool);
+pub(super) type Stored<'a> = (&'a str, &'a [&'a str], bool);
 
 /// The secret of stored credential `id`.
-fn secret(id: &str) -> String {
+pub(super) fn secret(id: &str) -> String {
     format!("skein-test-pat-{id}")
 }
 
 /// One identity holding `tokens`, and the App when `app`, with [`BOX`]'s own repository its own.
 /// `read` in `tokens` is the identity's one read-only token.
-fn identity_with(home: &std::path::Path, tokens: &[Stored], app: bool) {
+pub(super) fn identity_with(home: &std::path::Path, tokens: &[Stored], app: bool) {
     std::fs::create_dir_all(crate::config::private_dir().join("github-pats")).unwrap();
     let mut credentials: Vec<WriteCredential> = Vec::new();
     for (id, ticks, reads_only) in tokens {
@@ -232,7 +193,7 @@ fn identity_with(home: &std::path::Path, tokens: &[Stored], app: bool) {
 }
 
 /// Whether box [`BOX`] is on the broker's route.
-fn broker(home: &std::path::Path, on: bool) {
+pub(super) fn broker(home: &std::path::Path, on: bool) {
     let name = Name::new(BOX).unwrap();
     crate::ghbroker::set_for(home, &name, on).unwrap();
     let route = crate::state::boxes::gh_broker_route(home, &name);
@@ -242,7 +203,7 @@ fn broker(home: &std::path::Path, on: bool) {
 
 /// Every token the box has the use of, by its file: the one in the file, or the one the broker
 /// sends for the placeholder there.
-fn has(home: &std::path::Path) -> Vec<(String, String)> {
+pub(super) fn has(home: &std::path::Path) -> Vec<(String, String)> {
     let name = Name::new(BOX).unwrap();
     let dir = box_tokens_dir(&name);
     let mut all: Vec<(String, String)> = crate::ghbroker::book::files_under(&dir)
