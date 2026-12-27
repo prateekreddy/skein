@@ -97,11 +97,13 @@ static SETTINGS: &[Setting] = &[
         label: "Work tracking",
         when: "When its token is next minted. Changing it revokes the old token at once.",
         row: |name| {
-            let repos = match skein::repos::repo_for_box(name) {
+            let repos = skein::repos::repo_for_box(name).and_then(|repo| match repo {
+                Some(repo) => skein::tracking::connection_for_repo(&repo),
+                None => Ok(None),
+            });
+            let repos = match repos {
                 Err(_) => "cannot be read".into(),
-                Ok(repo) => repo
-                    .and_then(|repo| skein::tracking::connection_for_repo(&repo))
-                    .map_or("not tracked".into(), |c| c.label),
+                Ok(connection) => connection.map_or("not tracked".into(), |c| c.label),
             };
             let mut options = vec![
                 json!({ "value": "", "label": format!("Repo default: {repos}") }),

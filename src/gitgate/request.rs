@@ -52,6 +52,11 @@ pub struct Request {
     /// tells what it did from what the owner did. **The host's**, like `revoked`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revoked_by: String,
+    /// When skein began to take back the grant, written before the grant goes, with `revoked_by`: one
+    /// with this, no `revoked` and no grant on record was cut short between the two
+    /// ([`super::decide::finish_revokes`]). **The host's**, like `revoked`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ending: String,
     /// The later request whose grant took the place of this one's, and which the box kept when it
     /// withdrew this one. Empty for any other. **The host's**, like `revoked`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -130,6 +135,7 @@ impl From<Decision> for StoredDecision {
                     given_reads_only: false,
                     revoked: String::new(),
                     revoked_by: String::new(),
+                    ending: String::new(),
                     ..r.clone()
                 },
                 reads: Some(r),

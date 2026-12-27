@@ -51,8 +51,8 @@ pub fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     })
 }
 
-/// The ids of every request of this box's that the owner granted for `repo`, from the host's own
-/// decision records ([`decision_path`]), never from the box's queue.
+/// The ids of every request of this box's that the owner granted for `repo` and that does not read
+/// `revoked`, from the host's own decision records ([`decision_path`]), never from the box's queue.
 ///
 /// What [`revoke`] answers. A grant is kept per box and repository, not per request, so the grant
 /// it takes away is the one every granted request for that pair is reading as `granted`; each gets
@@ -73,7 +73,8 @@ pub(super) fn granted_request_ids(box_name: &str, repo: &str) -> Vec<String> {
                 .flatten()
         })
         .map(|Decision(d)| d)
-        .filter(|d| d.state == "granted" && same_repo(&present_name(&d.repo), repo))
+        .filter(|d| d.state == "granted" && d.revoked.is_empty())
+        .filter(|d| same_repo(&present_name(&d.repo), repo))
         .filter(|d| decision_path(box_name, &d.id).is_some())
         .map(|d| d.id)
         .collect();
@@ -95,7 +96,6 @@ fn standing_by(box_name: &str, repo: &str) -> Option<String> {
     granted_request_ids(box_name, repo)
         .iter()
         .filter_map(|id| decision(box_name, id))
-        .filter(|d| d.revoked.is_empty())
         .max_by(|a, b| a.decided.cmp(&b.decided).then(a.id.cmp(&b.id)))
         .map(|d| d.id)
 }
@@ -554,7 +554,77 @@ pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
     decision_or_why(box_name, id).ok().flatten()
 }
 
-/// Record on this request's decision that its grant was taken back, now, unless it already says
+/// Record that request `id`'s grant is about to be taken back ([`Request::ending`]), by withdrawal
+/// `by` or by the owner. The grant is taken back whether or not this could be recorded.
+pub(super) fn note_ending(box_name: &str, id: &str, by: Option<&str>) {
+    let noted = crate::mailbox::with_inbox_lock(box_name, || {
+        let path = decision_path(box_name, id).ok_or("unusable request id")?;
+        let Some(mut r) = decision_or_why(box_name, id)?.filter(|r| r.revoked.is_empty()) else {
+            return Ok(());
+        };
+        r.ending = chrono::Utc::now().to_rfc3339();
+        r.revoked_by = by.unwrap_or_default().to_string();
+        write_decision(&path, &r)
+    });
+    if let Err(e) = noted {
+        eprintln!("skein: write request {id} was not recorded as being revoked: {e}");
+    }
+}
+
+/// Whether request `id` has a revoke that was begun and not recorded as done.
+pub(super) fn is_ending(box_name: &str, id: &str) -> bool {
+    decision(box_name, id).is_some_and(|r| r.revoked.is_empty() && !r.ending.is_empty())
+}
+
+/// **Finish every revoke skein stopped in the middle of**: a request whose record says its grant is
+/// ending, and whose grant is gone, reads `revoked`, from when that began, and its box is told as it
+/// would have been. One whose grant is still on record is left as it is: nothing was taken back.
+/// One line for each finished, for the log.
+pub fn finish_revokes() -> Vec<String> {
+    let mut said = Vec::new();
+    for name in crate::outbox::copied_boxes() {
+        // Under the lock an answer is given in, so none is between its grant and its record.
+        let done = crate::outbox::with_requests_lock(&name, || {
+            let ending: Vec<Request> = crate::mailbox::records::<Decision>("gitgate", &name)
+                .into_iter()
+                .map(|Decision(r)| r)
+                .filter(|r| r.state == "granted" && is_ending(&name, &r.id))
+                .collect();
+            if ending.is_empty() {
+                return Ok(Vec::new());
+            }
+            let all = crate::state::access::read_grants(&grants_path())?;
+            let stands = |r: &Request| {
+                let repo = present_name(&r.repo);
+                all.iter().any(|g| {
+                    g.box_name == name.as_str()
+                        && (g.request == r.id || same_repo(&present_name(&g.repo), &repo))
+                })
+            };
+            let mut lines = Vec::new();
+            for r in ending.iter().filter(|r| !stands(r)) {
+                let by = Some(r.revoked_by.as_str()).filter(|by| !by.is_empty());
+                tell_revoked(&name, &r.id, by, "");
+                if !is_ending(&name, &r.id) {
+                    lines.push(format!(
+                        "{name}'s access to {} is ended: its revoke was cut short before write \
+                         request {} said so",
+                        r.repo, r.id
+                    ));
+                }
+            }
+            Ok(lines)
+        });
+        match done {
+            Ok(lines) => said.extend(lines),
+            Err(e) => said.push(format!("{name}'s revokes were not looked at: {e}")),
+        }
+    }
+    said
+}
+
+/// Record on this request's decision that its grant was taken back, now, or when that began
+/// ([`note_ending`]), unless it already says
 /// so (SKEIN-1517). The decision itself is left as it was. [`super::grants::revoke`] calls this
 /// before it tells the box, so the record says `revoked` before the inbox does.
 ///
@@ -579,7 +649,10 @@ fn record_revoked(
     if done.state != "granted" {
         return Err(format!("write request {id} is {}, not granted", done.state));
     }
-    done.revoked = chrono::Utc::now().to_rfc3339();
+    done.revoked = match std::mem::take(&mut done.ending) {
+        began if began.is_empty() => chrono::Utc::now().to_rfc3339(),
+        began => began,
+    };
     done.revoked_by = by.unwrap_or_default().to_string();
     done.kept_by = kept_by.to_string();
     write_decision(&path, &done)?;

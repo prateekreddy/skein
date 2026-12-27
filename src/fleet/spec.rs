@@ -115,8 +115,8 @@ impl BoxSpec {
     /// Everything of the spec but the ceilings, with no key made for the broker it names.
     fn decided(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<BoxSpec, String> {
         let home = crate::config::skein_home();
-        let visiting = crate::repos::visiting::for_box(name);
-        // By either record: one that cannot be read does not make another machine's box this one's.
+        let visiting = crate::repos::visiting::for_box(name)?;
+        // By either record: one that is gone does not make another machine's box this one's.
         let is_visiting = visiting.is_some()
             || crate::place::shared_record(name)
                 .is_some_and(|r| r.purpose == crate::place::Purpose::Visiting);

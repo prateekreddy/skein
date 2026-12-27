@@ -153,16 +153,15 @@ pub fn ensure(
     })
 }
 
-/// The visiting box called `name`, if skein made one by that name. `None` too while the records
-/// cannot be read: such a box then has no repo, so it is given nothing and cannot be started.
-pub fn for_box(name: &str) -> Option<Visiting> {
+/// The visiting box called `name`, if skein made one by that name, or why the records cannot be
+/// read: such a box is then not known to have no repo ([`super::repo_for_box`]).
+pub fn for_box(name: &str) -> Result<Option<Visiting>, String> {
     if !name.starts_with(PREFIX) {
-        return None;
+        return Ok(None);
     }
-    read(&skein_home())
-        .unwrap_or_default()
-        .into_iter()
-        .find(|v| v.box_name == name)
+    let all = read(&skein_home())
+        .map_err(|why| format!("skein cannot read which boxes are visiting here ({why})"))?;
+    Ok(all.into_iter().find(|v| v.box_name == name))
 }
 
 /// Every visiting box here, of every paired machine; none while the records cannot be read.
@@ -263,19 +262,26 @@ mod tests {
         assert!(ensure(&home, "F1EE7-abcdef-99", "m3-max", "../x", "y").is_err());
         assert_eq!(of_fleet(&home, "F1EE7-abcdef-99").unwrap().len(), 2);
         forget(&home, &v.box_name).unwrap();
-        assert!(for_box(&v.box_name).is_none());
+        assert!(for_box(&v.box_name).unwrap().is_none());
         assert!(repo_for_box(&v.box_name).unwrap().is_none());
     }
 
     /// **A visiting record skein cannot read is refused, naming the file, and never written over.**
     /// Both writers: a job arriving from another box, and a box being forgotten.
     ///
-    /// What would make it fail: `update` or `read` taking an unreadable file as no records. The
+    /// And the box's repo is not known, rather than none.
+    ///
+    /// What would make it fail: `update` or `read` taking an unreadable file as no records, or
+    /// `for_box` doing so. The
     /// file would then hold the arriving box alone, and `web-main`'s visiting box, with its
     /// checkout and build output, would belong to nobody.
     #[test]
     fn visiting_records_skein_cannot_read_are_never_written_over() {
+        let _g = env_lock();
         let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         ensure(&home, "fleet-aaaa", "mini-01", "web", "web-main").unwrap();
         let file = path(&home);
         let torn = fs::read_to_string(&file).unwrap().replace(']', "");
@@ -284,9 +290,14 @@ mod tests {
             ensure(&home, "fleet-aaaa", "mini-01", "web", "web-two").unwrap_err(),
             forget(&home, "visiting-fleetaaa-web-main").unwrap_err(),
             of_fleet(&home, "fleet-aaaa").unwrap_err(),
+            repo_for_box("visiting-fleetaaa-web-main").unwrap_err(),
         ] {
             assert!(said.contains(&file.display().to_string()), "{said}");
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), torn);
+        assert!(
+            repo_for_box("web-main").unwrap().is_none(),
+            "no visiting box's name"
+        );
     }
 }

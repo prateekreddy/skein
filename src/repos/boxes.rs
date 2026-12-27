@@ -14,12 +14,12 @@ use super::*;
 /// A recorded repo that is no longer registered is no repo, never a prefix guess.
 ///
 /// `Ok(None)` for a box of no repo, and `Err` when that cannot be told, because the repo list
-/// ([`load_repos`]) or the box's own record cannot be read. The two are never one answer: a box of
+/// ([`load_repos`]), the visiting records or the box's own record cannot be read. The two are never one answer: a box of
 /// no repo is given no token and no cover (SKEIN-2174).
 pub fn repo_for_box(name: &str) -> Result<Option<Repo>, String> {
     // A visiting box first (SKEIN-1742): its repo is skein's own and not in the registry, and only
     // a name with the visiting prefix reads its record.
-    if let Some(visiting) = super::visiting::for_box(name) {
+    if let Some(visiting) = super::visiting::for_box(name)? {
         return Ok(Some(visiting.as_repo()));
     }
     let repos = load_repos()?;

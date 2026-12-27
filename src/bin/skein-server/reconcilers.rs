@@ -90,13 +90,14 @@ impl Reconciler for Pairs {
         "pairs"
     }
     fn keeps(&self) -> &'static str {
-        "each write request that access you gave already answers, granted, and each that can only be denied, closed"
+        "each write request that access you gave already answers, granted, each that can only be denied, closed, and each revoke cut short, finished"
     }
     fn every(&self) -> Duration {
         Duration::from_secs(30)
     }
     fn pass(&self) -> Result<Vec<String>, String> {
         let mut said = skein::gitgate::close_unanswerable();
+        said.extend(skein::gitgate::finish_revokes());
         let mut granted = skein::gitgate::answer_from_grants();
         granted.extend(skein::gitgate::answer_by_pairs());
         if !granted.is_empty() || !said.is_empty() {

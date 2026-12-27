@@ -203,6 +203,7 @@ fn add_machine_only_repo_with(
     if let Some(why) = name_collision(&load_repos()?, &id) {
         return Err(why);
     }
+    let connections = load_connections()?;
     let store = crate::state::home::repo_store(&skein_home(), &id).join(crate::kit::STORE_NAME);
     if let Some(why) = store_refusal(&store, &id) {
         return Err(why);
@@ -222,7 +223,7 @@ fn add_machine_only_repo_with(
             _ => String::new(),
         },
         // The same starting state `add_repo_with_token` decides for a repo with a remote.
-        sync_connection: match load_connections().as_slice() {
+        sync_connection: match connections.as_slice() {
             [only] => only.id.clone(),
             _ => String::new(),
         },

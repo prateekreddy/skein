@@ -756,6 +756,53 @@ fn an_approval_cut_short_before_its_answer_is_finished_or_ended() {
     assert!(!has(&home).iter().any(|(f, _)| f == "a%2Flib"));
 }
 
+/// **A revoke skein stopped in the middle of is finished, and one that took nothing away is not**: with
+/// the grant gone and the request still reading granted, the next pass records it revoked and tells the
+/// box, naming the box's own withdrawal when that is what gave it back. A withdrawal read again does the
+/// same itself.
+///
+/// The stop is made of a revoke that could not write the grants, and the grant then taken away.
+///
+/// What would make it fail: `revoke_as` not noting that the grant is ending before it goes, or not
+/// finishing one it finds noted; `finish_revokes` leaving it, or ending one whose grant stands.
+#[test]
+fn a_revoke_cut_short_after_the_grant_is_gone_is_finished() {
+    for (by, read_again) in [(None, false), (Some("x-1"), false), (Some("x-1"), true)] {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        lib_is_served(&home, &mut env);
+        let r = ask("20261227-100000-1", false);
+        decide(&r, true, None).unwrap();
+        let lock = grants_path().with_file_name(".git-grants.json.lock");
+        std::fs::remove_file(&lock).expect("the lock the grants are written under");
+        std::fs::create_dir(&lock).unwrap();
+        super::grants::revoke_as(BOX, LIB, by).unwrap_err();
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(finish_revokes(), Vec::<String>::new(), "its grant stands");
+        assert_eq!(answered(&r.id).0, "granted");
+
+        crate::state::access::update_grants(&grants_path(), |all| {
+            all.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(answered(&r.id).0, "granted", "the premise: cut short");
+        if read_again {
+            super::grants::revoke_as(BOX, LIB, by).unwrap();
+        } else {
+            assert_eq!(finish_revokes().len(), 1);
+        }
+        assert_eq!(answered(&r.id).0, "revoked");
+        let told = inbox_text(&home);
+        assert!(told.contains("revoked"), "{told}");
+        assert_eq!(
+            told.contains("your withdrawal gave its grant back"),
+            by.is_some()
+        );
+        assert_eq!(finish_revokes(), Vec::<String>::new(), "once");
+    }
+}
+
 /// Everything in [`BOX`]'s inbox.
 fn inbox_text(home: &std::path::Path) -> String {
     let mut all = String::new();

@@ -205,7 +205,9 @@ pub fn withdraw_pair(from: &str, repo: &str) -> Result<(), String> {
 ///
 /// **The box is told** (SKEIN-1142): each request of its own that was granted for this repository
 /// gets `write request <id>, revoked` in its read-only inbox, in the owner's words — but only when a
-/// grant was actually taken away, so revoking what was never granted says nothing.
+/// grant was actually taken away, so revoking what was never granted says nothing. Each request's
+/// record says that its grant is ending before the grant goes, so a revoke cut short after that is
+/// finished by the next pass ([`super::decide::finish_revokes`]), or by a withdrawal read again.
 ///
 /// **And the pair goes with it** (SKEIN-1634): a [`PairGrant`] from this box's repository to `repo`
 /// would grant the box's next ask again at once, so taking back the box's access ends the standing
@@ -244,13 +246,21 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
             Ok(())
         })?;
     }
+    let its = |g: &Grant| g.box_name == box_name && same_repo(&g.repo, repo);
+    let granted = super::decide::granted_request_ids(box_name, repo);
+    let on_record = crate::state::access::read_grants(&grants_path());
+    if on_record.is_ok_and(|all| all.iter().any(its)) {
+        for id in &granted {
+            super::decide::note_ending(box_name, id, by);
+        }
+    }
     let removed = crate::state::access::update_grants(&grants_path(), |all| {
         let before = all.len();
-        all.retain(|g| !(g.box_name == box_name && same_repo(&g.repo, repo)));
+        all.retain(|g| !its(g));
         Ok(all.len() != before)
     })?;
-    if removed {
-        for id in super::decide::granted_request_ids(box_name, repo) {
+    for id in granted {
+        if removed || super::decide::is_ending(box_name, &id) {
             super::decide::tell_revoked(box_name, &id, by, "");
         }
     }
@@ -301,6 +311,7 @@ mod tests {
             refusal: None,
             revoked: String::new(),
             revoked_by: String::new(),
+            ending: String::new(),
             ..Default::default()
         };
         record(&asked("web-main", "acme/web"), Some(4)).unwrap();

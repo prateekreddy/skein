@@ -84,6 +84,8 @@ fn add_repo_with_token_with(
         AddToken::Credential(c) if c.trim().is_empty() => AddToken::None,
         chosen => chosen,
     };
+    // Read before anything is made: a repo added while they cannot be is not one that claims no work.
+    let connections = load_connections()?;
     let id = id_for(source, id)?;
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
     // cross-box memory/mailbox/skills/statusline. Always skein's own, under its home, named `data`
@@ -176,7 +178,7 @@ fn add_repo_with_token_with(
         // One connection ⇒ adopt it, so a single-tracker fleet needs no ceremony per repo. Two or
         // more ⇒ leave it unset: which backlog this repo belongs to is not skein's guess to make,
         // and a wrong one mints a real credential against the wrong Plane.
-        sync_connection: match load_connections().as_slice() {
+        sync_connection: match connections.as_slice() {
             [only] => only.id.clone(),
             _ => String::new(),
         },

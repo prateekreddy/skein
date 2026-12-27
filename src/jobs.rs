@@ -2978,7 +2978,9 @@ pub fn fleet_view(
                 _ => String::new(),
             },
             from: match job.visiting() {
+                // A label: a record that cannot be read leaves it out.
                 true => crate::repos::visiting::for_box(&job.box_name)
+                    .unwrap_or_default()
                     .map(|v| format!("from {} · {}/{}", v.from_machine, v.from_repo, v.from_box))
                     .unwrap_or_default(),
                 false => String::new(),

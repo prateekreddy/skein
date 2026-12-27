@@ -224,7 +224,8 @@ fn what_stopped(home: &std::path::Path) -> Vec<String> {
     let (view, _) = skein::jobs::read_fleet_view(chrono::Utc::now());
     let mut running: std::collections::BTreeMap<String, usize> = Default::default();
     for job in view.jobs.iter().filter(|j| j.state == "granted") {
-        if let Some(v) = skein::repos::visiting::for_box(&job.box_name) {
+        // A count for a sentence: one whose record cannot be read is left out of it.
+        if let Ok(Some(v)) = skein::repos::visiting::for_box(&job.box_name) {
             *running.entry(v.from_machine).or_default() += 1;
         }
     }
