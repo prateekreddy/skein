@@ -619,6 +619,16 @@ pub(super) fn presence(name: &Name, asker: Asker) -> Presence {
     }
 }
 
+/// Whether it is known that a box was never made: its last start failed, and there is no placement,
+/// no start under way and nothing in the fleet root under its name. `false` when any of that could
+/// not be read, so it is only ever said of a box that holds nothing (SKEIN-2149).
+pub fn never_made(name: &Name) -> bool {
+    super::start::start_failure_now(name).is_some()
+        && Registers::read().is_ok_and(|registers| {
+            registers.dirs.is_some() && registers.say(name, Asker::Delete) == Presence::Gone
+        })
+}
+
 /// Every name with a box in this fleet, for what is listed or credited by name ([`substrate_strays`],
 /// [`resize_backups`], the cgroups of `unowned`). Whether one box is gone is [`presence`]'s to say.
 pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, String> {

@@ -169,8 +169,8 @@ export function idnCredential(c, detail, now, login) {
   }
   if (c.reads_only) {
     return {
-      id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
+      id: c.id, title: "Read-only token", state: "Reading only, not checked", tone: "dim", token: false, ticks: false, unchecked: true,
+      says: "Boxes of this identity read with it and cannot push with it. skein has not asked GitHub about it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
   const named = idnTokenName(c, d);
@@ -240,8 +240,9 @@ export function idnRows(grants, repos, filter, now) {
       who,
       holds: holds.length ? holds.join(" · ") : "nothing yet",
       used: used ? `${idnPlural(used, "repo")} use${used === 1 ? "s" : ""} it` : "No repo uses it yet",
-      state: !creds.length ? "Nothing stored" : worst.tone === "ok" || worst.tone === "dim" ? "Working" : worst.state,
-      tone: !creds.length ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
+      // Only a token skein never asks GitHub about is not known to work.
+      state: !creds.length ? "Nothing stored" : creds.every(c => c.unchecked) ? "Not checked" : worst.tone === "ok" || worst.tone === "dim" ? "Working" : worst.state,
+      tone: !creds.length || creds.every(c => c.unchecked) ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
       creds,
       // What else the filter reads: each token's names, and each repo using it.
       also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.reads_only || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
@@ -421,8 +422,8 @@ export function idnReadToken(grants) {
   }
   const whose = name ? `${name}'s boxes` : "Boxes";
   return {
-    set: true, state: "Stored", tone: "ok", offer: "Replace token",
-    says: `${whose} read with it, and nothing pushes with it. Replacing it changes nothing else.`,
+    set: true, state: "Stored, not checked", tone: "dim", offer: "Replace token",
+    says: `${whose} read with it, and nothing pushes with it. skein has not asked GitHub about it, so a wrong one shows only when a box cannot read a private repo. Replacing it changes nothing else.`,
     forget: `Forget the read-only token? Private repos that no GitHub App or write token covers stop being readable to ${name ? whose : "the boxes"}. It is taken back from every box before this answers.`,
   };
 }

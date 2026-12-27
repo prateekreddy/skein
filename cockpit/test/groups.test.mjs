@@ -21,6 +21,8 @@ test("the words a person reads are not the words the wire uses", () => {
   // The pill uses the word the counts use: a `live` box is counted as working, so it says working.
   assert.equal(labelOf("live"), "working");
   assert.equal(labelOf("running"), "working");
+  // The rail files it under "Stopped boxes" (SKEIN-2149).
+  assert.equal(labelOf("stale"), "stopped");
   assert.equal(labelOf("compacting"), "compacting");
   assert.equal(labelOf("working"), "working");
 });

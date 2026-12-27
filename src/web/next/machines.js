@@ -89,7 +89,7 @@ async function fsForget(id) {
   F.busy = true; F.said = ""; F.tone = ""; F.tunnel = null;
   drawMachines();
   try {
-    const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (!r.ok) { F.said = fleetForgetRefused(r.status, text || r.statusText); F.tone = "bad"; }
     else {
@@ -233,7 +233,7 @@ async function omTurn(on) {
   try {
     const r = await fetch("/api/machine/let-in", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }),
-    });
+    }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (!r.ok) OM.turnFailed = fleetPairRefused(r.status, text || r.statusText).replace(/^Not paired/, "Not changed");
     else { OM.letin = letInOf(JSON.parse(text)); OM.stops = OM.letin.stops; }
@@ -255,7 +255,7 @@ async function omOffer(address) {
   try {
     const r = await fetch("/api/machine/pair/offer", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address }),
-    });
+    }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (r.ok) {
       P.offered = JSON.parse(text);
@@ -286,7 +286,7 @@ async function fsPair(again = null) {
   try {
     const r = await fetch("/api/machine/pair/join", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
     else if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
@@ -454,7 +454,7 @@ async function fsOpenTunnel(id) {
   FT.busy = id; delete FT.said[id];
   fsDrawTunnels();
   try {
-    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" });
+    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" }).catch(unanswered);
     FT.said[id] = fleetTunnelOpened(r.status, await r.text().catch(() => ""));
   } catch (e) {
     FT.said[id] = { said: `Not opened: ${e.message}`, tone: "bad", prompt: null };

@@ -128,7 +128,8 @@ export function termOriginSays(page) {
       + "the boxes themselves go on working.", offer: true };
 }
 
-// Whether an automatic try may go now: the floor above, per terminal.
-export function termMayTry(lastTriedAt, now) {
-  return !lastTriedAt || now - lastTriedAt >= TERM_RETRY_FLOOR_MS;
+// How long until an automatic try may go, in ms, 0 for now: the floor above, per terminal. What woke
+// the terminal is not said twice, so a try held back by the floor is made once it is over.
+export function termTryIn(lastTriedAt, now) {
+  return lastTriedAt ? Math.max(0, lastTriedAt + TERM_RETRY_FLOOR_MS - now) : 0;
 }

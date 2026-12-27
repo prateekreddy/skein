@@ -728,6 +728,8 @@
   .rpcard { flex:0 1 760px; min-width:0; background:var(--panel); border:1px solid var(--border-3); border-radius:10px;
     box-shadow:0 24px 70px rgba(0,0,0,.6); display:flex; flex-direction:column; }
   .rpcard.arcard { flex-basis:900px; }
+  /* Too narrow for one row, the choice of where the repo comes from goes under the title and ×. */
+  @media (max-width:760px) { #arseg { order:1; } }
   .rpchead, .rpcfoot { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 16px; }
   .rpchead { border-bottom:1px solid var(--line); }
   .rpcfoot { border-top:1px solid var(--line); }
@@ -4083,7 +4085,7 @@ async function fsForget(id) {
   F.busy = true; F.said = ""; F.tone = ""; F.tunnel = null;
   drawMachines();
   try {
-    const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (!r.ok) { F.said = fleetForgetRefused(r.status, text || r.statusText); F.tone = "bad"; }
     else {
@@ -4227,7 +4229,7 @@ async function omTurn(on) {
   try {
     const r = await fetch("/api/machine/let-in", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }),
-    });
+    }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (!r.ok) OM.turnFailed = fleetPairRefused(r.status, text || r.statusText).replace(/^Not paired/, "Not changed");
     else { OM.letin = letInOf(JSON.parse(text)); OM.stops = OM.letin.stops; }
@@ -4249,7 +4251,7 @@ async function omOffer(address) {
   try {
     const r = await fetch("/api/machine/pair/offer", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address }),
-    });
+    }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (r.ok) {
       P.offered = JSON.parse(text);
@@ -4280,7 +4282,7 @@ async function fsPair(again = null) {
   try {
     const r = await fetch("/api/machine/pair/join", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    }).catch(unanswered);
     const text = await r.text().catch(() => "");
     if (fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
     else if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
@@ -4448,7 +4450,7 @@ async function fsOpenTunnel(id) {
   FT.busy = id; delete FT.said[id];
   fsDrawTunnels();
   try {
-    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" });
+    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" }).catch(unanswered);
     FT.said[id] = fleetTunnelOpened(r.status, await r.text().catch(() => ""));
   } catch (e) {
     FT.said[id] = { said: `Not opened: ${e.message}`, tone: "bad", prompt: null };
@@ -4730,7 +4732,7 @@ function createTerm(name, kind) {
     : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
-    after: "", next: null, retryAt: 0, asked: false, saidFailed: false, carried: false };
+    after: "", next: null, retryAt: 0, madeAt: Date.now(), rowAt: b?.state || "", asked: false, saidFailed: false, carried: false };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
@@ -4779,6 +4781,10 @@ function createTerm(name, kind) {
       if (s.asked) createAgain(s); else term.write(`\r\n\x1b[2m── ${termFailedLine(kind)} ──\x1b[0m\r\n`);
     }
     drawTermState(s);
+    // What it waits for can have come between the server's refusal and this close, and is not said
+    // again: a slot freed since the socket was made, or the box's row changed since.
+    if (s.after === "wait-pty" && ptyFreedAt >= s.madeAt) termWaiting(s, "wait-pty");
+    if (s.after === "wait-box" && (boxNamed(name)?.state || "") !== s.rowAt) termWaiting(s, "wait-box");
   };
   term.attachCustomKeyEventHandler(e => {
     // Enter in an ended terminal opens the box again. A key held down from before it ended does not.
@@ -4876,18 +4882,28 @@ function termText(s) {
 // stream), or the box list was read again (`wait-box`, tried only for a box now on it). Or skein
 // answers again (`skein`): a terminal with a timed try to come goes now.
 function termsWaiting(what) {
-  const now = Date.now();
-  for (const s of [...terms.values(), ...shells.values()]) {
-    if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) continue;
-    if (what === "wait-box") {
-      // Not while the box is still starting, and once for each failure, to say its reason.
-      const row = boxNamed(s.name);
-      if (row?.state === "starting") s.saidFailed = false;
-      if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) continue;
-    }
-    if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
-    tryTermAgain(s);
+  for (const s of [...terms.values(), ...shells.values()]) termWaiting(s, what);
+}
+function termWaiting(s, what) {
+  if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) return;
+  if (what === "wait-box") {
+    // Not while the box is still starting, and once for each failure, to say its reason.
+    const row = boxNamed(s.name);
+    if (row?.state === "starting") s.saidFailed = false;
+    if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) return;
   }
+  const key = termKey(s.name, s.kind);
+  const wait = termTryIn(termTriedAt.get(key), Date.now());
+  if (!wait) { tryTermAgain(s); return; }
+  if (what === "skein") s.retryAt = Date.now() + wait;
+  clearTimeout(termTimers.get(key));
+  termTimers.set(key, setTimeout(() => { termTimers.delete(key); termWaiting(s, what); }, wait));
+}
+// A slot came free, or may have while this page could not hear it.
+let ptyFreedAt = 0;
+function ptyFreed() {
+  ptyFreedAt = Date.now();
+  termsWaiting("wait-pty");
 }
 // What a closed terminal says: on its card for a drop, in the box's header for the rest.
 function termSaid(s) {
@@ -5018,7 +5034,7 @@ marked.use({
 
 // The server's own words when it refuses, trimmed to one line; a plain sentence when nothing
 // answered at all.
-const boxAsk = url => ask(url, { line: 200, away: "the host is not answering" });
+const boxAsk = url => ask(url, { line: 200 });
 const filesPane = document.getElementById("bp-files");
 const filesAt = new Map();   // box -> { dir, file, places, asked }: `asked` counts the folders asked for
 const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;
@@ -9154,7 +9170,7 @@ async function pressSeal() {
   if (!o) return;
   UPD.sealSaid = { busy: true };
   drawUpdate();
-  const r = await updPress("/api/update/seal", { method: "POST", json: { to: o.to } });
+  const r = await askEither("/api/update/seal", { method: "POST", json: { to: o.to } });
   UPD.sealAsk = false;
   UPD.sealSaid = updSealSaid(r);
   loadUpdate(false);
@@ -9199,9 +9215,7 @@ function updVersionsHtml() {
   return html + `</div>`;
 }
 
-const UPD_AWAY = "the host is not answering";
-const updSend = (url, init) => ask(url, { line: 300, away: UPD_AWAY, ...init });
-const updPress = (url, init) => askEither(url, { away: UPD_AWAY, ...init });
+const updSend = (url, init) => ask(url, { line: 300, ...init });
 
 async function updVersionPress(act, a) {
   UPD.busy = `${a.c}/${a.e}`;
@@ -9227,7 +9241,7 @@ async function updVersionPress(act, a) {
 async function pressUpdateSkein() {
   UPD.saw = ""; UPD.logAt = 0; UPD.ended = ""; UPD.quiet = 0; UPD.starting = true;
   drawUpdate();
-  const r = await updPress("/api/update/start", { method: "POST" });
+  const r = await askEither("/api/update/start", { method: "POST" });
   UPD.starting = false;
   if (!r.ok) { notice(UPD_WORDS.startFailed(r.error || "no reason given"), "warn"); drawUpdate(); return; }
   if (UPD.state) UPD.state.running = true;
@@ -9306,7 +9320,7 @@ async function pressCancelUpdate() {
   UPD.cancelling = true;
   const b = updEl.querySelector("#updcancel");
   if (b) { b.disabled = true; b.textContent = UPD_WORDS.cancelling; }
-  const r = await updPress("/api/update/cancel", { method: "POST", json: { run: UPD.run } });
+  const r = await askEither("/api/update/cancel", { method: "POST", json: { run: UPD.run } });
   if (!r.ok) {
     UPD.cancelling = false;
     notice(UPD_WORDS.cancelFailed(r.error || "no reason given"), "warn");
@@ -9330,7 +9344,7 @@ async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  const r = await updPress("/api/update/restart", { method: "POST" });
+  const r = await askEither("/api/update/restart", { method: "POST" });
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
@@ -9356,7 +9370,7 @@ async function pressRoll() {
   const was = (UPD.state && UPD.state.skein || {}).running || "";
   UPD.roll = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
+  const r = await askEither("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
   let began = Date.now();
@@ -10713,7 +10727,9 @@ function renderPal(q) {
   palSel = 0;
   let html = "", lastSec = null;
   palItems.forEach((c, i) => {
-    if (c.sec !== lastSec) { html += `<div class="pal-sec">${esc(c.sec)}</div>`; lastSec = c.sec; }
+    // "Or" is said after something: with no repo to choose, or all of them filtered out, it is not.
+    if (c.sec !== lastSec && !(c.sec === "Or" && !i)) html += `<div class="pal-sec">${esc(c.sec)}</div>`;
+    lastSec = c.sec;
     html += `<div class="pal-item${i === 0 ? " on" : ""}" data-i="${i}">`
       + (c.dot ? `<span class="dot ${c.dot}"></span>` : `<span class="dot" style="background:transparent"></span>`)
       + `<span class="lbl">${esc(c.label)}</span>${c.meta ? `<span class="meta">${esc(c.meta)}</span>` : ""}</div>`;
@@ -10929,8 +10945,12 @@ window.addEventListener("keydown", e => {
 // Every request that says why it was refused goes through `ask`: the JSON a route answered (null for
 // none), or an Error whose message is the reason, with its `status` and the whole `answer`
 // (`refusalOf`, cockpit/src/answer.mjs). `init` is fetch's own, with `json` for a body sent as JSON,
-// `line` to say only the reason's first line, and `away` for the words when nothing answered. The
-// method is written at each call, where the route check (`tools/route-check.py`) reads it.
+// `line` to say only the reason's first line, and `away` for the words when nothing answered, which
+// are otherwise `NX_AWAY` and never the browser's own ("Failed to fetch", in Chrome). The method is
+// written at each call, where the route check (`tools/route-check.py`) reads it.
+const NX_AWAY = "the host is not answering";
+// For a request that goes without `ask`: `fetch(…).catch(unanswered)`.
+const unanswered = () => { throw new Error(NX_AWAY); };
 async function ask(url, init) {
   const text = await (await askFor(url, init)).text();
   return text ? JSON.parse(text) : null;
@@ -10939,7 +10959,7 @@ async function ask(url, init) {
 async function askFor(url, { json, line, away, ...init } = {}) {
   if (json != null) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
   let r;
-  try { r = await fetch(url, init); } catch (e) { throw away ? new Error(away) : e; }
+  try { r = await fetch(url, init); } catch { throw new Error(away || NX_AWAY); }
   if (r.ok) return r;
   throw Object.assign(new Error(), refusalOf(r.status, r.statusText, await r.text(), line));
 }
@@ -11188,10 +11208,11 @@ function follow() {
     loadQueue();
     loadMachine();
     loadReconcilers();
+    ptyFreed();
     for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
-  events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
+  events.addEventListener("pty-freed", ptyFreed);
   events.onopen = () => {
     nxFollowTries = 0;
     for (const wake of nxEveryWait()) wake();
@@ -11201,6 +11222,7 @@ function follow() {
       nxStarting = null;
       sayLost();
       termsWaiting("skein");
+      ptyFreed();
       for (const ask of Object.values(NX_STALE)) ask();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);

@@ -143,6 +143,7 @@ export function repoBoxLoss(u) {
     const why = String((u && u.why) || "").trim().replace(/\.$/, "") || "it did not answer";
     return { tone: "unknown", says: `Could not tell what it would lose: ${why}. Anything in it no remote has goes with it.`, loses: true };
   }
+  if (u.from === "nothing") return { tone: "none", says: "It never started, so it holds nothing.", loses: false };
   const lost = [
     u.commits ? `${repoCount(u.commits, "commit", "commits")} not pushed` : "",
     u.changes ? `${repoCount(u.changes, "change", "changes")} not committed` : "",

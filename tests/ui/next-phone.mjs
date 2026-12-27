@@ -198,6 +198,11 @@ for (const [width, height, touch] of [[390, 844, true], [360, 640, true], [390, 
     }
     await look("settings list", () => { go("boxes"); go("settings"); }, ".setnav .navi");
     await look("box", () => openBox("web-checkout"), "#boxsetbtn");
+    await look("add a repo", () => openAddRepo(), "#addrepo .arcard");
+    // SKEIN-2149: × on a row of its own, under the choice of where the repo comes from.
+    const [title, close] = await page.evaluate(() => ["#addrepo .rpchead h2", '#addrepo .rpchead [data-ar="close"]'].map(q => { const r = document.querySelector(q).getBoundingClientRect(); return (r.top + r.bottom) / 2; }));
+    if (Math.abs(title - close) > 8) at.push(`add a repo: × is ${Math.round(close - title)}px below its title`);
+    await page.evaluate(() => closeAddRepo(true));
     await look("box rules", () => { setPane("web-checkout", "rules"); showBox("web-checkout"); }, "#bp-rules.on");
     await look("box transcript", () => { setPane("web-checkout", "transcript"); showBox("web-checkout"); }, "#bp-transcript.on");
     await look("box settings", () => { setPane("web-checkout", "agent"); showBox("web-checkout"); toggleBoxSettings(); }, "#bsstop");

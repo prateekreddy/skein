@@ -4,8 +4,9 @@
 //
 // A connection is one backlog: a `sync` gateway URL and the Plane token skein mints each box its
 // own token with, on this machine. `GET /api/sync` lists them (`tracking::sync_status`): `id`,
-// `label`, `gateway_url`, `token_set`, `ready` (both a URL and a token) and `repos`, the repos that
-// choose it. No route reads a token back.
+// `label`, `gateway_url`, `token_set`, `ready` (both a URL and a token), `checked` (a box was given a
+// token at it since they were saved, which is the only time skein tries them) and `repos`, the repos
+// that choose it. No route reads a token back.
 
 const trkList = names => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
@@ -19,6 +20,13 @@ export function trkNote(status) {
     };
   }
   const half = conns.filter(c => !c.ready).map(c => c.label || c.id);
+  const untried = conns.filter(c => !c.checked).map(trkName);
+  if (!half.length && untried.length) {
+    return {
+      tone: "",
+      says: `${trkList(untried)} ${untried.length === 1 ? "is" : "are"} saved and not checked: skein first tries a gateway and its token when a box is wired up, from Wire up in the box's settings. Each box gets its own token, so two boxes never hold the same item. Deleting a box revokes its token.`,
+    };
+  }
   if (!half.length) {
     return {
       tone: "ok",
@@ -51,8 +59,8 @@ export function trkCard(c) {
   const repos = (c && c.repos) || [];
   const label = trkName(c);
   return {
-    state: c.ready ? "ready" : c.token_set ? "no gateway URL" : "no token",
-    tone: c.ready ? "ok" : "wait",
+    state: c.ready ? c.checked ? "ready" : "not checked" : c.token_set ? "no gateway URL" : "no token",
+    tone: c.ready ? c.checked ? "ok" : "dim" : "wait",
     used: repos.length ? `Used by ${trkList(repos)}.` : "No repo uses it yet.",
     canRemove: !repos.length,
     removeSays: repos.length

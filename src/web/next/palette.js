@@ -73,7 +73,9 @@ function renderPal(q) {
   palSel = 0;
   let html = "", lastSec = null;
   palItems.forEach((c, i) => {
-    if (c.sec !== lastSec) { html += `<div class="pal-sec">${esc(c.sec)}</div>`; lastSec = c.sec; }
+    // "Or" is said after something: with no repo to choose, or all of them filtered out, it is not.
+    if (c.sec !== lastSec && !(c.sec === "Or" && !i)) html += `<div class="pal-sec">${esc(c.sec)}</div>`;
+    lastSec = c.sec;
     html += `<div class="pal-item${i === 0 ? " on" : ""}" data-i="${i}">`
       + (c.dot ? `<span class="dot ${c.dot}"></span>` : `<span class="dot" style="background:transparent"></span>`)
       + `<span class="lbl">${esc(c.label)}</span>${c.meta ? `<span class="meta">${esc(c.meta)}</span>` : ""}</div>`;

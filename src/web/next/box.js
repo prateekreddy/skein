@@ -215,7 +215,7 @@ function createTerm(name, kind) {
     : new WebSocket(keyed(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`));
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
-    after: "", next: null, retryAt: 0, asked: false, saidFailed: false, carried: false };
+    after: "", next: null, retryAt: 0, madeAt: Date.now(), rowAt: b?.state || "", asked: false, saidFailed: false, carried: false };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
@@ -264,6 +264,10 @@ function createTerm(name, kind) {
       if (s.asked) createAgain(s); else term.write(`\r\n\x1b[2m── ${termFailedLine(kind)} ──\x1b[0m\r\n`);
     }
     drawTermState(s);
+    // What it waits for can have come between the server's refusal and this close, and is not said
+    // again: a slot freed since the socket was made, or the box's row changed since.
+    if (s.after === "wait-pty" && ptyFreedAt >= s.madeAt) termWaiting(s, "wait-pty");
+    if (s.after === "wait-box" && (boxNamed(name)?.state || "") !== s.rowAt) termWaiting(s, "wait-box");
   };
   term.attachCustomKeyEventHandler(e => {
     // Enter in an ended terminal opens the box again. A key held down from before it ended does not.
@@ -361,18 +365,28 @@ function termText(s) {
 // stream), or the box list was read again (`wait-box`, tried only for a box now on it). Or skein
 // answers again (`skein`): a terminal with a timed try to come goes now.
 function termsWaiting(what) {
-  const now = Date.now();
-  for (const s of [...terms.values(), ...shells.values()]) {
-    if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) continue;
-    if (what === "wait-box") {
-      // Not while the box is still starting, and once for each failure, to say its reason.
-      const row = boxNamed(s.name);
-      if (row?.state === "starting") s.saidFailed = false;
-      if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) continue;
-    }
-    if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
-    tryTermAgain(s);
+  for (const s of [...terms.values(), ...shells.values()]) termWaiting(s, what);
+}
+function termWaiting(s, what) {
+  if (!s.dead || (what === "skein" ? !s.next?.retryIn : s.next?.waitFor !== what)) return;
+  if (what === "wait-box") {
+    // Not while the box is still starting, and once for each failure, to say its reason.
+    const row = boxNamed(s.name);
+    if (row?.state === "starting") s.saidFailed = false;
+    if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) return;
   }
+  const key = termKey(s.name, s.kind);
+  const wait = termTryIn(termTriedAt.get(key), Date.now());
+  if (!wait) { tryTermAgain(s); return; }
+  if (what === "skein") s.retryAt = Date.now() + wait;
+  clearTimeout(termTimers.get(key));
+  termTimers.set(key, setTimeout(() => { termTimers.delete(key); termWaiting(s, what); }, wait));
+}
+// A slot came free, or may have while this page could not hear it.
+let ptyFreedAt = 0;
+function ptyFreed() {
+  ptyFreedAt = Date.now();
+  termsWaiting("wait-pty");
 }
 // What a closed terminal says: on its card for a drop, in the box's header for the rest.
 function termSaid(s) {

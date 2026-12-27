@@ -260,6 +260,9 @@ test("Delete says what it loses, where that was read, and never reads an unknown
   const one = destroyLoss("web-main", { known: true, commits: 1, changes: 0, stashes: 0, from: "box" });
   assert.equal(one.button, "Delete and lose 1 commit");
   assert.equal(one.from, "Asked of the box itself.");
+  const never = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "nothing" });
+  assert.deepEqual([never.tone, never.push, never.from, never.says],
+    ["none", false, "", "web-main never started, so it holds nothing: deleting it loses no work."]);
   const none = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "box" });
   assert.equal(none.tone, "none");
   assert.equal(none.push, false);

@@ -819,6 +819,86 @@ try {
   });
   await page5.close();
 
+  // ---- what a pane waits for, said at an awkward moment (SKEIN-2149) ----
+  //
+  // The board and a freed slot are each said once. The events and the terminal's socket are the
+  // suite's own here, so each arrives exactly when the check says, with nothing after it that would
+  // reopen the pane anyway.
+  const page6 = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  page6.setDefaultTimeout(8000);
+  await page6.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() { super(); window.__events = this; setTimeout(() => this.onopen?.(), 0); }
+      close() {}
+    };
+    window.__say = (event, body) => window.__events.dispatchEvent(new MessageEvent(event, { data: JSON.stringify({ event, ...body }) }));
+    window.__row = (name, state) => window.__say("changed", { boxes: [{ name, repo: "moved", state }] });
+  });
+  let askedBy = [];
+  await page6.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => { askedBy.push(ws); });
+  await page6.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page6.waitForFunction(() => typeof openBox === "function" && !!NX.boxesAt && !!window.__events);
+  const socket = async (n, ms = 6000) => {
+    for (const end = Date.now() + ms; askedBy.length < n && Date.now() < end;) await page6.waitForTimeout(50);
+    if (askedBy.length < n) throw new Error(`the pane has asked ${askedBy.length} times and does not ask again`);
+    return askedBy[n - 1];
+  };
+  const refused = async (n, why) => {
+    (await socket(n)).close({ code: 4001, reason: why });
+    await page6.waitForFunction(() => [...terms.values()].at(-1)?.dead === true);
+  };
+  const waiting = async box => {
+    askedBy = [];
+    await page6.evaluate(b => openBox(b), box);
+    await page6.waitForFunction(b => terms.get(b)?.ws.readyState === 1, box);
+  };
+
+  // What would make it fail: the board's word dropped when it comes within 3s of the last try.
+  await check("a box that arrives within 3s of the pane's last try brings it back", async () => {
+    await waiting("late-floor");
+    await refused(1, "wait-box");
+    await page6.evaluate(() => __row("late-floor", "waiting"));
+    await refused(2, "wait-box");
+    await page6.evaluate(() => { __row("late-floor", "starting"); __row("late-floor", "waiting"); });
+    await socket(3);
+  });
+  // What would make it fail: the board's word lost when it comes before the refused socket's close.
+  await check("a box that arrives while the pane is being refused brings it back", async () => {
+    await waiting("late-close");
+    await page6.evaluate(() => __row("late-close", "waiting"));
+    await refused(1, "wait-box");
+    await socket(2);
+  });
+  // What would make it fail: a refusal the board has said nothing new about asked again and again.
+  await check("a pane refused for a box the board says nothing new of asks once", async () => {
+    await page6.evaluate(() => __row("late-same", "waiting"));
+    await waiting("late-same");
+    await refused(1, "wait-box");
+    await page6.waitForTimeout(3500);
+    if (askedBy.length !== 1) throw new Error(`it asked ${askedBy.length} times`);
+  });
+  // What would make it fail: as the first two, for the slot in place of the box.
+  await check("a slot freed while the pane is being refused, or within 3s of its last try, brings it back", async () => {
+    await waiting("late-slot");
+    await page6.evaluate(() => __say("pty-freed"));
+    await refused(1, "wait-pty");
+    await refused(2, "wait-pty");
+    await page6.evaluate(() => __say("pty-freed"));
+    await socket(3);
+  });
+  // What would make it fail: nothing asked again after the stream was away, or fell behind. A server
+  // started again has every slot free and says so to nobody.
+  await check("a pane waiting for a slot asks again when the page's events were away or fell behind", async () => {
+    await waiting("late-lost");
+    await refused(1, "wait-pty");
+    await page6.evaluate(() => window.__events.onerror());
+    await refused(2, "wait-pty");
+    await page6.waitForTimeout(3100);
+    await page6.evaluate(() => __say("behind"));
+    await socket(3);
+  });
+  await page6.close();
+
 } catch (e) {
   // A suite that could not run is a failure, not a silence.
   await check("the recovery suite could run at all", () => { throw e; });

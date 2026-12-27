@@ -173,7 +173,7 @@ async function pressSeal() {
   if (!o) return;
   UPD.sealSaid = { busy: true };
   drawUpdate();
-  const r = await updPress("/api/update/seal", { method: "POST", json: { to: o.to } });
+  const r = await askEither("/api/update/seal", { method: "POST", json: { to: o.to } });
   UPD.sealAsk = false;
   UPD.sealSaid = updSealSaid(r);
   loadUpdate(false);
@@ -218,9 +218,7 @@ function updVersionsHtml() {
   return html + `</div>`;
 }
 
-const UPD_AWAY = "the host is not answering";
-const updSend = (url, init) => ask(url, { line: 300, away: UPD_AWAY, ...init });
-const updPress = (url, init) => askEither(url, { away: UPD_AWAY, ...init });
+const updSend = (url, init) => ask(url, { line: 300, ...init });
 
 async function updVersionPress(act, a) {
   UPD.busy = `${a.c}/${a.e}`;
@@ -246,7 +244,7 @@ async function updVersionPress(act, a) {
 async function pressUpdateSkein() {
   UPD.saw = ""; UPD.logAt = 0; UPD.ended = ""; UPD.quiet = 0; UPD.starting = true;
   drawUpdate();
-  const r = await updPress("/api/update/start", { method: "POST" });
+  const r = await askEither("/api/update/start", { method: "POST" });
   UPD.starting = false;
   if (!r.ok) { notice(UPD_WORDS.startFailed(r.error || "no reason given"), "warn"); drawUpdate(); return; }
   if (UPD.state) UPD.state.running = true;
@@ -325,7 +323,7 @@ async function pressCancelUpdate() {
   UPD.cancelling = true;
   const b = updEl.querySelector("#updcancel");
   if (b) { b.disabled = true; b.textContent = UPD_WORDS.cancelling; }
-  const r = await updPress("/api/update/cancel", { method: "POST", json: { run: UPD.run } });
+  const r = await askEither("/api/update/cancel", { method: "POST", json: { run: UPD.run } });
   if (!r.ok) {
     UPD.cancelling = false;
     notice(UPD_WORDS.cancelFailed(r.error || "no reason given"), "warn");
@@ -349,7 +347,7 @@ async function pressRestartBuild() {
   const want = (UPD.state && UPD.state.skein || {}).installed || "";
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  const r = await updPress("/api/update/restart", { method: "POST" });
+  const r = await askEither("/api/update/restart", { method: "POST" });
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();
@@ -375,7 +373,7 @@ async function pressRoll() {
   const was = (UPD.state && UPD.state.skein || {}).running || "";
   UPD.roll = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
-  const r = await updPress("/api/update/rollback", { method: "POST", json: { to: o.to } });
+  const r = await askEither("/api/update/rollback", { method: "POST", json: { to: o.to } });
   UPD.rollAsk = false;
   if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
   let began = Date.now();

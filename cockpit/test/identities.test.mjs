@@ -718,7 +718,7 @@ test("the read-only token is said from read_pat_set, names whose boxes read with
   assert.equal(none.forget, "");
   const held = idnReadToken({ ...GRANTS, read_pat_set: true });
   assert.equal(held.set, true);
-  assert.equal(held.state, "Stored");
+  assert.deepEqual([held.state, held.tone], ["Stored, not checked", "dim"]);
   assert.equal(held.offer, "Replace token");
   assert.match(held.says, /^work's boxes read with it/);
   assert.match(held.forget, /stop being readable to work's boxes/);
@@ -729,6 +729,16 @@ test("the read-only token is said from read_pat_set, names whose boxes read with
   assert.equal(idnReadToken(null).set, false);
   // The read token's own line under its identity sends the owner to where it is changed.
   assert.match(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).says, /under Read-only token/);
+});
+
+// SKEIN-2149. Broken by: an identity whose one token skein never asks GitHub about read as
+// "Working", or one that also has a token GitHub answered for read as not checked.
+test("an identity that holds only a read-only token is not checked, rather than working", () => {
+  const read = { id: "read", kind: "fine_grained", repos: [], reads_only: true };
+  const row = credentials => idnRows({ identities: [{ id: "me", name: "me", credentials }], credentials: [{ id: "pat", has_token: true, repos: ["a/b"] }] }, [], "", 0)[0];
+  assert.deepEqual([row([read]).state, row([read]).tone], ["Not checked", "dim"]);
+  const both = row([{ id: "pat", kind: "fine_grained", repos: ["a/b"] }, read]);
+  assert.deepEqual([both.state, both.tone], ["Working", "ok"]);
 });
 
 // Broken by: Remove armed by anything but the token's name typed (an empty field, a prefix, the id

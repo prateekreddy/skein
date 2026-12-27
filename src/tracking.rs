@@ -1141,6 +1141,9 @@ pub struct SyncConnectionView {
     pub token_set: bool,
     /// Both halves present, so a box on this connection can actually be wired up.
     pub ready: bool,
+    /// Whether a box was given a token at it since its gateway URL and its token were last saved:
+    /// a mint is the only time skein tries either ([`tried_since_saved`]).
+    pub checked: bool,
     /// The repos that select it — what a delete would untrack, said before the click rather than
     /// after.
     pub repos: Vec<String>,
@@ -1154,6 +1157,23 @@ pub struct SyncStatus {
     pub ready: bool,
 }
 
+/// Whether a box holds a token `connection` minted after both its own token and the list of
+/// connections, where its gateway URL is, were last written. Any change to that list makes the
+/// answer no until the next mint: which connection it was about is not kept, and "not checked" is
+/// the safe one to say of a connection that works.
+fn tried_since_saved(connection: &str) -> bool {
+    let written = |path: &std::path::Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+    let list = crate::state::home::connections(&skein_home());
+    let (Some(token), Some(list)) = (written(&connection_token_path(connection)), written(&list))
+    else {
+        return false;
+    };
+    let boxes = boxes_holding_tokens_from(connection).unwrap_or_default();
+    (boxes.iter())
+        .filter_map(|name| written(&box_minted_path(name)?))
+        .any(|minted| minted >= token && minted >= list)
+}
+
 pub fn sync_status() -> SyncStatus {
     let repos = load_repos();
     let connections: Vec<SyncConnectionView> = load_connections()
@@ -1162,6 +1182,7 @@ pub fn sync_status() -> SyncStatus {
             let token_set = connection_token(&c.id).is_some();
             SyncConnectionView {
                 ready: token_set && !c.gateway_url.is_empty(),
+                checked: token_set && tried_since_saved(&c.id),
                 token_set,
                 repos: repos
                     .iter()
@@ -2152,6 +2173,35 @@ mod tests {
         // it would store a project that authenticates and then 403s inside a session hours later.
         assert_eq!(plane_project_id(&format!("{id}0")).as_deref(), None);
         assert_eq!(plane_project_id(&format!("0{id}")).as_deref(), None);
+    }
+
+    /// **A saved connection is checked once a box is given a token at it, and not before**
+    /// (SKEIN-2149). What would make it fail: a gateway and token nobody tried said to be, or a mint
+    /// from before the token or the gateway URL was changed still counting.
+    #[test]
+    fn a_connection_is_checked_by_a_mint_since_it_was_saved() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &dir);
+        let checked = || sync_status().connections[0].checked;
+        upsert_connection(Some("shared"), "shared", "https://plane.example.com", None).unwrap();
+        set_connection_token("shared", "skein-test-plane-secret").unwrap();
+        assert!(sync_status().ready && !checked(), "nothing has tried it");
+        record_minted("web-main", "shared").unwrap();
+        assert!(checked(), "a box was given a token at it");
+        // Later by the clock the files are dated by, however coarse it is.
+        let later = |path: &std::path::Path, secs: u64| {
+            let at = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
+            fs::File::open(path).unwrap().set_modified(at).unwrap();
+        };
+        let minted = box_minted_path("web-main").unwrap();
+        later(&connection_token_path("shared"), 10);
+        assert!(!checked(), "the token has been replaced since");
+        later(&minted, 20);
+        assert!(checked());
+        later(&crate::state::home::connections(&dir), 30);
+        assert!(!checked(), "the gateway may have been changed since");
     }
 
     // The Plane token is the one credential whose leak would let someone bypass every lease in the

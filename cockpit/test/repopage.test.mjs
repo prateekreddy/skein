@@ -57,6 +57,8 @@ test("each box's line says what it would lose, and an answer skein could not get
   assert.equal(repoBoxLoss(undefined).tone, "asking");
   assert.deepEqual(repoBoxLoss({ known: true, commits: 0, changes: 0, stashes: 0 }),
     { tone: "none", says: "Everything is pushed. Nothing to lose.", loses: false });
+  assert.deepEqual(repoBoxLoss({ known: true, commits: 0, changes: 0, stashes: 0, from: "nothing" }),
+    { tone: "none", says: "It never started, so it holds nothing.", loses: false });
   const l = repoBoxLoss({ known: true, commits: 2, changes: 3, stashes: 1 });
   assert.equal(l.says, "2 commits not pushed · 3 changes not committed · 1 stash");
   assert.ok(l.loses);
