@@ -174,15 +174,25 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
     None
 }
 
+/// What recording an arrival by hand answers: the code that starts the repo there, and what is left to
+/// say of its boxes' tracker tokens ([`crate::tracking::left_by_move`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedArrival {
+    pub answer: String,
+    pub warnings: Vec<String>,
+}
+
 /// **Record on the machine a repo left that its move arrived** (`docs/designs/move-a-repo.md` §6), given the code the
 /// target's check ended with. Answers the code the target needs to start the repo.
 ///
 /// Refused, with nothing changed, for a repo that is not moving from here, one whose pack never
 /// finished, and a code that is not its bundle's. Asked again with the same code it answers the same,
-/// so a person who lost the answer can ask for it again. What became of the boxes' tracker tokens is
-/// [`crate::tracking::left_by_move`]'s to say.
-pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
-    record_arrival(id, given, Stage::Done)
+/// so a person who lost the answer can ask for it again.
+pub fn confirm_arrival(id: &str, given: &str) -> Result<RecordedArrival, String> {
+    Ok(RecordedArrival {
+        answer: record_arrival(id, given, Stage::Done)?,
+        warnings: crate::tracking::left_by_move(id).into_iter().collect(),
+    })
 }
 
 /// [`confirm_arrival`], with what is left to do here: nothing when the person carries the answer,
@@ -692,10 +702,15 @@ mod tests {
         assert!(wrong.contains("not the code"), "{wrong}");
         assert!(!load_repos()[0].moving.as_ref().unwrap().arrived);
 
-        let answer = confirm_arrival("acme", " 0123456789ABCDEF ").expect("its own code refused");
+        let answer = confirm_arrival("acme", " 0123456789ABCDEF ")
+            .expect("its own code refused")
+            .answer;
         assert_eq!(answer, arrived_code(BUNDLE));
         assert!(load_repos()[0].moving.as_ref().unwrap().arrived);
-        assert_eq!(confirm_arrival("acme", "0123456789abcdef").unwrap(), answer);
+        assert_eq!(
+            confirm_arrival("acme", "0123456789abcdef").unwrap().answer,
+            answer
+        );
 
         let refused = set_archived("acme", false).unwrap_err();
         assert!(

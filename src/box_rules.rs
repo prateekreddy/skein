@@ -443,11 +443,11 @@ fn append(path: &Path, lines: &[String]) -> Result<(), String> {
         .map_err(|e| format!("opening {}: {e}", path.display()))?;
     let cannot = |e: std::io::Error| format!("writing {}: {e}", path.display());
     let len = f.metadata().map_err(cannot)?.len();
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if len > 0 {
         f.read_exact_at(&mut last, len - 1).map_err(cannot)?;
     }
-    let cut = if last == [b'\n'] { "" } else { "\n" };
+    let cut = if &last == b"\n" { "" } else { "\n" };
     let text = format!("{cut}{}\n", lines.join("\n"));
     f.write_all(text.as_bytes()).map_err(|e| {
         let _ = f.set_len(len);

@@ -450,14 +450,6 @@ struct AddedRepo {
     repo: skein::repos::Repo,
 }
 
-/// What `POST /api/repos/:id/record-arrival` answers: the code that starts the repo where it went.
-#[derive(serde::Deserialize)]
-struct Answered {
-    answer: String,
-    #[serde(default)]
-    warnings: Vec<String>,
-}
-
 /// `skein add <git-url> [--id <id>]` — register a repo so skein can launch + observe boxes for it
 /// with zero repo-side setup. skein makes and manages the repo's store, under its own home.
 fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
@@ -811,7 +803,7 @@ fn cmd_unarchive(id: &str) -> Result<(), String> {
 /// given the code the import there ended with, and say the code that starts it there
 /// (`docs/designs/move-a-repo.md` §6).
 fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
-    let said: Answered = match skein::fleet::server_for("repo-arrived")? {
+    let said: skein::repos::RecordedArrival = match skein::fleet::server_for("repo-arrived")? {
         Some(server) => server.call(
             "POST",
             &format!(
@@ -820,10 +812,7 @@ fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
             ),
             serde_json::json!({ "code": code }),
         )?,
-        None => Answered {
-            answer: skein::repos::confirm_arrival(id, code)?,
-            warnings: skein::tracking::left_by_move(id).into_iter().collect(),
-        },
+        None => skein::repos::confirm_arrival(id, code)?,
     };
     println!(
         "{BOLD}recorded{RESET} {CYAN}{id}{RESET} as moved: it is not unarchived here from now on.\n\

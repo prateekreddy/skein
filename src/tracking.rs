@@ -5835,7 +5835,7 @@ exit 0
 
     fn arrives() -> String {
         let code = crate::repos::arrival_code(BUNDLE);
-        crate::repos::confirm_arrival("web", &code).unwrap()
+        crate::repos::confirm_arrival("web", &code).unwrap().answer
     }
 
     fn copy_deleted() -> Vec<String> {
@@ -6068,7 +6068,8 @@ exit 0
         }
         let once = ["POST /v1/agent-tokens", "DELETE /v1/agent-tokens/web-one"];
         assert_eq!(gateway.asked(), [once, once].concat());
-        assert_eq!(sync_mcp_url("https://mcp"), "https://mcp/mcp");
+        // A host called mcp is no endpoint.
+        assert_eq!(sync_mcp_url("//mcp"), "//mcp/mcp");
     }
 
     /// **A connection stays while skein cannot list the boxes that may hold a token from it**, with its

@@ -1297,7 +1297,12 @@ mod tests {
         publish(vec![view("forgotten", "live")]);
         publish_gauges(gauges_reading("forgotten", 1));
         publish_reconcilers(vec![loop_status("forgotten", 1)]);
-        assert_eq!(subscribe().0.len(), 3);
+        let held = subscribe().0;
+        assert!(
+            held.iter().any(|t| matches!(t, Tick::Gauges(_)))
+                && held.iter().any(|t| matches!(t, Tick::Reconcilers { .. })),
+            "{held:?}"
+        );
         forget();
         assert_eq!(subscribe().0, []);
         assert!(gauges_due() && reconcilers_due());

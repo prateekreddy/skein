@@ -540,19 +540,12 @@ pub(super) struct MovedReq {
 
 /// On the machine a repo was moved from, record that it arrived (`docs/designs/move-a-repo.md`
 /// §6), given `{"code"}`, the code the import there ended with: [`skein::repos::confirm_arrival`],
-/// as `skein repo-arrived` does. Answers `{"answer", "warnings"}`: the code that starts it there, and
-/// what is left to say of its boxes' tracker tokens ([`skein::tracking::left_by_move`]).
+/// as `skein repo-arrived` does. Answers `{answer, warnings}`.
 pub(super) async fn api_record_arrival(
     Path(id): Path<String>,
     Json(req): Json<MovedReq>,
-) -> Answer<serde_json::Value> {
-    answered(bad, move || {
-        skein::repos::confirm_arrival(&id, &req.code).map(|answer| {
-            let left: Vec<String> = skein::tracking::left_by_move(&id).into_iter().collect();
-            serde_json::json!({ "answer": answer, "warnings": left })
-        })
-    })
-    .await
+) -> Answer<impl serde::Serialize> {
+    answered(bad, move || skein::repos::confirm_arrival(&id, &req.code)).await
 }
 
 /// On the machine a repo was moved to, start it, given `{"code"}`, the machine it left's answer:
