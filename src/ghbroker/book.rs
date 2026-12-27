@@ -352,6 +352,21 @@ mod tests {
         );
     }
 
+    /// A token placed for one repository a box may only read is sent for that one and no other of its
+    /// owner's (SKEIN-2153). What fails it: the file read as an owner's, whose name it begins with.
+    #[test]
+    fn a_token_for_reading_one_repository_is_worth_that_one() {
+        let home = crate::testutil::tempdir();
+        let b = name("alpha");
+        let file = box_tokens(&home, &b).join("read/O%2FLib");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        place(&home, &b, &file, &Secret::new("skein-test-read-lib")).unwrap();
+        let held = std::fs::read_to_string(&file).unwrap();
+        let got = resolve(&home, &b, &held).expect("the placeholder resolves");
+        assert_eq!(got.token.expose(), "skein-test-read-lib");
+        assert_eq!(got.scope, Scope::Repo("o/lib".into()));
+    }
+
     /// What fails it: a path that does not read as a listed endpoint allowed, or a repository by
     /// its number allowed without asking whose it is.
     #[test]
