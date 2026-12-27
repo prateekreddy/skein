@@ -135,6 +135,11 @@ impl Reports {
         }
     }
 
+    /// Whether box `name` has reported anything at `since` or later.
+    pub fn written_since(name: &str, since: std::time::SystemTime) -> bool {
+        crate::util::written_since(&crate::reports::box_reports_dir(name), since)
+    }
+
     /// The hook edge as written, and when; `None` for one that names no state.
     pub(super) fn edge(&self) -> Option<(&str, i64)> {
         let turn = self.turn.says().filter(|turn| !turn.status.is_empty())?;

@@ -2166,6 +2166,16 @@ pub(crate) mod probe {
     }
 }
 
+/// Whether `dir`, or a file in it, was written at `since` or later. A file put in place by a rename
+/// keeps its own older stamp and moves the directory's.
+pub fn written_since(dir: &std::path::Path, since: std::time::SystemTime) -> bool {
+    let later = |at: std::io::Result<std::fs::Metadata>| {
+        at.and_then(|at| at.modified()).is_ok_and(|at| at >= since)
+    };
+    let within = |dir| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    later(dir.symlink_metadata()) || within(dir).any(|file| later(file.metadata()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
