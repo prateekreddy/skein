@@ -315,6 +315,16 @@ first_install() {
     done
 }
 
+# The fleet's boxes and its installed skein are on the volume mounted at /boxes. Its disk is there and
+# is not mounted when its file system could not be repaired by itself, after a power cut say. What is
+# at /boxes then is an empty folder of the VM's own disk, so nothing is installed or received into it:
+# that would open a cockpit in which every box looks lost. No disk at all is a boot that was given
+# none (the image's own boot test).
+if [ -e /dev/disk/by-id/virtio-skein-boxes ] && ! mountpoint -q /boxes; then
+    stopped "the disk that holds your boxes is attached and could not be mounted at /boxes, so nothing was started or installed" \
+        "skein-fleet stop, then repair the file system in ~/.local/share/skein-fleet/state/volumes/boxes.img with e2fsck, then skein-fleet start"
+    exit 1
+fi
 
 if [ "$(arg skein.back)" = 1 ] && [ -f "$move/back.request" ] && [ ! -f "$move/back.status" ]; then
     echo "skein-cockpit: a move back to sbx: writing this fleet's boxes to $move/back.bundle"
