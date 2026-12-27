@@ -282,6 +282,11 @@ fn ask(id: &str, reads_only: bool) -> Request {
     })
 }
 
+/// Every request of [`BOX`]'s as the cockpit lists it.
+fn shown() -> Vec<Request> {
+    list(BOX).expect("the requests")
+}
+
 /// A grant of [`LIB`] for reading only on record, as an earlier answer left it.
 fn granted_to_read() {
     crate::state::access::update_grants(&grants_path(), |all| {
@@ -569,10 +574,7 @@ fn an_ask_for_reading_is_given_reading_and_a_grant_to_push_replaces_it() {
 
     // An ask to push after it is an ask like any other: it waits.
     let push = ask("20261227-100000-2", false);
-    let waiting = list(BOX, now())
-        .into_iter()
-        .find(|r| r.id == push.id)
-        .unwrap();
+    let waiting = shown().into_iter().find(|r| r.id == push.id).unwrap();
     assert_eq!(waiting.state, "pending");
     decide(&push, true, None).unwrap();
     assert_eq!(kinds(), [false], "one grant for the repository, to push");
@@ -685,13 +687,13 @@ fn the_version_before_finds_neither_a_grant_nor_a_granted_request_for_reading_on
     );
     let answered = decision_path(&Name::new(BOX).unwrap(), "20261227-110000-1");
     let before: RequestBefore =
-        serde_json::from_str(&std::fs::read_to_string(&answered).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(answered.unwrap()).unwrap()).unwrap();
     assert_eq!(
         (before.repo.as_str(), before.state.as_str()),
         (LIB, "denied")
     );
     // This version reads its own back as granted.
-    let ours = list(BOX, now());
+    let ours = shown();
     assert!(ours[0].given_reads_only, "{:?}", ours[0].state);
 }
 
@@ -758,7 +760,7 @@ fn a_pending_ask_says_why_reading_only_is_not_possible_and_is_refused_it() {
     let own: Stored = ("own", &[OWN], false);
     let reading: Stored = ("lib-read", &[LIB], true);
     let req = ask("20261227-120000-1", false);
-    let blocked = || list(BOX, now())[0].read_blocked.clone();
+    let blocked = || shown()[0].read_blocked.clone();
 
     identity_with(&home, &[own], false);
     assert!(
