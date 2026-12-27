@@ -1028,8 +1028,9 @@ pub fn search_transcript(
     };
     let mut budget = SEARCH_MAX_SCAN;
     for (i, (path, _)) in records.iter().enumerate() {
-        if out.hits.len() >= SEARCH_MAX_HITS {
-            out.capped = true;
+        // Full is not cut short: an older session is still read for one match more, which is what
+        // says there are more than are shown.
+        if out.capped {
             break;
         }
         // The newest session is read whole whatever its size; an older one only while the budget
@@ -2607,6 +2608,39 @@ mod tests {
         )
         .unwrap();
         assert!(!few.capped, "{} matches is not capped", few.hits.len());
+    }
+
+    // Fails if a full list is taken for one cut short (`capped` with nothing left out), or if the
+    // older session is not read once the list is full (a match there is not said) (SKEIN-2147).
+    #[test]
+    fn a_list_that_is_just_full_is_cut_short_only_when_an_older_session_holds_more() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let lines: Vec<String> = (0..SEARCH_MAX_HITS)
+            .map(|i| user("2026-10-02T09:00:00Z", &format!("wombat number {i}")))
+            .collect();
+        fs::write(slug.join("many.jsonl"), lines.join("\n") + "\n").unwrap();
+        let older = slug.join("older.jsonl");
+        let search = |older_says: &str| {
+            fs::write(&older, user("2026-10-01T09:00:00Z", older_says) + "\n").unwrap();
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86400);
+            fs::File::options()
+                .append(true)
+                .open(&older)
+                .and_then(|f| f.set_modified(then))
+                .unwrap();
+            let name = crate::util::Name::new("web-main").unwrap();
+            let found = search_transcript(&name, "wombat", Who::Both, true).unwrap();
+            assert_eq!(found.hits.len(), SEARCH_MAX_HITS);
+            assert!(found.hits.iter().all(|h| h.session == "many"));
+            found.capped
+        };
+        assert!(!search("nothing of the kind"), "there are no more");
+        assert!(search("one wombat more"), "there is one more");
     }
 
     // The byte prefilter is for an ASCII query only. Fails if a non-ASCII query goes through it, or
