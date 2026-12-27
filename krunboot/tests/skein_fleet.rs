@@ -180,6 +180,7 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.top);
+        let _ = fs::remove_dir_all(self.saved());
     }
 }
 
@@ -540,6 +541,8 @@ impl Rig {
             ("/usr/local/libexec", "/libexec"),
             ("/var/lib/systemd/linger", "/linger"),
             ("/etc/systemd/system", "/managers"),
+            ("/etc/apparmor.d", "/apparmor.d"),
+            ("/usr/bin/passt", "/passt"),
             (
                 "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
                 "/restricted",
@@ -548,7 +551,9 @@ impl Rig {
             assert!(text.contains(from), "{from}");
             text = text.replace(from, &format!("{t}{to}"));
         }
-        text
+        let run = "run() { printf '+ %s\\n' \"$*\" >&2; \"$@\"; }";
+        assert!(text.contains(run));
+        text.replace(run, CUT_RUN)
     }
 
     /// Serve a release named `v`, whose skein-fleet says so in the service it writes.
@@ -567,11 +572,24 @@ impl Rig {
         symlink(self.top.join("krun"), x.join("skein-krun")).unwrap();
         fs::write(x.join("VERSION"), v).unwrap();
         fs::write(x.join("last"), "the end of the release").unwrap();
-        let name = format!("skein-fleet-linux-{}.tar.gz", std::env::consts::ARCH);
+        for f in [
+            "skein-vmmjail",
+            "apparmor/skein-vmmjail",
+            "apparmor/skein-passt",
+        ] {
+            fs::write(x.join(f), format!("{f} of {v}")).unwrap();
+        }
+        let uname = |of| {
+            let out = self.asks(Path::new("-c"), &[&format!("uname {of}")]);
+            let out = { out }.output().unwrap().stdout;
+            String::from_utf8(out).unwrap().trim().to_lowercase()
+        };
+        let arch = uname("-m").replace("arm64", "aarch64");
+        let name = format!("skein-fleet-{}-{arch}.tar.gz", uname("-s"));
         let made = Command::new("sh")
             .arg("-c")
             .arg(format!(
-                "tar -czf ../serve/{name} VERSION skein-fleet skein-krun last apparmor && \
+                "tar -czf ../serve/{name} VERSION skein-fleet skein-krun skein-vmmjail last apparmor && \
                  cd ../serve && sha256sum {name} > SHA256SUMS"
             ))
             .current_dir(&x)
@@ -756,76 +774,418 @@ fn an_update_to_the_release_in_use_downloads_nothing_large_and_repairs_it() {
     }
 }
 
-/// **An update cut short anywhere is finished by the next one** (SKEIN-2141): the VM runs, by the
-/// service the new release writes, and a rollback goes back to the release before. The one after
-/// that has nothing to do. Each command the update runs from its stop on is cut off in turn, by a
-/// `kill` of the update itself, as a closed terminal or a power cut would.
-///
-/// What would make it fail: "already on" said because `current` names the new release, over a VM
-/// that is stopped and the old release's service.
-#[test]
-fn an_update_cut_short_is_finished_by_the_next() {
-    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
-    for (n, (tool, asked)) in [
-        ("systemctl", "*' stop '*"),
-        ("ln", "*/previous"),
-        ("ln", "*/current"),
-        ("ln", "*/bin/skein-fleet"),
-        ("systemctl", "*' daemon-reload'"),
-        ("systemctl", "*' start '*"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = Rig::installed(&format!("cut{n}"), "1");
-        r.serve("2");
-        // The tool does its work, and then the update that ran it is gone.
-        let at = r.top.join("bin").join(tool);
-        let mut real = format!("/bin/{tool}");
-        if at.exists() {
-            real = r.top.join("bin/stood").display().to_string();
-            fs::rename(&at, &real).unwrap();
+// ## Every command that changes the install, cut short at every step
+
+/// `run`, the script's one place for a step, as it is in the walk below: it ends the command and
+/// everything it started before its `$CUT.at`th half step or after it, as a power cut would.
+const CUT_RUN: &str = r#"cut_here() {
+    [ -n "${CUT:-}" ] || return 0
+    printf '%s\n' "$*" >> "$CUT.n"
+    [ "$(wc -l < "$CUT.n")" != "$(cat "$CUT.at")" ] || kill -9 0
+}
+run() {
+    printf '+ %s\n' "$*" >&2
+    cut_here before "$@"
+    cut_run=0; "$@" || cut_run=$?
+    cut_here after "$@"
+    return "$cut_run"
+}"#;
+
+/// What is on this host, by path: a file's text, a link's end, or nothing for a directory.
+type Tree = std::collections::BTreeMap<String, String>;
+
+impl Rig {
+    fn saved(&self) -> PathBuf {
+        self.top.with_extension("saved")
+    }
+
+    /// A host nothing of skein was ever on, whose stand-ins do what root, the service manager and
+    /// the package manager would, in the rig: as `os`, `Linux` as Ubuntu is, or `Darwin`.
+    fn bare(name: &str, os: &str) -> Rig {
+        let r = Rig::new(name);
+        let t = r.top.display().to_string();
+        if os == "Darwin" {
+            r.script(
+                "bin/uname",
+                "case $1 in -m) echo arm64 ;; *) echo Darwin ;; esac",
+            );
         }
-        // But for the start, which is cut off before it has begun.
-        let first = if asked == "*' start '*" { ":" } else { &real };
-        let cut = r.top.join("cut").display().to_string();
+        r.host();
+        fs::copy(r.data().join("current/skein-fleet"), r.top.join("first")).unwrap();
+        fs::remove_dir_all(r.data()).unwrap();
+        fs::remove_dir_all(r.top.join("home/.skein")).unwrap();
+        for d in ["apparmor.d", "profiles"] {
+            fs::create_dir(r.top.join(d)).unwrap();
+        }
+        fs::write(r.top.join("restricted"), "1\n").unwrap();
+        fs::write(r.top.join("http"), "401").unwrap();
+        r.script("passt", "");
         r.script(
-            &format!("bin/{tool}"),
+            "krun",
             &format!(
-                "case \"$*\" in {asked}) if [ ! -f {cut} ]; then touch {cut}; {first} \"$@\"; \
-                 kill -9 -\"$(ps -o pgid= $$ | tr -d ' ')\"; fi ;; esac\nexec {real} \"$@\""
+                "case $1 in status) [ ! -f {t}/active ] || echo ok state=ready ;; stop) rm -f {t}/active ;; esac"
             ),
         );
-        let script = r.data().join("current/skein-fleet");
-        let mut whole = r.asks(&script, &update);
-        std::os::unix::process::CommandExt::process_group(&mut whole, 0);
-        let out = whole.output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{asked}: {said}");
-        assert!(Path::new(&cut).exists(), "{asked}: {said}");
-
-        let (out, said) = r.run(&update);
-        assert!(out.status.success(), "{asked}: {said}");
-        assert!(
-            r.top.join("active").exists(),
-            "{asked}: not running: {said}"
+        r.script("bin/codesign", "");
+        r.script("bin/apparmor_parser", "");
+        r.script(
+            "bin/dpkg-query",
+            &format!("[ ! -f {t}/package ] || echo install ok installed"),
         );
-        assert!(
-            r.unit().contains("release 2, written by"),
-            "{asked}: {said}"
+        r.script(
+            "bin/sudo",
+            &format!(
+                "case \"$*\" in\n\
+                 'loginctl enable-linger '*) touch {t}/linger/$3 ;;\n\
+                 'loginctl disable-linger '*) rm -f {t}/linger/$3 ;;\n\
+                 'systemctl daemon-reload') find {t}/managers -type f > {t}/managed ;;\n\
+                 'apparmor_parser -r '*) cp $3 {t}/profiles ;;\n\
+                 'apparmor_parser -R '*) [ -f $3 ] && rm {t}/profiles/${{3##*/}} ;;\n\
+                 'apt-get install '*) touch {t}/package ;;\n\
+                 'apt-get purge '*) rm -f {t}/package ;;\n\
+                 *) exec \"$@\" ;;\n\
+                 esac"
+            ),
         );
-        assert_eq!(r.releases(), ["1", "2"], "{asked}: {said}");
-        let (out, said) = r.run(&update);
-        assert!(out.status.success(), "{asked}: {said}");
-        assert!(
-            said.contains("skein-fleet: already on 2"),
-            "{asked}: {said}"
+        r.script(
+            "bin/systemctl",
+            &format!(
+                "unit={t}/home/.config/systemd/user/skein-fleet.service\n\
+                 case \"$2 $3\" in\n\
+                 'daemon-reload ') if [ -f $unit ]; then cp $unit {t}/loaded; else rm -f {t}/loaded; fi ;;\n\
+                 'enable '*) touch {t}/enabled ;;\n\
+                 'disable '*) rm -f {t}/enabled; case \"$*\" in *--now*) rm -f {t}/active ;; esac ;;\n\
+                 'start '*) [ -f {t}/loaded ] && touch {t}/active ;;\n\
+                 'stop '*) rm -f {t}/active ;;\n\
+                 'is-active '*) [ -f {t}/active ] ;;\n\
+                 esac"
+            ),
         );
-        assert!(!said.contains("systemctl"), "{asked}: {said}");
-        let (out, said) = r.run(&["rollback"]);
-        assert!(out.status.success(), "{asked}: {said}");
-        assert!(said.contains("rolled back from 2 to 1"), "{asked}: {said}");
+        r.script(
+            "bin/launchctl",
+            &format!(
+                "case $1 in\n\
+                 bootstrap) [ -f \"$3\" ] && [ ! -f {t}/loaded ] && cp \"$3\" {t}/loaded && touch {t}/active ;;\n\
+                 kickstart) [ -f {t}/loaded ] && touch {t}/active ;;\n\
+                 bootout) [ -f {t}/loaded ] && rm -f {t}/loaded {t}/active ;;\n\
+                 enable) touch {t}/enabled ;;\n\
+                 disable) rm -f {t}/enabled ;;\n\
+                 esac"
+            ),
+        );
+        r
     }
+
+    /// The same with release 1 installed and updated to 2, both run, and what the fleet has kept.
+    fn with_two(name: &str, os: &str) -> Rig {
+        let r = Rig::bare(name, os);
+        r.serve("1");
+        r.done(&INSTALL);
+        r.serve("2");
+        r.done(&UPDATE);
+        fs::create_dir_all(r.data().join("state/volumes")).unwrap();
+        fs::write(r.volume(), "every box's work").unwrap();
+        fs::write(r.top.join("home/.skein/kept"), "skein's own").unwrap();
+        r
+    }
+
+    fn volume(&self) -> PathBuf {
+        self.data().join("state/volumes/boxes.img")
+    }
+
+    /// The command as the person has it: on their PATH, or the installer's own for an install.
+    fn typed(&self, args: &[&str]) -> Option<Command> {
+        let at = match args[0] {
+            "install" => self.top.join("first"),
+            _ => self.top.join("home/.local/bin/skein-fleet"),
+        };
+        at.exists().then(|| self.asks(&at, args))
+    }
+
+    fn done(&self, args: &[&str]) -> String {
+        let out = self.typed(args).expect("the command").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {said}");
+        said
+    }
+
+    /// Run `args` cut short before and after each of its steps, each time from how the host is now,
+    /// and have `then` look at what each cut left. It is given the step.
+    fn cut_at_each_step(&self, args: &[&str], mut then: impl FnMut(&str)) {
+        put(&self.top, &self.saved());
+        let cut = self.top.join("cut");
+        for at in 1.. {
+            put(&self.saved(), &self.top);
+            fs::write(cut.with_extension("at"), at.to_string()).unwrap();
+            let mut c = self.typed(args).expect("the command");
+            std::os::unix::process::CommandExt::process_group(&mut c, 0);
+            let out = c.env("CUT", &cut).output().unwrap();
+            let steps = fs::read_to_string(cut.with_extension("n")).unwrap_or_default();
+            if steps.lines().count() < at {
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "{args:?}: {said}");
+                assert!(at > 8, "{args:?} has too few steps for a walk: {said}");
+                return;
+            }
+            assert!(!out.status.success());
+            let step = steps.lines().last().unwrap();
+            then(&step.replace(&self.top.display().to_string(), ""));
+        }
+    }
+
+    fn tree(&self) -> Tree {
+        fn add(at: &Path, name: String, to: &mut Tree) {
+            let Ok(meta) = fs::symlink_metadata(at) else {
+                return;
+            };
+            let is = if meta.is_symlink() {
+                format!("-> {}", fs::read_link(at).unwrap().display())
+            } else if meta.is_dir() {
+                for e in fs::read_dir(at).unwrap() {
+                    let e = e.unwrap();
+                    add(&e.path(), format!("{name}/{}", e.file_name().display()), to);
+                }
+                String::new()
+            } else if meta.len() > 1 << 20 {
+                format!("{} bytes", meta.len())
+            } else {
+                format!("= {}", String::from_utf8_lossy(&fs::read(at).unwrap()))
+            };
+            to.insert(name, is);
+        }
+        let mut all = Tree::new();
+        for part in [
+            "home",
+            "libexec",
+            "managers",
+            "managed",
+            "linger",
+            "apparmor.d",
+            "profiles",
+            "package",
+            "loaded",
+            "enabled",
+            "active",
+        ] {
+            add(&self.top.join(part), part.into(), &mut all);
+        }
+        all
+    }
+
+    /// Cut `args` short at each step, do `between`, run `again`, and hold the host to what `between`
+    /// and `again` make of it where nothing was cut. What went wrong is added to `wrong`.
+    fn walk(&self, args: &[&str], between: impl Fn(), again: &[&str], wrong: &mut Vec<String>) {
+        put(&self.top, &self.saved());
+        between();
+        self.done(again);
+        let want = self.tree();
+        put(&self.saved(), &self.top);
+        let had = self.data_kept();
+        self.cut_at_each_step(args, |step| {
+            let mut say = |what: String| wrong.push(format!("{args:?} cut {step}: {what}"));
+            if !args.contains(&"--delete-data") && self.data_kept() != had {
+                say("the fleet's data is not as it was".into());
+            }
+            between();
+            let Some(mut c) = self.typed(again) else {
+                // Once an uninstall has taken the command away there is nothing more to run.
+                let left = differences(&without_empty(&want), &without_empty(&self.tree()));
+                if args[0] != "uninstall" || !left.is_empty() {
+                    say(format!("the command is gone, and {left:?}"));
+                }
+                return;
+            };
+            let out = c.output().unwrap();
+            if !out.status.success() {
+                let said = String::from_utf8_lossy(&out.stderr);
+                say(format!("again: {}", said.lines().last().unwrap_or("")));
+            }
+            let differs = differences(&want, &self.tree());
+            if !differs.is_empty() {
+                say(format!("{differs:?}"));
+            }
+        });
+    }
+
+    /// The boxes' volume, by its first bytes as a resize makes it longer, skein's own share, and
+    /// whether the settings are there.
+    fn data_kept(&self) -> (Option<String>, Option<String>, bool) {
+        use std::io::Read;
+        let volume = fs::File::open(self.volume()).ok().map(|f| {
+            let mut text = String::new();
+            f.take(16).read_to_string(&mut text).unwrap();
+            text
+        });
+        (
+            volume,
+            fs::read_to_string(self.top.join("home/.skein/kept")).ok(),
+            self.top.join("home/.config/skein-fleet/settings").exists(),
+        )
+    }
+
+    /// The release a link in the install names, and that it is there.
+    fn names(&self, link: &str) -> Option<String> {
+        let to = fs::canonicalize(self.data().join(link)).ok()?;
+        Some(fs::read_to_string(to.join("VERSION")).unwrap())
+    }
+}
+
+/// Make `to` a copy of `from`.
+fn put(from: &Path, to: &Path) {
+    let _ = fs::remove_dir_all(to);
+    let copied = Command::new("cp").arg("-a").args([from, to]).status();
+    assert!(copied.unwrap().success());
+}
+
+fn differences(want: &Tree, got: &Tree) -> Vec<String> {
+    let short = |v: &str| v.chars().take(60).collect::<String>();
+    let gone = want.iter().filter(|(k, _)| !got.contains_key(*k));
+    let gone = gone.map(|(k, _)| format!("no {k}"));
+    let other = got.iter().filter_map(|(k, v)| match want.get(k) {
+        None => Some(format!("left {k}")),
+        Some(w) if w != v => Some(format!("{k} {:?}, not {:?}", short(v), short(w))),
+        _ => None,
+    });
+    gone.chain(other).collect()
+}
+
+fn without_empty(tree: &Tree) -> Tree {
+    let holds = |dir: &str| {
+        let below = format!("{dir}/");
+        tree.iter()
+            .any(|(k, v)| !v.is_empty() && k.starts_with(&below))
+    };
+    let kept = tree.iter().filter(|(k, v)| !v.is_empty() || holds(k));
+    kept.map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+const INSTALL: [&str; 3] = ["install", "--release-url", "http://127.0.0.1:8765"];
+const UPDATE: [&str; 3] = ["update", "--release-url", "http://127.0.0.1:8765"];
+
+fn nothing_wrong(wrong: &[String]) {
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// **An install cut short at any step is finished by the next**, and what it made outside its own
+/// directories is known, so that an uninstall takes all of it away.
+///
+/// What would make it fail: a thing made on the host before it is written down, which the next
+/// install takes for the person's own.
+#[test]
+fn an_install_cut_short_is_finished_by_the_next() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::bare(&format!("cutinstall{os}"), os);
+        r.serve("1");
+        r.walk(&INSTALL, || (), &INSTALL, &mut wrong);
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **An update cut short at any step is finished by the next** (SKEIN-2141, SKEIN-2144): the VM runs
+/// the new release by its service, and a rollback goes to the one before. So it is where a newer
+/// release came out meanwhile, and where the update replaced a release that was damaged. A rollback
+/// after the cut goes to a release that ran, and never leaves one that did not to go to.
+///
+/// What would make it fail: "already on" said over a VM that is stopped; `previous` naming the
+/// release the cut-short update had put in place, which never ran; the damaged release moved away
+/// before the other is in its place, which takes the command with it.
+#[test]
+fn an_update_cut_short_is_finished_or_undone_by_the_next() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        let new = Rig::with_two(&format!("cutupdate{os}"), os);
+        new.serve("3");
+        new.walk(&UPDATE, || (), &UPDATE, &mut wrong);
+
+        let newer = Rig::with_two(&format!("cutnewer{os}"), os);
+        newer.serve("3");
+        newer.walk(&UPDATE, || newer.serve("4"), &UPDATE, &mut wrong);
+
+        let damaged = Rig::with_two(&format!("cutdamaged{os}"), os);
+        fs::write(damaged.data().join("current/last"), "something else").unwrap();
+        damaged.walk(&UPDATE, || (), &UPDATE, &mut wrong);
+
+        let back = Rig::with_two(&format!("cutback{os}"), os);
+        back.serve("3");
+        back.cut_at_each_step(&UPDATE, |step| {
+            let ran = |v: &Option<String>| matches!(v.as_deref(), Some("1" | "2"));
+            // Not begun, or cut short: 3 has run only where the update had started it.
+            let started =
+                back.names("current").as_deref() == Some("3") && back.top.join("active").exists();
+            let begun = back.data().join("updating").exists() || !back.top.join("active").exists();
+            let out = back.typed(&["rollback"]).unwrap().output().unwrap();
+            let (now, before) = (back.names("current"), back.names("previous"));
+            let link = fs::symlink_metadata(back.data().join("previous")).is_ok();
+            let good = out.status.success()
+                && back.top.join("active").exists()
+                && ran(&now)
+                && (!begun || now.as_deref() == Some("2"))
+                && now != before
+                && (ran(&before) || before.as_deref() == Some("3") && started || !link);
+            if !good {
+                let said = String::from_utf8_lossy(&out.stderr);
+                wrong.push(format!(
+                    "rollback after an update cut {step}: on {now:?}, before it {before:?}: {}",
+                    said.lines().last().unwrap_or("")
+                ));
+            }
+        });
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **A rollback cut short at any step is finished by the next**, and so is an update after it.
+///
+/// What would make it fail: both links on one release, so that the next goes nowhere; the next
+/// going forward again, as the links had changed places.
+#[test]
+fn a_rollback_cut_short_is_finished_by_the_next() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::with_two(&format!("cutrollback{os}"), os);
+        r.walk(&["rollback"], || (), &["rollback"], &mut wrong);
+        let r = Rig::with_two(&format!("cutforward{os}"), os);
+        r.serve("3");
+        r.walk(&["rollback"], || (), &UPDATE, &mut wrong);
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **A resize cut short at any step is finished by the next**, and shortens no volume.
+///
+/// What would make it fail: the size written down and then taken for done before the disks have it.
+#[test]
+fn a_resize_cut_short_is_finished_by_the_next() {
+    let mut wrong = vec![];
+    let resize = ["resize", "--cpus", "3", "--memory", "5000", "--disk", "65"];
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::with_two(&format!("cutresize{os}"), os);
+        r.walk(&resize, || (), &resize, &mut wrong);
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **An uninstall cut short at any step is finished by the next**: the command is there until all but
+/// empty directories has gone, and the fleet's data until its deletion was asked for.
+///
+/// What would make it fail: the command or the list of what the install made taken away before what
+/// they are needed for.
+#[test]
+fn an_uninstall_cut_short_is_finished_by_the_next() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        for args in [&["uninstall"][..], &["uninstall", "--delete-data"]] {
+            let r = Rig::with_two(&format!("cutuninstall{}{os}", args.len()), os);
+            r.walk(args, || (), args, &mut wrong);
+        }
+    }
+    nothing_wrong(&wrong);
 }
 
 /// **An update or a rollback of a VM that is stopped is done in full where something else has the
