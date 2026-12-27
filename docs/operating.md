@@ -596,7 +596,8 @@ Prefer not to run an App? Add a **write token** — a fine-grained GitHub token 
 **Add a token**, and tick the repos it is for. The App asks for one key and derives every token from
 it; a token is a credential of its own for every set of repos. Cross-repo reads of private repos
 then need an optional read-only token, kept on the same page (**Add a read-only token**), which
-nothing prompts for.
+nothing prompts for. To let a box read one private repo and nothing else, keep a token for reading
+only instead ("Letting a box read one repo", below).
 
 **A token is asked about before it is saved.** Adding one, replacing one, or ticking another repo on
 one first asks GitHub whether it can push to every repository it is to cover (SKEIN-1239,
@@ -637,8 +638,8 @@ A push elsewhere has no credential of this box's to make it with, and the push i
 ```
 $ git push origin HEAD
 skein: asked to write someone-else/private. Request 20260815-101122-4711 is pending approval in the cockpit.
-skein: this box's GitHub helper hands its token only to this box's own repository, so
-nothing here grants you someone-else/private. That is deliberate, not a misconfiguration —
+skein: this box's GitHub helper hands a token to push with only to this box's own repository, so
+nothing here lets it push to someone-else/private. That is deliberate, not a misconfiguration —
 re-authenticating, switching to SSH or editing the remote will not change it.
 error: failed to push some refs to 'github.com:someone-else/private.git'
 ```
@@ -659,12 +660,52 @@ skein: asked to write acme/thing. Request 20260815-101122-4711 is pending approv
 ```
 
 The ask lands in the box's outbox, `$SKEIN_FLEET_ROOT/.skein/outbox/<box>`, the cockpit's Inbox lists it, and
-approving mints a token for that repo within a tick. The approver picks how long: **For 1 hour**,
-**For a day**, **With no expiry**, or **Always for this pair of repos**, which lets in any box of this
-repo that asks to push there — unlike an approved package, which should survive a rebuild, write
+approving mints a token for that repo within a tick. The approver picks what the box may do and how long: **Read only, for a day** or **with no
+expiry**, which lets it fetch and never push; **Read and push, for 1 hour**, **for a day** or **with
+no expiry**; or **Always for this pair of repos**, which lets in any box of this repo that asks to
+push there — unlike an approved package, which should survive a rebuild, write
 access to someone else's repository usually wants to lapse. Grants are listed with what is left of
 them under Settings → GitHub identities, and **End now** revokes one, which takes effect on the next
 refresh.
+
+#### Letting a box read one repo
+
+A box that needs to fetch one other private repo, a submodule for instance, asks for reading only:
+its agent calls `skein_request_write` with `reading_only` set, or
+
+```
+$ /boxes/.skein/skein box-request write "$SKEIN_BOX" --read acme/thing "the build needs its submodule"
+```
+
+The Inbox shows it as any other ask, and letting it push as well is a separate choice there. An ask
+to push can be answered with reading only too. **A box let read only never holds a token that can
+push to that repo, and gets no use of one through the broker.** What serves it is the box's own
+repo's identity:
+
+- **A GitHub App** installed on the repo: skein mints a token for that one repo with contents read
+  and nothing else. There is nothing to add.
+- **A token for reading only**: on Settings → GitHub identities, open the identity, **Add a token**,
+  tick **For reading only** and the repo. Make it on GitHub as a fine-grained token with
+  **Contents: Read-only**. skein asks GitHub before it stores one, and refuses a token that can push.
+  The identity's one read-only token serves too, when it reaches the repo and cannot push there.
+- **A token that can push to the repo** is never given for reading only. With nothing else, the Inbox
+  says so before anything is pressed.
+
+When GitHub does not say whether a token can push, it is treated as one that can: nothing new is
+given. A token already found unable to push stays while GitHub is out of reach, and is taken back as
+soon as GitHub says it can push. GitHub refuses every push to an archived repo, whatever the token,
+so there only the App can serve a new grant.
+
+"Cannot push" is the whole of the promise. A token you made with other permissions, **Issues: write**
+for instance, keeps them.
+
+A push after that files an ask to push, once, as it would with no grant. Letting the box push
+replaces the reading grant, and ending that leaves the box with neither.
+
+**On going back to a skein from before this**: it does not see a grant for reading only at all, so the
+box loses the read until skein is updated again, and it never takes one for a grant to push. If that
+older skein changes the list of grants in the meantime, the ones for reading only are dropped and
+have to be given again.
 
 ## Shared working files
 

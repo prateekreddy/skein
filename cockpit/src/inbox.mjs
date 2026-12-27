@@ -29,8 +29,9 @@ const INBOX_KINDS = {
   "package": { tag: "Package", record: "packages", answers: inboxPackageAnswers, decided: ["packages", p =>
     [{ approved: "Approved", installed: "Approved", failed: "Approved", denied: "Denied" }[p.state],
       `${p.kind || "package"} ${(p.packages || []).join(" ")}`.trim()]] },
-  "git-write": { tag: "Write access", record: "writes", answers: inboxWriteAnswers, decided: ["writes", w =>
-    [{ granted: "Allowed", denied: "Denied" }[w.state], `write to ${w.repo || ""}`]] },
+  "git-write": { tag: "Repo access", record: "writes", answers: inboxWriteAnswers, decided: ["writes", w =>
+    [{ granted: "Allowed", denied: "Denied" }[w.state],
+      w.given_reads_only || (w.reads_only && w.state !== "granted") ? `read ${w.repo || ""}, not push to it` : `push to ${w.repo || ""}`]] },
   "disk": { tag: "Disk", answers: inboxDiskAnswers, decided: ["disks", d =>
     [{ approved: "Approved", denied: "Denied" }[d.state], `a disk allowance of ${inboxGb(d.mb)}`]] },
   "permission": { tag: "Permission", answers: inboxPermissionAnswers },
@@ -481,13 +482,20 @@ export function inboxAnswerSaid(box, posted) {
 
 const INBOX_NO_ANSWERS = { choices: [], reply: false, dismiss: null };
 
-// What follows each grant of write access: hours to the route, where 0 means no expiry, and
-// `pair` for every box of this box's repo that asks for the same one (`gitgate::decide_for_pair`).
+// What follows each grant of access to another repo: hours to the route, where 0 means no expiry;
+// `reads` for reading it and not pushing to it; and `pair` for every box of this box's repo that
+// asks for the same one (`gitgate::decide_for_pair`). Reading only goes first, as the narrowest.
+// `asked` is the kind of ask a grant is offered on, for one that is not on both.
 const INBOX_WRITE_GRANTS = [
-  { hours: 1, label: "For 1 hour", note: "Then the box has to ask again" },
-  { hours: 24, label: "For a day", note: "24 hours, the usual grant" },
-  { hours: 0, label: "With no expiry", note: "Until you revoke it, for this box and this repo" },
-  { hours: 0, pair: true, label: "Always for this pair of repos", note: "Any box of this repo that asks to push there is let in" },
+  { reads: true, hours: 24, label: "Read only, for a day", note: repo => `It can fetch ${repo} and cannot push to it. 24 hours` },
+  { reads: true, hours: 0, label: "Read only, with no expiry", note: repo => `It can fetch ${repo} and cannot push to it, until you end it` },
+  { asked: "push", hours: 1, label: "Read and push, for 1 hour", note: () => "Then the box has to ask again" },
+  { asked: "push", hours: 24, label: "Read and push, for a day", note: () => "24 hours, the usual grant" },
+  { asked: "push", hours: 0, label: "Read and push, with no expiry", note: () => "Until you end it, for this box and this repo" },
+  { asked: "push", hours: 0, pair: true, label: "Always for this pair of repos", note: () => "Any box of this repo that asks to push there is let in" },
+  // More than the box asked for, so it says so.
+  { asked: "read", hours: 1, label: "Let it push too, for 1 hour", note: repo => `More than it asked for: it can push to ${repo} as well` },
+  { asked: "read", hours: 24, label: "Let it push too, for a day", note: repo => `More than it asked for: it can push to ${repo} as well. 24 hours` },
 ];
 
 // The answers an item offers, numbered as the keys that press them, the narrowest yes always first,
@@ -579,14 +587,16 @@ function inboxPackageAnswers(_, record, answer) {
   ] };
 }
 function inboxWriteAnswers(item, record, answer) {
-  const shown = { repo: record.repo || "" };
-  const send = (approve, hours, pair = false) => answer({ approve, hours, ...(pair ? { pair } : {}), ...shown });
+  const repo = record.repo || "";
+  const asked = record.reads_only ? "read" : "push";
   // A grant the host says it cannot serve is not offered: the route can only refuse it
-  // (`inboxWriteBlocked` says why, and what to do).
-  const grants = inboxWriteBlocked(item, record) ? [] : INBOX_WRITE_GRANTS;
+  // (`inboxWriteBlocked` and `inboxReadBlocked` say why, and what to do).
+  const cannot = { push: !!inboxWriteBlocked(item, record), read: !!inboxReadBlocked(item, record) };
+  const grants = INBOX_WRITE_GRANTS.filter(g => !cannot[g.reads ? "read" : "push"] && (!g.asked || g.asked === asked));
   return { ...INBOX_NO_ANSWERS, choices: [
-    ...grants.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
-    { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
+    ...grants.map(g => ({ label: g.label, note: g.note(repo),
+      send: answer({ approve: true, hours: g.hours, ...(g.pair ? { pair: true } : { reads_only: !!g.reads }), repo }) })),
+    { label: "Deny", note: "The box gets no access to it", send: answer({ approve: false, hours: 24, repo }) },
   ] };
 }
 function inboxDiskAnswers(item, _, answer) {
@@ -664,6 +674,9 @@ function inboxRuleAnswers(item, _, answer) {
 // and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
 // in the Identity column beside it there, or that the owner set to none (`declined`); any other identity's refusal no token fixes, so Deny is all that is
 // left to do.
+//
+// It is about pushing. What stops reading only is `inboxReadBlocked`'s, and while that can be given
+// the item can be answered, so nothing here says it can only be denied.
 export function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
   const blocked = String(record.blocked || "").trim();
@@ -673,9 +686,10 @@ export function inboxWriteBlocked(item, record) {
   // Without the parts, the host's whole sentence, step included, is all there is to show.
   if (!says) return { says: blocked, step: "", setting: "" };
   const repo = record.repo || "that repository";
+  const only = record.read_blocked ? " Until then it can only be denied." : " Until then you can let it read only.";
   if (parts.by === "credential") {
     return { says, setting: "identities",
-      step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this. Until then it can only be denied.` };
+      step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this.${only}` };
   }
   if (parts.by === "unassigned") {
     return { says, setting: "identities",
@@ -688,7 +702,40 @@ export function inboxWriteBlocked(item, record) {
   if (parts.by === "unread") {
     return { says, setting: "identities", step: "GitHub identities says which file to mend. Once skein can read it, this can be granted." };
   }
-  return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
+  return { says, setting: "", step: record.read_blocked
+    ? "Adding a token does not change this, so denying it is the only answer it can take."
+    : "Adding a token does not change this. You can let it read only." };
+}
+
+// Why a request cannot be granted for reading only now, or null when it can be: the host's sentence,
+// its step included (`gitgate::list` sets `read_blocked` on a pending request). Said before anything
+// is pressed. Null too when nothing about the box can be granted for one and the same reason, which
+// `inboxWriteBlocked` has said already.
+export function inboxReadBlocked(item, record) {
+  if (!item || item.source !== "git-write" || !record) return null;
+  const says = String(record.read_blocked || "").trim();
+  return says ? { says, setting: "identities" } : null;
+}
+
+// Which access a box asks for, since its item is headed by the repository alone; "" for any other
+// item, or one whose record has not been read.
+export function inboxAsksFor(item, record) {
+  if (!item || item.source !== "git-write" || !record || !record.repo) return "";
+  return record.reads_only ? `It asks to read ${record.repo}, and not to push to it.` : `It asks to push to ${record.repo}.`;
+}
+
+// What a request card says stops it, one line for each: why it cannot be let push, then why it
+// cannot be let read only. A box whose own repo has no identity it can act as is told once.
+export function inboxAccessBlocked(item, record) {
+  const push = inboxWriteBlocked(item, record);
+  const read = inboxReadBlocked(item, record);
+  const by = push && record.refusal && record.refusal.by;
+  const once = read && push && by && by !== "credential";
+  return [
+    push && { lab: once ? "Why it cannot be granted yet" : "Why it cannot be let push yet", ...push },
+    // The page both are taken on is offered once.
+    read && !once && { lab: "Why reading only is not possible now", step: "", ...read, setting: push && push.setting ? "" : read.setting },
+  ].filter(Boolean);
 }
 
 // What sends the typed line: the answer to an ask that takes one in the owner's words, or a message

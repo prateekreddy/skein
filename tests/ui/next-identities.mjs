@@ -661,6 +661,21 @@ await check("an identity no repo uses is given a token for a repo that is typed"
   if (!(await until(async () => (await page.locator('#identities [data-open="lab"] .idcred[data-cred="lab"]').count()) === 1))) throw new Error("the new token is not listed under lab");
   if (await tokenOnPage()) throw new Error("what was typed is in the page");
 });
+// SKEIN-2153. What would make this fail: the choice not sent, so the token is stored to push with;
+// what was typed lost as the form changes its words; the page saying boxes are being given it.
+await check("a token is added for reading only, and the page says no box gets it by that", async () => {
+  posts.length = 0;
+  await page.locator('#identities [data-ids="add"]').click();
+  await page.locator("#idslabel").fill("Lib");
+  await page.locator("#idstoken").fill(TYPED);
+  await page.locator('[data-form="add"] [data-addreading]').check();
+  if (!(await until(async () => (await text('[data-form="add"]')).includes("a token that can push is not stored")))) throw new Error(`it says ${await text('[data-form="add"]')}`);
+  await page.locator("#idsmore").fill("acme/lib");
+  await page.locator('[data-ids="add-go"]').click();
+  if (!(await until(() => posts.length === 1))) throw new Error("the token was not sent");
+  if (JSON.stringify(posts[0]) !== JSON.stringify({ id: "lib", label: "Lib", repos: ["acme/lib"], identity: "lab", reads_only: true, token: TYPED })) throw new Error("the add did not send the choice with the token");
+  if (!(await until(async () => (await said("add")) === "Added as lib, for reading only. A box gets it once you let it read acme/lib."))) throw new Error(`it says ${await said("add")}`);
+});
 
 console.log("\nbeside the list");
 await check("Check all now says which repo cannot be pushed to", async () => {
@@ -705,7 +720,16 @@ await check("ending a box's access names the box and the repo", async () => {
   if (!(await until(() => grantEnds.length === 1))) throw new Error("nothing was sent");
   if (grantEnds[0] !== "DELETE /api/fleet/git-grants/alpha-main/acme%2Fdocs") throw new Error(`it sent ${grantEnds[0]}`);
   if (!(await until(async () => (await said("top")) === "alpha-main can no longer push to acme/docs."))) throw new Error(`it says ${await said("top")}`);
-  if (!(await until(async () => (await text("#idsgrants")).includes("No box has write access to another repo.")))) throw new Error("the ended grant is still listed");
+  if (!(await until(async () => (await text("#idsgrants")).includes("No box has access to another repo from you.")))) throw new Error("the ended grant is still listed");
+});
+// SKEIN-2153. What would make this fail: a grant for reading only listed, or ended, in the words of
+// one to push.
+await check("access for reading only is listed and ended as that", async () => {
+  held.grants = [{ box: "alpha-main", repo: "acme/lib", granted: "2026-12-10T12:00:00Z", expires: "", reads_only: true, access: "granted" }];
+  await page.evaluate(() => loadIds());
+  if (!(await until(async () => (await text("#idsgrants")).includes("alpha-main may read, and not push to, acme/lib")))) throw new Error(`it reads ${await text("#idsgrants")}`);
+  await page.locator('#idsgrants [data-ids="end"]').click();
+  if (!(await until(async () => (await said("top")) === "alpha-main can no longer read acme/lib."))) throw new Error(`it says ${await said("top")}`);
 });
 console.log("\nmaking and changing identities");
 await check("an identity is made from the page, and a name already taken is refused in the server's words", async () => {

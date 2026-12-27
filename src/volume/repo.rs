@@ -255,7 +255,7 @@ fn plan_repo_units(
     let here = stays_here(repo, boxes);
     if !here.grants.is_empty() {
         left.on_purpose.push(format!(
-            "write access: {} (given on this machine: a box can ask again there)",
+            "access to other repos: {} (given on this machine: a box can ask again there)",
             super::send::listed(&here.grants)
         ));
     }
@@ -272,7 +272,7 @@ fn plan_repo_units(
 /// What of a repo stays on this machine and is in no row of `state::belongs`, being in one file with
 /// every box's or under no fixed name.
 pub(super) struct StaysHere {
-    /// The write access given to its boxes: which to which repository.
+    /// The access to other repositories given to its boxes: which to which, and whether to read only.
     pub grants: Vec<String>,
     /// The copies of its boxes a fleet's rebuild saved ([`crate::state::boxes::archive`]), as a
     /// bundle would name them.
@@ -286,7 +286,8 @@ pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
             let now = chrono::Utc::now();
             let live = |g: &&crate::gitgate::Grant| boxes.contains(&g.box_name) && g.is_live(now);
             for g in all.iter().filter(live) {
-                grants.push(format!("{} to {}", g.box_name, plain(&g.repo)));
+                let only = if g.reads_only { ", to read only" } else { "" };
+                grants.push(format!("{} to {}{only}", g.box_name, plain(&g.repo)));
             }
         }
         None => grants.push("what each box was given, which could not be read".into()),

@@ -11,6 +11,15 @@ impl WriteCredential {
     /// the two fields itself.
     pub fn reach_warning(&self) -> Option<String> {
         let own = repos_phrase(&self.repos);
+        if self.reads_only && self.can_push_somewhere() {
+            let where_to = match self.reaches_all {
+                true => "every repository your GitHub account can push to".to_string(),
+                false => repos_phrase(&self.reaches_more),
+            };
+            return Some(format!(
+                "the token for reading {own} can push to {where_to}, so it is given to no box"
+            ));
+        }
         match (self.reaches_all, self.reaches_more.as_slice()) {
             (true, _) => Some(format!(
                 "the token {own} uses is a classic token, so the boxes of {own} can push to every \
@@ -43,6 +52,12 @@ impl WriteCredential {
             .map(|bad| format!("{bad:?} is not a repository"))
     }
 
+    /// Has GitHub been found to let this token push anywhere it is not ticked for? One stored for
+    /// reading only is then given to no box, since a box would get that with it.
+    pub fn can_push_somewhere(&self) -> bool {
+        self.reaches_all || self.kind == CredentialKind::Classic || !self.reaches_more.is_empty()
+    }
+
     /// The first repository this token is ticked for, or empty if it is not usable.
     pub fn repo(&self) -> &str {
         match self.problem() {
@@ -55,6 +70,14 @@ impl WriteCredential {
     /// `slug` is ticked on it.
     pub fn covers(&self, slug: &str) -> bool {
         is_write_token(self)
+            && self.problem().is_none()
+            && self.repos.iter().any(|r| same_repo(r, slug))
+    }
+
+    /// May this credential be handed to a box that may read `slug` and not push to it, once GitHub
+    /// says it cannot push there? Only when it was stored for reading and `slug` is ticked on it.
+    pub fn covers_reading(&self, slug: &str) -> bool {
+        is_reading_token(self)
             && self.problem().is_none()
             && self.repos.iter().any(|r| same_repo(r, slug))
     }
@@ -120,6 +143,21 @@ pub fn write_credentials() -> Vec<WriteCredential> {
 /// [`write_credentials`], keeping "there are none" apart from "skein cannot read them".
 pub(super) fn write_credentials_or_why() -> Result<Vec<WriteCredential>, String> {
     load_identities().map(|found| flat_write_tokens(&found))
+}
+
+/// Every stored token for reading ticked repositories only, across every identity, without the
+/// tokens themselves. Empty when the identities cannot be read.
+pub fn reading_credentials() -> Vec<WriteCredential> {
+    stored_credentials_or_why()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(is_reading_token)
+        .collect()
+}
+
+/// Every token stored with ticks, to push with or for reading only.
+fn stored_credentials_or_why() -> Result<Vec<WriteCredential>, String> {
+    load_identities().map(|found| flat_stored_tokens(&found))
 }
 
 /// Is a token stored for this credential?
@@ -228,6 +266,13 @@ pub fn set_write_credential_under(
     }
     let write = |all: &mut Vec<WriteCredential>| {
         match all.iter_mut().find(|c| c.id == id) {
+            Some(c) if c.reads_only => {
+                return Err(format!(
+                    "the token {} is for reading only, so it cannot be stored as one to push with. \
+                     Give this one another name",
+                    named(c)
+                ))
+            }
             Some(c) => {
                 c.label = next.label;
                 c.repos = next.repos;
@@ -243,6 +288,178 @@ pub fn set_write_credential_under(
         Some(identity) => update_credentials_under(identity, id, write),
         None => update_credentials(write),
     }
+}
+
+/// What a sentence calls stored token `c`: its owner's name for it, else its id.
+pub(super) fn named(c: &WriteCredential) -> &str {
+    match c.label.trim() {
+        "" => &c.id,
+        label => label,
+    }
+}
+
+/// **Store token `id` for reading only, or change one that is**: its name, the repositories ticked
+/// on it, or the token itself, which `None` leaves as it is and an empty one forgets. No
+/// `repos` leaves the ticks. A token stored to push with is refused, so its boxes keep pushing.
+///
+/// **GitHub is asked first, and a token it will not say cannot push is not stored**: for every
+/// repository, or for the ones newly ticked when the token stays, that the token can fetch it and
+/// cannot push to it, and of a new token that it is not found to push anywhere else
+/// ([`reach_beyond`]). A token to push with is saved unchecked while GitHub is out of reach; one for
+/// reading is not, because what it is stored as is that it cannot push.
+pub fn save_reading_token(
+    identity: Option<&str>,
+    id: &str,
+    label: &str,
+    repos: &[String],
+    token: Option<&str>,
+) -> Result<(), Refusal> {
+    if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {
+        return Err(format!(
+            "{id:?} is not a credential id (lowercase letters, digits and dashes)"
+        )
+        .into());
+    }
+    let had = stored_credentials_or_why()?
+        .into_iter()
+        .find(|c| c.id == id);
+    if let Some(c) = had.as_ref().filter(|c| !c.reads_only) {
+        return Err(format!(
+            "the token {} is for pushing, and its boxes push with it. Add the one for reading only \
+             under another name",
+            named(c)
+        )
+        .into());
+    }
+    let token = token.map(str::trim);
+    let next = WriteCredential {
+        id: id.to_string(),
+        label: match (label.trim(), &had) {
+            ("", Some(c)) => c.label.clone(),
+            (label, _) => label.to_string(),
+        },
+        repos: match (repos, &had) {
+            ([], Some(c)) => c.repos.clone(),
+            _ => repos.to_vec(),
+        },
+        reads_only: true,
+        ..Default::default()
+    };
+    if let Some(why) = next.problem() {
+        return Err(format!("this token {why}").into());
+    }
+    let ticked = |r: &String| {
+        had.as_ref()
+            .is_some_and(|c| c.repos.iter().any(|t| same_repo(t, r)))
+    };
+    let mut checked = None;
+    match token {
+        Some("") => {}
+        Some(new) => checked = Some(check_reading_token(&Secret::new(new), &next.repos, true)?),
+        None => {
+            let added: Vec<String> = next.repos.iter().filter(|r| !ticked(r)).cloned().collect();
+            let stored = crate::secret::read(&credential_token_path(id))?;
+            if let (Some(stored), false) = (stored, added.is_empty()) {
+                check_reading_token(&stored, &added, false)?;
+            }
+        }
+    }
+    let write = |all: &mut Vec<WriteCredential>| {
+        let at = match all.iter().position(|c| c.id == id) {
+            Some(at) if !all[at].reads_only => {
+                return Err(format!("the token {id} is for pushing now"));
+            }
+            Some(at) => at,
+            None => {
+                all.push(next.clone());
+                all.len() - 1
+            }
+        };
+        let c = &mut all[at];
+        c.label = next.label.clone();
+        c.repos = next.repos.clone();
+        if let Some(checked) = &checked {
+            c.expires = checked.expires.clone();
+            c.expiry_asked = checked.expiry_asked.clone();
+            c.reaches_all = false;
+            c.reaches_more.clear();
+        }
+        Ok(())
+    };
+    match identity {
+        Some(identity) => update_credentials_under(identity, id, write)?,
+        None => update_credentials(write)?,
+    }
+    if let Some(token) = token {
+        set_credential_token(id, token)?;
+    }
+    Ok(())
+}
+
+/// What GitHub says of `token` for reading each of `slugs`, or the refusal to store it for that,
+/// with the step that fixes it. `everywhere` asks what else it can push to as well.
+fn check_reading_token(
+    token: &Secret,
+    slugs: &[String],
+    everywhere: bool,
+) -> Result<Checked, Refusal> {
+    let refused = |why: String, sso_url: String| Refusal {
+        why: format!(
+            "This token was not saved for reading only: {why}. Use a fine-grained token with \
+             Contents: Read-only on {}.",
+            repos_phrase(slugs)
+        ),
+        sso_url,
+    };
+    let plain = |why: String| refused(why, String::new());
+    if token_kind(token, false) == CredentialKind::Classic {
+        return Err(plain(
+            "it is a classic token, which can push wherever its account can".into(),
+        ));
+    }
+    let within = std::time::Duration::from_secs(15);
+    let mut expires = None;
+    for slug in slugs {
+        match crate::github::get_json_or_refusal(&crate::github::repo_path(slug), token, within) {
+            Ok((_, headers)) => {
+                expires = expires
+                    .or_else(|| crate::github::expiry_in_headers(&headers).map(str::to_string));
+            }
+            Err(e) => {
+                let why = match rejected(&e.why) {
+                    Some(said) => format!("GitHub rejected it for {slug} ({said})"),
+                    None => format!("GitHub could not be asked about {slug} ({})", e.why),
+                };
+                return Err(refused(why, e.sso_url.unwrap_or_default()));
+            }
+        }
+        let unsaid = |e: String| {
+            plain(format!(
+                "GitHub could not say what it can do on {slug} ({e})"
+            ))
+        };
+        if !crate::github::can_read_by_git(slug, token).map_err(unsaid)? {
+            return Err(plain(format!("it cannot fetch {slug}")));
+        }
+        if !crate::github::cannot_push(slug, token).map_err(unsaid)? {
+            return Err(plain(format!("it can push to {slug}")));
+        }
+    }
+    if everywhere {
+        let reach = reach_beyond(token, slugs);
+        if reach.all {
+            return Err(plain(
+                "it is a classic token, which can push wherever its account can".into(),
+            ));
+        }
+        if !reach.more.is_empty() {
+            return Err(plain(format!(
+                "it can push to {}",
+                repos_phrase(&reach.more)
+            )));
+        }
+    }
+    Ok(Checked::default().heard(expires))
 }
 
 /// Store `token` as `slug`'s own, covering `slug` alone — the add dialog's "paste a new token", and
@@ -288,10 +505,11 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
     let mut emptied = Vec::new();
     let id = update_credentials(|all: &mut Vec<WriteCredential>| {
         emptied = leave_shares(all, slug);
-        let taken = |id: &str| {
-            all.iter()
-                .any(|c| c.id == id && !(c.repos.len() == 1 && same_repo(&c.repos[0], slug)))
+        // One for reading `slug` only is not the token it pushes with, and is left as it is.
+        let its_own = |c: &WriteCredential| {
+            !c.reads_only && c.repos.len() == 1 && same_repo(&c.repos[0], slug)
         };
+        let taken = |id: &str| all.iter().any(|c| c.id == id && !its_own(c));
         let id = match taken(&own) {
             false => own.clone(),
             true => (2..)
@@ -302,7 +520,7 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
                 .find(|id| !taken(id))
                 .unwrap_or_default(),
         };
-        all.retain(|c| c.id != id && !(c.repos.len() == 1 && same_repo(&c.repos[0], slug)));
+        all.retain(|c| c.id != id && !its_own(c));
         all.push(WriteCredential {
             id: id.clone(),
             label: slug.to_string(),
@@ -323,11 +541,14 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
     Ok(id)
 }
 
-/// Take `slug` off every shared entry in `all`. An entry left with one repository is no longer
+/// Take `slug` off every shared entry in `all` that pushes. An entry left with one repository is no longer
 /// shared; one left with none — only a hand-edited file can get there — is removed, and its id is
 /// returned so its token file can go too, after the list is written.
 fn leave_shares(all: &mut Vec<WriteCredential>, slug: &str) -> Vec<String> {
-    for c in all.iter_mut().filter(|c| c.repos.len() > 1) {
+    for c in all
+        .iter_mut()
+        .filter(|c| !c.reads_only && c.repos.len() > 1)
+    {
         c.repos.retain(|r| !same_repo(r, slug));
         c.shared = c.repos.len() > 1;
     }
@@ -747,7 +968,7 @@ fn owner_repos(token: &Secret, owner: &str) -> Result<(Vec<String>, bool), Strin
     Ok((names, classic))
 }
 
-/// Ask [`reach_beyond`] about every usable stored token, and record what it found — the server's
+/// Ask [`reach_beyond`] about every usable stored token, those for reading only too, and record what it found — the server's
 /// twenty-minute tick, beside [`recheck_unchecked`]. A token stored before this check existed, or
 /// one widened on GitHub since, is found here; one narrowed since has its flag cleared.
 ///
@@ -760,6 +981,7 @@ pub fn recheck_reach() -> Vec<String> {
     let mut said = Vec::new();
     for c in write_credentials()
         .into_iter()
+        .chain(reading_credentials())
         .filter(|c| c.problem().is_none() && c.turned_down.is_empty())
     {
         let path = credential_token_path(&c.id);
@@ -1353,6 +1575,7 @@ pub fn recheck_expiry() -> Vec<String> {
     let mut said = Vec::new();
     for c in write_credentials()
         .into_iter()
+        .chain(reading_credentials())
         .filter(|c| c.problem().is_none())
     {
         let path = credential_token_path(&c.id);
@@ -1403,6 +1626,7 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
     let kind = token_kind(&token, false);
     let known = write_credentials()
         .iter()
+        .chain(&reading_credentials())
         .any(|c| c.id == id && c.kind != kind);
     match known {
         false => Ok(()),
@@ -1420,7 +1644,7 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
 /// route before [`remove_write_credential`], so a call that did not carry it removes nothing. Nor
 /// does one made while the identities cannot be read, when the name to type is not known.
 pub fn credential_removal_refused(id: &str, typed: Option<&str>) -> Result<(), String> {
-    let name = write_credentials_or_why()
+    let name = stored_credentials_or_why()
         .map_err(|why| format!("{why}, so nothing was removed"))?
         .into_iter()
         .find(|c| c.id == id)

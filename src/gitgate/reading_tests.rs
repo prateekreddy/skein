@@ -1,0 +1,782 @@
+//! **A box let read one repository and not push to it never holds a token that can push there**
+//! (SKEIN-2153), for each kind of credential and with the broker on and off.
+//!
+//! Every test judges by what is in the box's token directory, the token behind it when the broker is
+//! on, and what a made-up GitHub was asked, never by what skein says it did.
+
+use super::testkit::*;
+use super::*;
+use crate::util::Name;
+use std::sync::{Arc, Mutex};
+
+const BOX: &str = "a-one-main";
+const OWN: &str = "a/one";
+const LIB: &str = "a/lib";
+
+/// What the made-up GitHub lets each token do. A token an App minted is let do what it was minted
+/// for, and is spelled so that a test can read that off it.
+#[derive(Default)]
+struct Rights {
+    /// `(repository, token)` it lets fetch, and push, which fetches too.
+    reads: Vec<(&'static str, String)>,
+    pushes: Vec<(&'static str, String)>,
+    archived: Vec<&'static str>,
+    /// The repositories the App is installed on.
+    app_on: Vec<&'static str>,
+    /// Answers 503 to everything.
+    down: bool,
+    /// The body of each request for an App token.
+    minted: Vec<serde_json::Value>,
+}
+
+struct GitHub(Arc<Mutex<Rights>>, String);
+
+impl GitHub {
+    fn start() -> GitHub {
+        use std::io::{Read as _, Write as _};
+        let rights = Arc::new(Mutex::new(Rights::default()));
+        let theirs = rights.clone();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                let (head, body) = loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        if n == 0 {
+                            break (String::from_utf8_lossy(&got).to_string(), Vec::new());
+                        }
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&got[..at]).to_string();
+                    let long: usize = header(&head, "content-length").parse().unwrap_or(0);
+                    if got.len() >= at + 4 + long || n == 0 {
+                        break (head, got[at + 4..].to_vec());
+                    }
+                };
+                let (status, reply) = answer(&mut theirs.lock().unwrap(), &head, &body);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        GitHub(rights, format!("http://127.0.0.1:{port}"))
+    }
+
+    fn now(&self) -> std::sync::MutexGuard<'_, Rights> {
+        self.0.lock().unwrap()
+    }
+}
+
+fn header(head: &str, name: &str) -> String {
+    head.lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// How git spells a token, which is what its two endpoints are asked with.
+fn basic(token: &str) -> String {
+    let mut said = b64url(format!("x-access-token:{token}").as_bytes())
+        .replace('-', "+")
+        .replace('_', "/");
+    while !said.len().is_multiple_of(4) {
+        said.push('=');
+    }
+    format!("Basic {said}")
+}
+
+fn answer(rights: &mut Rights, head: &str, body: &[u8]) -> (u16, String) {
+    let not_found = (404, r#"{"message":"Not Found"}"#.to_string());
+    if rights.down {
+        return (503, r#"{"message":"Service Unavailable"}"#.into());
+    }
+    let url = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    let auth = header(head, "authorization");
+    let is =
+        |token: &str| auth == basic(token) || auth.split_once(' ').is_some_and(|(_, t)| t == token);
+    let may = |list: &[(&str, String)], slug: &str| {
+        list.iter()
+            .any(|(s, t)| s.eq_ignore_ascii_case(slug) && is(t))
+    };
+    if let Some(slug) = path
+        .strip_prefix('/')
+        .and_then(|p| p.strip_suffix(".git/info/refs"))
+    {
+        let push = may(&rights.pushes, slug) && !rights.archived.contains(&slug);
+        let lets_in = match query.contains("receive-pack") {
+            true => push,
+            false => may(&rights.pushes, slug) || may(&rights.reads, slug),
+        };
+        return (if lets_in { 200 } else { 403 }, String::new());
+    }
+    if path == "/app/installations" {
+        return (200, "[]".into());
+    }
+    if path.ends_with("/access_tokens") {
+        let asked: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let token = format!(
+            "skein-test-app {} {}",
+            asked["repositories"], asked["permissions"]["contents"]
+        );
+        rights.minted.push(asked);
+        return (200, serde_json::json!({ "token": token }).to_string());
+    }
+    if let Some(rest) = path.strip_prefix("/repos/") {
+        if let Some(slug) = rest.strip_suffix("/installation") {
+            return match rights.app_on.contains(&slug) {
+                true => (200, r#"{"id":7}"#.into()),
+                false => not_found,
+            };
+        }
+        if may(&rights.pushes, rest) || may(&rights.reads, rest) {
+            let archived = rights.archived.contains(&rest);
+            return (
+                200,
+                serde_json::json!({ "full_name": rest, "archived": archived, "disabled": false })
+                    .to_string(),
+            );
+        }
+        return not_found;
+    }
+    if path.starts_with("/users/") {
+        let mut seen: Vec<&str> = Vec::new();
+        for (slug, _) in rights
+            .pushes
+            .iter()
+            .chain(&rights.reads)
+            .filter(|(_, t)| is(t))
+        {
+            if !seen.contains(slug) {
+                seen.push(slug);
+            }
+        }
+        let listed: Vec<_> = seen
+            .iter()
+            .map(|s| serde_json::json!({ "full_name": s, "archived": false }))
+            .collect();
+        return (200, serde_json::json!(listed).to_string());
+    }
+    not_found
+}
+
+/// A credential to be stored for the box's identity: its id, what it is ticked for, and whether it
+/// is stored for reading only.
+type Stored<'a> = (&'a str, &'a [&'a str], bool);
+
+/// The secret of stored credential `id`.
+fn secret(id: &str) -> String {
+    format!("skein-test-pat-{id}")
+}
+
+/// One identity holding `tokens`, and the App when `app`, with [`BOX`]'s own repository its own.
+/// `read` in `tokens` is the identity's one read-only token.
+fn identity_with(home: &std::path::Path, tokens: &[Stored], app: bool) {
+    std::fs::create_dir_all(crate::config::private_dir().join("github-pats")).unwrap();
+    let mut credentials: Vec<WriteCredential> = Vec::new();
+    for (id, ticks, reads_only) in tokens {
+        let file = match *id == READ_CREDENTIAL_ID {
+            true => read_pat_path(),
+            false => credential_token_path(id),
+        };
+        crate::secret::write(&file, &Secret::new(secret(id))).unwrap();
+        credentials.push(WriteCredential {
+            id: id.to_string(),
+            label: id.to_string(),
+            repos: ticks.iter().map(|t| t.to_string()).collect(),
+            reads_only: *reads_only,
+            ..Default::default()
+        });
+    }
+    if app {
+        let key = home.join("app.pem");
+        if !key.exists() {
+            let made = Command::new("openssl")
+                .args(["genrsa", "-out"])
+                .arg(&key)
+                .arg("2048")
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let mut config = crate::config::load_config();
+        config.github_app_id = "123".into();
+        config.github_app_key = key.to_string_lossy().into_owned();
+        crate::config::save_config(&config).unwrap();
+        credentials.push(WriteCredential {
+            id: APP_CREDENTIAL_ID.into(),
+            kind: CredentialKind::App,
+            ..Default::default()
+        });
+    }
+    update_identities(|ids| {
+        ids.identities = vec![Identity {
+            id: "me".into(),
+            name: "Personal".into(),
+            credentials,
+            ..Default::default()
+        }];
+        Ok(())
+    })
+    .unwrap();
+    repo_has_an_identity("a-one", OWN);
+}
+
+/// Whether box [`BOX`] is on the broker's route.
+fn broker(home: &std::path::Path, on: bool) {
+    let name = Name::new(BOX).unwrap();
+    crate::ghbroker::set_for(home, &name, on).unwrap();
+    let route = crate::state::boxes::gh_broker_route(home, &name);
+    std::fs::create_dir_all(route.parent().unwrap()).unwrap();
+    std::fs::write(&route, if on { "broker\n" } else { "direct\n" }).unwrap();
+}
+
+/// Every token the box has the use of, by its file: the one in the file, or the one the broker
+/// sends for the placeholder there.
+fn has(home: &std::path::Path) -> Vec<(String, String)> {
+    let name = Name::new(BOX).unwrap();
+    let dir = box_tokens_dir(&name);
+    let mut all: Vec<(String, String)> = crate::ghbroker::book::files_under(&dir)
+        .into_iter()
+        .filter(|f| !f.starts_with("why") && !f.starts_with("app"))
+        .filter_map(|f| {
+            let token = crate::ghbroker::book::token_behind(home, &name, &dir.join(&f))?;
+            Some((f.to_string_lossy().into_owned(), token.expose().to_string()))
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// The token the box reads [`LIB`] with by a grant for reading only, if it has one.
+fn to_read(home: &std::path::Path) -> Option<String> {
+    has(home)
+        .into_iter()
+        .find(|(f, _)| f == "read/a%2Flib")
+        .map(|(_, t)| t)
+}
+
+/// An ask of [`BOX`]'s for [`LIB`], filed as the box files one.
+fn ask(id: &str, reads_only: bool) -> Request {
+    filed(&Request {
+        id: id.into(),
+        box_name: BOX.into(),
+        repo: LIB.into(),
+        asked: chrono::Utc::now().to_rfc3339(),
+        state: "pending".into(),
+        reads_only,
+        ..Default::default()
+    })
+}
+
+/// Every request of [`BOX`]'s as the cockpit lists it.
+fn shown() -> Vec<Request> {
+    list(&crate::place::fleet_sandbox()).expect("the requests")
+}
+
+/// A grant of [`LIB`] for reading only on record, as an earlier answer left it.
+fn granted_to_read() {
+    crate::state::access::update_grants(&grants_path(), |all| {
+        *all = vec![crate::state::access::Grant {
+            box_name: BOX.into(),
+            repo: LIB.into(),
+            reads_only: true,
+            ..Default::default()
+        }];
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// **The App mints a token for the one repository, with contents read**, and nothing in the box
+/// can push there, broker or no broker.
+///
+/// What would make it fail: the request naming no repository or more than one, or asking for
+/// contents write; the token placed where the box's tokens to push are.
+#[test]
+fn the_app_mints_one_repo_with_contents_read_for_a_box_let_read_only() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    github.now().app_on = vec![OWN, LIB];
+    identity_with(&home, &[], true);
+    for brokered in [false, true] {
+        broker(&home, brokered);
+        granted_to_read();
+        github.now().minted.clear();
+        let said = refresh_tokens(BOX);
+        assert_eq!(
+            has(&home),
+            [
+                (
+                    "a%2Fone".to_string(),
+                    r#"skein-test-app ["one"] "write""#.to_string()
+                ),
+                (
+                    "read/a%2Flib".to_string(),
+                    r#"skein-test-app ["lib"] "read""#.to_string()
+                ),
+            ],
+            "broker {brokered}: {said:?}"
+        );
+        let minted = github.now().minted.clone();
+        let for_lib: Vec<_> = minted
+            .iter()
+            .filter(|m| m["repositories"] != serde_json::json!(["one"]))
+            .collect();
+        assert_eq!(
+            for_lib,
+            [&serde_json::json!({
+                "repositories": ["lib"],
+                "permissions": { "contents": "read", "metadata": "read" },
+            })]
+        );
+        // What the box itself can read of it: the broker's placeholder and never the token.
+        let file = read_token_file(&Name::new(BOX).unwrap(), LIB);
+        let boxed = std::fs::read_to_string(file).unwrap();
+        assert_eq!(boxed.contains("skein-test-app"), !brokered, "{boxed}");
+    }
+}
+
+/// **No stored token that can push to a repository is placed for a box let read it only**, whatever
+/// it was stored as, and one that cannot is: with the broker on and off.
+///
+/// What would make it fail: a token placed for being stored as one for reading, without asking
+/// GitHub; a token ticked for pushing used to read with; the identity's read-only token taken at
+/// its name; a token GitHub gave no plain answer about placed; one that can push somewhere else
+/// placed; or, in the first case, the one that serves refused with the rest.
+#[test]
+fn a_box_let_read_only_is_never_given_a_token_that_can_push() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    let own: Stored = ("own", &[OWN], false);
+    /// What is stored beside `own`, whether it can push to `LIB`, whether `LIB` is archived, and
+    /// what the box is then given to read `LIB` with.
+    type Case<'a> = (&'a str, Vec<Stored<'a>>, bool, bool, Option<&'a str>);
+    let cases: Vec<Case> = vec![
+        (
+            "a token for reading that only reads",
+            vec![own, ("lib-read", &[LIB], true)],
+            false,
+            false,
+            Some("lib-read"),
+        ),
+        (
+            "a token for reading that GitHub lets push",
+            vec![own, ("lib-read", &[LIB], true)],
+            true,
+            false,
+            None,
+        ),
+        (
+            "a token for pushing",
+            vec![own, ("lib-push", &[LIB], false)],
+            true,
+            false,
+            None,
+        ),
+        (
+            "a token ticked for pushing that in truth only reads",
+            vec![own, ("lib-push", &[LIB], false)],
+            false,
+            false,
+            None,
+        ),
+        (
+            "an archived repository, where GitHub refuses every push",
+            vec![own, ("lib-read", &[LIB], true)],
+            true,
+            true,
+            None,
+        ),
+        (
+            "the identity's read-only token, which only reads",
+            vec![own, (READ_CREDENTIAL_ID, &[], true)],
+            false,
+            false,
+            Some(READ_CREDENTIAL_ID),
+        ),
+        (
+            "the identity's read-only token, which can push",
+            vec![own, (READ_CREDENTIAL_ID, &[], true)],
+            true,
+            false,
+            None,
+        ),
+    ];
+    for brokered in [false, true] {
+        for (what, stored, can_push, archived, want) in &cases {
+            broker(&home, brokered);
+            identity_with(&home, stored, false);
+            {
+                let mut now = github.now();
+                let beside = secret(stored[1].0);
+                now.pushes = vec![(OWN, secret("own"))];
+                now.reads = vec![(LIB, beside.clone())];
+                if *can_push {
+                    now.pushes.push((LIB, beside));
+                }
+                now.archived = if *archived { vec![LIB] } else { vec![] };
+            }
+            granted_to_read();
+            let said = refresh_tokens(BOX);
+            assert_eq!(
+                to_read(&home),
+                want.map(secret),
+                "{what}, broker {brokered}: {said:?}"
+            );
+            // Nor is it anywhere else, under the name of a grant to push.
+            assert!(
+                !has(&home).iter().any(|(f, _)| f == "a%2Flib"),
+                "{what}, broker {brokered}: {:?}",
+                has(&home)
+            );
+            // With nothing to read it with, the box is told why.
+            let why = crate::state::access::read_reason_path(
+                &box_tokens_dir(&Name::new(BOX).unwrap()),
+                LIB,
+            );
+            assert_eq!(why.is_file(), want.is_none(), "{what}, broker {brokered}");
+        }
+    }
+}
+
+/// **A token the box holds for something else that can push to the repository leaves it unread**:
+/// placing one that cannot beside it would keep nothing from being pushed.
+///
+/// What would make it fail: [`refresh_tokens`] judging only the token it places.
+#[test]
+fn a_wide_token_the_box_already_holds_refuses_reading_only() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    identity_with(
+        &home,
+        &[("own", &[OWN], false), ("lib-read", &[LIB], true)],
+        false,
+    );
+    for brokered in [false, true] {
+        broker(&home, brokered);
+        github.now().reads = vec![(LIB, secret("lib-read"))];
+        github.now().pushes = vec![(OWN, secret("own")), (LIB, secret("own"))];
+        granted_to_read();
+        let said = refresh_tokens(BOX);
+        assert_eq!(to_read(&home), None, "broker {brokered}: {said:?}");
+        assert!(
+            said.iter()
+                .any(|s| s.contains("The token this box holds for a/one can push to a/lib too")),
+            "{said:?}"
+        );
+        github.now().pushes = vec![(OWN, secret("own"))];
+        refresh_tokens(BOX);
+        assert_eq!(to_read(&home), Some(secret("lib-read")));
+        crate::state::access::update_grants(&grants_path(), |all| {
+            all.clear();
+            Ok(())
+        })
+        .unwrap();
+        refresh_tokens(BOX);
+        assert_eq!(to_read(&home), None, "it outlived its grant");
+    }
+}
+
+/// **GitHub out of reach gives nothing new and takes nothing found safe; GitHub answering that the
+/// token can push takes it at once.**
+///
+/// What would make it fail: no answer read as "cannot push" of every token asked about, the box's
+/// own included (the first refresh places it; of the one placed alone, the archived case of
+/// [`a_box_let_read_only_is_never_given_a_token_that_can_push`] fails); no answer read as "it can" (the
+/// third takes it); a placed token not asked about again (the last leaves it).
+#[test]
+fn github_out_of_reach_places_nothing_new_and_a_token_found_to_push_goes_at_once() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    identity_with(
+        &home,
+        &[("own", &[OWN], false), ("lib-read", &[LIB], true)],
+        false,
+    );
+    broker(&home, false);
+    github.now().reads = vec![(LIB, secret("lib-read"))];
+    github.now().pushes = vec![(OWN, secret("own"))];
+    granted_to_read();
+
+    github.now().down = true;
+    let said = refresh_tokens(BOX);
+    assert_eq!(to_read(&home), None, "placed unasked: {said:?}");
+    github.now().down = false;
+    let said = refresh_tokens(BOX);
+    assert_eq!(to_read(&home), Some(secret("lib-read")), "{said:?}");
+    github.now().down = true;
+    let said = refresh_tokens(BOX);
+    assert_eq!(to_read(&home), Some(secret("lib-read")), "{said:?}");
+    // The repository archived is no answer about the token either.
+    github.now().down = false;
+    github.now().archived = vec![LIB];
+    let said = refresh_tokens(BOX);
+    assert_eq!(to_read(&home), Some(secret("lib-read")), "{said:?}");
+
+    github.now().archived.clear();
+    github.now().pushes.push((LIB, secret("lib-read")));
+    let said = refresh_tokens(BOX);
+    assert_eq!(to_read(&home), None, "it can push and stayed: {said:?}");
+}
+
+/// **What is asked for is what is given, unless the owner says otherwise**, the box is told which,
+/// and a grant to push replaces one to read without leaving it behind.
+///
+/// What would make it fail: a request for reading approved in full by an answer that does not say
+/// so; the box not told that it may only read; a push asked for after it taken as asked and
+/// answered already; both grants kept, so that ending the one to push leaves the box reading.
+#[test]
+fn an_ask_for_reading_is_given_reading_and_a_grant_to_push_replaces_it() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    github.now().app_on = vec![OWN, LIB];
+    identity_with(&home, &[], true);
+    broker(&home, false);
+    std::fs::create_dir_all(home.join(format!("boxes/{BOX}/inbox"))).unwrap();
+    let kinds = || -> Vec<bool> { grants().iter().map(|g| g.reads_only).collect() };
+
+    let done = decide(&ask("20261227-100000-1", true), true, None).unwrap();
+    assert!(done.given_reads_only);
+    assert_eq!(kinds(), [true], "an ask for reading was granted in full");
+    let told = inbox_text(&home);
+    assert!(
+        told.contains("for reading only. This box can fetch a/lib and cannot push to it"),
+        "{told}"
+    );
+
+    // An ask to push after it is an ask like any other: it waits.
+    let push = ask("20261227-100000-2", false);
+    let waiting = shown().into_iter().find(|r| r.id == push.id).unwrap();
+    assert_eq!(waiting.state, "pending");
+    decide(&push, true, None).unwrap();
+    assert_eq!(kinds(), [false], "one grant for the repository, to push");
+    refresh_tokens(BOX);
+    assert_eq!(to_read(&home), None);
+    assert!(has(&home).iter().any(|(f, _)| f == "a%2Flib"));
+
+    revoke(BOX, LIB).unwrap();
+    assert_eq!(kinds(), [] as [bool; 0], "the reading grant came back");
+    refresh_tokens(BOX);
+    assert!(
+        !has(&home).iter().any(|(f, _)| f.contains("lib")),
+        "{:?}",
+        has(&home)
+    );
+
+    // And an ask to push may be answered with reading only.
+    let push = ask("20261227-100000-3", false);
+    decide_giving(&push, true, Some(24), Some(true)).unwrap();
+    assert_eq!(kinds(), [true]);
+    refresh_tokens(BOX);
+    assert_eq!(
+        to_read(&home).as_deref(),
+        Some(r#"skein-test-app ["lib"] "read""#)
+    );
+}
+
+/// **A standing grant for a pair of repositories gives an ask for reading what it asked for**, and one
+/// is never made from such an ask, since it lets every box of the repository push.
+///
+/// What would make it fail: `answer_by_pairs` granting the ask in full; `decide_for_pair` taking it.
+#[test]
+fn a_pair_grant_answers_an_ask_for_reading_with_reading_only() {
+    let (_lock, home, mut env) = fresh_home();
+    let _warden = crate::testutil::no_warden();
+    env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+    identity_with(
+        &home,
+        &[("own", &[OWN], false), ("lib-read", &[LIB], true)],
+        false,
+    );
+    let reading = ask("20261227-130000-1", true);
+    let why = decide_for_pair(&reading).expect_err("a standing grant from an ask for reading");
+    assert!(why.contains("asked to read a/lib only"), "{why}");
+    assert!(pair_grants().is_empty() && grants().is_empty());
+
+    record_pair(OWN, LIB).unwrap();
+    let granted = answer_by_pairs();
+    assert_eq!(
+        granted
+            .iter()
+            .map(|(_, said)| said.as_str())
+            .collect::<Vec<_>>(),
+        ["a-one-main may read a/lib: you allowed every box of a/one to push there"]
+    );
+    assert_eq!(
+        grants().iter().map(|g| g.reads_only).collect::<Vec<_>>(),
+        [true]
+    );
+}
+
+/// Everything in [`BOX`]'s inbox.
+fn inbox_text(home: &std::path::Path) -> String {
+    let mut all = String::new();
+    for entry in std::fs::read_dir(home.join(format!("boxes/{BOX}/inbox")))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        all += &std::fs::read_to_string(entry.path()).unwrap_or_default();
+    }
+    all
+}
+
+/// **The skein before this one, put back, finds no grant and no granted request where a box was let
+/// read only**, so it gives that box nothing there rather than a token to push. It is read here as
+/// that version's own types read it: with no field for reading only.
+///
+/// What would make it fail: the grant or the answer stored as an ordinary one with a field added,
+/// which that version passes over.
+#[test]
+fn the_version_before_finds_neither_a_grant_nor_a_granted_request_for_reading_only() {
+    #[derive(serde::Deserialize)]
+    struct GrantBefore {
+        #[serde(rename = "box", default)]
+        box_name: String,
+        #[serde(default)]
+        repo: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct RequestBefore {
+        repo: String,
+        state: String,
+    }
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    github.now().app_on = vec![OWN, LIB];
+    identity_with(&home, &[], true);
+    decide(&ask("20261227-110000-1", true), true, None).unwrap();
+    assert_eq!(grants().len(), 1);
+
+    let before: Vec<GrantBefore> =
+        serde_json::from_str(&std::fs::read_to_string(grants_path()).unwrap()).unwrap();
+    assert!(
+        !before.iter().any(|g| g.repo == LIB || g.box_name == BOX),
+        "it would give the box a token to push"
+    );
+    let answered = decision_path(&Name::new(BOX).unwrap(), "20261227-110000-1");
+    let before: RequestBefore =
+        serde_json::from_str(&std::fs::read_to_string(answered.unwrap()).unwrap()).unwrap();
+    assert_eq!(
+        (before.repo.as_str(), before.state.as_str()),
+        (LIB, "denied")
+    );
+    // This version reads its own back as granted.
+    let ours = shown();
+    assert!(ours[0].given_reads_only, "{:?}", ours[0].state);
+}
+
+/// **A token is stored for reading only once GitHub has said that it cannot push**, and one that is
+/// stored to push with stays as it is.
+///
+/// What would make it fail: any of the refusals below saved; a refusal naming no way out; the
+/// token to push with turned into one for reading, which stops its boxes pushing.
+#[test]
+fn a_token_is_stored_for_reading_only_when_github_says_it_cannot_push() {
+    let (_lock, home, mut env) = fresh_home();
+    let _hold = crate::github::HoldClear::new();
+    let _warden = crate::testutil::no_warden();
+    let github = GitHub::start();
+    env.set("SKEIN_GITHUB_API", &github.1);
+    identity_with(&home, &[("own", &[OWN], false)], false);
+    let new = secret("new");
+    let save = |id: &str, token: &str| {
+        save_reading_token(Some("me"), id, "lib", &[LIB.to_string()], Some(token))
+            .map_err(|r| r.why)
+    };
+    let refused = |what: &str| {
+        let why = save("lib", &new).expect_err(what);
+        assert!(why.contains("Contents: Read-only"), "{what}: {why}");
+        assert!(reading_credentials().is_empty(), "{what}: saved");
+        assert!(!credential_has_token("lib"), "{what}: its token was kept");
+        why
+    };
+    refused("a token that cannot read it");
+    github.now().reads = vec![(LIB, new.clone())];
+    github.now().pushes = vec![(LIB, new.clone())];
+    assert!(refused("one that can push").contains("it can push to a/lib"));
+    github.now().archived = vec![LIB];
+    assert!(refused("an archived repository").contains("archived"));
+    github.now().archived.clear();
+    github.now().pushes = vec![("a/other", new.clone())];
+    assert!(refused("one that can push elsewhere").contains("a/other"));
+    github.now().pushes.clear();
+    github.now().down = true;
+    refused("GitHub out of reach");
+    github.now().down = false;
+    save("lib", &["ghp", "skein-test"].join("_")).expect_err("a classic token");
+
+    save("lib", &new).expect("one that only reads");
+    assert_eq!(reading_credentials().len(), 1);
+    // It is no token to push with, for its own repository's boxes or a grant's.
+    assert!(!write_credentials().iter().any(|c| c.id == "lib"));
+    let why = save("own", &new).expect_err("the token to push with became one for reading");
+    assert!(why.contains("another name"), "{why}");
+    assert!(write_credentials().iter().any(|c| c.id == "own"));
+}
+
+/// **A card says why reading only is not possible before it is pressed, with the step, and pressing
+/// it says the same.**
+///
+/// What would make it fail: `read_blocked` not set on a pending request, or set where a token can
+/// serve it; [`decide_giving`] recording a grant that nothing can serve.
+#[test]
+fn a_pending_ask_says_why_reading_only_is_not_possible_and_is_refused_it() {
+    let (_lock, home, mut env) = fresh_home();
+    let _warden = crate::testutil::no_warden();
+    env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+    let wide: Stored = ("own", &[OWN, LIB], false);
+    let own: Stored = ("own", &[OWN], false);
+    let reading: Stored = ("lib-read", &[LIB], true);
+    let req = ask("20261227-120000-1", false);
+    let blocked = || shown()[0].read_blocked.clone();
+
+    identity_with(&home, &[own], false);
+    assert!(
+        blocked().contains("Personal has no token for reading a/lib")
+            && blocked().contains("Contents: Read-only on a/lib"),
+        "{}",
+        blocked()
+    );
+    let why = decide_giving(&req, true, None, Some(true)).expect_err("granted with no token");
+    assert_eq!(why, blocked());
+    assert!(grants().is_empty());
+
+    identity_with(&home, &[wide, reading], false);
+    assert!(
+        blocked().contains("The token this box holds for a/one can push to a/lib too"),
+        "{}",
+        blocked()
+    );
+    identity_with(&home, &[own, reading], false);
+    assert_eq!(blocked(), "");
+    decide_giving(&req, true, None, Some(true)).expect("a token serves it");
+}

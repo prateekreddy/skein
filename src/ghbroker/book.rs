@@ -4,7 +4,7 @@
 //! **Two halves, one per side of the wall.**
 //!
 //! * **In the box**, `git-tokens/` keeps exactly the layout the credential helper and the `gh` shim
-//!   already read (`<owner>%2F<name>`, `read/<owner>`, `read/_any`), and each file holds a
+//!   already read (`<owner>%2F<name>`, `read/<owner>%2F<name>`, `read/<owner>`, `read/_any`), and each file holds a
 //!   placeholder instead of a token: [`PREFIX`] and 64 hex characters from the kernel. Neither the
 //!   helper nor the shim changes; what they hand git and gh is now worthless anywhere but the broker.
 //! * **Outside every box**, under `private/ghbroker/boxes/<box>/`, the real token for each of those
@@ -34,7 +34,8 @@ pub const PREFIX: &str = "skein_ph_";
 /// What a placeholder may be swapped in for: the repository, owner or reach its file was placed for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Scope {
-    /// A write token for one repository, `owner/name` in lower case.
+    /// A token for one repository, `owner/name` in lower case: one to push with, or one that only
+    /// reads. Which it is, GitHub holds the token to; the broker sends the one that was placed.
     Repo(String),
     /// A read token for one owner's installation, lower case.
     Owner(String),
@@ -234,6 +235,11 @@ fn scope_of(rel: &Path) -> Option<Scope> {
     let text = rel.to_str()?;
     match text.strip_prefix("read/") {
         Some("_any") => Some(Scope::Any),
+        // Placed for one repository the box may only read, so it is worth that one and not all of
+        // its owner's.
+        Some(one) if one.contains("%2F") => {
+            Some(Scope::Repo(one.replace("%2F", "/").to_ascii_lowercase()))
+        }
         Some(owner) => Some(Scope::Owner(owner.to_ascii_lowercase())),
         None => {
             let slug = text.replace("%2F", "/").to_ascii_lowercase();
@@ -344,6 +350,21 @@ mod tests {
             files_under(&real_tokens(&home, &a)).is_empty(),
             "the token outlived its file"
         );
+    }
+
+    /// A token placed for one repository a box may only read is sent for that one and no other of its
+    /// owner's (SKEIN-2153). What fails it: the file read as an owner's, whose name it begins with.
+    #[test]
+    fn a_token_for_reading_one_repository_is_worth_that_one() {
+        let home = crate::testutil::tempdir();
+        let b = name("alpha");
+        let file = box_tokens(&home, &b).join("read/O%2FLib");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        place(&home, &b, &file, &Secret::new("skein-test-read-lib")).unwrap();
+        let held = std::fs::read_to_string(&file).unwrap();
+        let got = resolve(&home, &b, &held).expect("the placeholder resolves");
+        assert_eq!(got.token.expose(), "skein-test-read-lib");
+        assert_eq!(got.scope, Scope::Repo("o/lib".into()));
     }
 
     /// What fails it: a path that does not read as a listed endpoint allowed, or a repository by

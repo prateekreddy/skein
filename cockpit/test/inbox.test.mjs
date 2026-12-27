@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDialog, inboxDialogAnswers, inboxDecided, inboxItems, inboxKeyChooses, inboxKeyFor, inboxPermission, inboxRecord, inboxRecordUnread, inboxRule,
-  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
+  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxAccessBlocked, inboxAsksFor, inboxWriteBlocked, inboxBoxes, inboxHints, inboxIsNew, inboxSentSays,
   INBOX_STILL_MS, inboxChanged, inboxRefused, inboxStale, inboxLeftSays, inboxSuccessor, inboxPlan, inboxStuck, INBOX_STUCK,
 } from "../src/inbox.mjs";
 
@@ -202,16 +202,64 @@ test("a package's three answers, and a denial never records", () => {
 
 // What would make it fail: "no expiry" sent as anything but 0, which the route reads as no expiry;
 // the pair choice sent without `pair`, which the route would read as this box alone; `pair` sent
-// on any other choice.
-test("write access is granted for an hour, a day, with no expiry or for the pair of repos", () => {
+// on any other choice; a choice that says read only sent without `reads_only`, or one that lets the
+// box push sent with it (SKEIN-2153); reading only not the first key.
+test("access to another repo is granted for reading only, to push for a while or with no expiry, or for the pair of repos", () => {
   const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
   const a = inboxAnswers(item, { id: "w-1", box: "web-main", repo: "acme/docs" });
-  assert.deepEqual(a.choices.map(c => [c.label, c.send.body.approve, c.send.body.hours, c.send.body.pair]), [
-    ["For 1 hour", true, 1, undefined], ["For a day", true, 24, undefined], ["With no expiry", true, 0, undefined],
-    ["Always for this pair of repos", true, 0, true], ["Deny", false, 24, undefined],
+  assert.deepEqual(a.choices.map(c => [c.label, c.send.body.approve, c.send.body.hours, c.send.body.reads_only, c.send.body.pair]), [
+    ["Read only, for a day", true, 24, true, undefined], ["Read only, with no expiry", true, 0, true, undefined],
+    ["Read and push, for 1 hour", true, 1, false, undefined], ["Read and push, for a day", true, 24, false, undefined],
+    ["Read and push, with no expiry", true, 0, false, undefined],
+    ["Always for this pair of repos", true, 0, undefined, true], ["Deny", false, 24, undefined, undefined],
   ]);
+  assert.equal(a.choices[0].note, "It can fetch acme/docs and cannot push to it. 24 hours");
   assert.equal(a.choices[0].send.url, BY_REF);
-  assert.deepEqual(a.choices[3].send.body, { approve: true, hours: 0, pair: true, repo: "acme/docs" });
+  assert.deepEqual(a.choices[5].send.body, { approve: true, hours: 0, pair: true, repo: "acme/docs" });
+});
+
+// SKEIN-2153. What would make it fail: an ask for reading offered a grant to push that does not say
+// it is more than was asked, or the pair choice, which is for pushing; the card not saying which of the
+// two the box asks for.
+test("an ask for reading only is offered reading first, and letting it push as a choice that says it is more", () => {
+  const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
+  const a = inboxAnswers(item, { id: "w-1", box: "web-main", repo: "acme/docs", reads_only: true });
+  assert.deepEqual(a.choices.map(c => [c.label, c.send.body.hours, c.send.body.reads_only]), [
+    ["Read only, for a day", 24, true], ["Read only, with no expiry", 0, true],
+    ["Let it push too, for 1 hour", 1, false], ["Let it push too, for a day", 24, false], ["Deny", 24, undefined],
+  ]);
+  assert.equal(inboxAsksFor(item, { repo: "acme/docs", reads_only: true }), "It asks to read acme/docs, and not to push to it.");
+  assert.equal(inboxAsksFor(item, { repo: "acme/docs" }), "It asks to push to acme/docs.");
+  for (const c of a.choices.slice(2, 4)) assert.match(c.note, /^More than it asked for: it can push to acme\/docs as well/);
+});
+
+// SKEIN-2153. What would make it fail: reading only offered when the host says nothing can serve it,
+// or the reason not on the card; the grants to push withheld for it; reading only withheld because
+// pushing is not possible; "it can only be denied" said while reading only is offered; the one
+// reason that stops both said twice.
+test("a card says before anything is pressed why reading only, or pushing, is not possible, and offers the other", () => {
+  const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
+  const asked = { id: "w-1", box: "web-main", repo: "acme/docs" };
+  const reading = "The one token for acme/docs can push to it.";
+  const noRead = { ...asked, read_blocked: reading };
+  assert.deepEqual(inboxAnswers(item, noRead).choices.map(c => c.label), ["Read and push, for 1 hour",
+    "Read and push, for a day", "Read and push, with no expiry", "Always for this pair of repos", "Deny"]);
+  assert.deepEqual(inboxAccessBlocked(item, noRead).map(b => [b.lab, b.says, b.setting]),
+    [["Why reading only is not possible now", reading, "identities"]]);
+
+  const noPush = { ...asked, blocked: "No write token. Add one.", refusal: { by: "credential", says: "No write token." } };
+  assert.deepEqual(inboxAnswers(item, noPush).choices.map(c => c.label), ["Read only, for a day", "Read only, with no expiry", "Deny"]);
+  const [push, ...more] = inboxAccessBlocked(item, noPush);
+  assert.deepEqual(more, []);
+  assert.equal(push.lab, "Why it cannot be let push yet");
+  assert.match(push.step, /Until then you can let it read only\.$/);
+
+  const neither = { ...noPush, read_blocked: reading };
+  assert.deepEqual(inboxAccessBlocked(item, neither).map(b => b.setting), ["identities", ""], "one way to Settings");
+  assert.match(inboxWriteBlocked(item, neither).step, /Until then it can only be denied\.$/);
+  const nobody = { ...asked, blocked: "No identity.", read_blocked: "No identity.", refusal: { by: "identity", says: "No identity." } };
+  assert.deepEqual(inboxAccessBlocked(item, nobody).map(b => b.lab), ["Why it cannot be granted yet"]);
+  assert.deepEqual(inboxAccessBlocked(item, asked), []);
 });
 
 // A request the host says nothing can serve (`blocked`, and `refusal` in parts, SKEIN-1706).
@@ -225,6 +273,7 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   const noToken = {
     ...asked,
     blocked: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App. Tick acme/docs on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.",
+    read_blocked: "Nothing here can read acme/docs.",
     refusal: { by: "credential", says: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App." },
   };
   const a = inboxAnswers(item, noToken);
@@ -238,6 +287,7 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   const machineOnly = {
     id: "w-2", box: "notes-main", repo: "acme/docs",
     blocked: "notes-main cannot be given write access to acme/docs: notes-main belongs to no GitHub repository, so it has no GitHub identity to act as.",
+    read_blocked: "It has no GitHub identity.",
     refusal: { by: "identity", says: "notes-main cannot be given write access to acme/docs: notes-main belongs to no GitHub repository, so it has no GitHub identity to act as." },
   };
   const [mine] = inboxItems([row("git-write", { id: "w-2", name: "notes-main", headline: "acme/docs" })]);
@@ -252,6 +302,7 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   const unassigned = {
     id: "w-3", box: "web-main", repo: "acme/docs",
     blocked: "web-main cannot be given write access to acme/docs: web-main's own repository acme/web has no GitHub identity, so its boxes have no GitHub access until one is chosen for it. Choose one in the Identity column beside acme/web, under Settings → GitHub identities, then grant this.",
+    read_blocked: "It has no GitHub identity.",
     refusal: { by: "unassigned", says: "web-main cannot be given write access to acme/docs: web-main's own repository acme/web has no GitHub identity, so its boxes have no GitHub access until one is chosen for it." },
   };
   assert.deepEqual(inboxAnswers(item, unassigned).choices.map(c => c.label), ["Deny"]);
@@ -270,7 +321,7 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   assert.equal(inboxWriteBlocked(item, { ...asked, blocked: noToken.blocked }).says, noToken.blocked);
   // And a request with no reason is offered every grant.
   assert.equal(inboxWriteBlocked(item, asked), null);
-  assert.equal(inboxAnswers(item, asked).choices.length, 5);
+  assert.equal(inboxAnswers(item, asked).choices.length, 7);
 });
 
 test("a disk ask is answered from the ask on its row, and a box's dialog only in its terminal", () => {
@@ -304,7 +355,7 @@ test("answered today is today's decisions in the reader's day, newest first", ()
   }, now);
   assert.deepEqual(got.map(x => [x.what, x.text, x.box]), [
     ["Approved", "apt libvips", "c"],
-    ["Denied", "write to acme/docs", "d"],
+    ["Denied", "push to acme/docs", "d"],
     ['Answered "Yes"', "Keep it?", "a"],
   ]);
 });

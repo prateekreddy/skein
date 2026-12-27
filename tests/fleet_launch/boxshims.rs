@@ -263,7 +263,9 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
         "the agent was not told where the ask went, or that retrying is pointless: {said}"
     );
     assert!(
-        said.contains("this box's GitHub helper hands its token only to this box's own repository"),
+        said.contains(
+            "this box's GitHub helper hands a token to push with only to this box's own repository"
+        ),
         "the refusal must describe where the helper hands the token: {said}"
     );
 
@@ -281,7 +283,7 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
     // A shim in front of a shim: one ask, said once, and the push.
     let said = read("nested.err");
     assert_eq!(
-        said.matches("nothing here grants you").count(),
+        said.matches("nothing here lets it push to").count(),
         1,
         "one push through two shims was refused other than once: {said}"
     );

@@ -622,6 +622,108 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
     assert_eq!(in_list("requests", "acme/gone"), "withdrawn");
 }
 
+/// **The owner's answer decides whether a box may push, and the page is told which it was given**
+/// (SKEIN-2153): an ask to push answered with reading only over `POST /api/queue/:ref`, and one to
+/// read approved by an answer that does not say which. A token sent to be stored for reading is not
+/// stored while GitHub cannot say that it cannot push.
+///
+/// What would make it fail: the route dropping `reads_only` from an answer (the first grant is one to
+/// push), or reading its absence as "to push" (the second is); `GET /api/fleet/git-grants` not saying
+/// it of a grant or of a token; the credential route saving a token for reading as one to push with,
+/// which GitHub out of reach lets through unchecked.
+#[test]
+fn an_answer_for_reading_only_is_a_grant_the_page_shows_as_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = token_home("reading-only");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        br#"[{"id":"web","source":"https://github.com/acme/web.git","store":"/nonexistent","agent":"claude","identity":"me"}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"own","label":"own","repos":["acme/web"]},
+            {"id":"reads","label":"reads","repos":["acme/lib","acme/docs"],"reads_only":true}]}]}"#,
+    )
+    .unwrap();
+    let pats = home.join("private/github-pats");
+    std::fs::create_dir_all(&pats).unwrap();
+    for id in ["own", "reads"] {
+        std::fs::write(pats.join(id), format!("skein-test-{id}")).unwrap();
+        std::fs::set_permissions(pats.join(id), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let outbox = fleet_root_in(&home).join(".skein/outbox/web-main");
+    std::fs::create_dir_all(&outbox).unwrap();
+    std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+    for (id, body) in [
+        (
+            "w-0c000001",
+            serde_json::json!({"repo": "acme/lib", "reason": ""}),
+        ),
+        (
+            "w-0c000002",
+            serde_json::json!({"reads": "acme/docs", "reason": ""}),
+        ),
+    ] {
+        let envelope = serde_json::json!({
+            "schema": 1, "id": id, "kind": "write", "at": "2026-12-27T10:00:00Z", "body": body,
+        });
+        std::fs::write(outbox.join(format!("{id}.json")), envelope.to_string()).unwrap();
+    }
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    for (id, answer) in [
+        (
+            "w-0c000001",
+            &br#"{"approve":true,"hours":24,"reads_only":true,"repo":"acme/lib"}"#[..],
+        ),
+        (
+            "w-0c000002",
+            &br#"{"approve":true,"hours":24,"repo":"acme/docs"}"#[..],
+        ),
+    ] {
+        let (code, raw) = answer_by_ref(&addr, "git-write", id, answer);
+        assert_eq!(code, 200, "{id}: {raw}");
+    }
+    let (code, raw) = http_post(
+        &addr,
+        "/api/fleet/git-credentials",
+        "Content-Type: application/json\r\n",
+        br#"{"id":"new","label":"new","repos":["acme/lib"],"token":"skein-test-new","identity":"me","reads_only":true}"#,
+    );
+    assert_eq!(code, 400, "stored with GitHub out of reach: {raw}");
+    assert!(raw.contains("not saved for reading only"), "{raw}");
+
+    let (code, raw) = http_get(&addr, "/api/fleet/git-grants");
+    assert_eq!(code, 200, "{raw}");
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let shown: serde_json::Value = serde_json::from_str(body).unwrap();
+    let grants = shown["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 2, "{shown}");
+    for g in grants {
+        assert_eq!(g["reads_only"], true, "given to push: {g}");
+    }
+    let tokens: Vec<(&str, bool)> = shown["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].as_str().unwrap(), c["reads_only"] == true))
+        .collect();
+    assert_eq!(tokens, [("own", false), ("reads", true)]);
+}
+
 /// **A standing grant for a pair of repos is withdrawn on its own** (SKEIN-1702), through
 /// `POST /api/fleet/git-pairs/withdraw` as the identities page sends it: that pair leaves the record
 /// and `GET /api/fleet/git-grants`'s `pairs`, the other pair stays, and so does the grant a box was

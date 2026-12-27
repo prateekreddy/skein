@@ -2564,12 +2564,13 @@ function idnCredential(c, detail, now, login) {
       says: "Its tokens are made for one push at a time and last an hour, so nothing of it is stored here. Which repos it covers is chosen where it is installed on GitHub.",
     };
   }
-  if (c.reads_only) {
+  if (c.id === "read") {
     return {
       id: c.id, title: "Read-only token", state: "Reading only, not checked", tone: "dim", token: false, ticks: false, unchecked: true,
       says: "Boxes of this identity read with it and cannot push with it. skein has not asked GitHub about it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
+  if (c.reads_only) return idnReadingToken(c, d, now);
   const named = idnTokenName(c, d);
   const title = named.title;
   const kind = c.kind === "classic" || d.reaches_all ? "Classic" : "Fine-grained";
@@ -2611,6 +2612,29 @@ function idnCredential(c, detail, now, login) {
     covers: `covers ${idnPlural(ticked, "repo")}` };
 }
 
+// A token stored for reading the repos ticked on it and never to push (`gitgate::save_reading_token`):
+// what a box you let read one of them, and not push to it, is given.
+function idnReadingToken(c, d, now) {
+  const repos = c.repos || [];
+  const exp = idnExpiryOf(d, now, repos);
+  const may = `For reading only: skein gives it to a box you let read ${repos.length === 1 ? "the repo" : "one of the repos"} ticked, and to no other. Ticking a repo gives it to no box by itself.`;
+  let state = "Reading only", tone = "ok", says = `${may}${["far", "none", "unread"].includes(exp.level) ? ` ${exp.says}` : ""}`;
+  const more = d.reaches_more || [];
+  if (d.problem) {
+    state = "Cannot be used"; tone = "bad"; says = `This token ${d.problem}.`;
+  } else if (d.has_token === false) {
+    state = "No token stored"; tone = "bad"; says = "Its repos are ticked and no token is stored for them. Replace token stores one.";
+  } else if (d.reaches_all || more.length) {
+    state = "It can push"; tone = "bad";
+    says = `GitHub lets this token push to ${d.reaches_all ? "every repo its account can push to" : more.join(", ")}, so skein gives it to no box. Replace it with a fine-grained token with Contents: Read-only.`;
+  } else if (exp.level === "expired" || exp.level === "soon") {
+    state = exp.state; tone = exp.tone;
+    says = exp.level === "expired" ? "It has expired, so boxes cannot read with it. Replace token stores a new one." : `${may} It expires soon: ${idnShortDate(exp.at, now)}.`;
+  }
+  return { id: c.id, title: idnTokenName(c, d).title, state, tone, says, link: null, token: true, ticks: true, reading: true, kind: "Fine-grained",
+    label: (d.label || "").trim(), covers: `reads ${idnPlural(repos.length, "repo")}` };
+}
+
 // The identities, each as one line: who it commits as, what it holds, how many repos use it, and
 // the worst state among its credentials. `filter` keeps an identity whose name, login or committer
 // holds it, one with a token whose name holds it, and one a repo in skein uses whose name or
@@ -2642,7 +2666,7 @@ function idnRows(grants, repos, filter, now) {
       tone: !creds.length || creds.every(c => c.unchecked) ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
       creds,
       // What else the filter reads: each token's names, and each repo using it.
-      also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.reads_only || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
+      also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.id === "read" || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
         ...mine.flatMap(r => [r.id, r.slug || ""])].filter(Boolean),
     };
   }).filter(r => !q || [r.name, r.id, r.login, r.who, ...r.also].some(s => String(s).toLowerCase().includes(q)));
@@ -2666,6 +2690,12 @@ function idnTicks(c, detail, listing, repos, boxes, query, page, owner) {
   };
   for (const s of ticked) put(s, true);
   for (const s of d.reaches_more || []) put(s, true);
+  // One for reading only is not among the tokens GitHub was asked what they reach. Every repo known
+  // here is offered, and GitHub is asked about one as it is ticked.
+  if (c.reads_only) {
+    for (const r of repos || []) if (r.slug) put(r.slug, true);
+    for (const r of (listing && listing.repos) || []) put(r.slug, true);
+  }
   for (const r of (listing && listing.repos) || []) {
     // Every credential that reached it (`gitgate::Reachable::credentials`), so a repo the App
     // reaches too is still this token's to tick.
@@ -2757,8 +2787,8 @@ function idnSlugs(typed) {
 
 // The body that adds a token to identity `identity`, or why it cannot be sent yet. `hasToken` is
 // whether the token field holds anything: the token itself is read from the field when the request
-// is made and nowhere else.
-function idnAddBody({ label = "", repos = [], typed = "", hasToken = false, identity = "" } = {}, taken) {
+// is made and nowhere else. `reading` stores it for reading its repos and never to push.
+function idnAddBody({ label = "", repos = [], typed = "", hasToken = false, identity = "", reading = false } = {}, taken) {
   const id = idnNewId(label, taken);
   if (!id) return { problem: "Give the token a name, so you can tell it from the others later." };
   if (!hasToken) return { problem: "Paste the token." };
@@ -2767,7 +2797,7 @@ function idnAddBody({ label = "", repos = [], typed = "", hasToken = false, iden
   const all = [...repos];
   for (const s of more.slugs) if (!all.some(a => idnSame(a, s))) all.push(s);
   if (!all.length) return { problem: "Tick at least one repo it is for, or type one as owner/name." };
-  return { body: { id, label: label.trim(), repos: all, ...(identity ? { identity } : {}) } };
+  return { body: { id, label: label.trim(), repos: all, ...(identity ? { identity } : {}), ...(reading ? { reads_only: true } : {}) } };
 }
 
 // The body that makes an identity (`was` absent) or edits one, or why it cannot be sent. An edit
@@ -2808,10 +2838,10 @@ function idnApp(id, grants) {
 // The read-only token (SKEIN-1728): one per machine, optional, kept by `POST
 // /api/fleet/git-read-token` and forgotten by posting it empty. `read_pat_set` says whether one is
 // stored and never what it is; the identity whose boxes read with it is the one whose credentials
-// list it as `reads_only`. `forget` is what is said before it is forgotten.
+// list it as `read`. `forget` is what is said before it is forgotten.
 function idnReadToken(grants) {
   const g = grants || {};
-  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.reads_only));
+  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.id === "read"));
   const name = holder ? (holder.name || "").trim() || holder.id : "";
   if (!g.read_pat_set) {
     return { set: false, state: "None stored", tone: "dim", offer: "Add a read-only token", forget: "",
@@ -2878,6 +2908,11 @@ function idnRemoveArmed(c, typed) {
 // What removing one token takes away, said before it is removed: every box of every repo ticked
 // on this token and on no other token of its identity. `identity` is the identity's own entry.
 function idnRemoval(c, identity, repos, boxes) {
+  if (c.reads_only) {
+    return { lines: [], bare: [], button: "Remove token",
+      says: `Boxes you let read ${(c.repos || []).join(", ")} and not push there stop reading it, unless another token of this identity can. No box loses push access.`,
+      notes: ["The token is deleted from this machine and taken back from every box before this answers. It stays valid on GitHub until you delete it there."] };
+  }
   const others = ((identity && identity.credentials) || []).filter(o => o.id !== c.id && o.kind !== "app" && !o.reads_only);
   const app = ((identity && identity.credentials) || []).some(o => o.kind === "app");
   const only = (c.repos || []).filter(s => !others.some(o => (o.repos || []).some(r => idnSame(r, s))));
@@ -2905,7 +2940,8 @@ function idnRemoval(c, identity, repos, boxes) {
   return { says, lines, notes, bare, button: lines.length ? `Remove it, and ${idnPlural(lines.length, "box", "boxes")} stop${lines.length === 1 ? "s" : ""} pushing` : "Remove token" };
 }
 
-// The write access given to a box for a while, each with how long is left. `expires` is the grant's
+// The access given to a box for a while, each with how long is left, and what the box may do with
+// the repo: read it only, or push to it. `expires` is the grant's
 // own RFC 3339 time, absent for one kept until it is ended.
 function idnGrants(grants, now) {
   return ((grants && grants.grants) || []).map(g => {
@@ -2915,7 +2951,7 @@ function idnGrants(grants, now) {
       const min = Math.round((at - now) / 60000);
       left = min <= 0 ? "Ended; it goes at the next refresh" : min < 90 ? `${min} min left` : min < 2880 ? `${Math.round(min / 60)} h left` : `${Math.round(min / 1440)} days left`;
     }
-    return { box: g.box, repo: g.repo, left };
+    return { box: g.box, repo: g.repo, left, may: g.reads_only ? "may read, and not push to," : "may push to" };
   });
 }
 
@@ -3180,11 +3216,18 @@ function idnProbe(list) {
 
 // What a tick on a token of identity `identity` does for repo `slug` (SKEIN-1986). A box uses only
 // its own repo's identity's tokens, so a tick under another identity changes nothing for a repo in
-// skein until the repo is switched: said, with the switch offered. Null when the tick takes effect,
-// or the repo is not in skein.
-function idnTickEffect(identity, slug, repos, grants) {
+// skein until the repo is switched: said, with the switch offered. A repo that is not in skein has
+// no boxes of its own, and a box of another repo gets nothing by the tick alone: said, with nothing
+// to switch. `reading` is a token for reading only, which goes to no box by a tick either. Null when
+// the tick takes effect.
+function idnTickEffect(identity, slug, repos, grants, reading) {
   const here = (repos || []).find(r => idnSame(r.slug, slug));
-  if (!here || here.identity === identity) return null;
+  if (reading || !here) {
+    const why = reading ? "" : `${slug} is not a repo in skein, so no box gets the token by this alone. `;
+    return { repo: "", to: "", button: "",
+      says: `${why}A box of ${idnIdentityName(grants, identity)} gets it once it asks for ${slug} and you allow it in the Inbox.` };
+  }
+  if (here.identity === identity) return null;
   const mine = idnIdentityName(grants, identity);
   const known = ((grants && grants.identities) || []).some(i => i.id === here.identity);
   return {
@@ -3273,8 +3316,9 @@ const INBOX_KINDS = {
   "package": { tag: "Package", record: "packages", answers: inboxPackageAnswers, decided: ["packages", p =>
     [{ approved: "Approved", installed: "Approved", failed: "Approved", denied: "Denied" }[p.state],
       `${p.kind || "package"} ${(p.packages || []).join(" ")}`.trim()]] },
-  "git-write": { tag: "Write access", record: "writes", answers: inboxWriteAnswers, decided: ["writes", w =>
-    [{ granted: "Allowed", denied: "Denied" }[w.state], `write to ${w.repo || ""}`]] },
+  "git-write": { tag: "Repo access", record: "writes", answers: inboxWriteAnswers, decided: ["writes", w =>
+    [{ granted: "Allowed", denied: "Denied" }[w.state],
+      w.given_reads_only || (w.reads_only && w.state !== "granted") ? `read ${w.repo || ""}, not push to it` : `push to ${w.repo || ""}`]] },
   "disk": { tag: "Disk", answers: inboxDiskAnswers, decided: ["disks", d =>
     [{ approved: "Approved", denied: "Denied" }[d.state], `a disk allowance of ${inboxGb(d.mb)}`]] },
   "permission": { tag: "Permission", answers: inboxPermissionAnswers },
@@ -3725,13 +3769,20 @@ function inboxAnswerSaid(box, posted) {
 
 const INBOX_NO_ANSWERS = { choices: [], reply: false, dismiss: null };
 
-// What follows each grant of write access: hours to the route, where 0 means no expiry, and
-// `pair` for every box of this box's repo that asks for the same one (`gitgate::decide_for_pair`).
+// What follows each grant of access to another repo: hours to the route, where 0 means no expiry;
+// `reads` for reading it and not pushing to it; and `pair` for every box of this box's repo that
+// asks for the same one (`gitgate::decide_for_pair`). Reading only goes first, as the narrowest.
+// `asked` is the kind of ask a grant is offered on, for one that is not on both.
 const INBOX_WRITE_GRANTS = [
-  { hours: 1, label: "For 1 hour", note: "Then the box has to ask again" },
-  { hours: 24, label: "For a day", note: "24 hours, the usual grant" },
-  { hours: 0, label: "With no expiry", note: "Until you revoke it, for this box and this repo" },
-  { hours: 0, pair: true, label: "Always for this pair of repos", note: "Any box of this repo that asks to push there is let in" },
+  { reads: true, hours: 24, label: "Read only, for a day", note: repo => `It can fetch ${repo} and cannot push to it. 24 hours` },
+  { reads: true, hours: 0, label: "Read only, with no expiry", note: repo => `It can fetch ${repo} and cannot push to it, until you end it` },
+  { asked: "push", hours: 1, label: "Read and push, for 1 hour", note: () => "Then the box has to ask again" },
+  { asked: "push", hours: 24, label: "Read and push, for a day", note: () => "24 hours, the usual grant" },
+  { asked: "push", hours: 0, label: "Read and push, with no expiry", note: () => "Until you end it, for this box and this repo" },
+  { asked: "push", hours: 0, pair: true, label: "Always for this pair of repos", note: () => "Any box of this repo that asks to push there is let in" },
+  // More than the box asked for, so it says so.
+  { asked: "read", hours: 1, label: "Let it push too, for 1 hour", note: repo => `More than it asked for: it can push to ${repo} as well` },
+  { asked: "read", hours: 24, label: "Let it push too, for a day", note: repo => `More than it asked for: it can push to ${repo} as well. 24 hours` },
 ];
 
 // The answers an item offers, numbered as the keys that press them, the narrowest yes always first,
@@ -3823,14 +3874,16 @@ function inboxPackageAnswers(_, record, answer) {
   ] };
 }
 function inboxWriteAnswers(item, record, answer) {
-  const shown = { repo: record.repo || "" };
-  const send = (approve, hours, pair = false) => answer({ approve, hours, ...(pair ? { pair } : {}), ...shown });
+  const repo = record.repo || "";
+  const asked = record.reads_only ? "read" : "push";
   // A grant the host says it cannot serve is not offered: the route can only refuse it
-  // (`inboxWriteBlocked` says why, and what to do).
-  const grants = inboxWriteBlocked(item, record) ? [] : INBOX_WRITE_GRANTS;
+  // (`inboxWriteBlocked` and `inboxReadBlocked` say why, and what to do).
+  const cannot = { push: !!inboxWriteBlocked(item, record), read: !!inboxReadBlocked(item, record) };
+  const grants = INBOX_WRITE_GRANTS.filter(g => !cannot[g.reads ? "read" : "push"] && (!g.asked || g.asked === asked));
   return { ...INBOX_NO_ANSWERS, choices: [
-    ...grants.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
-    { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
+    ...grants.map(g => ({ label: g.label, note: g.note(repo),
+      send: answer({ approve: true, hours: g.hours, ...(g.pair ? { pair: true } : { reads_only: !!g.reads }), repo }) })),
+    { label: "Deny", note: "The box gets no access to it", send: answer({ approve: false, hours: 24, repo }) },
   ] };
 }
 function inboxDiskAnswers(item, _, answer) {
@@ -3908,6 +3961,9 @@ function inboxRuleAnswers(item, _, answer) {
 // and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
 // in the Identity column beside it there, or that the owner set to none (`declined`); any other identity's refusal no token fixes, so Deny is all that is
 // left to do.
+//
+// It is about pushing. What stops reading only is `inboxReadBlocked`'s, and while that can be given
+// the item can be answered, so nothing here says it can only be denied.
 function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
   const blocked = String(record.blocked || "").trim();
@@ -3917,9 +3973,10 @@ function inboxWriteBlocked(item, record) {
   // Without the parts, the host's whole sentence, step included, is all there is to show.
   if (!says) return { says: blocked, step: "", setting: "" };
   const repo = record.repo || "that repository";
+  const only = record.read_blocked ? " Until then it can only be denied." : " Until then you can let it read only.";
   if (parts.by === "credential") {
     return { says, setting: "identities",
-      step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this. Until then it can only be denied.` };
+      step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this.${only}` };
   }
   if (parts.by === "unassigned") {
     return { says, setting: "identities",
@@ -3932,7 +3989,40 @@ function inboxWriteBlocked(item, record) {
   if (parts.by === "unread") {
     return { says, setting: "identities", step: "GitHub identities says which file to mend. Once skein can read it, this can be granted." };
   }
-  return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
+  return { says, setting: "", step: record.read_blocked
+    ? "Adding a token does not change this, so denying it is the only answer it can take."
+    : "Adding a token does not change this. You can let it read only." };
+}
+
+// Why a request cannot be granted for reading only now, or null when it can be: the host's sentence,
+// its step included (`gitgate::list` sets `read_blocked` on a pending request). Said before anything
+// is pressed. Null too when nothing about the box can be granted for one and the same reason, which
+// `inboxWriteBlocked` has said already.
+function inboxReadBlocked(item, record) {
+  if (!item || item.source !== "git-write" || !record) return null;
+  const says = String(record.read_blocked || "").trim();
+  return says ? { says, setting: "identities" } : null;
+}
+
+// Which access a box asks for, since its item is headed by the repository alone; "" for any other
+// item, or one whose record has not been read.
+function inboxAsksFor(item, record) {
+  if (!item || item.source !== "git-write" || !record || !record.repo) return "";
+  return record.reads_only ? `It asks to read ${record.repo}, and not to push to it.` : `It asks to push to ${record.repo}.`;
+}
+
+// What a request card says stops it, one line for each: why it cannot be let push, then why it
+// cannot be let read only. A box whose own repo has no identity it can act as is told once.
+function inboxAccessBlocked(item, record) {
+  const push = inboxWriteBlocked(item, record);
+  const read = inboxReadBlocked(item, record);
+  const by = push && record.refusal && record.refusal.by;
+  const once = read && push && by && by !== "credential";
+  return [
+    push && { lab: once ? "Why it cannot be granted yet" : "Why it cannot be let push yet", ...push },
+    // The page both are taken on is offered once.
+    read && !once && { lab: "Why reading only is not possible now", step: "", ...read, setting: push && push.setting ? "" : read.setting },
+  ].filter(Boolean);
 }
 
 // What sends the typed line: the answer to an ask that takes one in the owner's words, or a message

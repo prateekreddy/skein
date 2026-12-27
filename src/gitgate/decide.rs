@@ -68,10 +68,11 @@ pub(super) fn granted_request_ids(box_name: &str, repo: &str) -> Vec<String> {
     let mut ids: Vec<String> = entries
         .flatten()
         .filter_map(|e| {
-            crate::util::read_json_or_why::<Request>(&e.path())
+            crate::util::read_json_or_why::<Decision>(&e.path())
                 .ok()
                 .flatten()
         })
+        .map(|Decision(d)| d)
         .filter(|d| d.state == "granted" && same_repo(&d.repo, repo))
         .filter(|d| decision_path(box_name, &d.id).is_some())
         .map(|d| d.id)
@@ -110,6 +111,12 @@ pub fn token_reason_file(box_name: &crate::util::Name, slug: &str) -> String {
         .into_owned()
 }
 
+/// [`token_file`] for a repository the box may read and not push to
+/// ([`crate::state::access::read_token_path`]).
+pub fn read_token_file(box_name: &crate::util::Name, slug: &str) -> std::path::PathBuf {
+    crate::state::access::read_token_path(&box_tokens_dir(box_name), slug)
+}
+
 // ───────────────────────────── the outbox ─────────────────────────────
 
 /// The kind of the envelope a write request is filed as (`crate::outbox`).
@@ -139,8 +146,8 @@ fn sentence(a: &crate::mailbox::Answers) -> String {
     match a.state.as_str() {
         "received" => {
             format!(
-                "write request {id}, received: it waits for the owner in the Inbox; nothing can \
-                 be pushed to that repository until it is granted"
+                "write request {id}, received: it waits for the owner in the Inbox; this box \
+                 can do no more with that repository until it is granted"
             )
         }
         "withdrawn" => {
@@ -171,11 +178,16 @@ fn sentence(a: &crate::mailbox::Answers) -> String {
     }
 }
 
-/// What a `write` envelope's body holds: the repository, `owner/name`, and the box's reason.
+/// What a `write` envelope's body holds: the repository, `owner/name`, and the box's reason. The
+/// repository is under `repo` when the box asks to push to it, and under `reads` when it asks to
+/// read it only, so the version before reading only, put back, refuses that ask for naming no
+/// repository and never shows it as one to push.
 #[derive(Deserialize)]
 struct Body {
     #[serde(default)]
     repo: String,
+    #[serde(default)]
+    reads: String,
     #[serde(default)]
     reason: String,
 }
@@ -197,10 +209,20 @@ pub fn request_of(
     }
     let body: Body = serde_json::from_value(env.body.clone())
         .map_err(|e| refused(format!("its body is not a write request ({e})")))?;
+    let reads_only = !body.reads.is_empty();
+    if reads_only && !body.repo.is_empty() {
+        return Err(refused(
+            "it names a repository to push to and one to read; ask for each on its own".into(),
+        ));
+    }
     let r = Request {
         id: env.id.clone(),
         box_name: box_name.to_string(),
-        repo: body.repo,
+        repo: match reads_only {
+            true => body.reads,
+            false => body.repo,
+        },
+        reads_only,
         reason: body.reason,
         asked: env.at.clone(),
         state: "pending".into(),
@@ -391,7 +413,8 @@ pub fn list(sandbox: &str) -> Result<Vec<Request>, String> {
 /// time, whatever the box wrote in that field.
 ///
 /// A pending request carries [`token_blocker`]'s answer, so the Grant control can say why pressing
-/// it would fail before anyone presses it. A granted one carries [`shown_access`]: its `state` says
+/// it would fail before anyone presses it, and [`read_refusal`]'s, which says the same of granting
+/// it for reading only. A granted one carries [`shown_access`]: its `state` says
 /// `granted` for ever, and this says whether that is still true. `on_record` is `None` when the
 /// grants file could not be read.
 fn with_blocker(
@@ -407,6 +430,10 @@ fn with_blocker(
     r.refusal = pending
         .then(|| grant_refusal_parts(&r.box_name, &r.repo))
         .flatten();
+    r.read_blocked = pending
+        .then(|| read_refusal(&r.box_name, &r.repo))
+        .flatten()
+        .unwrap_or_default();
     r.access = (r.state == "granted").then(|| shown_access(&r.box_name, &r.repo, on_record, now));
     r
 }
@@ -429,6 +456,7 @@ fn decided_over(asked: Vec<Request>) -> Vec<Request> {
                 asked.decided = host.decided;
                 asked.repo = host.repo;
                 asked.revoked = host.revoked;
+                asked.given_reads_only = host.given_reads_only;
                 asked
             }
             None => {
@@ -454,6 +482,7 @@ fn undecided(mut asked: Request) -> Request {
     asked.state = "pending".into();
     asked.decided = String::new();
     asked.revoked = String::new();
+    asked.given_reads_only = false;
     asked
 }
 
@@ -464,7 +493,7 @@ fn undecided(mut asked: Request) -> Request {
 /// not read.
 fn decision_or_why(box_name: &str, id: &str) -> Result<Option<Request>, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
-    crate::util::read_json_or_why::<Request>(&path)
+    Ok(crate::util::read_json_or_why::<Decision>(&path)?.map(|Decision(r)| r))
 }
 
 /// The answer skein recorded for this request, if there is one — **for the reader**, [`decided_over`].
@@ -506,8 +535,9 @@ pub fn record_revoked(box_name: &str, id: &str, by: Option<&str>) -> Result<Stri
 /// once the box ended it, and `received` until then. `crate::inbox` keeps the inbox equal to these.
 pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
     let mut out: Vec<(crate::mailbox::Answers, String)> =
-        crate::mailbox::records::<Request>("gitgate", box_name)
+        crate::mailbox::records::<Decision>("gitgate", box_name)
             .into_iter()
+            .map(|Decision(r)| r)
             .filter(|r| id_is_nameable(&r.id))
             .filter_map(|r| {
                 let (state, when) = match r.state.as_str() {
@@ -546,10 +576,14 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
     out
 }
 
-/// What a write request asked for, as its answers quote it (SKEIN-1566): write access to its
-/// repository, so an answer read by a session that never saw the ask still says what it answers.
+/// What a write request asked for, as its answers quote it (SKEIN-1566): write or read access to
+/// its repository, so an answer read by a session that never saw the ask still says what it answers.
 pub fn asked_for(r: &Request) -> String {
-    crate::mailbox::one_line_cut(&format!("write access to {}", r.repo))
+    let what = match r.reads_only {
+        true => "read access",
+        false => "write access",
+    };
+    crate::mailbox::one_line_cut(&format!("{what} to {}", r.repo))
 }
 
 /// The answer the box is told of the owner's decision on write request `r` in `state`, from its
@@ -557,12 +591,26 @@ pub fn asked_for(r: &Request) -> String {
 /// revocation is never late: it ends a grant, whenever it comes. [`decide`], the revocation
 /// (`grants::revoke`) and [`recorded_answers`] all make it here, so the pass that keeps an inbox
 /// finds the answer they sent and never tells it twice.
+///
+/// **A grant that is for reading only says so**, and so does one to push that was asked for as
+/// reading only: the box is told which it was given, and not left to find out from a push.
 pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Answers {
     crate::mailbox::Answers {
         by,
         question: Some(asked_for(r)),
         late: r.late && state != "revoked",
-        why: (state == "refused").then(|| r.why.clone()),
+        why: match state {
+            "refused" => Some(r.why.clone()),
+            "granted" if r.given_reads_only => Some(format!(
+                "for reading only. This box can fetch {} and cannot push to it",
+                r.repo
+            )),
+            "granted" if r.reads_only => Some(format!(
+                "this box can push to {} as well as fetch it",
+                r.repo
+            )),
+            _ => None,
+        },
         ..crate::mailbox::answers_to(KIND, &r.id, state)
     }
 }
@@ -572,7 +620,7 @@ pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Ans
 fn commit_decision(path: &std::path::Path, req: &Request) -> Result<bool, String> {
     let dir = path.parent().ok_or("no decisions directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    let body = serde_json::to_vec_pretty(req).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec_pretty(&Decision(req.clone())).map_err(|e| e.to_string())?;
     crate::util::write_once(path, dir, &body)
 }
 
@@ -597,7 +645,7 @@ pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
     let dir = path.parent().ok_or("no decisions directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    let body = serde_json::to_vec_pretty(req).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec_pretty(&Decision(req.clone())).map_err(|e| e.to_string())?;
     crate::util::write_atomic(path, dir, &body)
 }
 
@@ -621,13 +669,30 @@ fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
 /// quietly re-recorded it with a fresh expiry. Changing one's mind about an approval is
 /// [`revoke`], which acts on the grant itself; a second answer here is refused, and so is one where
 /// skein cannot read whether there was a first.
+///
+/// Approved so, a request is given what it asked for: to push, or to read only. Giving the other is
+/// [`decide_giving`].
 pub fn decide(rendered: &Request, approve: bool, hours: Option<i64>) -> Result<Request, String> {
+    decide_giving(rendered, approve, hours, None)
+}
+
+/// [`decide`], with what an approval gives: `reads_only` for reading only or to push as well, and
+/// `None` for what the box asked for. **So a request for reading is never granted in full unless
+/// the answer says so.**
+pub fn decide_giving(
+    rendered: &Request,
+    approve: bool,
+    hours: Option<i64>,
+    reads_only: Option<bool>,
+) -> Result<Request, String> {
     if let Some(why) = rendered.problem() {
         return Err(format!("refusing to act on this request: {why}"));
     }
     let name = crate::util::Name::checked(&rendered.box_name)?;
     copy_every_box();
-    crate::outbox::with_requests_lock(&name, || decide_locked(&name, rendered, approve, hours))
+    crate::outbox::with_requests_lock(&name, || {
+        decide_locked(&name, rendered, approve, hours, reads_only)
+    })
 }
 
 /// [`decide`], under the box's copy lock: the copy that stands for `rendered`, then the answer.
@@ -636,6 +701,7 @@ fn decide_locked(
     rendered: &Request,
     approve: bool,
     hours: Option<i64>,
+    reads_only: Option<bool>,
 ) -> Result<Request, String> {
     let current = copied_requests(name.as_str())
         .into_iter()
@@ -683,18 +749,24 @@ fn decide_locked(
     // saying it had no token. So the request stays waiting, nothing is recorded and no answer is
     // sent, and the refusal says what to store. A configured App counts as "may work" without
     // asking GitHub; whether it is installed there is the refresher's to find out and record.
+    let given_reads_only = approve && reads_only.unwrap_or(current.reads_only);
     if approve {
-        if let Some(why) = grant_refusal(&current.box_name, &current.repo) {
+        let refusal = match given_reads_only {
+            true => read_refusal(&current.box_name, &current.repo),
+            false => grant_refusal(&current.box_name, &current.repo),
+        };
+        if let Some(why) = refusal {
             return Err(why);
         }
     }
     let state = if approve { "granted" } else { "denied" };
+    let mut done = current.clone();
+    done.given_reads_only = given_reads_only;
     // The grant first, because it is what skein acts on: an answer recorded as granted with no
     // grant behind it would be a row telling its owner something that is not true.
     if approve {
-        record(&current, hours)?;
+        record(&done, hours)?;
     }
-    let mut done = current.clone();
     done.state = state.into();
     done.decided = chrono::Utc::now().to_rfc3339();
     done.late =
@@ -747,7 +819,8 @@ fn decide_locked(
 /// Refused, with nothing recorded, for a box with no GitHub repository of its own: there is no pair
 /// to name. Otherwise it is [`decide`], every refusal of which stands, and then the pair; a pair
 /// that could not be recorded after the box's grant was is said in the error, since the grant
-/// stands and only the next box's ask will not be answered for it.
+/// stands and only the next box's ask will not be answered for it. A standing grant is one to push,
+/// so a request for reading only is refused one.
 pub fn decide_for_pair(rendered: &Request) -> Result<Request, String> {
     let from = box_repo_slug(&rendered.box_name);
     if from.is_empty() {
@@ -755,6 +828,18 @@ pub fn decide_for_pair(rendered: &Request) -> Result<Request, String> {
             "{} has no GitHub repository of its own, so there is no pair of repositories to allow. \
              Grant it for this box instead.",
             rendered.box_name
+        ));
+    }
+    // Copied first, as [`decide`] does: skein's copy may not have it yet.
+    copy_every_box();
+    if copied_requests(&rendered.box_name)
+        .iter()
+        .any(|r| r.id == rendered.id && r.reads_only)
+    {
+        return Err(format!(
+            "{} asked to read {} only, and a standing grant for a pair of repositories lets boxes \
+             push. Grant this one for reading, or let it push too.",
+            rendered.box_name, rendered.repo
         ));
     }
     let done = decide(rendered, true, None)?;
@@ -769,8 +854,8 @@ pub fn decide_for_pair(rendered: &Request) -> Result<Request, String> {
 }
 
 /// **Answer every waiting request a [`PairGrant`] covers**, as the owner said to: a box whose own
-/// repository has a pair to the repository it asks for is granted it, with no expiry, through
-/// [`decide`] — so it is told `granted` in its inbox and its token is placed as for any grant. What
+/// repository has a pair to the repository it asks for is granted what it asks for, to push or to
+/// read only, with no expiry, through [`decide`] — so it is told `granted` in its inbox and its token is placed as for any grant. What
 /// was granted, one line each, for the log; the boxes that were, for the token refresher.
 ///
 /// Reads the queue and the host's answers off the host, as [`list`] does, without the sandbox. A
@@ -801,8 +886,14 @@ pub fn answer_by_pairs() -> Vec<(String, String)> {
             Some((
                 r.box_name.clone(),
                 format!(
-                    "{} may push to {}: you allowed every box of {} to",
-                    r.box_name, r.repo, pair.from
+                    "{} may {} {}: you allowed every box of {} to push there",
+                    r.box_name,
+                    match r.reads_only {
+                        true => "read",
+                        false => "push to",
+                    },
+                    r.repo,
+                    pair.from
                 ),
             ))
         })
@@ -884,13 +975,15 @@ pub fn fleet_requests() -> Vec<Request> {
     list(&crate::place::fleet_sandbox()).unwrap_or_default()
 }
 
-/// Approve or deny a request. `hours` is `None` for a grant that never expires.
+/// Approve or deny a request. `hours` is `None` for a grant that never expires, and `reads_only`
+/// is [`decide_giving`]'s.
 pub fn fleet_decide(
     rendered: &Request,
     approve: bool,
     hours: Option<i64>,
+    reads_only: Option<bool>,
 ) -> Result<Request, String> {
-    decide(rendered, approve, hours)
+    decide_giving(rendered, approve, hours, reads_only)
 }
 
 /// [`decide_for_pair`] in the fleet's sandbox.
@@ -1105,7 +1198,7 @@ mod tests {
         );
         assert_eq!(
             granted[0].1,
-            "web-two may push to acme/docs: you allowed every box of acme/web to"
+            "web-two may push to acme/docs: you allowed every box of acme/web to push there"
         );
         let held: Vec<(String, String)> =
             grants().into_iter().map(|g| (g.box_name, g.repo)).collect();

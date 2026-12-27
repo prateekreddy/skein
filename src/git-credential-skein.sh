@@ -14,6 +14,8 @@
 #     scoped to that ONE repository, with write. Placed by the host for the box's own repo, and for
 #     any repo its owner has granted in the cockpit. Refreshed before it expires; never minted here,
 #     because that would need the App's private key, which no box will ever hold.
+#   * $SKEIN_GIT_TOKENS/read/<owner>%2F<name> — a token that reads that ONE repository and cannot
+#     push to it, for one its owner granted for reading only.
 #   * $SKEIN_GIT_TOKENS/read/<owner> — a read-only installation token, everything the App is
 #     installed on for that owner. One file per owner, because an installation token belongs to one
 #     installation. The default answer for a repo with no write file.
@@ -88,6 +90,7 @@ skein_file() {
 #   <owner>%2F<name>  write, this repository alone. Matches `gitgate::token_file` — the slash is
 #                     encoded so a repository name can never become a directory, nor address a file
 #                     outside the box's own token directory.
+#   read/<owner>%2F<name>  read-only, this repository alone: `state::access::read_token_path`.
 #   read/<owner>      read-only across everything the App is installed on for that owner. One file
 #                     per owner because an installation token belongs to exactly one installation,
 #                     so a personal account and an org are two tokens, not one.
@@ -97,6 +100,7 @@ token=''
 write="$(skein_file "$SKEIN_GIT_TOKENS" "${owner}%2F${name}")"
 for candidate in \
   "$write" \
+  "$(skein_file "$SKEIN_GIT_TOKENS/read" "${owner}%2F${name}")" \
   "$(skein_file "$SKEIN_GIT_TOKENS/read" "$owner")" \
   "${SKEIN_GIT_TOKENS}/read/_any"
 do
@@ -158,9 +162,21 @@ if [ -n "$why" ]; then
   printf 'skein: this box was granted write access to %s/%s, but skein has no token to give it: %s. Asking for access again will not help; ask the person to tick %s/%s on a token of the identity this box acts as, or add one, in the cockpit under Settings → GitHub identities.\n' \
     "$owner" "$name" "$why" "$owner" "$name" >&2
 fi
+# **What to do names only what gives this box a token**: asking for the repository, and the owner's
+# answer. A repository added in the cockpit, or ticked on a token, gives boxes of its own a token
+# and this one nothing. Reading goes first, since a clone or a submodule needs no more.
 if [ -z "$token" ]; then
   [ -n "$why" ] && exit 0
-  printf 'skein: this box has no GitHub token for %s/%s, so git and gh cannot sign in to it. To reach it, ask the person to add %s/%s as a repo in the cockpit, or to tick it on a token of the identity this box acts as, under Settings → GitHub identities.\n' \
+  # Granted for reading only, with no token to read it with: the host's line, a whole sentence with
+  # its own step, in the same place under `read/` (`state::access::read_reason_path`).
+  reason="$(skein_file "$SKEIN_GIT_TOKENS/why/read" "${owner}%2F${name}")"
+  [ -r "$reason" ] && why="$(head -n 1 "$reason" 2>/dev/null)"
+  if [ -n "$why" ]; then
+    printf 'skein: this box was granted %s/%s for reading only, but skein has no token to give it: %s Asking for access again will not help.\n' \
+      "$owner" "$name" "$why" >&2
+    exit 0
+  fi
+  printf 'skein: this box has no GitHub token for %s/%s, so git and gh cannot sign in to it. To fetch it, ask the owner with skein_request_write and reading_only true; to push to it as well, leave reading_only out. The token comes when the owner allows it. Adding %s/%s as a repo in the cockpit, or ticking it on a token, does not give this box access.\n' \
     "$owner" "$name" "$owner" "$name" >&2
   exit 0
 fi

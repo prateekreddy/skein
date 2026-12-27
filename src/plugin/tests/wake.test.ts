@@ -623,6 +623,9 @@ test("a decision on a package, write or disk request quotes what it asked, and a
   b.files.set(`${INBOX}/answer.package.p-1.installed.json`, answer('package', 'p-1', 'installed', 'apt jq', true))
   b.files.set(`${INBOX}/answer.write.w-1.granted.json`, answer('write', 'w-1', 'granted', 'write access to acme/web', true))
   b.files.set(`${INBOX}/answer.disk.d-1.denied.json`, answer('disk', 'd-1', 'denied', 'a disk allowance of 20g'))
+  // One granted for reading only says so (SKEIN-2153): told without it, the agent goes on to push.
+  b.files.set(`${INBOX}/answer.write.w-2.granted.json`, owner({ request: 'w-2', queue: 'write', state: 'granted',
+    question: 'write access to acme/lib', why: 'for reading only. This box can fetch acme/lib and cannot push to it' }))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([
@@ -630,6 +633,7 @@ test("a decision on a package, write or disk request quotes what it asked, and a
       "skein: the owner denied your disk ask d-1, \"a disk allowance of 20g\", at 2026-11-02T12:00:00Z, which left this box's disk allowance as it was.",
       'skein: skein installed what your package request p-1 asked for: "apt jq". It came after the turn or session that asked it had ended: check it still applies before acting on it.',
       'skein: the owner granted your write request w-1, "write access to acme/web". It came after the turn or session that asked it had ended: check it still applies before acting on it.',
+      'skein: the owner granted your write request w-2, "write access to acme/lib": for reading only. This box can fetch acme/lib and cannot push to it.',
     ].join('\n'),
   ])
 })

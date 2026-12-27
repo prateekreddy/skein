@@ -48,19 +48,27 @@ pub fn grants_on_record() -> Option<Vec<Grant>> {
 /// Add a grant, replacing any earlier one for the same box and repository.
 ///
 /// Replacing rather than appending: re-approving after an expiry is the common case, and two records
-/// for one pair would leave [`access`] answering from whichever happened to be first.
+/// for one pair would leave [`access`] answering from whichever happened to be first. **Of either
+/// kind**: a grant to push takes the place of one for reading only, so withdrawing it leaves the box
+/// with neither. An entry with no box is what the version before reading only leaves of one, and is
+/// dropped.
 pub fn merged(mut all: Vec<Grant>, next: Grant) -> Vec<Grant> {
-    all.retain(|g| !(g.box_name == next.box_name && same_repo(&g.repo, &next.repo)));
+    all.retain(|g| {
+        !g.box_name.is_empty() && !(g.box_name == next.box_name && same_repo(&g.repo, &next.repo))
+    });
     all.push(next);
     all.sort_by(|a, b| a.box_name.cmp(&b.box_name).then(a.repo.cmp(&b.repo)));
     all
 }
 
+/// Record the grant `req` was given: to push, or for reading only when its decision says so
+/// ([`Request::given_reads_only`]).
 pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
     let now = chrono::Utc::now();
     let grant = Grant {
         box_name: req.box_name.clone(),
         repo: req.repo.clone(),
+        reads_only: req.given_reads_only,
         made: crate::state::declared::made(&crate::config::skein_home(), &req.box_name),
         granted: now.to_rfc3339(),
         expires: match hours {
@@ -86,8 +94,8 @@ pub fn grants_unread() -> Option<Unread> {
     let why = crate::state::access::read_grants(&grants_path()).err()?;
     Some(Unread {
         says: format!(
-            "skein cannot read the write access you gave to boxes ({why}). Until it can, no box \
-             can push to another repo by it"
+            "skein cannot read the access you gave to boxes ({why}). Until it can, no box can \
+             reach another repo by it"
         ),
         fix:
             "make that file readable by the user skein runs as (owned by it, mode 600), or if its \

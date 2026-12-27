@@ -114,6 +114,8 @@ mod host;
 mod identities;
 mod listing;
 mod mint;
+#[cfg(test)]
+mod reading_tests;
 mod request;
 mod scope;
 #[cfg(test)]

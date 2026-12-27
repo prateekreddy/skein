@@ -42,9 +42,11 @@ const ask = (id, over = {}) => ({
   const shown = { repo: "acme/thing" };
   const url = "/api/queue/t3ust";
   check("each answer sends that box's repository by its row's ref, not another box's request with the same id", sends, [
-    ["For 1 hour", url, { approve: true, hours: 1, ...shown }],
-    ["For a day", url, { approve: true, hours: 24, ...shown }],
-    ["With no expiry", url, { approve: true, hours: 0, ...shown }],
+    ["Read only, for a day", url, { approve: true, hours: 24, reads_only: true, ...shown }],
+    ["Read only, with no expiry", url, { approve: true, hours: 0, reads_only: true, ...shown }],
+    ["Read and push, for 1 hour", url, { approve: true, hours: 1, reads_only: false, ...shown }],
+    ["Read and push, for a day", url, { approve: true, hours: 24, reads_only: false, ...shown }],
+    ["Read and push, with no expiry", url, { approve: true, hours: 0, reads_only: false, ...shown }],
     ["Always for this pair of repos", url, { approve: true, hours: 0, pair: true, ...shown }],
     ["Deny", url, { approve: false, hours: 24, ...shown }],
   ]);
@@ -62,12 +64,12 @@ const ask = (id, over = {}) => ({
   const row = { source: "git-write", need: "you", name: "web-main", id: "a", headline: "acme/thing", state: "waiting", ref: "k7m2p" };
   const item = inboxItems([row])[0];
   const blocked = ask("a", { blocked: `${why} Tick acme/thing on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
-    refusal: { by: "credential", says: why } });
+    read_blocked: "No token here can read it.", refusal: { by: "credential", says: why } });
   const offered = inboxAnswers(item, blocked).choices;
   check("a request that cannot be granted yet offers only Deny", offered.map(c => c.label), ["Deny"]);
   check("which denies", offered[0].send.body.approve, false);
   check("and shows why", inboxWriteBlocked(item, blocked).says, why);
-  check("an ordinary request is offered its grants", inboxAnswers(item, ask("a")).choices.length, 5);
+  check("an ordinary request is offered its grants", inboxAnswers(item, ask("a")).choices.length, 7);
 
 }
 

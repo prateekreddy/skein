@@ -122,7 +122,7 @@ pub(crate) fn writes(asked: Vec<crate::gitgate::Request>) -> Vec<Waiting> {
         .into_iter()
         .filter(|r| r.is_pending())
         .map(|r| Waiting {
-            says: reply::says_write(&r.box_name, &r.repo),
+            says: reply::says_write(&r.box_name, &r.repo, r.reads_only),
             headline: r.repo,
             since: r.asked.clone(),
             url: "/#gitq".into(),

@@ -377,7 +377,7 @@ const QUEUES = new Map<string, { what: (id: string, a: Partial<Answers>) => stri
   ['question', { what: (id, a) => `your question ${id}${quoted(a.question)}`, told: toldQuestion }],
   ['disk', { what: id => `your disk ask ${id}`, told: (a, ts) => toldDisk(a.request ?? '', a.state, ts, quoted(a.question)) }],
   ['package', { what: id => `your package request ${id}`, told: a => toldPackage(a.request ?? '', a.state, a.why, quoted(a.question)) }],
-  ['write', { what: id => `your write request ${id}`, told: a => toldWrite(a.request ?? '', a.state, quoted(a.question)) }],
+  ['write', { what: id => `your write request ${id}`, told: a => toldWrite(a.request ?? '', a.state, a.why, quoted(a.question)) }],
   ['envelope', { what: id => `your request ${id}` }],
   ['withdraw', { what: id => `your withdrawal ${id}` }],
 ])
@@ -434,9 +434,11 @@ function toldPackage(id: string, state: string | undefined, why: string | undefi
 }
 
 /** What the agent is told of the owner's answer to its write request (`gitgate::decide`), or null
- * for `revoked`, which ends a grant and is not waited on (SKEIN-1918). */
-function toldWrite(id: string, state: string | undefined, asked: string): string | null {
-  if (state === 'granted') return `skein: the owner granted your write request ${id}${asked}.`
+ * for `revoked`, which ends a grant and is not waited on (SKEIN-1918). `why` on a grant is what it
+ * is for where that is not what was asked: reading only, or pushing too. */
+function toldWrite(id: string, state: string | undefined, why: string | undefined, asked: string): string | null {
+  const given = typeof why === 'string' && why.trim() !== '' ? `: ${why.trim()}` : ''
+  if (state === 'granted') return `skein: the owner granted your write request ${id}${asked}${given}.`
   if (state === 'denied') return `skein: the owner denied your write request ${id}${asked}.`
 
   return null
