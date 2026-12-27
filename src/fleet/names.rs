@@ -215,7 +215,7 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
         }
         held => held.map_err(Refused::Bad)?,
     };
-    // One asked for that has not taken the lock yet: this would take away what it was given.
+    // One asked for whose command has written nothing yet: this would take away what it was given.
     if start_in_progress(key) {
         return Err(Refused::Taken(format!("{key} is already starting.")));
     }

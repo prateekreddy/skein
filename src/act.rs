@@ -202,7 +202,6 @@ fn did_not_start(id: &str, cmd: &Command, e: &std::io::Error) -> String {
 /// being created when the server was restarted died at its next step. A file takes every line whoever
 /// reads it.
 fn transcript() -> std::io::Result<(File, File)> {
-    use std::os::unix::fs::OpenOptionsExt;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let at = std::env::temp_dir().join(format!(
         "skein-act-{}-{}-{}",
@@ -211,11 +210,7 @@ fn transcript() -> std::io::Result<(File, File)> {
         chrono::Utc::now().timestamp_micros(),
     ));
     // Appended to, so that the command's two streams and what it starts write after each other.
-    let write = File::options()
-        .append(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&at)?;
+    let write = File::options().append(true).create_new(true).open(&at)?;
     let read = File::open(&at);
     std::fs::remove_file(&at)?;
     Ok((write, read?))

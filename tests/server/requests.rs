@@ -1318,12 +1318,13 @@ fn a_create_sent_again_keeps_the_branch_and_the_task_the_box_was_given() {
 }
 
 /// **A box being created when the server stops is made all the same, and the next server knows of
-/// it** (SKEIN-2164): its row says starting, a second create of it is refused and takes nothing of the
-/// first's, and it goes on to its end, past what it says on the way there.
+/// it** (SKEIN-2164): its row says starting, another create of it is refused and takes nothing of the
+/// first's, asked for at the same moment or after the restart, and it goes on to its end, past what it
+/// says on the way there.
 ///
 /// The launch is a stand-in that writes the start record as `skein start` does and waits to be told to
 /// go on. What would make it fail: what it says going to a pipe the first server read, which ends it at
-/// its next line; or a create admitted, and the first task replaced, before a start under way is seen.
+/// its next line; or two creates admitted beside each other, the second of which leaves its own task.
 #[test]
 fn a_box_being_created_when_the_server_stops_is_made_and_known_to_the_next() {
     let home = token_home("createcut");
@@ -1381,14 +1382,29 @@ fn a_box_being_created_when_the_server_stops_is_made_and_known_to_the_next() {
         http_post(addr, "/api/boxes/notes-first/create", json, body.as_bytes())
     };
     let kept = || std::fs::read_to_string(at.join("first-tasks/notes-first")).unwrap_or_default();
-    let (code, said) = create(&addr, "count the notes");
-    assert_eq!(code, 202, "{said}");
+    // Asked for many times at once: one is made, on its own task.
+    let asked: Vec<(String, u16)> = std::thread::scope(|all| {
+        let each: Vec<_> = (0..8)
+            .map(|n| {
+                let (create, addr) = (&create, &addr);
+                all.spawn(move || {
+                    let task = format!("count the notes, {n}");
+                    let (code, _) = create(addr, &task);
+                    (task, code)
+                })
+            })
+            .collect();
+        each.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let made: Vec<_> = asked.iter().filter(|(_, code)| *code == 202).collect();
+    assert!(
+        made.len() == 1 && asked.iter().all(|(_, code)| [202, 409].contains(code)),
+        "{asked:?}"
+    );
+    assert_eq!(kept(), made[0].0, "the box has a refused create's task");
     until("the create never began", &|| {
         at.join("starts/notes-first.starting").exists()
     });
-    let (code, said) = create(&addr, "something else");
-    assert!(code == 409 && said.contains("already starting"), "{said}");
-    assert_eq!(kept(), "count the notes", "the second create's task");
     drop(first);
 
     let (_second, addr) = server();
@@ -1398,8 +1414,8 @@ fn a_box_being_created_when_the_server_stops_is_made_and_known_to_the_next() {
         "the next server does not say the box is starting: {rows}"
     );
     let (code, said) = create(&addr, "something else");
-    assert!(code == 409 && said.contains("already starting"), "{said}");
-    assert_eq!(kept(), "count the notes", "the second create's task");
+    assert_eq!(code, 409, "{said}");
+    assert_eq!(kept(), made[0].0, "the box has a refused create's task");
     std::fs::write(at.join("go"), "").unwrap();
     until("the create died with the server that began it", &|| {
         at.join("finished").exists()
