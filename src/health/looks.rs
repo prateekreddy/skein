@@ -250,6 +250,15 @@ pub fn moves() -> u64 {
     MOVES.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Told as [`MOVES`] counts, once what the look found can be read.
+static MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Wait until [`moves`] counts one more. One that nobody was waiting for is told to the next to
+/// ask, so there is one waiter: the event stream's producer.
+pub async fn moved() {
+    MOVED.notified().await
+}
+
 impl Kept {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<&'static str, Last>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -272,10 +281,12 @@ impl Kept {
             Err(_) => was.as_ref().and_then(|w| w.boxes.clone()),
         };
         let now = Last { at, found, boxes };
-        if was.as_ref().map(Last::in_the_inbox) != Some(now.in_the_inbox()) {
-            MOVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
+        let other = was.as_ref().map(Last::in_the_inbox) != Some(now.in_the_inbox());
         kept.insert(look.name, now);
+        if other {
+            MOVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            MOVED.notify_one();
+        }
         ended
     }
 

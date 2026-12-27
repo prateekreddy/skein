@@ -91,7 +91,14 @@ fn start_producing() {
         // no gap — at a client that was already slow.
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
+            tokio::select! {
+                biased;
+                _ = every.tick() => {}
+                _ = inbox.checks_moved(skein::health::moved()) => {
+                    inbox.follow_checks(skein::queue::who_needs_you_from);
+                    continue;
+                }
+            }
             if skein::stream::listeners() == 0 {
                 // An Inbox still being built would be published after the board and the Inbox are
                 // forgotten below: stop at the turn that finds it done.

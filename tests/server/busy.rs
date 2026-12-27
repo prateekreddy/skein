@@ -2,11 +2,11 @@
 //! every three seconds, and a page open. What it does is counted, not timed (SKEIN-2125): reads,
 //! forks and passes come to the same on a slow runner as on a fast one, and CPU does not.
 
-use super::idle::{cpu_ticks, fleet, listen, turn_lines, BOXES, USER_HZ};
+use super::idle::{cpu_ticks, fleet, turn_lines, BOXES, USER_HZ};
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Boxes that change state, each every [`EACH`]: one after another, so that a row has moved at
 /// every turn of the board.
@@ -28,6 +28,76 @@ const FORKS: f64 = 15.0;
 /// Passes a minute of any one loop: the shortest period is two seconds, and a pass more for what
 /// wakes one early.
 const PASSES: u64 = 36;
+
+/// How long after a box's row says what is wrong with it the page's Inbox may say it. A turn of the
+/// board is two seconds, so this is before the next.
+const AFTER_ROW: Duration = Duration::from_secs(1);
+
+/// Inboxes sent a minute.
+const INBOXES: f64 = 45.0;
+
+/// The minute's end, when nothing changes: long enough for eight turns of the board.
+const QUIET: Duration = Duration::from_secs(16);
+
+/// What a page has heard on its stream, and when each piece of it came.
+#[derive(Clone, Default)]
+struct Heard(Arc<Mutex<Pieces>>);
+
+#[derive(Default)]
+struct Pieces {
+    said: String,
+    /// Where each piece ends in `said`, and when it came.
+    ends: Vec<(usize, Instant)>,
+}
+
+impl Heard {
+    /// Listen for as long as the server runs.
+    fn on(addr: &str) -> Heard {
+        let mut page = TcpStream::connect(addr).unwrap();
+        let ask = format!(
+            "GET /api/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\r\n"
+        );
+        page.write_all(ask.as_bytes()).unwrap();
+        let heard = Heard::default();
+        let hears = heard.clone();
+        std::thread::spawn(move || {
+            let mut piece = vec![0u8; 256 * 1024];
+            while let Ok(n @ 1..) = page.read(&mut piece) {
+                let mut held = hears.0.lock().unwrap();
+                held.said.push_str(&String::from_utf8_lossy(&piece[..n]));
+                let end = held.said.len();
+                held.ends.push((end, Instant::now()));
+            }
+        });
+        heard
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().said.len()
+    }
+
+    /// How many Inboxes came after the first `from` bytes.
+    fn inboxes(&self, from: usize) -> usize {
+        let held = self.0.lock().unwrap();
+        held.said[from..].matches("event: queue").count()
+    }
+
+    /// When `words` first came after the first `from` bytes, waited for up to twenty seconds.
+    fn when(&self, words: &str, from: usize) -> Option<Instant> {
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_secs(20) {
+            {
+                let held = self.0.lock().unwrap();
+                if let Some(at) = held.said[from..].find(words) {
+                    let ends = |(end, _): &&(usize, Instant)| *end > from + at;
+                    return held.ends.iter().find(ends).map(|(_, at)| *at);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+}
 
 /// The boxes, and what each says of itself.
 struct Boxes {
@@ -105,12 +175,12 @@ fn reads(pid: u32) -> u64 {
 }
 
 /// **A server with twenty boxes, eight of them at work, reads the fleet twice a turn and no more,
-/// and what a change breaks is in the Inbox at once** (SKEIN-2125).
+/// and what a change breaks is in the page's Inbox before the next turn** (SKEIN-2125, SKEIN-2146).
 ///
 /// What would make it fail: another reading of the fleet on every turn, past [`READS`]; a program
 /// started on each turn, past [`FORKS`]; a loop woken more often than the board turns, past
-/// [`PASSES`]; or a changed row that no longer has the boxes looked at, so that the fault waits for
-/// the look's own minute.
+/// [`PASSES`]; a changed row that no longer has the boxes looked at, or what the look finds sent
+/// only with the next turn, past [`AFTER_ROW`]; or an Inbox sent again with nothing new in it.
 #[test]
 fn a_server_with_busy_boxes_reads_the_fleet_twice_a_turn() {
     if !Path::new("/proc/self/io").exists() {
@@ -155,7 +225,7 @@ fn a_server_with_busy_boxes_reads_the_fleet_twice_a_turn() {
     let pid = child.id();
     let _kid = Kid(child);
     let stop = Arc::new(AtomicBool::new(false));
-    let page = listen(&addr, stop.clone());
+    let page = Heard::on(&addr);
     let work = {
         let (boxes, stop) = (boxes.clone(), stop.clone());
         std::thread::spawn(move || {
@@ -175,12 +245,15 @@ fn a_server_with_busy_boxes_reads_the_fleet_twice_a_turn() {
     std::thread::sleep(WARM);
     let forks = || std::fs::read_to_string(&spawned).unwrap();
     let before = (passes(&addr), reads(pid), forks(), cpu_ticks(pid));
+    let heard = page.len();
     let began = Instant::now();
     std::thread::sleep(WINDOW);
     let minutes = began.elapsed().as_secs_f64() / 60.0;
     let read = (reads(pid) - before.1) as f64 / minutes;
     let ticks = (cpu_ticks(pid) - before.3) as f64;
     let forked = forks()[before.2.len()..].to_string();
+    let inboxes = page.inboxes(heard) as f64 / minutes;
+    let streamed = page.len() - heard;
     let mut passed = passes(&addr);
     for (name, runs) in &mut passed {
         *runs -= before.0.get(name).copied().unwrap_or(0);
@@ -189,30 +262,43 @@ fn a_server_with_busy_boxes_reads_the_fleet_twice_a_turn() {
     // A box of the still ones files its turn under another's name: a fault of the check of the
     // boxes, which a changed row alone has looked at before its minute is up.
     let still = BOXES - 1;
+    let from = page.len();
     boxes.turn(still, "another-box");
-    let broke = Instant::now();
+    let row = page.when(r#""hook_health":"misfiled""#, from);
     let said = format!("so they are refused: {}", boxes.names[still]);
-    let in_the_inbox = loop {
-        if http_get(&addr, "/api/queue").1.contains(&said) {
-            break Some(broke.elapsed());
-        }
-        if broke.elapsed() > Duration::from_secs(20) {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let in_the_inbox = page.when(&said, from);
+    let after_row = in_the_inbox
+        .zip(row)
+        .map(|(inbox, row)| inbox.saturating_duration_since(row));
     stop.store(true, Relaxed);
     work.join().unwrap();
-    let streamed = page.join().unwrap();
+
+    // Nothing changes now, once the last change has been told.
+    std::thread::sleep(Duration::from_secs(5));
+    let (quiet, looks) = (page.len(), passes(&addr)["boxes-check"]);
+    std::thread::sleep(QUIET);
+    let quiet = (page.inboxes(quiet), passes(&addr)["boxes-check"] - looks);
 
     let report = format!(
-        "busy-cost: {read:.0} reads a minute, {:.1}% of a core, {streamed} bytes streamed, the \
-         fault in the Inbox after {in_the_inbox:?}, passes {passed:?}, started {:?}",
+        "busy-cost: {read:.0} reads a minute, {:.1}% of a core, {streamed} bytes and \
+         {inboxes:.0} Inboxes streamed, the fault in the Inbox {after_row:?} after its row, \
+         Inboxes and looks with nothing changed {quiet:?}, passes {passed:?}, started {:?}",
         ticks / USER_HZ / minutes / 60.0 * 100.0,
         forked.lines().collect::<Vec<_>>(),
     );
     eprintln!("{report}");
-    assert!(in_the_inbox.is_some(), "the fault came late: {report}");
+    assert!(
+        after_row.is_some_and(|after| after <= AFTER_ROW),
+        "the fault came late: {report}"
+    );
+    assert!(
+        quiet.0 == 0 && quiet.1 <= 1,
+        "something was sent or looked at with nothing changed: {report}"
+    );
+    assert!(
+        inboxes <= INBOXES,
+        "over {INBOXES} Inboxes a minute: {report}"
+    );
     assert!(
         passed["boxes-check"] >= 10,
         "a changed row has the boxes looked at too seldom: {report}"
