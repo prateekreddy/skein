@@ -62,7 +62,8 @@
 // - `tabDotOf` or `renderBoxHead` drawing "stop" for a box in no list, `fleetSummary` counting an
 //   unread list, or `renderFleet` listing jobs of boxes it has not read: "before the boxes are read,
 //   none is called stopped, missing or absent".
-// - `/api/repos` gone from `NX_STALE`: "a repo list that moved is read again"; `readJson` not
+// - `/api/repos` gone from `NX_STALE`: "a repo list that moved is read again" and "a repo added
+//   elsewhere is listed, and New box offers it, with no reload"; `readJson` not
 //   calling `missedWhileStarting`: "what a starting skein refused is asked again, with no reload".
 // - `takeBoxes` not calling `askRepoLosses` on the first list, or `renderRepo` counting an unread one:
 //   "a repo's page opened before the boxes are read asks what they would lose once they are".
@@ -319,6 +320,16 @@ await check("a repo list that moved is read again", async () => {
   mark = page.reads.length;
   send("stale", { event: "stale", route: "/api/repos" });
   if (!(await until(page, async () => counted(page, mark, "/api/repos") === 1))) throw new Error("the repos were not read");
+});
+await check("a repo added elsewhere is listed, and New box offers it, with no reload", async () => {
+  await page.route("**/api/repos", route => route.fulfill(json([{ id: "notes" }, { id: "papers" }])));
+  try {
+    send("stale", { event: "stale", route: "/api/repos" });
+    if (!(await until(page, async () => (await page.locator("#railbody").innerText()).includes("notes")))) throw new Error("the rail does not list it");
+    await page.evaluate(() => openPalette("new-box"));   // palette.js
+    if (!(await until(page, async () => /notes/.test(await page.locator("#pal").innerText())))) throw new Error("New box does not offer it");
+    await page.keyboard.press("Escape");
+  } finally { await page.unroute("**/api/repos"); }
 });
 const conns = stream.conns.length;
 const early = await browser.newPage();
