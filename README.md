@@ -108,6 +108,7 @@ machine with no hypervisor, where sbx cannot run, uses an Incus container instea
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/prateekreddy/skein/HEAD/bootstrap.sh -o bootstrap.sh
+mkdir -p "$HOME/.skein"
 DOCKER_SANDBOXES_ROOT_SIZE=60g \
   sbx create --name skein-fleet -m 26g --cpus 7 -p 7878:7878 shell "$HOME/.skein"
 sbx exec -i skein-fleet env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_CPUS=7 bash < bootstrap.sh

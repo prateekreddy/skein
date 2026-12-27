@@ -477,9 +477,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // making a real namespace to cross into (SKEIN-832): the anchor it enters is a `bwrap` process,
     // so on a machine without bwrap that test has no box and skips.
     //
-    // `jq` because `tests/server/asks.rs` reads the ask queue back through it (SKEIN-1061) —
-    // present since that file was written and never listed here, masked until SKEIN-1150 because
-    // this test's own undeclared-binary assertion panicked first every time it ran.
+    // `jq` because the status line reads with it what Claude Code hands it, in
+    // `tests/server/limits.rs`.
     //
     // `git` because `tests/server/memories.rs` reads a repo's memory history back with it, and the
     // server keeps no history without it (SKEIN-1672).

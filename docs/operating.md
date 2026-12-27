@@ -798,7 +798,7 @@ bash < bootstrap.sh` line, as [An sbx sandbox](../README.md#an-sbx-sandbox) does
 |-----|------|---------|
 | `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (the size gate in `bootstrap.sh`, before the toolchain is installed). In an Incus container and in skein's own VM, whose size a host command changes in place, an update measures the size again and records it. The numbers to choose are in the README's [sizing table](../README.md#an-sbx-sandbox) | none: the install refuses |
 | `SKEIN_SOURCE_URL` | the repository the fleet builds skein from: a fork, or a private mirror with an `sbx secret` behind it | the address last built from, and `https://github.com/prateekreddy/skein.git` on a first install |
-| `SKEIN_SOURCE_REF` | the branch, tag or sha to build. The cockpit's Update fetches the address and the branch last built; run the install again with these set to change them, and with this one set to nothing for the remote's `HEAD` | the one last built, and the remote's `HEAD` on a first install |
+| `SKEIN_SOURCE_REF` | the branch or tag to build, or, once there is an install to update, a sha. The cockpit's Update fetches the address and the branch last built; run the install again with these set to change them, and with this one set to nothing for the remote's `HEAD` | the one last built, and the remote's `HEAD` on a first install |
 | `SKEIN_NET_STALL_SECS` | seconds a download may stall before the install gives up on it; a whole number, or it is ignored | `60` |
 
 > The `*_CMD` templates run via `sh -c`; values you substitute are shell-quoted, but only
