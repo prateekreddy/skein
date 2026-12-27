@@ -298,11 +298,14 @@ console.log("\na refused create opens nothing, and a box's settings save alone")
 // created), or says nothing. The second half is the way back: accepted, it opens the box.
 await check("New box refused opens nothing and says why, and opens the box once it is accepted", async () => {
   const name = "acme-skein-test-refused";
-  let refuse = true;
+  let refuse = true, go;
+  const held = new Promise(r => { go = r; });
   await page.route("**/api/repos/acme/box-name", r => r.fulfill({ json: { box: name } }));
-  await page.route(`**/api/boxes/${name}/create`, r => refuse
-    ? r.fulfill({ status: 409, json: { error: "the repo's store is not cloned yet" } })
-    : r.fulfill({ status: 202, json: {} }));
+  await page.route(`**/api/boxes/${name}/create`, async r => {
+    if (refuse) return r.fulfill({ status: 409, json: { error: "the repo's store is not cloned yet" } });
+    await held;
+    return r.fulfill({ status: 202, json: {} });
+  });
   try {
     await page.evaluate(() => openRepo("acme"));
     await page.locator("#rpnew").click();
@@ -311,12 +314,33 @@ await check("New box refused opens nothing and says why, and opens the box once 
     if (after.said !== "No box was made: the repo's store is not cloned yet" || after.tab || after.place !== "repo") throw new Error(JSON.stringify(after));
     refuse = false;
     await page.locator("#rpnew").click();
+    // The next try is on its way, so the last one's refusal is not said of it.
+    await until(() => document.getElementById("rpnew").disabled && !document.getElementById("rpnewsaid"));
+    go();
     await until(n => NX.place === "box" && NX.box === n, name);
     await page.evaluate(n => closeBox(n), name);
   } finally {
+    go();
     await page.unroute("**/api/repos/acme/box-name");
     await page.unroute(`**/api/boxes/${name}/create`);
   }
+});
+
+// Fails if a repo whose remote is somewhere else is said to act as the identity its record names,
+// which reaches nothing there, or its page sends you to choose one where none can be chosen.
+await check("a repo that is not on GitHub says so, and that it needs no GitHub identity", async () => {
+  await page.evaluate(() => openRepo("acme"));
+  await until(() => RP.id === "acme" && RP.rec);
+  const said = await page.evaluate(() => {
+    const was = RP.rec;
+    RP.rec = { ...was, slug: null, machine_only: false, source: "https://git.example.org/acme.git", identity: "personal" };
+    renderRepo();
+    const at = { sub: document.getElementById("rpsub").textContent, row: document.querySelector('#repopage [data-row="identity"]').textContent };
+    RP.rec = was;
+    renderRepo();
+    return at;
+  });
+  if (!said.sub.endsWith("not on GitHub") || !said.row.includes("Not needed") || /Identity column|personal/.test(said.row)) throw new Error(JSON.stringify(said));
 });
 
 // Fails if `loadBoxSettings` waits for its reads before drawing anything: the panel is empty, or

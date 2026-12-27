@@ -148,7 +148,7 @@ test("the words a box's writers say group, colour and sort as they did", () => {
   assert.deepEqual(rows.map(r => [r.name, r.group, r.tone]), [
     ["error", "error", "attn"],
     ["needs-input", "attn", "wait"],
-    ["waiting", "waiting", "wait"],
+    ["waiting", "waiting", ""],
     ["compacting", "working", "work"],
     ["live", "working", "work"],
     ["working", "working", "work"],

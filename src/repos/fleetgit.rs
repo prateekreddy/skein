@@ -256,9 +256,11 @@ pub(super) fn transfer(command: &mut Command, label: &str) -> Result<std::proces
     Ok(out)
 }
 
-/// `said`, git's stderr, without the lines that say how far it is, its own and the remote's.
+/// `said`, git's stderr, without the lines that say how far it is, its own and the remote's, or
+/// which directory of skein's it writes to.
 fn without_progress(said: &str) -> String {
-    const TITLES: [&str; 9] = [
+    const TITLES: [&str; 10] = [
+        "Cloning into ",
         "Enumerating objects: ",
         "Counting objects: ",
         "Compressing objects: ",
@@ -524,7 +526,7 @@ mod tests {
                     MiB/s\rfatal: early EOF\nremote: Repository not found.\n";
         assert_eq!(
             without_progress(said),
-            "Cloning into bare repository '/x'...\nfatal: early EOF\nremote: Repository not found."
+            "fatal: early EOF\nremote: Repository not found."
         );
     }
 

@@ -130,8 +130,7 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
     let fleet = crate::place::fleet_sandbox();
     let mut why = format!(
         "skein is running inside the fleet's {machine}, so it cannot {what} it from here: the \
-         {machine} is the machine this process is on. Fleet lifecycle lives on the host \
-         (docs/architecture.md \u{a7}7.5)."
+         {machine} is the machine this process is on. It is done from the host."
     );
     let mut declined = format!("the {machine} keeps the size it has, and nothing stops.");
     if let Some(resize) = way.resize {

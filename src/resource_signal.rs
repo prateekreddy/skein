@@ -2508,7 +2508,12 @@ fn destroyed(n: &Name) -> bool {
 /// they were until it runs again.
 pub fn write_every_box() -> Result<usize, String> {
     let root = crate::state::boxes::root(&crate::config::skein_home());
-    let entries = std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        // No box has been made here yet.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{}: {e}", root.display())),
+    };
     let boxes: Vec<(Name, PathBuf, Option<Signals>)> = entries
         .flatten()
         .filter_map(|entry| {

@@ -56,6 +56,10 @@ test("each identity is one line with who it commits as, what it holds, its repos
   assert.equal(rows[2].who, "the fleet's own committer");
   assert.equal(rows[2].state, "Nothing stored");
   assert.equal(rows[2].used, "No repo uses it yet");
+  // One on neither GitHub nor this machine alone uses no identity, whatever its record says.
+  const lab = extra => idnRows(GRANTS, [{ id: "x", identity: "lab", ...extra }], "")[2].used;
+  assert.equal(lab({ slug: "" }), "No repo uses it yet");
+  assert.equal(lab({ machine_only: true }), "1 repo uses it");
   assert.deepEqual(idnRows(GRANTS, REPOS, "WK").map(r => r.id), ["work"]);
   assert.deepEqual(idnRows(GRANTS, REPOS, "nobody"), []);
 });

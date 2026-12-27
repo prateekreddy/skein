@@ -76,7 +76,8 @@ page.setDefaultTimeout(6000);
 page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
 const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
-const HOST_LINE = "skein cannot remake the sandbox it runs in. On the host: sbx rm skein-fleet && sbx create skein-fleet";
+const HOST_CMD = "sbx rm skein-fleet && sbx create skein-fleet";
+const HOST_LINE = `skein cannot remake the sandbox it runs in: \`sbx rm -f\` deletes it.\n\nOn the host: \`${HOST_CMD}\`.\n\nIf you don't: nothing changes.`;
 // The server's words about the size, which the page draws as they are (SKEIN-2079).
 const SIZE = { title: "The VM's size", sub: "What the line gives the VM.", when: "When you run the line.", disk_when: "A disk only grows.", one_disk_when: "Not used.", memory_hint: "Shares of the VM.", cpus_hint: "Blank, it stays as it is.", host_title: "Changing its size is a job for the host", host_why: "The VM restarts to change size.", sized_by: "This line carries the sizes saved here." };
 const G = 1024 ** 3;
@@ -139,7 +140,10 @@ await check("Fleet is a page of Settings, and a reload comes back to it", async 
 });
 await check("what this sandbox has is the measured reading, and the host line is the plan's own", async () => {
   want(await text("#fshas"), "8 CPUs · 16.0G memory · 40.0G disk", "This sandbox has");
-  want(await text("#fshostline"), HOST_LINE, "the host line");
+  // What would make this fail: the command left in the prose, with nothing to copy it by.
+  const line = page.locator("#fshostline");
+  want(JSON.stringify(await line.locator(".bshint > span:not(.rpcmd)").allInnerTexts()), JSON.stringify(["skein cannot remake the sandbox it runs in: sbx rm -f deletes it.", "On the host:", "If you don't: nothing changes."]), "the host line");
+  want(JSON.stringify(await line.locator("[data-copy]").evaluateAll(els => els.map(e => e.dataset.copy))), JSON.stringify([HOST_CMD]), "the command to copy");
   // SKEIN-688: the line is sized by this page's settings, and says so beside it.
   want(await text("#fshostsize"), SIZE.sized_by, "the host line's size sentence");
   for (const w of Object.values(SIZE)) want(await text("#fleetset"), w, "the page");

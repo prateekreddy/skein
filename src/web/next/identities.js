@@ -358,7 +358,7 @@ function drawIds() {
   else if (!shown.length) html += `<div class="note">No repo matches.</div>`;
   html += `</div></section>`;
   // The identities.
-  html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idmain" id="idslist">`;
+  html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idlist" id="idslist">`;
   if (!IDS.grants) html += `<div class="note">${IDS.asked ? "" : "Reading your GitHub identities…"}</div>`;
   else if (unread) html += `<div class="note">They are listed here once skein can read them.</div>`;
   else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet, so no box can reach GitHub. Add an identity, then add a token to it.</div>`;

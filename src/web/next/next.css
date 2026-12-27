@@ -306,7 +306,7 @@
             border:1px solid var(--border-2); border-left:3px solid var(--idle); border-radius:var(--radius-sm); }
   .fpulse b { color:var(--text); font-weight:650; }
   .fpulse.attn { border-left-color:var(--attn); }
-  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 78px 118px 112px 46px; gap:14px; align-items:center;
+  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 78px 118px 112px 72px; gap:14px; align-items:center;
           padding:6px 16px; min-width:700px; box-sizing:border-box; border-bottom:1px solid var(--line); }
   .frow.fhead { padding:8px 16px 6px; }
   .frow .fcell { min-width:0; display:flex; flex-direction:column; gap:1px; }
@@ -369,7 +369,7 @@
   .bhead .bstate.attn { color:var(--attn); font-weight:600; }
   .bhead .bstate.dim { color:var(--dim); }
   .bhead .btn.on { border-color:var(--accent); background:var(--accent-bg); }
-  .bdetail { flex:1 0 100%; font-size:12px; color:var(--text-2); padding:0 0 2px 16px; overflow-wrap:anywhere; }
+  .bdetail { flex:1 0 100%; font-size:12px; color:var(--text-2); padding:0 0 2px 16px; overflow-wrap:anywhere; white-space:pre-line; }
   .bdetail.bad { color:var(--attn); }
   .btabs { flex:none; display:flex; flex-wrap:wrap; align-items:center; padding:0 8px; border-bottom:1px solid var(--line); }
   .btab { display:flex; align-items:center; gap:6px; height:34px; padding:0 12px; border:0; background:transparent;
@@ -482,7 +482,7 @@
   .bsv select, .bsv input { height:28px; max-width:220px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
                             background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
   .bsv input { width:120px; }
-  #fleetset .bsv input { width:200px; }   /* as wide as its longest hint, "70% of the boxes' share" */
+  #fleetset .bsv input { width:200px; }
   .bspair { display:flex; flex-direction:column; gap:4px; }
   .bspair input { width:200px; }
   .bsv select:focus, .bsv input:focus { outline:none; border-color:var(--accent); }
@@ -491,6 +491,7 @@
   .sw.on { background:var(--accent-bg); border-color:var(--accent); }
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
+  #fshostline { flex:1 0 100%; display:flex; flex-direction:column; gap:8px; }
   .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
   .omcopy, .omjoin { flex:1 0 100%; min-width:0; display:flex; align-items:flex-start; gap:8px; }
   .omcopy code { flex:0 1 auto; min-width:0; padding:5px 8px; border-radius:6px; background:var(--inset); border:1px solid var(--line); overflow-wrap:anywhere; user-select:all; }
@@ -532,8 +533,9 @@
   .pal-sec { font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); padding:9px 10px 5px; }
   .pal-item { display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:8px; cursor:pointer; color:var(--text-2); }
   .pal-item.on { background:var(--accent-bg); color:var(--text); }
-  .pal-item .lbl { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .pal-item .meta { font-family:var(--mono); font-size:11px; color:var(--faint); }
+  .pal-item .lbl { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* What a line does is cut long before its name is. */
+  .pal-item .meta { flex:0 100 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--mono); font-size:11px; color:var(--faint); }
   .pal-foot { display:flex; gap:14px; padding:8px 14px; border-top:1px solid var(--border); font-size:11px; color:var(--dim); }
 
   /* ---------- the rail folded to a 52px strip, between 721px and 900px wide (screen 16) ---------- */

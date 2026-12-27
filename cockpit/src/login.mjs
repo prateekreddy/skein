@@ -157,15 +157,16 @@ export function loginOutcome(frame) {
 // What the page says once the terminal has closed and health has been read again: whether the
 // runtime is signed in now, and what the server last said. `live` is `/api/health`'s answer read
 // after the close: true when the runtime is no longer among `expired_logins` and is among `logins`.
-export function loginClosed(runtime, said, live) {
+// `button` is what the page it is said on calls the button that signs in.
+export function loginClosed(runtime, said, live, button = `Log in to ${runtime}`) {
   const told = String(said || "").trim();
   const close = s => (/[.!?]$/.test(s) ? s : `${s}.`);
   if (live) return { ok: true, text: told ? `Signed in to ${runtime}: ${close(told)}` : `Signed in to ${runtime}.` };
   return {
     ok: false,
     text: told
-      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again with Log in to ${runtime}. ${loginUntil(runtime)}`
-      : `The sign-in closed and ${runtime} is still not signed in. Log in again with Log in to ${runtime}, and type /login once it starts. ${loginUntil(runtime)}`,
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; try again with ${button}. ${loginUntil(runtime)}`
+      : `The sign-in closed and ${runtime} is still not signed in. Try again with ${button}, and type /login once it starts. ${loginUntil(runtime)}`,
   };
 }
 

@@ -96,7 +96,7 @@ function drawFleetSet() {
     if (g.key === "next") {
       html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">${esc(host.title)}</span>`
         + `<span class="bswhen">${esc(host.why)}</span></div>`
-        + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
+        + (host.line ? `<div id="fshostline">${fleetHostParts(host.line).map((par, n) => `<div class="bshint">${par.map((p, i) => p.command ? repoCommand(`fshostcmd-${n}-${i}`, p.command) : `<span>${esc(p.text).replace(/`([^`]+)`/g, `<span class="mono">$1</span>`)}</span>`).join("")}</div>`).join("")}</div>` : "")
         + (host.sizedBy ? `<div class="bshint" id="fshostsize">${esc(host.sizedBy)}</div>` : "")
         + `</div>`;
     }

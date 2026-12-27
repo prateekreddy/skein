@@ -1024,6 +1024,9 @@ test("a box only its terminal can answer says what it is stuck on and its last m
   assert.deepEqual(items.map(i => [i.box, i.tag]), [["web-two", "Permission"], ["web-three", "Needs you"]]);
   assert.deepEqual(inboxStuck(items[0]), { says: INBOX_STUCK.permission, last: "I need to **clean** the build." });
   assert.deepEqual(inboxStuck(items[1]), { says: INBOX_STUCK[""], last: "" });
+  // What the headline says already is not said again under it.
+  const [same] = inboxItems([row("box", { name: "web-four", headline: "API Error: 529 Overloaded", last_said: "API Error: 529 Overloaded" })]);
+  assert.equal(inboxStuck(same).last, "");
   assert.deepEqual(inboxAnswers(items[0], null).choices.map(c => [c.label, c.open]), [["Open the box", "web-two"]]);
   assert.equal(inboxStuck(inboxItems([planRow()])[0]), null);
 });

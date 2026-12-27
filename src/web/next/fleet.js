@@ -202,7 +202,7 @@ function renderFleet() {
   // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, stamp: localStamp, now: Date.now(), by: FL.by });
   const own = fleetBoxJobs(NX.jobs);
-  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
+  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "Reported"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
     ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`

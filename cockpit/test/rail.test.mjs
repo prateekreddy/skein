@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf } from "../src/groups.mjs";
-import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railEmpty, tabDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
+import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railEmpty, tabDot, railMatches, railNote, railOrder, railTree } from "../src/rail.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 
 // The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
@@ -203,4 +203,15 @@ test("with no repo the rail says where repos will be listed, once it has read th
   assert.equal(railEmpty({ ...read, repos: ["alpha"] }), "No boxes yet.");
   assert.equal(railEmpty({ ...read, repos: ["alpha"], listed: true }), "");
   assert.equal(railEmpty({ ...read, filter: "zz" }), "No box matches.");
+});
+
+// What would make it fail: a finished box called something else than the Inbox calls it, a "?" drawn
+// for a time the board cannot tell, or a box at work that has asked its owner something reading as
+// one that only works.
+test("the rail says a finished box is finished, and a working box that asked you something did", () => {
+  assert.equal(railNote({ state: "waiting", age: "20m ago" }, groupOf), "finished 20m ago");
+  assert.equal(railNote({ state: "waiting", age: "?" }, groupOf), "finished");
+  const boxes = [{ name: "asks", repo: "r", state: "working" }, { name: "works", repo: "r", state: "working" }];
+  const t = railTree(boxes, { asks: ["asks"], groupOf });
+  assert.deepEqual(line(t, "r").boxes.map(b => [b.name, b.dot, b.note]), [["asks", "work", "asked you"], ["works", "work", ""]]);
 });

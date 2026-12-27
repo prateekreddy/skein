@@ -39,6 +39,9 @@ test("a run counts down each box with work running and says what each asked", ()
   assert.equal(said.text, "Restarting 6 boxes. 2 were idle and are done. c is restarting now. d is next. 2 have work running: api in 1:40, web in 8:12 (asked for 7 more minutes: \"tests are finishing\").");
   assert.equal(said.waits, true);
   assert.match(restartsSaid(run, 200).text, /api next, web in 4:55/);
+  // Told together, they count down together: one time for all of them. Broken by: a time each.
+  const together = ["api", "docs", "web"].map(name => ({ name, state: "waiting", left: 103, worked: true }));
+  assert.match(restartsSaid({ ...run, boxes: [...together, run.boxes[4]] }, 0).text, /4 have work running: api, docs and web in 1:43, web in 8:15 \(asked/);
   assert.equal(restartsSaid({ ...run, boxes: run.boxes.slice(0, 3) }, 0).waits, false);
   assert.equal(restartsClock(-4), "0:00");
 });

@@ -23,6 +23,10 @@ test("the words a person reads are not the words the wire uses", () => {
   assert.equal(labelOf("running"), "working");
   // The rail files it under "Stopped boxes" (SKEIN-2149).
   assert.equal(labelOf("stale"), "stopped");
+  // One word for a box that has finished, as the rail and the Inbox have it.
+  assert.equal(labelOf("waiting"), "finished");
+  assert.equal(labelOf("not-reporting"), "not reporting");
+  assert.equal(labelOf("not-started"), "not started");
   assert.equal(labelOf("compacting"), "compacting");
   assert.equal(labelOf("working"), "working");
 });

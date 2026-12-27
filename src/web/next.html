@@ -336,7 +336,7 @@
             border:1px solid var(--border-2); border-left:3px solid var(--idle); border-radius:var(--radius-sm); }
   .fpulse b { color:var(--text); font-weight:650; }
   .fpulse.attn { border-left-color:var(--attn); }
-  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 78px 118px 112px 46px; gap:14px; align-items:center;
+  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 78px 118px 112px 72px; gap:14px; align-items:center;
           padding:6px 16px; min-width:700px; box-sizing:border-box; border-bottom:1px solid var(--line); }
   .frow.fhead { padding:8px 16px 6px; }
   .frow .fcell { min-width:0; display:flex; flex-direction:column; gap:1px; }
@@ -399,7 +399,7 @@
   .bhead .bstate.attn { color:var(--attn); font-weight:600; }
   .bhead .bstate.dim { color:var(--dim); }
   .bhead .btn.on { border-color:var(--accent); background:var(--accent-bg); }
-  .bdetail { flex:1 0 100%; font-size:12px; color:var(--text-2); padding:0 0 2px 16px; overflow-wrap:anywhere; }
+  .bdetail { flex:1 0 100%; font-size:12px; color:var(--text-2); padding:0 0 2px 16px; overflow-wrap:anywhere; white-space:pre-line; }
   .bdetail.bad { color:var(--attn); }
   .btabs { flex:none; display:flex; flex-wrap:wrap; align-items:center; padding:0 8px; border-bottom:1px solid var(--line); }
   .btab { display:flex; align-items:center; gap:6px; height:34px; padding:0 12px; border:0; background:transparent;
@@ -512,7 +512,7 @@
   .bsv select, .bsv input { height:28px; max-width:220px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
                             background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
   .bsv input { width:120px; }
-  #fleetset .bsv input { width:200px; }   /* as wide as its longest hint, "70% of the boxes' share" */
+  #fleetset .bsv input { width:200px; }
   .bspair { display:flex; flex-direction:column; gap:4px; }
   .bspair input { width:200px; }
   .bsv select:focus, .bsv input:focus { outline:none; border-color:var(--accent); }
@@ -521,6 +521,7 @@
   .sw.on { background:var(--accent-bg); border-color:var(--accent); }
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
+  #fshostline { flex:1 0 100%; display:flex; flex-direction:column; gap:8px; }
   .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
   .omcopy, .omjoin { flex:1 0 100%; min-width:0; display:flex; align-items:flex-start; gap:8px; }
   .omcopy code { flex:0 1 auto; min-width:0; padding:5px 8px; border-radius:6px; background:var(--inset); border:1px solid var(--line); overflow-wrap:anywhere; user-select:all; }
@@ -562,8 +563,9 @@
   .pal-sec { font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); padding:9px 10px 5px; }
   .pal-item { display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:8px; cursor:pointer; color:var(--text-2); }
   .pal-item.on { background:var(--accent-bg); color:var(--text); }
-  .pal-item .lbl { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .pal-item .meta { font-family:var(--mono); font-size:11px; color:var(--faint); }
+  .pal-item .lbl { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* What a line does is cut long before its name is. */
+  .pal-item .meta { flex:0 100 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--mono); font-size:11px; color:var(--faint); }
   .pal-foot { display:flex; gap:14px; padding:8px 14px; border-top:1px solid var(--border); font-size:11px; color:var(--dim); }
 
   /* ---------- the rail folded to a 52px strip, between 721px and 900px wide (screen 16) ---------- */
@@ -842,7 +844,7 @@
   .idpage { flex:1 1 auto; display:flex; flex-direction:column; margin-top:8px; }
   .idsec { display:flex; flex-direction:column; border-top:1px solid var(--line); }
   .idsec > .csub { padding-left:16px; padding-right:16px; }
-  .idmain { min-width:0; display:flex; flex-direction:column; }
+  .idlist { min-width:0; display:flex; flex-direction:column; }
   /* Needs attention: who, one sentence, one button. */
   .idatt { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 16px; border-bottom:1px solid var(--line); font-size:12px; color:var(--text); }
   .idatt.bad { box-shadow:inset 3px 0 0 var(--attn); }
@@ -2066,7 +2068,7 @@ function renderNotices() {
 // Which repos are open and which fold is `railTree` (cockpit/src/rail.mjs); this only draws it.
 const railBody = document.getElementById("railbody");
 const tabDotOf = b => tabDot(b, !!NX.boxesAt, st => railDot(st, groupOf));
-const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
+const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, asks: inboxAsking(NX.queue), groupOf, engineState: boxEngineState, now: Date.now() });
 // The fold key of the archived repos' line; like RAIL_STOPPED, not a legal repo id.
 const RAIL_ARCHIVED = " archived";
 function railBoxRow(b) {
@@ -2429,7 +2431,7 @@ const IB = {
   steps: new Map(),     // item key -> { stamp, reading, steps, note }: what led up to it, as last read
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
-  typed: new Map(),     // item key -> the reply being written, kept across redraws
+  typed: new Map(),     // item key -> the reply being written, kept across redraws and a reload of this tab
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
@@ -2554,7 +2556,7 @@ function renderInbox() {
     // A question the box replaced is followed to the card that took its place, with what was
     // being typed into it (SKEIN-1517).
     const next = inboxSuccessor(items, IB.sel, IB.lists);
-    if (next && IB.typed.has(IB.sel)) { IB.typed.set(next, IB.typed.get(IB.sel)); IB.typed.delete(IB.sel); }
+    if (next && IB.typed.has(IB.sel)) { ibTyped(next, IB.typed.get(IB.sel)); ibTyped(IB.sel, ""); }
     if (next) IB.sel = next;
     // A box that finished or was at work, and now needs its owner: its ask opens in the place of its
     // own item, which had no numbered answer a key was meant for, unless words were being typed.
@@ -2575,6 +2577,7 @@ function renderInbox() {
       if (!IB.gone || IB.gone !== IB.sending) IB.open = false;
     }
   }
+  ibCarryTyped(items);
   const item = ibSelected(all);
   const calm = !ibWaiting(groups).length && !item;
   ibEl.classList.toggle("calm", calm);
@@ -2682,6 +2685,26 @@ try { for (const k of JSON.parse(sessionStorage.getItem(IB_LOOKED) || "[]")) IB.
 function ibLooked(...items) {
   for (const i of items) if (i) IB.looked.add(ibMark(i));
   try { sessionStorage.setItem(IB_LOOKED, JSON.stringify([...IB.looked].slice(-500))); } catch { /* a convenience */ }
+}
+
+// The words being written, by item, kept over a reload of this tab too.
+const IB_TYPED = "skein.inbox.typed";
+try { for (const [k, words] of JSON.parse(sessionStorage.getItem(IB_TYPED) || "[]")) IB.typed.set(k, words); } catch { /* a convenience */ }
+function ibTyped(key, words) {
+  if (words) IB.typed.set(key, words); else IB.typed.delete(key);
+  try { sessionStorage.setItem(IB_TYPED, JSON.stringify([...IB.typed])); } catch { /* a convenience */ }
+}
+// Words written on a request that went away unanswered from here go to the box's own item, where they
+// can still be sent. Not a question's: those were its answer, and go with it (one-outbox.md).
+function ibCarryTyped(needs) {
+  if (!NX.queueAt) return;
+  for (const [key, words] of [...IB.typed]) {
+    const [source, box] = key.split("/");
+    if (source === "turn" || source === "question" || !box || key === IB.sending || needs.some(i => i.key === key)) continue;
+    const own = `turn/${box}`;
+    ibTyped(key, "");
+    ibTyped(own, [IB.typed.get(own), words].filter(Boolean).join("\n"));
+  }
 }
 
 function renderInboxDetail(item, groups) {
@@ -2807,7 +2830,7 @@ function renderInboxDetail(item, groups) {
   const rest = turn ? ibStepsHtml(item) : "";
   const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
     + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
-    + (b.headline && !turn ? ibFact("Doing", b.headline) : "") + `</div>` : "";
+    + (b.headline && !turn && b.headline.trim() !== item.text.trim() ? ibFact("Doing", b.headline) : "") + `</div>` : "";
   const earlier = item.box ? inboxDecided(IB.lists).filter(d => d.box === item.box).slice(0, 3) : [];
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
@@ -2841,7 +2864,9 @@ const ibAskOf = (needs, key) => (key && key.startsWith("turn/") ? needs.find(i =
 function ibGoneSays(key) {
   const box = key.startsWith("turn/") ? key.slice(5) : "";
   if (ibAskOf(ibItems(), key)) return `${box} needs you now. It is in the list, under Needs you.`;
-  return `${box || "The request that was open here"} is no longer waiting. Choose another from the list.`;
+  const [, of] = key.split("/"), own = `turn/${of}`;
+  const words = !box && of && IB.typed.has(own) ? ` What you wrote is kept${ibListed(ibGroups()).some(i => i.key === own) ? ` on ${of}'s own item in the list` : ` for ${of}`}.` : "";
+  return `${box || "The request that was open here"} is no longer waiting.${words} Choose another from the list.`;
 }
 // A box that finished, went silent or is working: what it is at, and its last words in full.
 function ibTurnHtml(item) {
@@ -3002,7 +3027,7 @@ const ibLimited = () => ["five_hour", "seven_day"].some(w => limGauge(NX.limits,
 // What was typed or picked for an item, forgotten once it has gone or has nowhere to go: from the page's
 // record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).
 function ibForgetTyped(key) {
-  IB.typed.delete(key);
+  ibTyped(key, "");
   IB.picks.delete(key);
   if (ibDetail.dataset.item === key) for (const f of ibDetail.querySelectorAll("textarea, input[type=text]")) f.value = "";
 }
@@ -3104,7 +3129,9 @@ function ibChosen() {
   const held = document.getElementById("inboxheld");
   if (held) held.hidden = true;
 }
-function ibSelect(key, open) {
+// `keys`: moved to with j or k, which take the focus along wherever it was, so that the next Enter
+// opens the box of the item shown and presses nothing else.
+function ibSelect(key, open, keys = false) {
   const all = ibListed(ibGroups());
   ibLooked(ibSelected(all), all.find(i => i.key === key));
   IB.sel = key;
@@ -3117,7 +3144,7 @@ function ibSelect(key, open) {
   const onRow = !!document.activeElement?.closest?.("#inboxlist [data-item]");
   renderInbox();
   const on = ibList.querySelector("[data-item].on");
-  if (on && onRow) on.focus({ preventScroll: true });
+  if (on && (onRow || keys)) on.focus({ preventScroll: true });
   if (on) on.scrollIntoView({ block: "nearest" });
 }
 
@@ -3155,7 +3182,7 @@ ibDetail.addEventListener("click", e => {
   if (t.closest("[data-dismiss]")) ibAct(item, "dismiss");
 });
 ibDetail.addEventListener("input", e => {
-  if (e.target.id === "inboxreply" && IB.sel) IB.typed.set(IB.sel, e.target.value);
+  if (e.target.id === "inboxreply" && IB.sel) ibTyped(IB.sel, e.target.value);
   if (e.target.dataset && e.target.dataset.other !== undefined && IB.sel) ibFormKept(IB.sel).typed[e.target.dataset.other] = e.target.value;
 });
 ibDetail.addEventListener("keydown", e => {
@@ -3186,7 +3213,7 @@ document.addEventListener("keydown", e => {
     else ibClose(item);
   } else if (action === "next" || action === "previous") {
     const key = inboxStep(items, IB.sel, action === "next" ? 1 : -1);
-    if (key) ibSelect(key, IB.open);
+    if (key) ibSelect(key, IB.open, true);
   } else if (action === "reply") {
     const field = document.getElementById("inboxreply");
     if (field) { if (ibNarrow()) { IB.open = true; renderInbox(); } document.getElementById("inboxreply")?.focus(); }
@@ -3518,7 +3545,7 @@ function renderFleet() {
   // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, stamp: localStamp, now: Date.now(), by: FL.by });
   const own = fleetBoxJobs(NX.jobs);
-  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
+  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "Reported"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
     ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`
@@ -3926,7 +3953,7 @@ function drawFleetSet() {
     if (g.key === "next") {
       html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">${esc(host.title)}</span>`
         + `<span class="bswhen">${esc(host.why)}</span></div>`
-        + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
+        + (host.line ? `<div id="fshostline">${fleetHostParts(host.line).map((par, n) => `<div class="bshint">${par.map((p, i) => p.command ? repoCommand(`fshostcmd-${n}-${i}`, p.command) : `<span>${esc(p.text).replace(/`([^`]+)`/g, `<span class="mono">$1</span>`)}</span>`).join("")}</div>`).join("")}</div>` : "")
         + (host.sizedBy ? `<div class="bshint" id="fshostsize">${esc(host.sizedBy)}</div>` : "")
         + `</div>`;
     }
@@ -4566,7 +4593,7 @@ function renderBoxHead() {
     renderBoxTabs();
     return;
   }
-  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
+  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot, asked: inboxAsking(NX.queue).includes(b.name) });
   const rs = boxRestartPlan(b, groupOf, loginRestartAlso(b.name, NX.health));
   const mine = boxRestarts.get(name) || null;
   // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
@@ -4938,6 +4965,14 @@ setInterval(() => {
     const el = s.after === "drop" ? s.disco.querySelector(".b") : s === termOnScreen() ? document.getElementById("boxtermwhen") : null;
     if (el) el.textContent = said.body;
   }
+}, 1000);
+// How long an agent has been starting, or a box has not reported, is counted from the clock and no
+// event moves it, so what says it is drawn again while one is.
+setInterval(() => {
+  if (document.hidden) return;
+  const counts = b => b && ["agent-starting", "not-reporting"].includes(b.state);
+  if (NX.place === "box" && counts(boxNamed(NX.box))) renderBoxHead();
+  if (NX.boxes.some(counts)) renderRail();
 }, 1000);
 // The terminal on screen, if the open tab is one.
 function termOnScreen() {
@@ -6591,7 +6626,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [NX.boxesAt ? `${rows.length} box${rows.length === 1 ? "" : "es"}` : "", local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [NX.boxesAt ? `${rows.length} box${rows.length === 1 ? "" : "es"}` : "", local ? "only on this machine" : rec && !slug ? "not on GitHub" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -7188,7 +7223,10 @@ if (repoEl) {
 // opened at once so its start steps are on screen (the box view draws them, SKEIN-1629). A person who
 // has gone elsewhere since the press is left there: the rail has the box.
 async function newBoxFromRepo(id) {
-  const rp = RP, btn = document.getElementById("rpnew");
+  const rp = RP;
+  // What the last press was refused with is not said of this one.
+  if (rp.said.new) { delete rp.said.new; renderRepo(); }
+  const btn = document.getElementById("rpnew");
   const again = () => { if (btn) { btn.disabled = false; btn.textContent = "New box"; } };
   if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
   try {
@@ -7215,13 +7253,16 @@ async function newBoxFromRepo(id) {
 // `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
 // `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
 
-// The GitHub identity row of a repo on GitHub: the identity it acts as, with No identity a press
+// The GitHub identity row of a repo that has a remote: the identity it acts as, with No identity a press
 // away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031), or
 // when the one it has no longer exists (`repoGone`).
 function repoGone(rec) {
   return rec && !rec.machine_only && RP.ids ? idnRepoGone(rec, RP.ids) : null;
 }
 function repoGithubIdentityRow(rec) {
+  // Its remote is somewhere else, where no GitHub identity reaches, whatever its record says.
+  if (!rec.slug) return `<div class="rpset" data-row="identity"><div class="rpsk"><span class="rpsl">GitHub identity</span><span class="dim">Not needed</span></div>`
+    + `<span class="rpwhen" id="rpgidsays">This repo is not on GitHub, so its boxes get no GitHub token.</span></div>`;
   const gone = repoGone(rec);
   if (rec.identity && !gone) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,
@@ -7782,7 +7823,7 @@ function arTarget() {
   }
   if (AR.mode === "paste") {
     const p = addRepoPasted(AR.paste);
-    return p.problem ? null : { slug: addRepoSlugOf(p.source) || p.source, source: p.source, push: true };
+    return p.problem ? null : { slug: addRepoSlugOf(p.source) || p.source, source: p.source, push: addRepoPastedPush(p.source, arIdentity()) };
   }
   const l = arLocalTarget();
   return l.problem ? null : { slug: l.name, local: l, push: true };
@@ -8042,6 +8083,12 @@ arEl.addEventListener("click", e => {
     return;
   }
   if (e.target.closest("#argo")) runAddRepo();
+});
+// Enter in a field of one line presses Add. The search is not one: what it finds is still to be picked.
+arEl.addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches("input[type=text]")) return;
+  e.preventDefault();
+  document.getElementById("argo").click();
 });
 // Typing is kept in AR and the dialog redrawn from it; `redraw` keeps the field being typed in.
 arEl.addEventListener("input", e => {
@@ -8434,7 +8481,7 @@ function drawIds() {
   else if (!shown.length) html += `<div class="note">No repo matches.</div>`;
   html += `</div></section>`;
   // The identities.
-  html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idmain" id="idslist">`;
+  html += `<section class="idsec" aria-label="Identities"><div class="csub"><span class="lab">Identities</span></div><div class="idlist" id="idslist">`;
   if (!IDS.grants) html += `<div class="note">${IDS.asked ? "" : "Reading your GitHub identities…"}</div>`;
   else if (unread) html += `<div class="note">They are listed here once skein can read them.</div>`;
   else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet, so no box can reach GitHub. Add an identity, then add a token to it.</div>`;
@@ -10401,7 +10448,7 @@ function frBody(step, walk) {
   }
   if (step.key === "signin") {
     const runtime = ((FR.health && FR.health.runtimes) || [])[0]?.id || "claude";
-    return `<div class="fract"><button type="button" class="btn primary" data-fr="signin" data-runtime="${esc(runtime)}">Sign in to ${esc(runtime)}</button></div>`
+    return `<div class="fract"><button type="button" class="btn primary" data-fr="signin" data-runtime="${esc(runtime)}">Sign in to ${esc(runtime)}</button></div>${frSaid("signin")}`
       + (FR.health ? "" : `<span class="dim">Asking skein who is signed in…</span>`);
   }
   if (step.key === "identity") {
@@ -10524,7 +10571,7 @@ frEl && frEl.addEventListener("click", e => {
     const problem = firstRunMachineProblem(name);
     if (problem) { FR.said.machine = { text: problem, tone: "bad" }; drawFirstRun(); return; }
     frDo("machine", () => saveMachineName(name));
-  } else if (what === "signin") openLogin(b.dataset.runtime, () => loadFirstRun());   // login.js
+  } else if (what === "signin") frSignIn(b.dataset.runtime);
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; drawFirstRun(); return; }
@@ -10546,6 +10593,26 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "addidentity") idsOpenAt("new");
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
+});
+// The agent's own sign-in (login.js). One that did not take says so on the step, once skein has
+// answered again about who is signed in; one that did ticks the step.
+function frSignIn(runtime) {
+  delete FR.said.signin;
+  drawFirstRun();
+  openLogin(runtime, async said => {
+    const before = FR.health;
+    await loadFirstRun();
+    const closed = loginClosed(runtime, said, loginLive(FR.health, runtime), `Sign in to ${runtime}`);
+    if (closed.ok || FR.health === before) return;
+    FR.said.signin = { text: closed.text, tone: "bad" };
+    drawFirstRun();
+  });
+}
+// Enter in a step's field presses the step's button.
+frEl && frEl.addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches("input[type=text]")) return;
+  e.preventDefault();
+  e.target.closest(".frbody").querySelector(".btn.primary").click();
 });
 async function frStartBox(repo) {
   try {

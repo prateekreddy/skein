@@ -9,13 +9,16 @@
 // `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
 // `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
 
-// The GitHub identity row of a repo on GitHub: the identity it acts as, with No identity a press
+// The GitHub identity row of a repo that has a remote: the identity it acts as, with No identity a press
 // away, or the pick when it has none, whether not chosen yet or none on purpose (SKEIN-2031), or
 // when the one it has no longer exists (`repoGone`).
 function repoGone(rec) {
   return rec && !rec.machine_only && RP.ids ? idnRepoGone(rec, RP.ids) : null;
 }
 function repoGithubIdentityRow(rec) {
+  // Its remote is somewhere else, where no GitHub identity reaches, whatever its record says.
+  if (!rec.slug) return `<div class="rpset" data-row="identity"><div class="rpsk"><span class="rpsl">GitHub identity</span><span class="dim">Not needed</span></div>`
+    + `<span class="rpwhen" id="rpgidsays">This repo is not on GitHub, so its boxes get no GitHub token.</span></div>`;
   const gone = repoGone(rec);
   if (rec.identity && !gone) {
     return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity)}</span><button type="button" class="btn quiet" id="rpgidoff">Use no identity</button>`,

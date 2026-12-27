@@ -119,6 +119,16 @@ pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
         .map(|(why, names)| format!("{} (started before {why})", names.join(", ")))
         .collect();
     let name = &less_isolated.unwrap_or(first).name;
+    let updated = uncovered
+        .iter()
+        .filter(|b| b.stale.is_empty() || b.stale.iter().any(|k| UPDATE.contains(&k.as_str())));
+    let together = match updated.count() {
+        0 | 1 => "",
+        _ => {
+            ". Restart them all, in Settings → Update, does it for every box that started before \
+             the last update"
+        }
+    };
     HealthCheck::unsatisfied(
         format!(
             "waiting for a restart to pick up what changed: {}",
@@ -130,7 +140,7 @@ pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
         format!(
             "Restart, on {name}'s page, which restarts the whole box: that starts it as skein \
              would now, isolation included. Its checkout and its branch are untouched; whatever \
-             the agent was part-way through is not, so pick the moment"
+             the agent was part-way through is not, so pick the moment{together}"
         ),
         match less_isolated.is_some() {
             false => format!(
@@ -145,6 +155,10 @@ pub fn cover_health(uncovered: &[RestartToApply]) -> HealthCheck {
         },
     )
 }
+
+/// The reasons that an update of skein gives, whose boxes the page's "Restart them all" restarts
+/// (`updBoxesOld`, cockpit/src/update.mjs).
+const UPDATE: [&str; 3] = ["launcher", "kit", "plugin"];
 
 /// The reasons to restart a box that are about what it can see (`fleet::RESTART_REASONS`), so one
 /// stale for the others alone is not said to be less isolated than it is.
@@ -693,11 +707,21 @@ mod tests {
             "web-two (started before the last update)",
             "Restart, on web-main's page",
             "web-main keeps the isolation it was started with",
+            "Restart them all, in Settings → Update",
         ] {
             assert!(said.contains(words), "no {words:?} in {said}");
         }
         assert!(!said.contains("isolation is the current one"), "{said}");
         assert!(!said.contains("fresh"), "{said}");
+        // One box is restarted on its own page, and an update's button restarts none that only
+        // waits for a new CLI.
+        for few in [
+            &[row("web-two", "older", &[])][..],
+            &[cli.clone(), cli.clone()],
+        ] {
+            let said = line(few);
+            assert!(!said.contains("Restart them all"), "{said}");
+        }
         let only = line(std::slice::from_ref(&cli));
         assert!(
             only.contains("api-main runs on as it was started")

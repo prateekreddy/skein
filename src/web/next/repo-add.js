@@ -105,7 +105,7 @@ function arTarget() {
   }
   if (AR.mode === "paste") {
     const p = addRepoPasted(AR.paste);
-    return p.problem ? null : { slug: addRepoSlugOf(p.source) || p.source, source: p.source, push: true };
+    return p.problem ? null : { slug: addRepoSlugOf(p.source) || p.source, source: p.source, push: addRepoPastedPush(p.source, arIdentity()) };
   }
   const l = arLocalTarget();
   return l.problem ? null : { slug: l.name, local: l, push: true };
@@ -365,6 +365,12 @@ arEl.addEventListener("click", e => {
     return;
   }
   if (e.target.closest("#argo")) runAddRepo();
+});
+// Enter in a field of one line presses Add. The search is not one: what it finds is still to be picked.
+arEl.addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches("input[type=text]")) return;
+  e.preventDefault();
+  document.getElementById("argo").click();
 });
 // Typing is kept in AR and the dialog redrawn from it; `redraw` keeps the field being typed in.
 arEl.addEventListener("input", e => {

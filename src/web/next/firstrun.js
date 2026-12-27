@@ -108,7 +108,7 @@ function frBody(step, walk) {
   }
   if (step.key === "signin") {
     const runtime = ((FR.health && FR.health.runtimes) || [])[0]?.id || "claude";
-    return `<div class="fract"><button type="button" class="btn primary" data-fr="signin" data-runtime="${esc(runtime)}">Sign in to ${esc(runtime)}</button></div>`
+    return `<div class="fract"><button type="button" class="btn primary" data-fr="signin" data-runtime="${esc(runtime)}">Sign in to ${esc(runtime)}</button></div>${frSaid("signin")}`
       + (FR.health ? "" : `<span class="dim">Asking skein who is signed in…</span>`);
   }
   if (step.key === "identity") {
@@ -231,7 +231,7 @@ frEl && frEl.addEventListener("click", e => {
     const problem = firstRunMachineProblem(name);
     if (problem) { FR.said.machine = { text: problem, tone: "bad" }; drawFirstRun(); return; }
     frDo("machine", () => saveMachineName(name));
-  } else if (what === "signin") openLogin(b.dataset.runtime, () => loadFirstRun());   // login.js
+  } else if (what === "signin") frSignIn(b.dataset.runtime);
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; drawFirstRun(); return; }
@@ -253,6 +253,26 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "addidentity") idsOpenAt("new");
   else if (what === "box") frDo("box", () => frStartBox(b.dataset.repo));
   else if (what === "open") openBox(b.dataset.box);
+});
+// The agent's own sign-in (login.js). One that did not take says so on the step, once skein has
+// answered again about who is signed in; one that did ticks the step.
+function frSignIn(runtime) {
+  delete FR.said.signin;
+  drawFirstRun();
+  openLogin(runtime, async said => {
+    const before = FR.health;
+    await loadFirstRun();
+    const closed = loginClosed(runtime, said, loginLive(FR.health, runtime), `Sign in to ${runtime}`);
+    if (closed.ok || FR.health === before) return;
+    FR.said.signin = { text: closed.text, tone: "bad" };
+    drawFirstRun();
+  });
+}
+// Enter in a step's field presses the step's button.
+frEl && frEl.addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches("input[type=text]")) return;
+  e.preventDefault();
+  e.target.closest(".frbody").querySelector(".btn.primary").click();
 });
 async function frStartBox(repo) {
   try {

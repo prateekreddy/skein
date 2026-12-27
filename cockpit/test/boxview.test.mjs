@@ -441,6 +441,13 @@ test("a running box whose last start did not finish says so, and Restart is the 
   assert.equal(plan.path, "restart");
   assert.equal(plan.can, true);
   assert.match(plan.says, /^This box's last start did not finish, and restarting Claude alone won't finish it\./);
+  // The start's own lines stay apart, and the way on they end with is not said twice.
+  const lines = head({ ...box, failure: "[skein-kit] no branch\nIt has no hooks. Restart, on its page, tries again" }).detail;
+  assert.match(lines, /what it is doing:\n\[skein-kit\] no branch\nIt has no hooks\. Restart, on its page, tries again\.$/);
+  // A box at work that has asked its owner something says so, and says no more once it has not.
+  const asking = boxHeadState({ name: "a", state: "working" }, NOW, { groupOf, labelOf, railDot, asked: true });
+  assert.equal(asking.detail, "It has asked you something: the Inbox has it.");
+  assert.equal(head({ name: "a", state: "working" }).detail, "");
   assert.equal(head({ ...box, failure: "" }).detail, "");
   assert.equal(boxRestartPlan({ ...box, failure: "" }, groupOf).whole, false);
   assert.match(head({ ...box, state: "failed" }).word, /failed to start/);

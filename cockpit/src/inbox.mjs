@@ -360,18 +360,20 @@ export function inboxDialogAnswers(dialog, picks, typed) {
 // What a box the Inbox cannot answer for is stuck on (SKEIN-2028): a box row is listed only while
 // the box waits on you and no question, prompt or plan row of its own can take the answer (a
 // dialog its mod did not carry out, or a stop with no dialog at all), so each line says its
-// terminal is the place. With the agent's last message, so the owner reads where it stopped.
+// terminal is the place. With the agent's last message, so the owner reads where it stopped, unless
+// that is the item's headline already.
 export const INBOX_STUCK = {
   permission: "It is asking permission on its screen, and the ask did not reach the Inbox: answer it in its terminal.",
   question: "It is asking a question on its screen that did not reach the Inbox: answer it in its terminal.",
-  "": "It stopped, and is waiting for you: only its terminal can take what it needs.",
+  "": "It stopped, and is waiting for you: its terminal shows where.",
 };
 // A box whose last start failed: nothing runs in it, so it has nothing to answer and takes no words.
 export const INBOX_NOT_STARTED = "Its last start failed, so nothing is running in it. Opening it starts it again.";
 export function inboxStuck(item) {
   if (!item || item.source !== "box") return null;
   const says = item.failed ? INBOX_NOT_STARTED : Object.hasOwn(INBOX_STUCK, item.blocked || "") ? INBOX_STUCK[item.blocked || ""] : INBOX_STUCK[""];
-  return { says, last: String(item.last || "") };
+  const last = String(item.last || "");
+  return { says, last: last.trim() === String(item.text || "").trim() ? "" : last };
 }
 
 // How much of one field of an ask's input is shown before the person asks for the rest.
@@ -480,6 +482,9 @@ export function inboxSentence(text) {
   return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
+// The boxes that have something in the Inbox that needs you, by name.
+export const inboxAsking = queue => [...new Set(inboxItems(queue).map(i => i.box).filter(Boolean))];
+
 // What keeps a selection on the same item across a refresh: the request it was drawn from, or for a
 // row that is no request, what it is about.
 export function inboxKeyOf(r) {
@@ -572,7 +577,7 @@ function inboxOwnAnswers(item, record) {
       send: { url: `/api/boxes/${enc(item.box)}/set-aside`, method: "POST", body: { finish: item.finish } } } };
   }
   if (item.source === "box") {
-    return { ...none, choices: [{ label: "Open the box", note: item.failed ? "Starts it again" : "Only its terminal can take this answer", open: item.box }] };
+    return { ...none, choices: [{ label: "Open the box", note: item.failed ? "Starts it again" : item.blocked ? "Only its terminal can take this answer" : "Its terminal shows where it stopped", open: item.box }] };
   }
   // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
   // and the page opens its terminal rather than sending anything.

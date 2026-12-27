@@ -290,12 +290,11 @@ await check("a per-box ceiling is settable, and says what happens without one", 
   // a cap a runaway build kills other boxes' agents — so Settings → Fleet has to make the per-box
   // cap findable, say what it protects, and show what blank derives to rather than "unlimited".
   await page.click('.setnav [data-setting="fleet"]');
-  const cap = await mustSee('#fleetset input[data-fs="box_memory_max"]', "the per-box memory cap");
+  await mustSee('#fleetset input[data-fs="box_memory_max"]', "the per-box memory cap");
   await mustSee('#fleetset input[data-fs="box_memory_high"]', "the per-box throttle");
   const hint = await page.locator('#fleetset .bsrow[data-row="box_memory_max"] .bshint').innerText();
   if (!/not another box's/.test(hint)) throw new Error(`the cap should say whose process is killed: ${hint}`);
-  const blank = await cap.getAttribute("placeholder");
-  if (!/%/.test(blank || "")) throw new Error(`blank should show what it derives to, got "${blank}"`);
+  if (!/Empty, it is \d+% of the boxes' share/.test(hint)) throw new Error(`the cap should say what it is when empty: ${hint}`);
 });
 await check("a held note is drawn beside the plugin switch only while a SKEIN_* variable holds it", async () => {
   // The note used to say "$SKEIN_AI overrides this" whether or not it was set (the owner's rule of

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   ADD_REPO_FOLDER_MAX_BYTES, ADD_REPO_FOLDER_MAX_FILES, ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderProblem, addRepoFolderSays, addRepoIdentities,
   addRepoBoxNameProblem, addRepoLocalBody, addRepoLocalNameProblem, addRepoLocalTarget, addRepoNameProblem, addRepoPasted,
-  addRepoPushed, addRepoRows, addRepoSlugOf, addRepoSteps, addRepoSummary,
+  addRepoPastedPush, addRepoPushed, addRepoRows, addRepoSlugOf, addRepoSteps, addRepoSummary,
 } from "../src/addrepo.mjs";
 
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -94,6 +94,17 @@ test("the footer says what Add will do", () => {
     "acme/web · as work · can push · box web-1 from main");
   assert.equal(addRepoSummary({ slug: "acme/infra", push: false }), "acme/infra · read only");
   assert.equal(addRepoSummary({}), "");
+});
+
+// What would make it fail: a pasted repo said to be one skein can push to before anything looked, with
+// an identity that holds nothing to push with or a remote no identity reaches.
+test("the footer never says a pasted repo can be pushed to", () => {
+  const web = "https://github.com/acme/web";
+  assert.equal(addRepoPastedPush(web, { canList: true }), null);
+  assert.equal(addRepoPastedPush(web, { canList: false }), false);
+  assert.equal(addRepoPastedPush(web, null), false);
+  assert.equal(addRepoPastedPush("https://git.example.org/acme/web", { canList: true }), false);
+  assert.equal(addRepoSummary({ slug: "acme/web", identity: "work", push: null }), "acme/web · as work");
 });
 
 // ---------- a repo that lives only on this machine (SKEIN-1660) ----------

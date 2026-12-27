@@ -135,7 +135,8 @@ export const BOX_BLOCKED = {
 // whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 // A box in `error` or `ended` says its row's headline, which carries the reason and the step, and
 // one held by a dialog on its screen says which and that its Agent tab answers it (`BOX_BLOCKED`).
-export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
+// `asked` is whether the Inbox holds something of it that needs you, said of a box that works on.
+export function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
@@ -168,6 +169,7 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   if (box && box.gh_broker === "not-running") {
     lines.push(`skein's GitHub broker is not running, so ${box.name || "this box"} is using its own token.`);
   }
+  if (asked && groupOf(state) === "working") lines.push("It has asked you something: the Inbox has it.");
   const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
 }
@@ -180,8 +182,11 @@ export function boxStartUnfinished(box) {
   if (!why || ["failed", "starting", "stale", "unknown"].includes(state)) return "";
   const st = box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
   const where = st ? ` at step ${st.number} of ${st.of} (${st.doing || st.step})` : "";
+  // What stopped it is the start's own lines, each on its own, and often ends with the way on.
+  const gap = why.includes("\n") ? "\n" : " ";
   return `It is running, but its last start stopped${where}, so its hooks may not report what it `
-    + `is doing: ${why}${/[.!?]$/.test(why) ? "" : "."} Restart restarts the whole box, which runs that step again.`;
+    + `is doing:${gap}${why}${/[.!?]$/.test(why) ? "" : "."}`
+    + (/Restart, on its page, tries again\.?$/.test(why) ? "" : `${gap}Restart restarts the whole box, which runs that step again.`);
 }
 
 // ---------- Files: the whole box, from its `/` ----------

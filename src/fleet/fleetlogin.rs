@@ -569,7 +569,18 @@ pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {
 ///
 /// Returns the outcome as sentences rather than printing them, because the two callers speak
 /// different surfaces: `cmd_login` eprintlns them, the login WebSocket sends them down the socket.
+///
+/// A sign-in can end with no login made: the flow is the agent's own, and leaving it is a clean exit
+/// too. Then there is nothing to hand over, and that is what is said. The login is saved first, so
+/// that the answer here, and the health report the page reads next, know of one just made.
 pub fn after_login(runtime: &str) -> Vec<String> {
+    sync_fleet_login_saving_only(&fleet_sandbox());
+    let works = runtime_logins().iter().any(|l| {
+        l.runtime == runtime && !matches!(l.state, LoginState::Absent | LoginState::Expired { .. })
+    });
+    if !works {
+        return vec![format!("no {runtime} login was made")];
+    }
     // Into the boxes that already exist. Without this the story was "restart twelve boxes or sign
     // in twelve times" — which is what sharing a login exists to prevent. Best-effort: the login
     // itself succeeded, and failing now would report a working login as a failure.
@@ -1235,7 +1246,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_HOME", &home).set("HOME", &home);
         // A fleet root of its own. The seam below means the share script never runs at all, so
         // this is the second lock on the same door rather than the one that matters — and it is
         // here because of what is behind the door: `share_login_script` globs `<fleet root>/*/`
@@ -1253,6 +1264,19 @@ mod tests {
         // share script's `set -u` abort. Alone, with a real `$HOME`, this test ran the live share
         // against the live fleet and asserted the wrong arm.
         //
+        // A login to hand over, where the one just made is: the sandbox's own HOME.
+        let ahead = |hours: i64| chrono::Utc::now().timestamp_millis() + hours * 3_600_000;
+        let made = home.join(LOGIN_FILES[0]);
+        std::fs::create_dir_all(made.parent().unwrap()).unwrap();
+        std::fs::write(
+            &made,
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{},"expiresAt":{}}}}}"#,
+                ahead(500),
+                ahead(8)
+            ),
+        )
+        .unwrap();
         // The config still names an impossible sandbox, because `fleet_sandbox()` must answer
         // something and a test that let it answer `skein-fleet` would be naming this machine's real
         // fleet in a string it hands to a shell.
@@ -1266,6 +1290,10 @@ mod tests {
         // and the exit-code handling stay production's, so the `Err` arm is reached the way a real
         // failure reaches it.
         let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            // The read that saves the login, whose HOME is the fixture's here.
+            if crate::place::seam::asks(argv, &[&["cat \"$HOME\"/"]]) {
+                return Some(argv.to_vec());
+            }
             if !crate::place::seam::asks(argv, &[&["SKEIN_SHARE"]]) {
                 return None;
             }
@@ -1289,6 +1317,19 @@ mod tests {
              instead: {}",
             said[0]
         );
+
+        // Left without signing in, or with only a login that has died: nothing is handed over, so
+        // nothing says that new boxes inherit one.
+        let dead = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"a","refreshToken":"r","scopes":["user:inference"],"refreshTokenExpiresAt":{},"expiresAt":{}}}}}"#,
+            ahead(-1),
+            ahead(-9)
+        );
+        for body in ["{}", dead.as_str()] {
+            std::fs::write(&made, body).unwrap();
+            std::fs::remove_dir_all(fleet_home_dir()).ok();
+            assert_eq!(after_login("claude"), ["no claude login was made"]);
+        }
     }
 
     /// Every arm of the share sentence, without a sandbox to share into. The wording is the
