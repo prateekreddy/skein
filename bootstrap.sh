@@ -59,7 +59,8 @@ url="${SKEIN_SOURCE_URL:-https://github.com/prateekreddy/skein.git}"
 # **Deliberately no default branch name.** Empty means "whatever the remote's HEAD is", which is
 # what `git clone` with no `--branch` already does. A literal here is a second place that has to be
 # right: `main` was one, and there is no `main` — the install 404ed on line one and then failed the
-# clone (SKEIN-461). Set SKEIN_SOURCE_REF to build a branch, tag or sha instead.
+# clone (SKEIN-461). Set SKEIN_SOURCE_REF to build a branch or a tag instead, or, once there is an
+# install to update, a sha: the first one clones, and a clone takes no sha.
 ref="${SKEIN_SOURCE_REF:-}"
 
 # `build` stops after the binary is installed and the revision printed, restarting nothing — for a
@@ -601,7 +602,12 @@ mkdir -p "$src" "$toolchain"
 #     explicitly, and no default is configured.
 #
 # A shim is not a toolchain, and the gate has to ask for the toolchain. Running cargo is the ask:
-# a shim with nothing behind it fails it, and every real cargo passes it.
+# a shim with nothing behind it fails it, and every real cargo passes it. Of a toolchain rustup keeps
+# here, rustc is asked too: an update of it that was cut short can leave the one and not the other.
+toolchain_runs() {
+  cargo --version >/dev/null 2>&1 || return 1
+  [ ! -d "$RUSTUP_HOME/toolchains" ] || rustc --version >/dev/null 2>&1
+}
 #
 # A function because it is asked twice: here, and after the fetch when the source wants a newer Rust
 # than a toolchain that is not rustup's can become ("the Rust the source asks for", below).
@@ -667,7 +673,7 @@ install_toolchain() {
   # thing that state is missing has to be asked for separately. Idempotent when it is not.
   cargo --version >/dev/null 2>&1 || "$CARGO_HOME/bin/rustup" default stable
 }
-if ! cargo --version >/dev/null 2>&1; then
+if ! toolchain_runs; then
   install_toolchain
 fi
 
