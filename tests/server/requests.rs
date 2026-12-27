@@ -278,6 +278,17 @@ fn a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written() {
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+/// The words of a refusal, as the page reads them out of its JSON.
+fn refusal(answer: &str) -> String {
+    let body = answer
+        .split_once("\r\n\r\n")
+        .map_or(answer, |(_, body)| body);
+    let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let said = body["error"].as_str();
+    said.unwrap_or_else(|| panic!("no refusal in {answer}"))
+        .to_string()
+}
+
 /// **A second repo whose last path segment is a held id is refused over HTTP and from the CLI,
 /// and the first is untouched** (SKEIN-1505).
 ///
@@ -285,8 +296,8 @@ fn a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written() {
 /// `tools`; before the refusal it replaced the first entry while its store, memory and boxes
 /// stayed. The library's own test (`a_second_repo_with_the_same_last_segment_is_refused_and_the_first_kept`)
 /// pins the decision; this pins that both front doors carry it to the person: a 400 whose body
-/// names both repos and the `--id` that chooses another (the add dialog shows that body as it
-/// is), and the CLI's error in the same words.
+/// names both repos and the command that adds it under another id (the add dialog shows those words
+/// as they are), and the CLI's error in the same words.
 ///
 /// What fails it: the early `id_collision` call in `add_repo_with_token_with` removed. The add
 /// then goes on to make `repos/tools` and fails at the clone, with the clone's words.
@@ -302,9 +313,10 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
         format!(r#"[{{"id":"tools","source":"{FIRST}","store":"/var/tmp/skein-it-kept-store"}}]"#),
     )
     .unwrap();
-    // Both repos, and the flag that gives another id. Not a `skein add` line (SKEIN-1939): no shell
-    // the person has holds a `skein`, so the sentence names the flag and says the dialog cannot.
-    let refused = |why: &str| why.contains(FIRST) && why.contains(SECOND) && why.contains("`--id ");
+    // Both repos, and the whole command that gives another id, as it is typed on the computer: no
+    // shell there or in a box holds a bare `skein` (SKEIN-1939).
+    let command = format!("\n    sbx exec skein-fleet skein add '{SECOND}' --id tools-2");
+    let refused = |why: &str| why.contains(FIRST) && why.trim_end().ends_with(&command);
 
     let (child, addr) = serving(
         skein_server()
@@ -326,7 +338,7 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
         "POST /api/repos did not refuse the held id: {why}"
     );
     assert!(
-        refused(&why),
+        refused(&refusal(&why)),
         "the 400 does not name both repos and a way to choose an id: {why}"
     );
 
@@ -359,6 +371,67 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
         !home.to_path_buf().join("repos/tools").exists(),
         "a refused add wrote a store or a mirror under the first repo's id"
     );
+}
+
+/// **A repo is not added from the page under the id of one that was removed** (SKEIN-2137): the first
+/// is added and removed by the real `skein`, from a repository on this disk, and the 400 the dialog
+/// gets for the second names both and gives the whole command. `tests/removed_repo.rs` has what each
+/// add finds.
+///
+/// What fails it: `id_collision` asking only the registered repos. The add is then answered 200, with
+/// the first repo's mirror under the second's address.
+#[test]
+fn a_repo_is_not_added_over_http_under_a_removed_ones_id() {
+    const FIRST: &str = "https://git.example.test/a/tools.git";
+    const SECOND: &str = "https://git.example.test/b/tools.git";
+    let home = token_home("idremoved");
+    let up = home.join("up/a/tools.git");
+    let config = home.join("test-gitconfig");
+    let to = home.join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    let to = format!(
+        "[url \"file://{}/\"]\n\tinsteadOf = https://git.example.test/\n",
+        to.display()
+    );
+    std::fs::write(&config, to).unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&up)
+        .status();
+    assert!(made.unwrap().success());
+    let env = [
+        ("SKEIN_HOME", home.to_path_buf()),
+        ("SKEIN_FLEET_ROOT", fleet_root_in(&home)),
+        ("GIT_CONFIG_GLOBAL", config),
+        ("SKEIN_WARDEN", "127.0.0.1:1".into()),
+        ("SKEIN_GITHUB_API", "http://127.0.0.1:1".into()),
+    ];
+    for args in [
+        &["add", FIRST][..],
+        &["remove", "tools", "--confirm", "tools"],
+    ] {
+        let mut skein = Command::new(env!("CARGO_BIN_EXE_skein"));
+        let out = skein.args(args).envs(env.clone()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "skein {args:?}: {said}");
+    }
+
+    let mut server = skein_server();
+    let server = server.envs(env).stdout(Stdio::null()).stderr(Stdio::null());
+    let (child, addr) = serving(server);
+    let _kid = Kid(child);
+    let body = format!(r#"{{"source":"{SECOND}"}}"#);
+    let json = "Content-Type: application/json\r\n";
+    let (code, why) = http_post(&addr, "/api/repos", json, body.as_bytes());
+    let command = format!("\n    sbx exec skein-fleet skein add '{SECOND}' --id tools-2");
+    assert_eq!(code, 400, "the add was not refused: {why}");
+    let why = refusal(&why);
+    assert!(
+        why.contains(FIRST) && why.trim_end().ends_with(&command),
+        "the 400 does not name the removed repo and a command that works: {why}"
+    );
+    let kept = std::fs::read_to_string(home.join("repos/tools/mirror/config")).unwrap();
+    assert!(kept.contains(FIRST) && !kept.contains(SECOND), "{kept}");
 }
 
 /// **A server that accepts and never answers fails a request helper instead of hanging it**

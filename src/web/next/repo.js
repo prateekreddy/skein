@@ -434,7 +434,8 @@ document.addEventListener("keydown", e => {
 
 // ---------- a repo in a move (SKEIN-1774) ----------
 // A command the person can run instead, shown whole and copyable: the page never withholds it. A
-// `git` line for the master copy; never a `skein` one, which nothing the person reaches has.
+// `git` line for the master copy, or a line for the computer skein's sandbox runs on; never a bare
+// `skein` one, which nothing the person reaches has.
 function repoCommand(id, command) {
   return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
     + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
@@ -580,7 +581,7 @@ async function repoMoveBoxGo() {
 }
 document.addEventListener("click", e => {
   const copy = e.target.closest("[data-copy]");
-  if (copy && (copy.closest("#repopage") || copy.closest("#rpmvbox"))) {
+  if (copy && copy.closest("#repopage, #rpmvbox, #addrepo")) {
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
     copy.textContent = "Copied";
     return;

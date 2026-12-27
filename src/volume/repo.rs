@@ -748,9 +748,10 @@ pub fn import_refusal(
     let found = already_here(&import);
     if !found.is_empty() {
         return Some(format!(
-            "{machine} already has files of {id} or of its boxes, so it was not moved: {}. \
+            "{machine} already has files of {id} or of its boxes, so it was not moved: {}.{} \
              Remove them there first, then move it again.",
-            super::send::listed(&found)
+            super::send::listed(&found),
+            crate::repos::whose_files(id)
         ));
     }
     for (dir, bytes) in [(&import.home, home_bytes), (&import.fleet, fleet_bytes)] {
@@ -1095,8 +1096,9 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             if !found.is_empty() {
                 return Err(format!(
                     "this machine already has files of {id} or of its boxes, so nothing was \
-                     imported: {}. Remove {id} here first, then import again.",
-                    super::send::listed(&found)
+                     imported: {}.{} Remove those files here first, then import again.",
+                    super::send::listed(&found),
+                    crate::repos::whose_files(&id)
                 ));
             }
             let (mut home_kb, mut fleet_kb) = (0u64, 0u64);

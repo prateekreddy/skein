@@ -306,6 +306,13 @@ pub fn server_doorway_path() -> String {
     format!("{}/.skein/server-doorway.py", fleet_root())
 }
 
+/// The line a person types on their computer to run `command` where skein runs, or `None` where
+/// the computer has no way in ([`crate::place::Way::exec`]).
+pub fn on_the_host(command: &str) -> Option<String> {
+    let exec = crate::place::Way::here().exec?;
+    Some(exec(&crate::place::fleet_sandbox(), command))
+}
+
 /// The script `bootstrap.sh` leaves beside the binaries, which puts the cockpit's door back: run at
 /// every sandbox start, and by a person. It also puts back the link [`stop_serving`] takes away.
 pub fn start_door_path() -> String {

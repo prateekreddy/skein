@@ -122,24 +122,12 @@ pub fn repo_origin_url(repo: &Repo) -> Option<String> {
     is_git_url(&repo.source).then(|| repo.source.trim().to_string())
 }
 
-/// The `origin` URL of the git directory at `dir`, if any. Works on a bare mirror and on a checkout.
-pub(crate) fn remote_origin_url(work: &str) -> Option<String> {
-    let mut command = Command::new("git");
-    command.args(["-C", work, "remote", "get-url", "origin"]);
-    let out = bounded_output(&mut command, "git remote", Duration::from_secs(5)).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!url.is_empty()).then_some(url)
-}
-
 /// The `origin` URL **as written in** the git directory at `dir`, with no `insteadOf` applied.
 ///
-/// [`remote_origin_url`] asks `git remote get-url`, which answers with every `insteadOf` rewrite of
-/// the config it reads already applied, so a mirror whose `origin` is an SSH address reads as
-/// HTTPS on a machine whose gitconfig rewrites it. Whether a mirror already points where it
-/// should has to be asked of what is stored.
+/// `git remote get-url` answers with every `insteadOf` rewrite of the config it reads already
+/// applied, so a mirror whose `origin` is an SSH address reads as HTTPS on a machine whose gitconfig
+/// rewrites it. Whether a mirror already points where it should, and whose it is, have to be asked
+/// of what is stored.
 pub(crate) fn origin_as_configured(dir: &Path) -> Option<String> {
     let mut command = Command::new("git");
     command

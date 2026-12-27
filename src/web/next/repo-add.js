@@ -116,6 +116,11 @@ function arRows() {
   const added = (NX.repoSlugs || []);
   return addRepoRows(AR.listing, added, AR.query, Date.now());
 }
+// A step's note. A refusal that ends with an indented line gives a command there, drawn to be copied.
+function arNote(note) {
+  const [said, command] = String(note || "").split("\n    ");
+  return esc(said) + (command ? repoCommand("arcommand", command) : "");
+}
 function renderAddRepo() {
   if (!AR.open) return;
   const ident = arIdentity();
@@ -196,7 +201,7 @@ function renderAddRepo() {
   });
   const side = `<aside class="arside"><span class="lab">What happens when you add it</span>`
     + steps.map((s, i) => `<div class="arstep ${s.state}" data-step="${s.key}"><span class="arsn">${s.state === "done" ? "✓" : s.state === "failed" ? "!" : i + 1}</span>`
-      + `<span class="arst"><span>${esc(s.title)}</span><span class="dim">${esc(s.note)}</span></span></div>`).join("")
+      + `<span class="arst"><span>${esc(s.title)}</span><span class="dim">${arNote(s.note)}</span></span></div>`).join("")
     + AR.notes.map(n => `<div class="note arnote">${esc(n)}</div>`).join("")
     + `<span class="dim">If a step fails it says why, and Add carries on from that step.</span></aside>`;
   const summary = addRepoSummary({ slug: t ? t.slug : "", identity: ident ? ident.label : "", push: t ? t.push : true, box: AR.box, branch: AR.branch, local });

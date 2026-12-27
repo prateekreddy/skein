@@ -6780,7 +6780,8 @@ document.addEventListener("keydown", e => {
 
 // ---------- a repo in a move (SKEIN-1774) ----------
 // A command the person can run instead, shown whole and copyable: the page never withholds it. A
-// `git` line for the master copy; never a `skein` one, which nothing the person reaches has.
+// `git` line for the master copy, or a line for the computer skein's sandbox runs on; never a bare
+// `skein` one, which nothing the person reaches has.
 function repoCommand(id, command) {
   return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
     + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
@@ -6926,7 +6927,7 @@ async function repoMoveBoxGo() {
 }
 document.addEventListener("click", e => {
   const copy = e.target.closest("[data-copy]");
-  if (copy && (copy.closest("#repopage") || copy.closest("#rpmvbox"))) {
+  if (copy && copy.closest("#repopage, #rpmvbox, #addrepo")) {
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
     copy.textContent = "Copied";
     return;
@@ -7756,6 +7757,11 @@ function arRows() {
   const added = (NX.repoSlugs || []);
   return addRepoRows(AR.listing, added, AR.query, Date.now());
 }
+// A step's note. A refusal that ends with an indented line gives a command there, drawn to be copied.
+function arNote(note) {
+  const [said, command] = String(note || "").split("\n    ");
+  return esc(said) + (command ? repoCommand("arcommand", command) : "");
+}
 function renderAddRepo() {
   if (!AR.open) return;
   const ident = arIdentity();
@@ -7836,7 +7842,7 @@ function renderAddRepo() {
   });
   const side = `<aside class="arside"><span class="lab">What happens when you add it</span>`
     + steps.map((s, i) => `<div class="arstep ${s.state}" data-step="${s.key}"><span class="arsn">${s.state === "done" ? "✓" : s.state === "failed" ? "!" : i + 1}</span>`
-      + `<span class="arst"><span>${esc(s.title)}</span><span class="dim">${esc(s.note)}</span></span></div>`).join("")
+      + `<span class="arst"><span>${esc(s.title)}</span><span class="dim">${arNote(s.note)}</span></span></div>`).join("")
     + AR.notes.map(n => `<div class="note arnote">${esc(n)}</div>`).join("")
     + `<span class="dim">If a step fails it says why, and Add carries on from that step.</span></aside>`;
   const summary = addRepoSummary({ slug: t ? t.slug : "", identity: ident ? ident.label : "", push: t ? t.push : true, box: AR.box, branch: AR.branch, local });

@@ -153,8 +153,8 @@ pub fn box_master_copy(box_name: &str) -> String {
 /// an upload) or a remote, once ([`LocalStart::Copy`]). [`add_repo`] still refuses a path.
 ///
 /// Refused before anything is written: an id that is not a name, an id any registered repo holds,
-/// and an id whose mirror is still on disk from a repo with a remote that was removed (its
-/// history would be offered to this repo's boxes). The master copy is made beside its final path
+/// and an id under which files of a removed repo with a remote are kept, or files nothing says the
+/// repo of ([`name_collision`]). The master copy is made beside its final path
 /// and renamed into place only when whole, so a start that fails leaves nothing to be found later.
 ///
 /// A master copy already at the path (removal keeps a repo's files) is kept when the start is
@@ -195,7 +195,7 @@ fn add_machine_only_repo_with(
             }
         }
     }
-    if let Some(why) = held_by_another(&load_repos(), &id) {
+    if let Some(why) = name_collision(&load_repos(), &id) {
         return Err(why);
     }
     let store = crate::state::home::repo_store(&skein_home(), &id).join(crate::kit::STORE_NAME);
@@ -234,14 +234,16 @@ fn add_machine_only_repo_with(
     };
     // The mirror of it, which is what a box is cloned from and what skein reads: before the repo
     // is registered, as a remote's is, so a repo that looks added has boxes that can start.
-    ensure_mirror(&repo).map_err(undo)?;
+    let mirror = ensure_mirror(&repo).map_err(undo)?;
+    // One kept from before names the master copy by the path skein's home had then.
+    point_mirror(&mirror, &master.to_string_lossy()).map_err(undo)?;
     ensure_store(&store).map_err(undo)?;
     let repo = update_repos(|repos| {
         if let Some(why) = crate::config::holds_refusal() {
             return Err(why);
         }
         // Again under the lock: another add may have taken the id while the copy was made.
-        if let Some(why) = held_by_another(repos, &id) {
+        if let Some(why) = name_collision(repos, &id) {
             return Err(why);
         }
         repos.push(repo.clone());
@@ -266,21 +268,6 @@ pub fn url_without_userinfo(url: &str) -> String {
     }
 }
 
-/// Why a machine-only repo cannot take this id: some registered repo has it. Unlike a repo with a
-/// remote, there is no "the same repository, added again" to allow: a machine-only repo that is
-/// still registered is already here.
-fn held_by_another(repos: &[Repo], id: &str) -> Option<String> {
-    let held = repos.iter().find(|r| r.id == id)?;
-    let what = match held.machine_only {
-        true => "a repo that lives only on this machine".to_string(),
-        false => repo_origin_url(held).unwrap_or_else(|| "a repo skein already has".to_string()),
-    };
-    Some(format!(
-        "the name {id:?} is already {what}. Nothing was changed. Choose another name for the new \
-         repo."
-    ))
-}
-
 /// Make the master copy at `master`, with its lock held. `Some` when one already there was kept
 /// instead.
 ///
@@ -294,22 +281,9 @@ fn make_master_copy(
 ) -> Result<Option<String>, String> {
     let mirror = mirror_path(id);
     let at = master.to_string_lossy();
-    // A mirror at this id that does not mirror this master copy is a removed repo's, with a
-    // remote: `ensure_mirror` would hand it to this repo's boxes as it is.
-    if mirror_is_made(&mirror) {
-        let of = remote_origin_url(&mirror.to_string_lossy()).unwrap_or_default();
-        if of != at {
-            return Err(format!(
-                "{} still holds the mirror of a repo called {id} that was removed from skein{}. \
-                 A repo that lives only on this machine would hand its history to its boxes. \
-                 Nothing was changed.\n  Choose another name.",
-                mirror.display(),
-                match of.is_empty() {
-                    true => String::new(),
-                    false => format!(" ({of})"),
-                }
-            ));
-        }
+    // Asked again under the lock: another add may have made the mirror since.
+    if let Some(why) = name_collision(&load_repos(), id) {
+        return Err(why);
     }
     // The mirror of a master copy that is no longer there: the mirror is then the fullest copy
     // left, and a new, empty master copy under it would have its branches pruned at the next fetch.
@@ -859,7 +833,7 @@ mod tests {
         assert!(Path::new(&repo.store).is_dir(), "its store was not made");
         // The mirror is of the master copy, and is the one a box is cloned from.
         assert_eq!(
-            remote_origin_url(&mirror.to_string_lossy()).as_deref(),
+            origin_as_configured(&mirror).as_deref(),
             Some(master.to_string_lossy().as_ref())
         );
         assert_eq!(in_bare(&mirror, &["rev-list", "--count", "main"]), "1");
@@ -1102,9 +1076,9 @@ mod tests {
     /// used again only when nothing would replace it.**
     ///
     /// Planted and watched to fail it: `id_collision` without its `machine_only` arm ("a remote
-    /// was added over a machine-only repo"), and `make_master_copy` without its look at the
+    /// was added over a machine-only repo"), and `holder` without its look at the
     /// mirror's origin ("a removed repo's mirror became this repo's history"). Removing the first
-    /// `held_by_another` call alone does NOT fail it: the same question is asked again under the
+    /// `name_collision` call alone does NOT fail it: the same question is asked again under the
     /// registry's lock, and that second asking is what the test then exercises.
     #[test]
     fn a_name_is_never_taken_and_a_kept_master_copy_is_used_again_only_as_it_is() {
@@ -1145,7 +1119,7 @@ mod tests {
         remove_repo("web").unwrap();
         let why = add_machine_only_repo("web", LocalStart::Empty)
             .expect_err("a removed repo's mirror became this repo's history");
-        assert!(why.contains("still holds the mirror"), "{why}");
+        assert!(why.contains("called \"web\" before"), "{why}");
         assert!(!load_repos().iter().any(|r| r.id == "web"));
 
         assert!(
