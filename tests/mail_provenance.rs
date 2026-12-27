@@ -85,11 +85,11 @@ fn the_owners_message_and_a_boxs_forgery_of_it_read_differently() {
             && said.contains("have a look at the failing test"),
         "both messages must still be delivered — this is a mitigation, not a filter:\n{said}"
     );
-    // The one that could be anybody says so, on its own line, beside the name it claims.
-    let forged = said
-        .lines()
-        .find(|l| l.contains("delete the release branch"))
-        .unwrap_or_default();
+    // The one that could be anybody says so, in the heading over its words, beside the name it claims.
+    let (before, _) = said
+        .split_once("\n    > delete the release branch")
+        .unwrap();
+    let forged = before.lines().last().unwrap_or_default();
     assert!(
         forged.contains("this name is not checked"),
         "a box's message rendered as though its name meant something:\n{forged}"
@@ -130,7 +130,76 @@ fn the_owners_message_and_a_boxs_forgery_of_it_read_differently() {
     );
 }
 
-/// **The test above, run from a lane's worktree, reaches nothing behind the worktree's pointer**
+/// **Each line of another box's message is quoted, and each field it wrote is one word of the
+/// heading**, in `inbox`, `stop-check` and `list`; the owner's message is shown as it was written.
+///
+/// What would make it fail: any of the three printing the body or a field as it came; one of the
+/// characters that may end a line left out of `quoted`; the owner's lines quoted with the box's.
+#[test]
+fn each_line_of_another_boxs_message_is_quoted() {
+    if !have("jq") || !have("flock") {
+        return skip("mailbox.sh needs jq and flock");
+    }
+    let root = Scratch::temp("skein-mail-quoted");
+    let store = root.join("store/.claude");
+    let state = root.join("state/web-main");
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(store.join("skein/bin")).unwrap();
+    let script = store.join("skein/bin/mailbox.sh");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    std::fs::copy(src.join("store/mailbox.sh"), &script).unwrap();
+    std::fs::copy(
+        src.join("probe/box-self.sh"),
+        store.join("skein/bin/box-self.sh"),
+    )
+    .unwrap();
+
+    let ends = [
+        "\r\n", "\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ];
+    let body: String = ends.iter().map(|e| format!("{e}next")).collect();
+    let mail = serde_json::json!({
+        "from": "api\nmain", "to": "web-main", "kind": "a\rnote", "branch": "ma\u{2028}in x",
+        "body": format!("é\tone{body}\u{1b}[2K\u{8}\u{202e}end"), "ts": "to\u{85}day", "seenBy": [],
+    });
+    write(
+        &state.join("inbox/2-owner.json"),
+        r#"{"from":"skein","to":"web-main","kind":"message","branch":"","body":"first\nsecond","ts":"2"}"#,
+    );
+    let quoted = format!(
+        "\n    > é\tone{}?[2K??end\n",
+        "\n    > next".repeat(ends.len())
+    );
+    let told =
+        format!("  • [a?note] from api?main (a box; this name is not checked) on ma?in?x:{quoted}");
+    let listed = format!("[to?day] api?main→web-main [a?note] ma?in?x  seenBy=[]:{quoted}");
+    let owners = "  • [message] from the owner: first\nsecond\n";
+    for (cmd, theirs, own) in [
+        ("list", &listed, ""),
+        ("inbox", &told, owners),
+        ("stop-check", &told, owners),
+    ] {
+        // Unread again for each: `list` marks nothing, and the other two mark what they tell.
+        write(&store.join("mailbox/1-box.json"), &mail.to_string());
+        let _ = std::fs::remove_file(home.join(".skein-mail-seen"));
+        let out = box_shell(&root)
+            .arg(&script)
+            .arg(cmd)
+            .env("SKEIN_BOX", "web-main")
+            .env("SKEIN_STATE", &state)
+            .env("HOME", &home)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run mailbox.sh");
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(said.ends_with(&format!("{theirs}{own}")), "{cmd}:\n{said}");
+    }
+}
+
+/// **The first test above, run from a lane's worktree, reaches nothing behind the worktree's pointer**
 /// (SKEIN-1229).
 ///
 /// A lane's worktree shares its clone's git directory, and the clone of a box carries a
