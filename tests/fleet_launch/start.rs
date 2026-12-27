@@ -1007,3 +1007,119 @@ fn hold_peer_messages_in(name: &str) {
     parsed["crossSessionInbound"] = serde_json::json!("hold");
     fs::write(&path, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
 }
+
+/// **A box whose start runs out of time says on its row what happened, what to do and where the
+/// start was, leaves nothing running, and starts the next time** (SKEIN-2148). The whole of
+/// `start_box`, with a short limit: only `bwrap` is stood in for, by one that says a line and hangs,
+/// reached by the installed launcher through its `PATH`.
+///
+/// What makes it fail: the limit's end told as anything but the start's own; what bwrap had said by
+/// then lost anywhere between it and the row; the hung `bwrap` left running; or a start that cannot
+/// follow one that was stopped.
+#[test]
+fn a_start_that_runs_out_of_time_says_so_on_its_row_and_where_it_was() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") || !have("git") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux/git");
+    }
+    let root = scratch_named("late");
+    let remote = write_remote(&root);
+    let mut pins = env_pins();
+    pins.set("SKEIN_WARDEN", "127.0.0.1:1");
+    pins.set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    let sandbox_home = sandbox_home_with_agent(&root);
+    pins.set("HOME", &sandbox_home);
+    let store = root.join("store");
+    fs::create_dir_all(&store).unwrap();
+    ensure_store(&store).expect("seed the store");
+    ensure_probe_in(&store).expect("seed the store's scripts");
+    let repo = Repo {
+        id: "late".into(),
+        source: remote,
+        store: store.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    save_repos(std::slice::from_ref(&repo)).expect("register the repo");
+    let mut config = load_config();
+    config.fleet_sandbox = FLEET.into();
+    save_config(&config).expect("turn the fleet on");
+    plant_claude_rollout();
+
+    // The launcher that is installed, with the stand-in's directory first on its `PATH`.
+    let (stand_in, pid_at) = (root.join("stand-in"), root.join("hung-pid"));
+    fs::create_dir_all(&stand_in).unwrap();
+    let path = "export PATH=";
+    let script =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
+            .unwrap();
+    assert_eq!(script.matches(path).count(), 1, "the launcher's PATH moved");
+    crate::common::write_executable(
+        root.join("launcher.sh"),
+        script.replace(path, &format!("{path}{}:", stand_in.display())),
+    );
+    crate::common::write_executable(
+        stand_in.join("bwrap"),
+        format!(
+            "#!/bin/bash\n[ \"${{!#}}\" = /bin/true ] && PATH=${{PATH#*:}} exec bwrap \"$@\"\n\
+             echo $$ > '{}'\necho 'waiting for the disk' >&2\nexec sleep 300\n",
+            pid_at.display()
+        ),
+    );
+    let through = root.join("through.sh");
+    crate::common::write_executable(
+        &through,
+        format!(
+            "#!/bin/bash\nif [ \"$1 $2\" = \"box-start --launch\" ]; then\n  shift 3\n  \
+             set -- box-start --launch '{}' \"$@\"\nfi\nexec '{}' \"$@\"\n",
+            root.join("launcher.sh").display(),
+            env!("CARGO_BIN_EXE_skein")
+        ),
+    );
+    let name = skein::util::Name::new("late-main").unwrap();
+    let start = || {
+        start_box(
+            &name,
+            &repo,
+            "feat/late",
+            "exec sleep 300",
+            skein::place::Purpose::Manual,
+        )
+    };
+    pins.set("SKEIN_BOX_START_BIN", &through)
+        .set("SKEIN_TEST_START_LIMIT", "15");
+    let why = start().expect_err("a start whose bwrap hangs came up");
+    let hung = fs::read_to_string(&pid_at).expect("the start never reached bwrap");
+    let row = skein::board::load_views()
+        .into_iter()
+        .find(|r| r.name == name.as_str())
+        .expect("a box whose start failed has a row");
+    assert_eq!(
+        row.headline.as_deref(),
+        Some("it did not finish within 15s, so skein stopped it"),
+        "{why}"
+    );
+    let failure = row.failure.expect("the row has the whole reason");
+    assert!(failure.contains("\nwaiting for the disk"), "{failure}");
+    let at = row.start.expect("the row has the step it stopped at");
+    assert_eq!(at.step, "launch");
+    assert!(
+        at.what_to_do.is_some_and(|w| w.contains("Start it again")),
+        "the row does not say what to do"
+    );
+    assert!(
+        !Path::new("/proc").join(hung.trim()).exists(),
+        "the hung bwrap outlived the start that was stopped for it"
+    );
+
+    pins.set("SKEIN_BOX_START_BIN", env!("CARGO_BIN_EXE_skein"))
+        .set("SKEIN_TEST_START_LIMIT", "");
+    let again = start();
+    let placed = shared_record(name.as_str());
+    let _ = destroy_box(&name);
+    again.expect("start it again");
+    assert!(placed.is_some(), "the box was not placed");
+}

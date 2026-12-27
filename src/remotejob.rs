@@ -1456,24 +1456,27 @@ pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Opti
     let mut stop_asked: Option<std::time::Instant> = None;
     let mut stop_told = false;
     loop {
-        if (watch.stopped)() {
+        let stopping = (watch.stopped)();
+        if stopping {
             let at = *stop_asked.get_or_insert_with(std::time::Instant::now);
+            // A machine that already said nothing of the job for as long is not waited for again.
+            let waited = at.elapsed().max(heard.elapsed());
             if !stop_told {
                 match far.stop() {
                     Ok(()) => stop_told = true,
-                    Err(why) if at.elapsed() >= watch.lost_after => {
+                    Err(why) if waited >= watch.lost_after => {
                         return finish(
                             STOPPED,
                             Some(format!(
                                 "stopped here, but {machine} did not stop it ({why}); it may still \
-                                 be running there"
+                                 be running there, where Stop on {machine}'s own Heavy jobs ends it"
                             )),
                             offset,
                         )
                     }
                     Err(_) => {}
                 }
-            } else if at.elapsed() >= watch.lost_after {
+            } else if waited >= watch.lost_after {
                 return finish(
                     STOPPED,
                     Some(format!(
@@ -1536,7 +1539,8 @@ pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Opti
                     return finish(exit, Some(said), offset);
                 }
             }
-            Err(unheard) if heard.elapsed() >= watch.lost_after => {
+            // Of a job being stopped, how the Stop went is what is said, above.
+            Err(unheard) if !stopping && heard.elapsed() >= watch.lost_after => {
                 let said = match unheard {
                     Unheard::Silent(_) => {
                         format!("lost touch with {machine}; the job may still be running there")
@@ -2776,7 +2780,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let (_g, _env, home) = pinned();
         let (places, job) = one_to_send(&home);
-        let why = crate::machine::pair::other_protocol("mini-01");
+        let spoken = crate::machine::pair::PROTOCOL;
+        let why = crate::machine::pair::other_protocol("mini-01", spoken, spoken + 1);
         let answers = std::sync::Arc::new(AtomicBool::new(false));
         let (said, on) = (why.clone().into_bytes(), answers.clone());
         let peer = crate::machine::call::tests::stand_in(
@@ -2843,6 +2848,44 @@ mod tests {
         );
         assert_eq!(ended.said, Some(want));
         assert!(!dir.join("j-1.quiet").exists(), "still noted once it ended");
+    }
+
+    /// **A Stop that the other machine refuses, as after only one of the two was updated, ends the job
+    /// here saying why, that it may still run there, and both ways on** (SKEIN-2148): updating the
+    /// other machine too, and stopping the job there. No older protocol is spoken, so the refusal
+    /// itself is meant (docs/designs/jobs-on-another-machine.md, "As built").
+    ///
+    /// The machine had refused to say how the job is before the Stop, as it does then.
+    ///
+    /// What would make it fail: the job ended for that first refusal, as one nobody stopped; or the
+    /// refusal, or either way on, left out of the end.
+    #[test]
+    fn a_stop_the_other_machine_refuses_says_what_to_do() {
+        let (_g, _env, home) = pinned();
+        let (places, job) = one_to_send(&home);
+        let spoken = crate::machine::pair::PROTOCOL;
+        let why = crate::machine::pair::other_protocol("mini-01", spoken - 1, spoken);
+        let said = why.clone().into_bytes();
+        let peer = crate::machine::call::tests::stand_in(
+            &home,
+            Some(spoken - 1),
+            Box::new(move |_, _| Some((426, said.clone()))),
+        );
+        let began = std::time::Instant::now();
+        let (yes, stopped) = (|| true, || began.elapsed() > Duration::from_millis(500));
+        let watch = Watch {
+            lost_after: Duration::from_secs(1),
+            ..watch(&yes, &stopped)
+        };
+        let dir = remote_dir(&places, "demo-one");
+        let ended = follow(&dir, &job.id, &mut Paired::new(&home, &peer, &job), &watch).unwrap();
+        assert_eq!(ended.exit, STOPPED);
+        assert!(why.ends_with("until skein is updated on mini-01 too"));
+        let want = format!(
+            "stopped here, but mini-01 did not stop it ({why}); it may still be running there, \
+             where Stop on mini-01's own Heavy jobs ends it"
+        );
+        assert_eq!(ended.said, Some(want));
     }
 
     /// **A job whose send ended without an answer runs here only once the other machine says it
@@ -2921,7 +2964,7 @@ mod tests {
                         (_, Then::Refused) => Some((200, refused.clone())),
                         (_, Then::Silent) => None,
                         (_, Then::WillNotSay) => {
-                            let said = crate::machine::pair::other_protocol("mini-01");
+                            let said = crate::machine::pair::other_protocol("mini-01", 2, 1);
                             Some((426, said.into_bytes()))
                         }
                     }
@@ -2977,7 +3020,10 @@ mod tests {
                     let end: End =
                         serde_json::from_str(&std::fs::read_to_string(&end).unwrap()).unwrap();
                     assert_eq!(end.exit, NOT_FOLLOWED);
-                    let (said, why) = (end.said.unwrap(), "until both are updated; it may");
+                    let (said, why) = (
+                        end.said.unwrap(),
+                        "until skein is updated on the machine asking it too; it may",
+                    );
                     assert!(said.contains("it may be running there"), "{said}");
                     assert_eq!(said.contains(why), then == Then::WillNotSay, "{said}");
                 }

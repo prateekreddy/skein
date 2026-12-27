@@ -619,12 +619,12 @@ pub(crate) mod tests {
         let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-reap");
         let _records = RecordsIn::at(&dir.join("record"));
-        fake_ssh(&dir, "while :; do sleep 1; done");
+        fake_ssh(&dir, "read -r never");
         let line = argv(41921);
         let mut orphan = std::process::Command::new(dir.join("ssh"))
             .args(&line)
-            // Its `sleep` outlives it, and would hold this test's output open.
-            .stdin(std::process::Stdio::null())
+            // What it waits on, so it starts no program that would outlive it.
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -651,6 +651,14 @@ pub(crate) mod tests {
         assert!(
             running_as(orphan.id(), &line),
             "the stand-in orphan was never seen running as its line"
+        );
+        let started = std::process::Command::new("pgrep")
+            .args(["-P", &orphan.id().to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            started.stdout.is_empty(),
+            "the stand-in runs a program that ending it leaves behind"
         );
 
         let ended = reap_left_behind();

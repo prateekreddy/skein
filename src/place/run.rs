@@ -60,6 +60,75 @@ pub(crate) fn reason_of(stderr: &[u8]) -> String {
 /// it was.
 const SAID_BY_THEN: usize = 2000;
 
+/// **How a script failed**, which is what advice about it is chosen by: its own words can say
+/// anything ("connection timed out", of a script that was in time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// It did not run, or nobody could wait for it.
+    NotRun,
+    /// It was ended for the time it took.
+    OutOfTime,
+    /// A signal from outside ended it.
+    Killed,
+    /// It ended itself, and not with success.
+    Failed,
+}
+
+/// A script that did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub ending: Ending,
+    /// Why, the reason first ([`reason_of`]).
+    pub why: String,
+    /// Of one that ran out of time, the last of what it had said.
+    pub said: String,
+}
+
+impl Failure {
+    fn gave_up(gave_up: crate::util::GaveUp, timeout: Duration) -> Failure {
+        let (ending, why) = match gave_up.late {
+            true => (
+                Ending::OutOfTime,
+                format!(
+                    "it did not finish within {}, so skein stopped it",
+                    crate::util::budget(timeout)
+                ),
+            ),
+            false => (Ending::NotRun, gave_up.why),
+        };
+        let said = crate::util::keep_tail(&reason_of(&gave_up.said), SAID_BY_THEN);
+        Failure { ending, why, said }
+    }
+
+    /// `out`, unless it says the script failed.
+    fn unless_ok(out: std::process::Output) -> Result<Vec<u8>, Failure> {
+        use std::os::unix::process::ExitStatusExt as _;
+        if out.status.success() {
+            return Ok(out.stdout);
+        }
+        let detail = reason_of(&out.stderr);
+        Err(Failure {
+            ending: match out.status.signal() {
+                Some(_) => Ending::Killed,
+                None => Ending::Failed,
+            },
+            why: match detail.is_empty() {
+                true => format!("it ended with {} and gave no reason", out.status),
+                false => detail,
+            },
+            said: String::new(),
+        })
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> String {
+        format!("{}\n{}", failure.why, failure.said)
+            .trim_end()
+            .to_string()
+    }
+}
+
 impl Place {
     fn command(&self, script: &str) -> Command {
         // The one place a fleet-scope command is turned into a process, and therefore the one place
@@ -85,32 +154,33 @@ impl Place {
     /// that line goes to `step` the moment it is read, while the script is still running. Every
     /// other stderr line is the script's own business and is not handed on: apt's and npm's output
     /// is not something to put in front of a person as progress. Marker lines are kept out of a
-    /// failure's reason too, which is the script's other stderr, as [`Self::exec`] gives it.
+    /// failure's reason too, which is the script's other stderr, as [`Self::exec`] gives it; one that
+    /// ran out of time says the last step it had named.
     pub fn exec_steps(
         &self,
         script: &str,
         timeout: Duration,
         step: &dyn Fn(&str),
-    ) -> Result<String, String> {
+    ) -> Result<String, Failure> {
         let mut command = self.command(script);
+        let mut last = String::new();
         let mut see = |line: &str| {
             if let Some(words) = step_named(line) {
                 step(words);
+                last = words.to_string();
             }
         };
-        // The runner's own why, which says whether the crossing never started or outran its
-        // deadline: one sentence for both used to stand where it does (SKEIN-1903).
+        // Whether it never started or outran its deadline is said apart (SKEIN-1903).
         let out = crate::util::output_with_timeout_watched(&mut command, timeout, &mut see)
-            .map_err(|why| format!("the crossing: {why}"))?;
-        if !out.status.success() {
-            let detail = reason_of(&out.stderr);
-            return Err(if detail.is_empty() {
-                format!("the crossing exited {}", out.status)
-            } else {
-                detail
-            });
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            .map_err(|gave_up| {
+                let mut failure = Failure::gave_up(gave_up, timeout);
+                if !last.is_empty() {
+                    failure.said = format!("its last step: {last}\n{}", failure.said);
+                }
+                failure
+            })?;
+        let out = Failure::unless_ok(out)?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Run `script` with `feed` on its **stdin**, and report what happened, rather than whether it
@@ -162,22 +232,9 @@ impl Place {
     /// transport between the caller and the command.
     pub fn bytes(&self, script: &str, timeout: Duration) -> Result<Vec<u8>, String> {
         let mut command = self.command(script);
-        let out =
-            crate::util::output_or_what_it_said(&mut command, timeout).map_err(|gave_up| {
-                let said = crate::util::keep_tail(&reason_of(&gave_up.said), SAID_BY_THEN);
-                format!("the crossing: {}\n{said}", gave_up.why)
-                    .trim_end()
-                    .to_string()
-            })?;
-        if !out.status.success() {
-            let detail = reason_of(&out.stderr);
-            return Err(if detail.is_empty() {
-                format!("the crossing exited {}", out.status)
-            } else {
-                detail
-            });
-        }
-        Ok(out.stdout)
+        let out = crate::util::output_or_what_it_said(&mut command, timeout)
+            .map_err(|gave_up| Failure::gave_up(gave_up, timeout))?;
+        Ok(Failure::unless_ok(out)?)
     }
 
     /// The argv that runs `script` here with a body arriving on its stdin.
@@ -240,7 +297,7 @@ impl Place {
             // `SIGINT` is waited on until `timeout`; a second Ctrl-C ends the group at once.
             .process_group(0)
             .spawn()
-            .map_err(|e| format!("the crossing could not be started: {e}"))?;
+            .map_err(|e| format!("it could not be started: {e}"))?;
         // Registered before this side blocks on anything, so a Ctrl-C arriving between the spawn
         // and the first `try_wait` finds the group rather than an empty table. Underscored because
         // every way out of the loop below is a `return`: the guard is dropped by the scope ending,
@@ -567,12 +624,14 @@ mod tests {
         let why = here
             .exec_steps("true", Duration::from_secs(5), &|_| {})
             .expect_err("a crossing whose program does not exist cannot have run");
+        assert_eq!(why.ending, Ending::NotRun);
+        let why = String::from(why);
         drop(missing);
         // The EACCES of `util`'s `a_command_that_could_not_run_says_which_way_it_failed`, for its
         // reason; the slow half below does not depend on it.
         crate::testutil::pinned_refusal(
             &why,
-            &["the crossing: ", "not on this process's PATH"],
+            &["not on this process's PATH"],
             &[(
                 "could not be started: Permission denied",
                 "a directory on this process's PATH cannot be searched, so the lookup answered \
@@ -587,13 +646,10 @@ mod tests {
         let why = here
             .exec_steps("true", Duration::from_millis(200), &|_| {})
             .expect_err("a 30s sleep cannot finish inside 200ms");
-        assert!(
-            why.starts_with("the crossing: ") && why.contains("did not finish within 200ms"),
-            "{why}"
-        );
-        assert!(
-            !why.contains("start"),
-            "a crossing that ran out of time was reported as one that did not start: {why}"
+        assert_eq!(why.ending, Ending::OutOfTime);
+        assert_eq!(
+            String::from(why),
+            "it did not finish within 200ms, so skein stopped it"
         );
     }
 
@@ -601,7 +657,7 @@ mod tests {
     /// says what it had said** (SKEIN-2143). A box's row shows one line of either.
     ///
     /// What makes it fail: stderr handed on in the order it was written; a mark or a step left in; or a
-    /// crossing given up answering only that it was.
+    /// crossing given up answering only that it was, or in words for skein's authors.
     #[test]
     fn a_failed_script_gives_its_reason_first_and_a_slow_one_what_it_had_said() {
         let _g = crate::testutil::env_lock();
@@ -625,8 +681,20 @@ mod tests {
         assert_eq!(run("exit 1", Duration::from_secs(30)), reason);
         let slow = run("exec sleep 60", Duration::from_secs(3));
         let (first, rest) = slow.split_once('\n').unwrap_or((&slow, ""));
-        assert!(first.contains("did not finish within 3s"), "{slow}");
+        assert_eq!(first, "it did not finish within 3s, so skein stopped it");
         assert_eq!(rest, reason);
+
+        // A script that names its steps says as much, and which it was in (SKEIN-2148).
+        let script = format!("{says}exec sleep 60");
+        let _stood_in = seam::install(Box::new(move |_: &[String]| {
+            Some(vec!["sh".to_string(), "-c".to_string(), script.clone()])
+        }));
+        let slow = here
+            .exec_steps("true", Duration::from_secs(3), &|_| {})
+            .expect_err("the script does not end");
+        assert_eq!(slow.ending, Ending::OutOfTime);
+        assert_eq!(slow.why, first);
+        assert_eq!(slow.said, format!("its last step: two\n{reason}"));
     }
 
     /// **A crossing that outruns its deadline loses the work, not only the shell in front of it.**

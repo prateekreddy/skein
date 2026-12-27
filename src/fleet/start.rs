@@ -319,6 +319,16 @@ pub fn provision_script(name: &Name, store: &str) -> String {
     )
 }
 
+/// How long a step of a start may take: `usual`, or what a test set so that a start really runs out
+/// of time in one. Outside a test the variable is not read.
+fn step_limit(usual: Duration) -> Duration {
+    std::env::var("SKEIN_TEST_START_LIMIT")
+        .ok()
+        .filter(|_| crate::util::in_test())
+        .and_then(|secs| secs.parse().ok())
+        .map_or(usual, Duration::from_secs)
+}
+
 /// Run [`provision_script`] inside a box for the start its launcher has just made.
 ///
 /// **Every launch, whichever path made it** (SKEIN-1220). The launcher writes a fresh
@@ -362,15 +372,21 @@ fn provision_box(
         PROVISION_BUDGET.as_secs() / 60
     ));
     boxed
-        .exec_steps(&provision_script(name, store), PROVISION_BUDGET, step)
+        .exec_steps(
+            &provision_script(name, store),
+            step_limit(PROVISION_BUDGET),
+            step,
+        )
         .map(|_| ())
-        .map_err(|why| {
+        .map_err(|crate::place::Failure { ending, why, said }| {
             format!(
                 "{why}\n       {name} IS running — its session and namespace came up — but it has \
                  no hooks or kit, so the board cannot see its turns. Restart, on its page, tries \
-                 again{}",
-                what_to_look_at(&why)
+                 again{}\n{said}",
+                what_to_look_at(ending)
             )
+            .trim_end()
+            .to_string()
         })
 }
 
@@ -998,29 +1014,25 @@ pub fn last_start_failure(name: &str) -> Option<String> {
     (!text.is_empty()).then(|| crate::util::clip(text, START_FAILURE_CAP))
 }
 
-/// **Where to look when provisioning failed** — and the point is that it depends on how it failed.
-///
-/// This used to be one sentence for every failure: *"if it keeps timing out, something in the
-/// sandbox's apt is stuck"*. That is good advice for a timeout and actively misleading for
-/// anything else. On 2026-09-03 a box start was reported as `exited -15` — the script was KILLED,
-/// which is neither a timeout nor a fault in the script — and this line sent the reader to apt,
-/// where nothing was wrong. Two hypotheses and an hour went into a queue that was empty.
-///
-/// So the advice is chosen by what actually happened, and a failure it cannot classify gets none:
-/// no advice is better than advice about a mechanism that had no part in it.
+/// **Where to look when provisioning failed**, by how it ended ([`crate::place::Ending`]) and never by what the
+/// script said: a script that failed in time may well have printed "timed out", and advice about a
+/// mechanism with no part in the failure costs more than none. A start whose script was killed from
+/// outside was once blamed on apt, where nothing was wrong, and an hour went into it.
 ///
 /// It once ended "`skein doctor` reports the substrate queue": a sentence on a box's row, naming a
 /// command there is no `skein` to run on the host or in a box (SKEIN-1939).
-fn what_to_look_at(why: &str) -> &'static str {
-    if why.contains("was killed by") {
-        return ". Nothing in the script failed — it was stopped from outside, so the fault is not \
-                necessarily in this fleet; run it again and see whether it repeats before looking \
-                for a cause";
+fn what_to_look_at(ending: crate::place::Ending) -> &'static str {
+    match ending {
+        crate::place::Ending::Killed => {
+            ". Nothing in the script failed — it was stopped from outside, so the fault is not \
+             necessarily in this fleet; run it again and see whether it repeats before looking \
+             for a cause"
+        }
+        // One that ran out of time has said where it was.
+        crate::place::Ending::OutOfTime
+        | crate::place::Ending::NotRun
+        | crate::place::Ending::Failed => "",
     }
-    if why.contains("did not finish in time") || why.contains("timed out") {
-        return "; if it keeps timing out, something in the sandbox's apt is stuck";
-    }
-    ""
 }
 
 /// **A box may be restarted, and it may not be repurposed.**
@@ -2638,39 +2650,60 @@ mod tests {
         );
     }
 
-    /// **The advice matches the failure, or there is none.**
+    /// **The advice after a failed provisioning is about how it ended, whatever the script said, and
+    /// one that ran out of time says where it was** (SKEIN-2148). The kit is stood in for by scripts
+    /// that end each way, each having printed the words of another.
     ///
-    /// One sentence used to be printed for every provisioning failure — *"if it keeps timing out,
-    /// something in the sandbox's apt is stuck"* — and it is only true of a timeout. See
-    /// [`what_to_look_at`] for what it cost.
-    ///
-    /// **What would make this fail:** going back to one sentence for everything, which passes the
-    /// timeout row and fails both others; or dropping the killed case, which is the one that was
-    /// wrong in the field.
+    /// What makes it fail: the advice picked from the script's words; what it had said, or the step it
+    /// was in, left out of a timeout; or the first line, which is what the row shows, not saying what
+    /// happened.
     #[test]
     fn the_advice_after_a_failed_provisioning_matches_what_happened() {
-        let killed =
-            what_to_look_at("fleet agent: command was killed by SIGTERM — it did not fail");
-        assert!(
-            !killed.contains("apt"),
-            "a killed script is still blamed on apt: {killed}"
-        );
-        assert!(
-            killed.contains("stopped from outside"),
-            "the one thing a signal tells the reader is not said: {killed}"
-        );
+        let _g = env_lock();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path)
+            .set("SKEIN_TEST_START_LIMIT", "2");
+        let name = crate::util::Name::new("web-main").unwrap();
+        let record = crate::place::PlaceRecord {
+            sandbox: "skein-fleet".into(),
+            ns_pid: 42,
+            home: "/home/agent".into(),
+            tree: "/boxes/web-main/tree".into(),
+            sock: "/boxes/web-main/session.sock".into(),
+            generation: "test-boot".into(),
+            ns_start: 1,
+            ..Default::default()
+        };
+        record_place(&name, &record).unwrap();
+        let ends = |script: &'static str| {
+            let _crossing = crate::place::seam::install(Box::new(move |_: &[String]| {
+                Some(vec!["sh".to_string(), "-c".into(), script.into()])
+            }));
+            provision_box(&name, "/no/store", &mut |_| {}, &|_| {}).unwrap_err()
+        };
+        let killed = "stopped from outside";
 
-        let slow = what_to_look_at("the command did not finish in time (900s)");
-        assert!(
-            slow.contains("apt"),
-            "a real timeout lost the advice that was right for it: {slow}"
-        );
+        let said = ends("echo 'curl: connection timed out' >&2; exit 1");
+        assert!(said.starts_with("curl: connection timed out\n"), "{said}");
+        assert!(!said.contains(killed), "{said}");
 
-        // Neither, and that is a third answer rather than a default to one of the two.
-        assert_eq!(
-            what_to_look_at("bwrap: setting up uid map: Permission denied"),
-            "",
-            "a failure this cannot classify was given advice about a mechanism with no part in it"
+        let said = ends("echo 'the old one was killed by hand' >&2; kill -9 $$");
+        assert!(said.contains(killed), "{said}");
+
+        let said = ends(
+            "printf 'skein-step: linking the shared folder\\nit was killed by hand\\n' >&2; \
+             exec sleep 60",
+        );
+        assert!(
+            said.starts_with("it did not finish within 2s, so skein stopped it\n"),
+            "{said}"
+        );
+        assert!(!said.contains(killed), "{said}");
+        assert!(
+            said.ends_with("\nits last step: linking the shared folder\nit was killed by hand"),
+            "{said}"
         );
     }
 

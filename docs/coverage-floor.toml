@@ -28,7 +28,10 @@
 # the 89 that rounding down would give: one run at 89.04 is too close to the line to hold it, and
 # that run had one failing browser test, which lowers the number. Raised only once a failing test
 # fails this job (SKEIN-1273), so a flake can no longer lower the measurement while it stays green.
-floor = 88
+#
+# Raised to 89 (SKEIN-2148): CI's `coverage` job measured 89.67% — 130088 of 145080 lines, over 2766
+# tests — in run 52080741215, at f4d5037, and 89.63% to 89.66% on the three `ci/` batches before it.
+floor = 89
 
 [cockpit]
 # `node --test --experimental-test-coverage --test-coverage-include='cockpit/src/**'` over

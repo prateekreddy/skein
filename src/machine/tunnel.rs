@@ -552,15 +552,15 @@ mod tests {
             prompt.why.contains("mini-01") && prompt.if_declined.contains(&format!(":{local}"))
         );
 
-        // `sh -c <loop> <$0> <args>` started under the name `name`: its command line reads
-        // `<name> -c <loop> <$0> <args>`, which is the shape `ps` shows of an `ssh`.
+        // `sh -c <wait> <$0> <args>` started under the name `name`: its command line reads
+        // `<name> -c <wait> <$0> <args>`, which is the shape `ps` shows of an `ssh`. It waits by
+        // reading a pipe this test holds, so it starts no program that would outlive it.
         let spawn = |name: &str, zero: &str, argv: &[String]| {
             std::process::Command::new("/bin/sh")
                 .arg0(name)
-                .args(["-c", "while :; do sleep 1; done", zero])
+                .args(["-c", "read -r never", zero])
                 .args(argv)
-                // Its `sleep` outlives it, and would hold this test's output open.
-                .stdin(std::process::Stdio::null())
+                .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -580,6 +580,14 @@ mod tests {
             assert!(
                 c.try_wait().unwrap().is_none(),
                 "a stand-in ended before the line ran"
+            );
+            let started = std::process::Command::new("pgrep")
+                .args(["-P", &c.id().to_string()])
+                .output()
+                .unwrap();
+            assert!(
+                started.stdout.is_empty(),
+                "a stand-in runs a program that ending it leaves behind"
             );
         }
 
