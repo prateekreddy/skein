@@ -643,15 +643,22 @@ await check("a box whose agent is starting says so on the Fleet page, with how l
 // What would make this fail: the header drawn only when the board sends something, which it does not
 // while an agent starts.
 await check("... and in its header the time goes on with no word from the board", async () => {
+  // The terminal and the stream draw the header at each try to connect, so here the terminal has a
+  // socket that never opens, and the header is drawn for nobody but a timer.
+  await page.evaluate(() => { window.__ws = window.WebSocket; window.WebSocket = class { constructor() { this.readyState = 0; } send() {} close() {} }; });
   await page.locator('#fleetlist .frow[data-row="alpha-main"] .fn').click();
   const secs = async () => Number((/starting: (\d+)s so far/.exec(await page.locator("#boxdetail").innerText().catch(() => "")) || [])[1]);
   if (!(await until(async () => (await secs()) > 0))) throw new Error(`the header: ${await page.locator("#boxhead").innerText()}`);
   // Any redraw but the clock's own would move it too, so what redraws on an event is held.
-  await page.evaluate(() => { window.__renderAll = renderAll; renderAll = () => {}; });
+  await page.evaluate(() => {
+    window.__renderAll = renderAll; renderAll = () => {};
+    window.__head = renderBoxHead;
+    renderBoxHead = (...a) => { if (!/events\.on/.test(new Error().stack)) window.__head(...a); };
+  });
   try {
     const was = await secs();
     if (!(await until(async () => (await secs()) >= was + 2, 6000))) throw new Error(`it stays at ${await secs()}s`);
-  } finally { await page.evaluate(() => { renderAll = window.__renderAll; }); }
+  } finally { await page.evaluate(() => { renderAll = window.__renderAll; renderBoxHead = window.__head; window.WebSocket = window.__ws; closeBox("alpha-main"); }); }
 });
 await check("a box whose agent has not started says what it waits on, on the Fleet page, the rail and its header", async () => {
   rowsOver = { "alpha-main": { state: "not-started", headline: SIGN_IN } };
