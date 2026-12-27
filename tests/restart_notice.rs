@@ -138,9 +138,9 @@ fn the_monitor_follows_the_engine_to_the_next_session() {
     // Its first look finds its own session named; the engine then names the next.
     let run = |first: &str, then: &str| {
         names(first);
-        let args = ["monitor", "--every", "2", "--passes", "3"];
+        let args = ["monitor", "--every", "3", "--passes", "2"];
         let child = python(dir, HOOKS, &args).spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::thread::sleep(std::time::Duration::from_secs(2));
         names(then);
         let out = child.wait_with_output().unwrap();
         String::from_utf8(out.stdout).unwrap()
