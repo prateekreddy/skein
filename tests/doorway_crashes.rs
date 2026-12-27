@@ -471,3 +471,31 @@ fn a_sleep_starts_the_count_again() {
     assert_eq!(door.starts(), 1, "{}", door.said());
     door.until("another server", 60, || door.starts() == 2);
 }
+
+/// **A server that waits for a folder of the computer skein runs on is at work, and so is one that
+/// nobody can tell of** (SKEIN-2151). Linux shows the first asleep like any other.
+///
+/// What would make it fail: only the state looked at, and not what a thread waits in.
+#[test]
+fn a_wait_for_a_shared_folder_is_told_from_a_hang() {
+    let doorway = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server-doorway.py");
+    let script = r#"
+import runpy, sys
+at_work = runpy.run_path(sys.argv[1])["at_work"]
+idle = ("w", "S", "futex_do_wait", "202")
+for want, seen in [
+    (False, [idle, ("w", "S", "do_epoll_wait", "22")]),
+    (True, [idle, ("w", "S", "request_wait_answer", "56")]),
+    (True, [idle, ("w", "S", "fuse_direct_io", "63")]),
+    (True, [("w", "S", "0", "202"), ("w", "S", "", "?")]),
+    (True, []),
+]:
+    assert at_work(seen) == want, (want, seen)
+"#;
+    let out = Command::new("python3")
+        .args(["-c", script, doorway])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+}

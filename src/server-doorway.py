@@ -602,9 +602,9 @@ def ask(gone: int, child: int, port: int, question: bytes):
 
     seen, got, asked = [], b"", False
     until = time.monotonic() + ASK_SECONDS
-    with socket.socket() as line:
-        line.setblocking(False)
-        try:
+    try:
+        with socket.socket() as line:
+            line.setblocking(False)
             line.connect_ex(("127.0.0.1", port))
             while time.monotonic() < until:
                 ready, takes, _ = select.select([gone, line], [] if asked else [line], [], ASK_SECONDS / 10)
@@ -620,9 +620,11 @@ def ask(gone: int, child: int, port: int, question: bytes):
                         return ("starting" if STARTING.lower().encode() in got.lower() else "answered"), seen
                 else:
                     seen.append(threads(child))
-        except OSError:
-            return "answered", seen  # closed on us, by a server that is there to do it
-    return "silent", seen
+    except OSError:
+        # Closed on us, by a server that is there to do it; or no question could be put, which says
+        # nothing against the server.
+        return "answered", seen
+    return ("answered" if got and question == QUESTION else "silent"), seen
 
 
 def watch(state: dict, port: int):
