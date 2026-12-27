@@ -56,6 +56,8 @@ pub enum Happened {
     Settings,
     /// The list of repos was saved.
     Repos,
+    /// A pairing with another machine ended.
+    Unpaired,
     /// The reconciler of this name ended a pass.
     Pass(&'static str),
 }

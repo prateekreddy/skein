@@ -399,6 +399,7 @@ pub(super) fn start_reconcilers() {
             eprintln!("skein: {why}");
         }
     }
+    let home = skein::config::skein_home();
     for started in [
         skein::reconcile::start(registry, Logins),
         skein::reconcile::start(registry, Browsers),
@@ -433,7 +434,8 @@ pub(super) fn start_reconcilers() {
         skein::reconcile::start(registry, Outboxes),
         // Each paired machine's status, with or without a machine port of this machine's own
         // (SKEIN-1741).
-        skein::reconcile::start(registry, pairing::MachineLook(skein::config::skein_home())),
+        skein::reconcile::start(registry, pairing::MachineLook(home.clone())),
+        skein::reconcile::start(registry, pairing::VisitingBoxes(home)),
     ] {
         if let Err(why) = started {
             eprintln!("skein: {why}");

@@ -417,7 +417,7 @@ pub fn send(places: &Places, find: &Find, job: &ToSend) -> Outcome {
     match (ready, runner) {
         (Err(why), _) if !unsure_path(places, &job.box_name, &job.id).exists() => here(why),
         (ready, Some(mut runner)) => runner.start(places, job, ready),
-        (_, None) => not_known(places, job, None),
+        (_, None) => not_known(places, job, lost_touch(&job.on)),
     }
 }
 
@@ -433,6 +433,8 @@ struct Paired {
     /// How often it is asked again whether a send arrived, and for how long.
     poll: Duration,
     lost_after: Duration,
+    /// How long it may say that it is still taking the job in, and be believed.
+    takes_in: Duration,
 }
 
 impl Paired {
@@ -443,6 +445,7 @@ impl Paired {
             id: job.id.clone(),
             poll: Duration::from_secs(2),
             lost_after: LOST_AFTER,
+            takes_in: SEND.wait,
         }
     }
 
@@ -468,6 +471,8 @@ impl Runner for Paired {
         let mut unsure = note.exists();
         let name = self.link.peer.name.clone();
         let mut heard = std::time::Instant::now();
+        // Since when it has said that it is taking the job in.
+        let mut taking: Option<std::time::Instant> = None;
         // What the other machine last said against the job: why it runs here, once it is given up
         // there.
         let mut refusal = None;
@@ -485,7 +490,19 @@ impl Runner for Paired {
             }
             match ask_offer(self, ready.as_ref().ok()) {
                 Asked::Has(there) => match there.state {
-                    State::Receiving => heard = std::time::Instant::now(),
+                    // Nothing comes from here now: what it waits for is its own disk, or its
+                    // visiting box, which may never start.
+                    State::Receiving => {
+                        let since = taking.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= self.takes_in {
+                            let said = format!(
+                                "{name} has been taking this job in for {} without starting it",
+                                for_long(since.elapsed())
+                            );
+                            return not_known(places, job, said);
+                        }
+                        heard = std::time::Instant::now();
+                    }
                     State::GivenUp if !there.why.is_empty() => return here(there.why),
                     State::GivenUp => return here(refusal.unwrap_or_else(|| gave_up(&name))),
                     _ => return went(&name, ready.ok(), changed, there),
@@ -504,6 +521,7 @@ impl Runner for Paired {
                         if !unsure && !still_asked(places, job) {
                             return here(format!("no longer asked onto {name}"));
                         }
+                        taking = None;
                         let lacking: BTreeSet<&String> = answer.lacking.iter().collect();
                         let crossing: Vec<Entry> = with
                             .listed
@@ -547,7 +565,11 @@ impl Runner for Paired {
                 },
             }
             if heard.elapsed() >= self.lost_after {
-                return not_known(places, job, refused);
+                let said = match refused {
+                    None => lost_touch(&name),
+                    Some(why) => format!("{name} refused to say whether it has this job: {why}"),
+                };
+                return not_known(places, job, said);
             }
             std::thread::sleep(self.poll);
         }
@@ -599,18 +621,27 @@ fn write_note(note: &Path, said: &str) -> Result<(), String> {
     crate::util::write_atomic(note, dir, said.as_bytes())
 }
 
-/// The end of a job that may run on the other machine and that nothing more can be learnt of: it
-/// ends here, and is not run here. `refused` is what that machine says to every ask.
-fn not_known(places: &Places, job: &ToSend, refused: Option<String>) -> Outcome {
+fn lost_touch(machine: &str) -> String {
+    format!("lost touch with {machine} while this job was being sent")
+}
+
+/// `time` in the words of a sentence: whole minutes, or seconds below one.
+fn for_long(time: Duration) -> String {
+    match time.as_secs() {
+        secs if secs < 60 => format!("{secs} seconds"),
+        secs if secs < 120 => "a minute".into(),
+        secs => format!("{} minutes", secs / 60),
+    }
+}
+
+/// The end of a job that may run on the other machine and that nothing more can be learnt of, for
+/// what is `said`: it ends here, and is not run here.
+fn not_known(places: &Places, job: &ToSend, said: String) -> Outcome {
     let dir = remote_dir(places, &job.box_name);
-    let what = match refused {
-        None => format!("lost touch with {} while this job was being sent;", job.on),
-        Some(why) => format!("{} refused to say whether it has this job: {why};", job.on),
-    };
     let end = End {
         exit: NOT_FOLLOWED,
         said: Some(format!(
-            "{what} it may be running there, so it was not run here"
+            "{said}; it may be running there, so it was not run here"
         )),
         size: 0,
     };
@@ -1535,6 +1566,51 @@ pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
         }
     }
     kept
+}
+
+/// Remove every visiting box here of a machine that is not paired with this one, as
+/// [`forget_visiting`] does: one whose pairing the other machine ended, or a person who deleted the
+/// record of the pairings, and any that a Forget could not remove or was stopped before. Answers which
+/// went, or as the error what could not, or cannot be known: while either record cannot be read,
+/// nothing is removed.
+pub fn remove_unpaired(home: &Path) -> Result<Vec<String>, String> {
+    // Before the pairings: one made since is then among them.
+    let boxes = crate::repos::visiting::all_or_why(home)?;
+    if boxes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paired = crate::machine::pair::peers_or_why(home)?;
+    let unpaired: BTreeSet<&String> = boxes
+        .iter()
+        .map(|v| &v.from_fleet)
+        .filter(|fleet| !paired.iter().any(|p| p.fleet_id == **fleet))
+        .collect();
+    let kept: Vec<String> = unpaired
+        .iter()
+        .flat_map(|fleet| forget_visiting(home, fleet))
+        .collect();
+    let left = crate::repos::visiting::all_or_why(home)?;
+    let gone = |v: &&crate::repos::visiting::Visiting| {
+        unpaired.contains(&v.from_fleet) && !left.iter().any(|l| l.box_name == v.box_name)
+    };
+    let removed: Vec<String> = boxes
+        .iter()
+        .filter(gone)
+        .map(|v| {
+            format!(
+                "removed {}, which ran jobs of {}: that machine is not paired with this one any more",
+                v.box_name, v.from_machine
+            )
+        })
+        .collect();
+    match kept.is_empty() {
+        true => Ok(removed),
+        false => Err(kept
+            .into_iter()
+            .chain(removed)
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
 }
 
 // ───────────────────────── output, status and stop (SKEIN-1744) ─────────────────────────
@@ -2780,6 +2856,7 @@ mod tests {
             paired_at: 0,
             fingerprint: "ab".repeat(32),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let peers = [
             peer("offer-joined-here", None),
@@ -2800,6 +2877,7 @@ mod tests {
                 ..Default::default()
             };
             crate::machine::look::heard_from(
+                &home,
                 &p.fleet_id,
                 status,
                 crate::machine::look::Came::Answered,
@@ -2943,6 +3021,7 @@ mod tests {
             paired_at: 0,
             fingerprint: "ab".repeat(32),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let ask = |size: u64| OfferAsk {
             id: format!("j-{size}"),
@@ -2992,6 +3071,7 @@ mod tests {
             paired_at: 0,
             fingerprint: "ab".repeat(32),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let ask = OfferAsk {
             id: "j-1".into(),
@@ -3317,6 +3397,62 @@ mod tests {
         }
     }
 
+    /// **A machine that says for ever that it is still taking a job in is not waited for for ever**: the
+    /// job ends here, saying so, and does not run here.
+    ///
+    /// What would make it fail: `State::Receiving` taken for a sign of life however long it lasts (the
+    /// send never ends), or its end said as lost touch, of a machine that answers.
+    #[test]
+    fn a_job_that_is_taken_in_for_ever_ends_here_saying_so() {
+        let (_g, _env, home) = pinned();
+        let (places, job) = one_to_send(&home);
+        let taking = OfferAnswer {
+            machine: "mini-01".into(),
+            arch: std::env::consts::ARCH.into(),
+            takes_jobs: true,
+            lacking: vec![],
+            worktrees: vec![],
+            job: Some(FarJob {
+                state: State::Receiving,
+                ..FarJob::default()
+            }),
+        };
+        let taking = serde_json::to_vec(&taking).unwrap();
+        let peer = crate::machine::call::tests::stand_in(
+            &home,
+            Some(crate::machine::pair::PROTOCOL),
+            Box::new(move |_, _| Some((200, taking.clone()))),
+        );
+        let (ended, end) = std::sync::mpsc::channel();
+        let (from, to) = (home.to_path_buf(), places.clone());
+        std::thread::spawn(move || {
+            let find = move |job: &ToSend| {
+                Some(Box::new(Paired {
+                    poll: Duration::from_millis(20),
+                    lost_after: Duration::from_millis(200),
+                    takes_in: Duration::from_secs(1),
+                    ..Paired::new(&from, &peer, job)
+                }) as Box<dyn Runner>)
+            };
+            let _ = ended.send(super::send(&to, &find, &job));
+        });
+        let outcome = end
+            .recv_timeout(Duration::from_secs(20))
+            .expect("it is waited for for ever");
+        assert!(
+            matches!(&outcome, Outcome::Sent(s) if s.unsure),
+            "{outcome:?}"
+        );
+        let end = remote_dir(&places, "demo-one").join("j-1.end");
+        let end: End = serde_json::from_str(&std::fs::read_to_string(end).unwrap()).unwrap();
+        assert_eq!(end.exit, NOT_FOLLOWED);
+        assert_eq!(
+            end.said.unwrap(),
+            "mini-01 has been taking this job in for 1 seconds without starting it; it may be \
+             running there, so it was not run here"
+        );
+    }
+
     /// **This machine starts a job once and answers for it the same way each time it is asked: with
     /// the job it has, or that it gave it up, which a stop of a job not yet here does, and a
     /// refusal; and one still arriving is said to be.** No box can start here, so a job that were
@@ -3344,6 +3480,7 @@ mod tests {
             paired_at: 0,
             fingerprint: "ab".repeat(32),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let v = crate::repos::visiting::ensure(&home, "f1ee7abc", "m3-max", "web", "web-amber")
             .unwrap();
@@ -3498,6 +3635,7 @@ mod tests {
             paired_at: 0,
             fingerprint: "ab".repeat(32),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let refused = |r: Result<FarJob, Refused>| {
             let (status, said) = r.expect_err("no visiting box can start here");
@@ -3645,6 +3783,7 @@ mod tests {
             paired_at: 0,
             fingerprint: "ab".repeat(32),
             ssh: None,
+            earlier_names: Vec::new(),
         };
         let ask = OfferAsk {
             id: "j-offered".into(),

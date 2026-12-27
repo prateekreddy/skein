@@ -1728,6 +1728,7 @@ fn the_server_lists_each_reconciler_with_its_last_run() {
             "inboxes",
             "outboxes",
             "paired-machines",
+            "visiting-boxes",
         ],
         "{body}"
     );

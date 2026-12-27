@@ -101,7 +101,8 @@ status, so the others draw them and never offer a machine that would refuse.
 
 A machine is not paired under a name another paired machine has, since a job and a move name the
 machine they go to. Two that already were are told apart: the first keeps the name, and the other's
-has the start of its fleet's id after it (`told_apart`, `src/machine/pair.rs`).
+has the start of its fleet's id after it (`told_apart`, `src/machine/pair.rs`). A machine renamed to
+a name another paired machine has keeps its old one here.
 
 Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs`
 already gives a fleet), the name you gave it, its address and its certificate's fingerprint. The
@@ -228,7 +229,14 @@ server serves only the take-over page and starts no machine port, so its peers r
 from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
 forgets here first whatever the notice meets; when it has no address, the other machine finds out
 at its next look, when its certificate is refused by the machine it pinned, and forgets this one
-then. Either way the side that was forgotten says so in Settings, Other machines until dismissed. The machine
+then. Either way the side that was forgotten says so in Settings, Other machines until dismissed.
+**A pairing ends in one place on each machine** (`end_pairing`, `src/bin/skein-server/pairing.rs`),
+whichever of them ended it, and the other's visiting boxes go with it. When the other machine ended
+it, or skein stopped in between, the `visiting-boxes` reconciler removes them. A machine that cannot
+read its own pairings answers 503, never 403, so none of the others takes itself for forgotten. A look
+waits 5 s for the machines that have not answered, so one that takes the connection and says nothing
+does not make the others stale. A machine that has another name says so in its status, and has it on
+the others from then on (`now_called`); it is still found there by the one it had. The machine
 port admits connections through a doorstep of its own (`MACHINE_ROOM`, `src/knock.rs`), and a
 connection leaves it by finishing its handshake with a certificate a peer paired with.
 
@@ -325,6 +333,9 @@ the measurements as rows, with the commands that repeat them.
   state, which the box reads and cannot write, then writes `<id>.end`; the wrapper prints the far
   wrapper's own lines on stderr as `skein-job: on mini-01: …` and the command's on stdout, and
   exits with the status.
+- **What is kept of the output has a bound**, on both disks, since the second is a copy of the first:
+  64 MB as it is printed, and past that only its last 4 MB, once the command ends, with a line at each
+  that says so (`Kept`, `src/plugin/bin/skein-job`). The file is only added to, so an offset stays one.
 - **A `sent` job is active** on the sending machine: it holds no cores, the owner can stop it, a
   killed wrapper ends it `gone` and has it stopped there, and it ends `done` with the status its wrapper writes. Heavy jobs
   lists it as running "on mini-01", and the far machine lists its job as "from m3-max ·
@@ -484,6 +495,9 @@ so that is where most jobs come from.
 | mini-01 is a different architecture | "mini-01 is x86_64 and this box is aarch64; running here" |
 | The job's window opens on mini-01 but its wrapper never starts | after 60 s, exits 75: "the job did not start on mini-01; it was not run there" |
 | mini-01 takes the job's files and does not answer | asks again for 60 s, then exits 75: "lost touch with mini-01 while this job was being sent; it may be running there, so it was not run here" |
+| mini-01 says for 5 minutes that it is still taking the job in, as when its visiting box hangs as it starts | exits 75: "mini-01 has been taking this job in for 5 minutes without starting it; it may be running there, so it was not run here" |
+| mini-01 is reached through SSH and its tunnel is not open | "mini-01 did not answer: the SSH tunnel to mini-01 is not open. Open it on this machine, in Settings, Other machines; running here" |
+| The command prints without end | the first 64 MB as it comes and the last 4 MB once it ends, with a line that says how much is left out |
 | The visiting box or its session stops mid-job | exits 75 with the output so far: "mini-01 lost this job before it ended: its box or session there stopped, or it was killed. How far its command got is not known" |
 | mini-01 stops answering mid-job | its row says so and for how long; waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
 | mini-01 refuses to say how the job is, as after only one of the two was updated | its row says so, for how long and why; waits 60 s, then exits 75 with the output so far: "mini-01 refused to say how this job is: ", its reason, "The job may still be running there" |

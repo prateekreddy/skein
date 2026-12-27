@@ -327,6 +327,75 @@ fn peers_moved() {
     skein::stream::stale("/api/machine/peers");
 }
 
+/// Which machine ended a pairing.
+enum EndedBy<'a> {
+    /// This one, by the person's Forget of the machine with this fleet id: it is told.
+    This(&'a str),
+    /// The other one, which said so or no longer knows this one: the page here says that it did.
+    TheOther(&'a skein::machine::pair::Peer),
+}
+
+/// **The one end of a pairing on this machine, whichever machine ended it and however this one
+/// learnt of it.** What goes with it: its record, what was last heard from it, and its visiting boxes
+/// here. `None` when there was no such pairing any more, and then nothing is done.
+///
+/// The person who pressed Forget waits for the boxes, and is told what could not be removed. When the
+/// other machine ended it, that one waits for the answer or a look does, so the boxes are left to
+/// [`VisitingBoxes`], which this wakes, and which also takes up what a stopped skein left. The tunnel of
+/// a machine reached through SSH is ended for a Forget only: that takes the person's yes.
+fn end_pairing(home: &std::path::Path, by: EndedBy) -> Result<Option<serde_json::Value>, String> {
+    use skein::machine::{look, pair, tunnel};
+    let said = match by {
+        EndedBy::This(fleet_id) => pair::forget(home, fleet_id)?.map(|forgot| {
+            look::drop_heard(fleet_id);
+            serde_json::json!({
+                "forgotten": forgot.peer,
+                "told": forgot.told,
+                "tunnel": forgot.tunnel.as_ref().map(tunnel::closed_json),
+                "visiting_kept": skein::remotejob::forget_visiting(home, fleet_id),
+            })
+        }),
+        EndedBy::TheOther(peer) => pair::was_forgotten_by(home, peer, unix_now())?.map(|_| {
+            look::drop_heard(&peer.fleet_id);
+            skein::reconcile::happened(skein::reconcile::Happened::Unpaired);
+            serde_json::json!({ "forgotten": true })
+        }),
+    };
+    if said.is_some() {
+        peers_moved();
+    }
+    Ok(said)
+}
+
+/// What a look does with a machine that no longer knows this one.
+fn it_forgot_this_one(
+    home: &std::path::Path,
+    peer: &skein::machine::pair::Peer,
+) -> Result<(), String> {
+    end_pairing(home, EndedBy::TheOther(peer)).map(drop)
+}
+
+/// **No visiting box here of a machine that is not paired** (`remotejob::remove_unpaired`).
+pub(super) struct VisitingBoxes(pub std::path::PathBuf);
+
+impl skein::reconcile::Reconciler for VisitingBoxes {
+    fn name(&self) -> &'static str {
+        "visiting-boxes"
+    }
+    fn keeps(&self) -> &'static str {
+        "no box here for the jobs of a machine that is no longer paired with this one"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+    fn on(&self) -> &'static [skein::reconcile::Happened] {
+        &[skein::reconcile::Happened::Unpaired]
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        skein::remotejob::remove_unpaired(&self.0)
+    }
+}
+
 /// Forget a paired machine (SKEIN-1767), and tell it (SKEIN-1777): its record
 /// goes from this machine whether or not it could be told, and the answer says which
 /// (`machine::pair::Told`). The same route dismisses a note that a machine forgot this one, since
@@ -334,16 +403,8 @@ fn peers_moved() {
 pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     let home = skein::config::skein_home();
     let gone = tokio::task::spawn_blocking(move || -> Result<Option<serde_json::Value>, String> {
-        if let Some(forgot) = skein::machine::pair::forget(&home, &fleet_id)? {
-            skein::machine::look::drop_heard(&forgot.peer.fleet_id);
-            // Its visiting boxes go with it (SKEIN-1742): what could not be removed is said.
-            let kept = skein::remotejob::forget_visiting(&home, &fleet_id);
-            return Ok(Some(serde_json::json!({
-                "forgotten": forgot.peer,
-                "told": forgot.told,
-                "tunnel": forgot.tunnel.as_ref().map(skein::machine::tunnel::closed_json),
-                "visiting_kept": kept,
-            })));
+        if let Some(said) = end_pairing(&home, EndedBy::This(&fleet_id))? {
+            return Ok(Some(said));
         }
         Ok(skein::machine::pair::dismiss(&home, &fleet_id)?
             .map(|note| serde_json::json!({ "dismissed": note })))
@@ -396,7 +457,8 @@ async fn machine_pair(
 }
 
 /// Ask of a caller what `route` does ([`Route::refusal`]), before the route runs. The peer it is goes
-/// on the request, and the answer says this machine's protocol.
+/// on the request, and the answer says this machine's protocol. While which machines are paired cannot
+/// be read, or the look at them did not end, nobody is told that it is not paired.
 async fn admitted(
     axum::extract::State(route): axum::extract::State<&'static Route>,
     axum::Extension(Caller(seen)): axum::Extension<Caller>,
@@ -409,19 +471,20 @@ async fn admitted(
         skein::machine::pair::peer_with_fingerprint(&home, &seen.joiner)
     })
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| e.to_string())
+    .and_then(|read| read);
     let speaks = req
         .headers()
         .get(PROTOCOL_HEADER)
         .and_then(|v| v.to_str().ok()?.trim().parse().ok());
-    let mut answer = match route.refusal(peer.is_some(), speaks) {
+    let paired = peer.as_ref().ok().map(Option::is_some);
+    let mut answer = match route.refusal(paired, speaks) {
         Some((status, said)) => refused(
             StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
             said,
         ),
         None => {
-            if let Some(peer) = peer {
+            if let Ok(Some(peer)) = peer {
                 req.extensions_mut().insert(peer);
             }
             next.run(req).await
@@ -463,7 +526,7 @@ pub(super) fn look_soon() {
             return;
         }
         match our_hello() {
-            Ok(ours) => skein::machine::look::look_once(&home, &ours, unix_now),
+            Ok(ours) => skein::machine::look::look_once(&home, &ours, unix_now, it_forgot_this_one),
             Err(e) => eprintln!("skein-server: paired machines were not told of a change: {e}"),
         }
         peers_moved();
@@ -481,17 +544,22 @@ async fn machine_hello(
     let before = skein::machine::look::heard(&peer.fleet_id).and_then(|h| h.status);
     let news = peer.address.is_none()
         && before.map(|s| s.reached_at).unwrap_or_default() != theirs.reached_at;
-    skein::machine::look::heard_from(
-        &peer.fleet_id,
-        theirs,
-        skein::machine::look::Came::Asked,
-        unix_now(),
-    );
+    let answered = tokio::task::spawn_blocking(move || {
+        skein::machine::look::heard_from(
+            &skein::machine::pair::Here::now()?.home,
+            &peer.fleet_id,
+            theirs,
+            skein::machine::look::Came::Asked,
+            unix_now(),
+        );
+        our_hello()
+    })
+    .await;
     peers_moved();
     if news {
         look_soon();
     }
-    match tokio::task::spawn_blocking(our_hello).await {
+    match answered {
         Ok(Ok(ours)) => Json(ours).into_response(),
         Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -506,15 +574,9 @@ async fn machine_forget(
     axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
 ) -> Response {
     let home = skein::config::skein_home();
-    let id = peer.fleet_id.clone();
-    let gone = tokio::task::spawn_blocking(move || {
-        skein::machine::pair::was_forgotten_by(&home, &peer, unix_now())
-    })
-    .await;
-    skein::machine::look::drop_heard(&id);
-    peers_moved();
+    let gone = tokio::task::spawn_blocking(move || it_forgot_this_one(&home, &peer)).await;
     match gone {
-        Ok(Ok(_)) => Json(serde_json::json!({ "forgotten": true })).into_response(),
+        Ok(Ok(())) => Json(serde_json::json!({ "forgotten": true })).into_response(),
         Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -554,7 +616,7 @@ impl skein::reconcile::Reconciler for MachineLook {
         if !skein::machine::pair::peers(home).is_empty() {
             match our_hello() {
                 Ok(ours) => {
-                    skein::machine::look::look_once(home, &ours, unix_now);
+                    skein::machine::look::look_once(home, &ours, unix_now, it_forgot_this_one);
                     peers_moved();
                 }
                 Err(e) => {
@@ -746,10 +808,10 @@ pub(super) async fn serve_machine_port(
                 let home = skein::config::skein_home();
                 let fp = theirs.clone();
                 tokio::task::spawn_blocking(move || {
-                    skein::machine::pair::peer_with_fingerprint(&home, &fp).is_some()
+                    skein::machine::pair::peer_with_fingerprint(&home, &fp)
                 })
                 .await
-                .unwrap_or(false)
+                .is_ok_and(|read| matches!(read, Ok(Some(_))))
             };
             if pinned {
                 knock.prove();

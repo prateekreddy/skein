@@ -32,7 +32,7 @@
 
 use super::pair::{Hello, Peer, Unheard};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -94,11 +94,13 @@ pub fn heard(fleet_id: &str) -> Option<Heard> {
 
 /// `fleet_id` said `status` at `now`, and it `came` one way or the other. A status that names
 /// another fleet is not taken. Only an answer ends a miss: a peer that asks this machine is no
-/// nearer to being reached from it.
-pub fn heard_from(fleet_id: &str, status: Hello, came: Came, now: u64) {
+/// nearer to being reached from it. A name it did not have before is its name here from now on.
+pub fn heard_from(home: &Path, fleet_id: &str, status: Hello, came: Came, now: u64) {
     if status.fleet_id != fleet_id {
         return;
     }
+    // One that could not be written is written at the next.
+    let _ = super::pair::now_called(home, fleet_id, &status.machine);
     let mut map = heard_map();
     let h = map.entry(fleet_id.to_string()).or_default();
     h.at = Some(now);
@@ -128,32 +130,75 @@ pub fn drop_heard(fleet_id: &str) {
 
 /// One look at every peer: tell each `ours`, and record what it answers. A peer that answers that it
 /// does not know this machine forgot it, and is forgotten here too, with a note for the page
-/// ([`super::pair::was_forgotten_by`]). Each peer on a thread of its own, so one that is
-/// asleep does not make another's status stale.
-pub fn look_once(home: &Path, ours: &Hello, now: impl Fn() -> u64 + Sync) {
+/// (`ended`, which ends the pairing here as well). Each peer is asked on a thread of its own, and
+/// one that has not answered [`WAIT`] after is left to its thread: it holds up neither this look nor
+/// the next, in which it is not asked a second time.
+pub fn look_once(home: &Path, ours: &Hello, now: fn() -> u64, ended: Ended) {
+    look_for(WAIT, home, ours, now, ended)
+}
+
+/// What ends the pairing with a machine that forgot this one, for whoever looks.
+pub type Ended = fn(&Path, &Peer) -> Result<(), String>;
+
+/// How long a look waits for the peers that have not answered: a look and [`LOOK_EVERY`] after it
+/// together are well within [`FRESH_FOR`].
+const WAIT: Duration = Duration::from_secs(5);
+
+/// A peer being asked, until this goes.
+struct Asking(String);
+
+static ASKING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+impl Asking {
+    /// `None` while it is being asked already.
+    fn of(fleet_id: &str) -> Option<Asking> {
+        let mut all = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(fleet_id.into()).then(|| Asking(fleet_id.into()))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let mut all = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(&self.0);
+    }
+}
+
+fn look_for(wait: Duration, home: &Path, ours: &Hello, now: fn() -> u64, ended: Ended) {
     let peers: Vec<Peer> = super::pair::peers(home);
     // A peer forgotten since its last look leaves nothing behind in the readings.
     {
         let mut map = heard_map();
         map.retain(|id, _| peers.iter().any(|p| &p.fleet_id == id));
     }
-    std::thread::scope(|all| {
-        for peer in &peers {
-            all.spawn(|| look_at(home, peer, ours, &now));
-        }
-    });
+    // Each thread holds an end of this until it is done, so it closes once all of them are.
+    let (asking, all) = std::sync::mpsc::channel::<()>();
+    for peer in peers {
+        let Some(one) = Asking::of(&peer.fleet_id) else {
+            continue;
+        };
+        let (home, ours, asking) = (home.to_path_buf(), ours.clone(), asking.clone());
+        std::thread::spawn(move || {
+            look_at(&home, &peer, &ours, now, ended);
+            drop(one);
+            drop(asking);
+        });
+    }
+    drop(asking);
+    let _ = all.recv_timeout(wait);
 }
 
-fn look_at(home: &Path, peer: &Peer, ours: &Hello, now: &impl Fn() -> u64) {
+fn look_at(home: &Path, peer: &Peer, ours: &Hello, now: fn() -> u64, ended: Ended) {
     let id = &peer.fleet_id;
     // Asked at the address on record, or wherever else it answers (`Link`).
     let asked = super::pair::hello(home, id, ours);
     match asked {
-        Ok(status) => heard_from(id, status, Came::Answered, now()),
-        Err(Unheard::Forgot(why)) => match super::pair::was_forgotten_by(home, peer, now()) {
-            Ok(_) => drop_heard(id),
-            Err(e) => missed(id, &format!("{why}; and {e}"), now()),
-        },
+        Ok(status) => heard_from(home, id, status, Came::Answered, now()),
+        Err(Unheard::Forgot(why)) => {
+            if let Err(e) = ended(home, peer) {
+                missed(id, &format!("{why}; and {e}"), now());
+            }
+        }
         // It has no address to have missed it at: it is the one that asks.
         Err(Unheard::Missed(_)) if peer.address.is_none() => {}
         Err(Unheard::Missed(why)) => missed(id, &why, now()),
@@ -186,8 +231,9 @@ mod tests {
     #[test]
     fn a_missed_look_keeps_the_last_status_and_its_time() {
         let id = "fleet-look-kept";
+        let home = &crate::testutil::tempdir();
         drop_heard(id);
-        heard_from(id, status(id), Came::Answered, 100);
+        heard_from(home, id, status(id), Came::Answered, 100);
         missed(id, "nothing answered", 110);
         let h = heard(id).unwrap();
         assert_eq!(h.at, Some(100), "the time it was last heard from went");
@@ -196,10 +242,10 @@ mod tests {
             (h.missed_at, h.missed.as_deref()),
             (Some(110), Some("nothing answered"))
         );
-        heard_from(id, status(id), Came::Answered, 120);
+        heard_from(home, id, status(id), Came::Answered, 120);
         let h = heard(id).unwrap();
         assert_eq!((h.at, h.missed_at, h.missed), (Some(120), None, None));
-        heard_from(id, status("fleet-someone-else"), Came::Answered, 130);
+        heard_from(home, id, status("fleet-someone-else"), Came::Answered, 130);
         assert_eq!(
             heard(id).unwrap().at,
             Some(120),
@@ -207,7 +253,7 @@ mod tests {
         );
         // Fails if an ask is taken for an answer: this machine still does not reach that one.
         missed(id, "nothing answered", 140);
-        heard_from(id, status(id), Came::Asked, 150);
+        heard_from(home, id, status(id), Came::Asked, 150);
         let h = heard(id).unwrap();
         assert_eq!(
             (h.at, h.asked_at, h.answered_at),
@@ -216,5 +262,47 @@ mod tests {
         assert_eq!(h.missed.as_deref(), Some("nothing answered"));
         drop_heard(id);
         assert_eq!(heard(id), None);
+    }
+
+    /// **A machine that takes the connection and says nothing holds up neither the look nor the next
+    /// one, and is asked by one thread at a time**; the others are heard from meanwhile.
+    ///
+    /// What would make it fail: `look_for` waiting for every peer (15 s for the handshake, so the
+    /// others' status is past [`FRESH_FOR`] at the look after), or asking a silent one again at each
+    /// look (a second connection).
+    #[test]
+    fn a_silent_machine_does_not_make_the_others_stale() {
+        use crate::machine::pair::{Peer, PROTOCOL};
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let said = serde_json::to_vec(&status("f1ee7mini")).unwrap();
+        let answers = Box::new(move |_: &str, _: &[u8]| Some((200, said.clone())));
+        let well = crate::machine::call::tests::stand_in(&home, Some(PROTOCOL), answers);
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ill = Peer {
+            fleet_id: "fleet-silent".into(),
+            name: "studio".into(),
+            address: Some(silent.local_addr().unwrap().to_string()),
+            ..well.clone()
+        };
+        let record = crate::state::home::machine(&home).join("peers.json");
+        crate::jobs::write_json(&record, &[&ill, &well]).unwrap();
+        drop_heard(&well.fleet_id);
+
+        let wait = Duration::from_secs(2);
+        let look = || {
+            let began = std::time::Instant::now();
+            look_for(wait, &home, &status("fleet-ours"), || 100, |_, _| Ok(()));
+            assert_eq!(heard(&well.fleet_id).unwrap().at, Some(100));
+            drop_heard(&well.fleet_id);
+            began.elapsed()
+        };
+        let first = look();
+        assert!(first < wait * 3, "the look waited {first:?}");
+        let second = look();
+        assert!(second < wait, "the next look waited for it too: {second:?}");
+        silent.set_nonblocking(true).unwrap();
+        assert!(silent.accept().is_ok(), "it was not asked");
+        assert!(silent.accept().is_err(), "it was asked twice at once");
     }
 }
