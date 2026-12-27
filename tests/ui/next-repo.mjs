@@ -401,6 +401,9 @@ await check("a new box made after the person has gone elsewhere does not take th
   holdCreate = new Promise(r => { release = r; });
   try {
     await page.locator("#rpnew").click();
+    // A redraw while it is made, as each event brings, does not offer it again.
+    await page.evaluate(() => renderRepo());
+    if (!(await page.locator("#rpnew").isDisabled())) throw new Error("New box can be pressed again while one is being made");
     await page.locator("#nav-fleet").click();
     const read = page.waitForResponse(r => new URL(r.url()).pathname === "/api/boxes" && boxCreates.length === creates + 1);
     release();

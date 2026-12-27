@@ -227,7 +227,7 @@ function renderRepo() {
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
-    + (mv ? `<span class="dim" id="rparchived">${esc(mv.title)}</span>` : rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
+    + (mv ? `<span class="dim" id="rparchived">${esc(mv.title)}</span>` : rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew"${RP.busy.box ? " disabled" : ""}>${RP.busy.box ? "Making a box…" : "New box"}</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
   html += repoMovedBackRows(rec);
@@ -821,21 +821,22 @@ if (repoEl) {
 // has gone elsewhere since the press is left there: the rail has the box.
 async function newBoxFromRepo(id) {
   const rp = RP;
+  if (rp.busy.box) return;
+  rp.busy.box = true;
   // What the last press was refused with is not said of this one.
-  if (rp.said.new) { delete rp.said.new; renderRepo(); }
-  const btn = document.getElementById("rpnew");
-  const again = () => { if (btn) { btn.disabled = false; btn.textContent = "New box"; } };
-  if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
+  delete rp.said.new;
+  renderRepo();
   try {
     const { box } = await ask(`/api/repos/${encodeURIComponent(id)}/box-name`);
     await ask(`/api/boxes/${encodeURIComponent(box)}/create`, { method: "POST", json: { repo: id } });
     await loadBoxes();
+    rp.busy.box = false;
     if (NX.place === "repo" && NX.repo === id) openBox(box);
-    else again();
+    else renderRepo();
   } catch (e) {
+    rp.busy.box = false;
     rp.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     repoRefused(rp, rp.said.new.text);
-    again();
     renderRepo();
   }
 }
