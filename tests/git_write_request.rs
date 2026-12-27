@@ -620,6 +620,28 @@ fn asking_to_write_another_repo_files_one_request_however_often_it_is_asked() {
     assert_eq!(b.queued().len(), 1, "a second ask filed a second request");
 }
 
+/// **One repository in two spellings is one ask, and its token is found in either** (SKEIN-2167).
+///
+/// What would make it fail: the asked name compared by exact case (a second card for the owner), or
+/// the token looked for by the exact name asked (a live grant is called ended and asked for again).
+#[test]
+fn a_repository_asked_for_in_another_case_is_the_same_ask() {
+    let b = Box_::new("ask-case");
+    b.ask("web-main", &["acme/thing"]);
+    let (code, out) = b.ask("web-main", &["Acme/Thing"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("already asked"), "{out}");
+    assert_eq!(b.queued().len(), 1, "a second card for one repository");
+
+    let b = Box_::new("ask-case-granted");
+    granted_ask(&b, "20261115-100000-1");
+    b.place_token("Acme/Thing", "TOKEN");
+    let (code, out) = b.ask_scoped("web-main", &["acme/thing"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("is granted"), "{out}");
+    assert_eq!(b.filed_under("web-main").len(), 1, "{out}");
+}
+
 /// File `web-main`'s request `id` for `acme/thing` in its outbox, as a box files one, and give it
 /// skein's answer `state` in the box's inbox. The envelope says `granted` of itself too, as a box
 /// can write; nothing may read that.

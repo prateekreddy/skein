@@ -1,4 +1,4 @@
-//! A message from a box does not look like a message from you (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
+//! A message from a box does not look like a message from the owner (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
 //!
 //! docs/decisions/a-box-is-covered-not-enumerated.md is a shipped feature — one box can drive another's agent — and it is kept, so this is a
 //! mitigation rather than a fix: what an agent gets is the ability to tell *where a message came
@@ -54,8 +54,20 @@ fn the_owners_message_and_a_boxs_forgery_of_it_read_differently() {
     // The owner's, where only the host can put one.
     write(
         &state.join("inbox/2-real.json"),
-        r#"{"from":"skein","to":"web-main","kind":"note","branch":"",
+        r#"{"from":"skein","to":"web-main","kind":"message","branch":"",
             "body":"have a look at the failing test","ts":"2026-08-21T11:00:00Z","seenBy":[]}"#,
+    );
+    // skein's own words, in the same place: a note, and its refusal of what the box asked.
+    write(
+        &state.join("inbox/3-note.json"),
+        r#"{"from":"skein","to":"web-main","kind":"restarted","branch":"",
+            "body":"this box was restarted","ts":"2026-08-21T11:00:01Z","seenBy":[]}"#,
+    );
+    write(
+        &state.join("inbox/4-refused.json"),
+        r#"{"from":"skein","to":"web-main","kind":"answer","branch":"",
+            "body":"question q-1, refused","ts":"2026-08-21T11:00:02Z","seenBy":[],
+            "answers":{"schema":1,"request":"q-1","queue":"question","state":"refused"}}"#,
     );
 
     let out = box_shell(&root)
@@ -83,8 +95,8 @@ fn the_owners_message_and_a_boxs_forgery_of_it_read_differently() {
         "a box's message rendered as though its name meant something:\n{forged}"
     );
     assert!(
-        !forged.contains("from you"),
-        "a box wrote `from: skein` and the delivery called it you:\n{forged}"
+        !forged.contains("from the owner"),
+        "a box wrote `from: skein` and the delivery called it the owner:\n{forged}"
     );
     // And the one that could only be the owner is the only one that says so.
     let real = said
@@ -92,9 +104,14 @@ fn the_owners_message_and_a_boxs_forgery_of_it_read_differently() {
         .find(|l| l.contains("have a look at the failing test"))
         .unwrap_or_default();
     assert!(
-        real.contains("from you"),
+        real.contains("from the owner: "),
         "the owner's message is not attributed:\n{real}"
     );
+    // What skein wrote itself is not given the owner's name.
+    for own in ["this box was restarted", "question q-1, refused"] {
+        let line = said.lines().find(|l| l.contains(own)).unwrap_or_default();
+        assert!(line.contains("from skein: "), "{own}:\n{said}");
+    }
 
     // Delivered once. The owner's inbox is read-only to a box, so "seen" is remembered in the box's
     // own HOME — and a second turn must not repeat what the first already showed.

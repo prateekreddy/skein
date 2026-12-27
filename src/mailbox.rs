@@ -215,7 +215,7 @@ pub fn load_mailbox() -> Vec<Message> {
         out.extend(found);
     }
     // And what skein wrote, which lives per box under a directory no box can write. Read second and
-    // marked differently, because these two directories are the whole of how "from you" is told
+    // marked differently, because these two directories are the whole of how "from the owner" is told
     // apart from "from another box" (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
     //
     // Walked from the state root rather than from the registry: an inbox exists only where skein
@@ -379,7 +379,7 @@ pub fn load_shown_mailbox() -> Vec<ShownMessage> {
 /// queue's [`Queue::states`], and `why` is the reason a package was denied or did not install. The box
 /// reads the [`Answers`] fields; the body says the same in the owner's approved words for a person
 /// to read, `<queue> request <id>, <outcome>`, where the outcome is the state, `not installed:
-/// <why>` or `denied: <why>`. The box's `mailbox.sh` shows the body as `• [answer] from you: …`.
+/// <why>` or `denied: <why>`. The box's `mailbox.sh` shows the body as `• [answer] from the owner: …`.
 /// This is the only answer a box can believe: the `state` skein writes back into the box's own
 /// request file is a courtesy, and the box can write that file itself.
 ///
@@ -1468,7 +1468,7 @@ mod tests {
             "inbox delivered what wake took: {then}"
         );
         assert!(
-            then.contains("from you: question q-1"),
+            then.contains("from the owner: question q-1"),
             "the owner's message was not left to the turn-boundary hooks: {then}"
         );
         assert!(
@@ -2281,7 +2281,7 @@ mod tests {
         let delivered = said(&run("boxB", &["inbox"]));
         assert!(delivered.contains("by name"), "{delivered}");
         assert!(
-            delivered.contains("from you: from skein to every box"),
+            delivered.contains("from skein: from skein to every box"),
             "skein's own note to every box was not delivered: {delivered}"
         );
         assert!(

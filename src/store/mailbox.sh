@@ -318,7 +318,7 @@ case "$cmd" in
       printf '%s' "$payload" | jq -e '.stop_hook_active == true' >/dev/null 2>&1 && exit 0
     fi
     # **The name is shown with the fact that nobody checked it.** A name rendered as a name is
-    # how one box speaks as another — or as you.
+    # how one box speaks as another — or as the owner.
     take_shared '"  • [\(.kind // "note")] from \(.from // "?") (a box; this name is not checked) on \(.branch // "?"): \(.body // "")"' 1000000
     found="${#files[@]}"
     # And the owner's, from the directory no box can write. Read after the shared ones so that a
@@ -332,7 +332,10 @@ case "$cmd" in
         # to this box by design. `grep -Fx` so an id is matched whole and not as a prefix.
         grep -Fxq "$id" "$seen_file" 2>/dev/null && continue
         jq -e --arg v "$vmid" "$owner_for_me" "$f" >/dev/null 2>&1 || continue
-        line="$(jq -r '"  • [\(.kind // "note")] from you: \(.body // "")"' "$f" 2>/dev/null)" || continue
+        # Named for whose words they are: the owner's, answered or typed, or skein's own note or refusal.
+        line="$(jq -r '(if .kind == "message" or (.kind == "answer" and .answers.state? != "refused")
+            then "the owner" else "skein" end) as $who
+          | "  • [\(.kind // "note")] from \($who): \(.body // "")"' "$f" 2>/dev/null)" || continue
         told+=("$id")
         found=$((found+1))
         out="$out$line
