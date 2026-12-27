@@ -7344,7 +7344,7 @@ function repoMoveTargetHtml() {
     : rows.length ? rows.map(t => `<label class="mvto${t.ok ? "" : " off"}" data-to="${esc(t.id)}"><input type="radio" name="mvto" value="${esc(t.id)}"${MV.to === t.id ? " checked" : ""}${t.ok ? "" : " disabled"}>`
       + `<span class="mvtn">${esc(t.name)}</span><span class="dim mvts">${esc(t.says)}</span></label>`).join("")
     : MV.peersUnread ? `<div class="rpsaid bad" id="mvpeersunread">${esc(MV.peersUnread)}</div>`
-    : `<div class="dim">No machine is paired with this one. Pair one under Settings, Other machines.</div>`;
+    : `<div class="dim">No machine is paired. Pair one under Settings, Other machines.</div>`;
   return `<div class="mvsec"><div class="lab">To</div>${peers}`
     + `<div class="dim">A machine that is not listed, or not reachable from here?</div>`
     + `<label class="mvto" data-to="file"><input type="radio" name="mvto" value="file"${MV.to === "file" ? " checked" : ""}><span class="mvtn">Save to a file to carry over</span>`

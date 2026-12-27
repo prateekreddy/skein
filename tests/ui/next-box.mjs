@@ -1052,6 +1052,7 @@ await check("a dropped terminal is reconnected and typed into, and one that cann
 // so that waiting for the terminal draws a question with no words whose button stops the box, or
 // Stop's own question keeps the ask from being made.
 await check("asking the agent to push first asks nothing about Stop, and works while Stop asks", async () => {
+  if (!(await until(() => page.evaluate(n => terms.get(n).live && terms.get(n).ws.readyState === 1, BOX)))) throw new Error("the terminal is not connected, so this proves nothing");
   await page.evaluate(n => { terms.get(n).live = false; }, BOX);
   try {
     await page.locator("#bspush").click();

@@ -604,7 +604,7 @@ await check("Always allow sends back what the prompt showed, and the prompt leav
 // SKEIN-2163. What would make this fail: what was picked and typed forgotten as it is sent, so an
 // answer the server refuses has to be made again; or kept once it was taken.
 await check("a form the server refuses keeps what was picked and typed, and sends it again", async () => {
-  const FORM = { ...PUSH, id: "toolu_03form", ref: "f0rmx", headline: "It asks", waiting_secs: 10,
+  const FORM = { ...PUSH, id: "toolu_03form", ref: "f0rmx", headline: "Which format?", waiting_secs: 10,
     permission: { tool: "AskUserQuestion", rules: [], rule_lines: [], agent: "", input: { questions: ["Which format?", "How often?"].map(question => ({ question, header: "", multiSelect: false,
       options: [{ label: "The first", description: "" }, { label: "The second", description: "" }] })) } } };
   const sent = answers.length;

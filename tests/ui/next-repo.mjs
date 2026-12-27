@@ -711,6 +711,8 @@ await check("an Archive answered after another repo's page is opened is that rep
   let held = null;
   const hold = route => { held = route; };
   await page.route("**/api/repos/*/archive", hold);
+  // Read from beta's mirror, which the server would remake: its file is looked for once gamma's go.
+  await page.route("**/api/repos/beta/kinds", route => route.fulfill(json({ chosen: null, detected: [], unread: null, known: ["rust"] })));
   const press = async () => {
     held = null;
     await page.locator("#rparchive").click();

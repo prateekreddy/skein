@@ -446,8 +446,8 @@ await page.click('.setnav [data-setting="update"]');
     check("a roll back reloads the page onto the build that answers", [await reloaded(), rolled], [true, true]);
     await ready();
     // SKEIN-2163. A tab that pressed nothing: its stream opens again, which wakes what waits for that,
-    // and another build answers. What would make this fail: the page not asking which build answers, asking a reload of the
-    // same build, or reloading over what is typed.
+    // and another build answers. What would make this fail: the page not asking which build answers,
+    // a reload onto the same build, or a reload over what is typed.
     {
       let build = "1111111";
       const tab = await browser.newPage();
