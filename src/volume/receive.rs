@@ -722,9 +722,9 @@ fn set_aside_text(aside: &Path) -> Result<String, String> {
         format!("its copies of {}", super::send::listed(&names))
     };
     Ok(format!(
-        "This fleet held {what} from before this move, which are set aside in {} as they were: \
-         the ones placed now are newer and hold everything done since. Delete it once you no \
-         longer want them: rm -rf {}\n",
+        "What this fleet held from before this move, {what}, is set aside in {} as it was: \
+         what is placed now is newer and holds everything done since. Delete it once you no \
+         longer want it: rm -rf {}\n",
         aside.display(),
         aside.display()
     ))
