@@ -438,6 +438,96 @@ fn a_move_back_leaves_no_backup_in_the_sandbox_either_way() {
     r.nothing_leaked(&said);
 }
 
+/// **A move back that is run again while the VM is still writing waits for that backup** (SKEIN-2162),
+/// with the sandbox stopped and with it running: nothing is stopped, and nothing is written twice.
+///
+/// What would make it fail: the VM stopped before it is asked what it is doing, or because it has no
+/// status yet.
+#[test]
+fn a_move_back_run_again_waits_for_the_backup_that_is_being_written() {
+    for sandbox in ["stopped", "running"] {
+        let r = Rig::new(&format!("waits{sandbox}"));
+        r.sandbox(sandbox);
+        r.script("bin/sleep", "exec /bin/sleep 0.2");
+        fs::create_dir_all(r.moving("")).unwrap();
+        fs::write(r.top.join("active"), "").unwrap();
+        fs::write(r.moving("back.request"), "skein-fleet\n").unwrap();
+        r.vm(&format!("touch {}/restarted", r.top.display()));
+        // The VM, which was started for it before this.
+        let folder = r.moving("");
+        let vm = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            fs::write(folder.join("back.bundle"), "the boxes\n").unwrap();
+            fs::write(folder.join("back.result"), "written\n").unwrap();
+            fs::write(folder.join("back.status"), "0\n").unwrap();
+        });
+        let (out, said) = r.run(&["migrate", "--back"]);
+        vm.join().unwrap();
+        assert!(!r.top.join("restarted").exists(), "{sandbox}: {said}");
+        assert!(out.status.success(), "{sandbox}: {said}");
+        assert!(said.contains("moved back"), "{sandbox}: {said}");
+        if sandbox == "stopped" {
+            r.nothing_leaked(&said);
+        }
+    }
+}
+
+/// **A move back whose VM has ended says so, and how to go on** (SKEIN-2162), rather than waiting out
+/// its time. The clock is ten seconds on each time it is read.
+///
+/// What would make it fail: a wait that looks only for the status.
+#[test]
+fn a_move_back_whose_vm_has_ended_is_not_waited_for() {
+    let r = Rig::new("ended");
+    let t = r.top.display();
+    r.script("bin/sleep", "");
+    r.script(
+        "bin/date",
+        &format!(
+            "[ \"$*\" = +%s ] || exec /bin/date \"$@\"\n\
+             n=$(($(cat {t}/clock 2>/dev/null || echo 0) + 10)); echo $n > {t}/clock; echo $n"
+        ),
+    );
+    r.vm(&format!("rm -f {t}/active"));
+    let (out, said) = r.run(&["migrate", "--back"]);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("the VM is not running, so "), "{said}");
+    assert!(
+        said.contains("    skein-fleet migrate --back --sandbox skein-fleet\n"),
+        "{said}"
+    );
+}
+
+/// **A backup that ends early is written again by the next run**, not sent again (SKEIN-2162): the VM
+/// has a whole one to give, and one it once called done can have been cut off.
+///
+/// What would make it fail: the VM's status left there, by which the same file is sent each time.
+#[test]
+fn a_move_back_the_sandbox_finds_incomplete_is_written_again() {
+    let r = Rig::new("incomplete");
+    let t = r.top.display();
+    r.vm("[ ! -f back.status ] || exit 0\n\
+          printf '{\"backup\":\"one\"}' > ../moving-out.json\n\
+          boxes=whole; [ -f ../../../once ] || boxes=cut; touch ../../../once\n\
+          printf '{\"created\":\"one\"}\\n%s\\n' $boxes > back.bundle; echo written > back.result; echo 0 > back.status");
+    let works = fs::read_to_string(r.top.join("bin/skein")).unwrap();
+    r.script(
+        "bin/skein",
+        &format!(
+            "if [ \"$1 $2\" = 'migrate receive' ] && ! grep -q whole \"$3\"; then\n\
+             echo \"$3 is incomplete: the file ends inside it\"; exit 1; fi\n{}",
+            works.trim_start_matches("#!/bin/sh\n")
+        ),
+    );
+    let (out, said) = r.run(&["migrate", "--back"]);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("is incomplete"), "{said}");
+    let (out, said) = r.run(&["migrate", "--back"]);
+    assert!(out.status.success(), "{t}: {said}");
+    assert!(said.contains("moved back"), "{said}");
+    r.nothing_leaked(&said);
+}
+
 /// **A copy of passt the system has moved on from is said, with the command that refreshes it, and
 /// the fleet still starts.** The script's three system paths are pointed into the rig.
 ///
@@ -536,9 +626,9 @@ impl Rig {
         self.script(
             "bin/curl",
             &format!(
-                "case \"$*\" in *--noproxy*) [ -f {t}/active ] || [ -f {t}/held ] || \
+                "case \"$*\" in *http_code*) cat {t}/http 2>/dev/null; exit 0 ;; esac\n\
+                 case \"$*\" in *--noproxy*) [ -f {t}/active ] || [ -f {t}/held ] || \
                  grep -q running {t}/sandbox || exit 7; exit 0 ;; esac\n\
-                 case \"$*\" in *http_code*) cat {t}/http 2>/dev/null; exit 0 ;; esac\n\
                  while [ $# -gt 1 ]; do [ \"$1\" != -o ] || o=$2; shift; done\n\
                  cp {t}/serve/\"${{1##*/}}\" \"$o\""
             ),
@@ -1223,6 +1313,166 @@ fn a_resize_cut_short_is_finished_by_the_next() {
     nothing_wrong(&wrong);
 }
 
+const GIB: u64 = 1 << 30;
+
+/// **A resize shortens no volume, whatever the settings say** (SKEIN-2162): one that is longer than
+/// the settings have it stays as it is while the rest changes, and a size below it is refused by the
+/// file, with nothing stopped or written down.
+///
+/// What would make it fail: the size asked for held to the setting; every file given the new length.
+#[test]
+fn a_resize_never_makes_a_volume_shorter() {
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::with_two(&format!("shorter{os}"), os);
+        let volumes = r.data().join("state/volumes");
+        let len = |f: &str| fs::metadata(volumes.join(f)).unwrap().len();
+        let sized = |f: &str, len: u64| fs::File::create(volumes.join(f)).unwrap().set_len(len);
+        sized("boxes.img", 100 * GIB).unwrap();
+        sized("apt.img", GIB).unwrap();
+        r.done(&["resize", "--cpus", "4"]);
+        assert_eq!(len("boxes.img"), 100 * GIB);
+        assert_eq!(len("apt.img"), 64 * GIB);
+        assert!(r.settings().contains("CPUS:=4"), "{}", r.settings());
+
+        let said = r.refused(&["resize", "--disk", "99"]);
+        assert!(said.contains("boxes.img is 100 GiB"), "{said}");
+        assert_eq!(len("boxes.img"), 100 * GIB);
+
+        r.done(&["resize", "--disk", "101"]);
+        assert_eq!(len("boxes.img"), 101 * GIB);
+        assert_eq!(len("apt.img"), 101 * GIB);
+    }
+}
+
+/// **A size the VM cannot have is refused before anything is stopped, and is not written down**
+/// (SKEIN-2162), by a resize and by an install.
+///
+/// What would make it fail: the values handed on for `skein-krun up` to refuse at each start.
+#[test]
+fn a_size_the_vm_cannot_have_is_refused_and_changes_nothing() {
+    let r = Rig::with_two("sizes", "Linux");
+    let mut bad = vec![
+        ("--memory", "8G"),
+        ("--memory", "128"),
+        ("--memory", "08192"),
+        ("--memory", "99999999999999999999"),
+        ("--memory", ""),
+        ("--cpus", "0"),
+        ("--cpus", "-2"),
+        ("--cpus", "255"),
+        ("--disk", "100G"),
+        ("--disk", "0"),
+    ];
+    // More than this file system takes in one file, where it has such a limit.
+    let long = fs::File::create(r.top.join("long")).unwrap();
+    if long.set_len(99_999_999 * GIB).is_err() {
+        bad.push(("--disk", "99999999"));
+    }
+    for (what, value) in bad {
+        let said = r.refused(&["resize", what, value]);
+        assert!(
+            said.contains("othing was changed"),
+            "{what} {value}: {said}"
+        );
+    }
+
+    let new = Rig::bare("newsizes", "Linux");
+    new.serve("1");
+    let mut c = new.typed(&INSTALL).unwrap();
+    let out = c.env("SKEIN_FLEET_MEMORY_MIB", "8G").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("'8G' is not one it can have"), "{said}");
+    assert!(!said.contains("curl"), "{said}");
+    assert!(!new.top.join("home/.config/skein-fleet").exists());
+}
+
+impl Rig {
+    fn settings(&self) -> String {
+        fs::read_to_string(self.top.join("home/.config/skein-fleet/settings")).unwrap()
+    }
+
+    /// Run `args`, which must end in a refusal that leaves the VM running and the settings as they were.
+    fn refused(&self, args: &[&str]) -> String {
+        let had = self.settings();
+        let out = self.typed(args).unwrap().output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert!(!said.contains(" stop "), "{args:?}: {said}");
+        assert!(self.top.join("active").exists(), "{args:?}: {said}");
+        assert_eq!(self.settings(), had, "{args:?}: {said}");
+        said
+    }
+}
+
+/// **An install over a running fleet puts the new release in use** (SKEIN-2162): the VM stops and
+/// starts again on it, and cut short at any step the next finishes it. One of the release that runs
+/// leaves the VM alone.
+///
+/// What would make it fail: a start asked of a service that runs; the links changed under it.
+#[test]
+fn an_install_over_a_running_fleet_starts_the_new_release() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::with_two(&format!("over{os}"), os);
+        let ran = r.top.join("ran");
+        let data = r.data();
+        r.script(
+            "vm",
+            &format!("cat {}/current/VERSION > {}", data.display(), ran.display()),
+        );
+        r.serve("3");
+        r.walk(&INSTALL, &INSTALL, &mut wrong);
+        assert_eq!(fs::read_to_string(&ran).unwrap(), "3", "{os}");
+        assert_eq!(r.names("previous").as_deref(), Some("2"), "{os}");
+
+        fs::remove_file(&ran).unwrap();
+        r.done(&INSTALL);
+        assert!(!ran.exists(), "{os}: the VM was started again for nothing");
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **The wait for the cockpit asks the VM and not the person's proxy** (SKEIN-2162), whose error page
+/// is an HTTP answer too. The proxy here is a real one that refuses everything, asked by the real curl.
+///
+/// What would make it fail: `cockpit_answers` going by `http_proxy`.
+#[test]
+fn a_proxys_answer_is_not_taken_for_the_cockpits() {
+    use std::io::{Read, Write};
+    let r = Rig::new("proxy");
+    fs::write(r.top.join("active"), "").unwrap();
+    fs::remove_file(r.top.join("bin/curl")).unwrap();
+    r.script("bin/sleep", "exec /bin/sleep 0.1");
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", proxy.local_addr().unwrap());
+    // A port that is closed again, for the cockpit's: a computer may have a real one on its own.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let script = r.data().join("current/skein-fleet");
+    let text = fs::read_to_string(&script).unwrap();
+    assert!(text.contains("\nport=7878\n"));
+    fs::write(
+        &script,
+        text.replace("\nport=7878\n", &format!("\nport={port}\n")),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        for c in proxy.incoming() {
+            let mut c = c.unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            let _ = c.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let mut c = r.asks(&script, &["wait", "--timeout", "2"]);
+    c.env_remove("no_proxy").env_remove("NO_PROXY");
+    let out = c.env("http_proxy", at).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("has not happened in 2 s"), "{said}");
+}
+
 /// **An uninstall cut short at any step is finished by the next**: the command is there until all but
 /// empty directories has gone, and the fleet's data until its deletion was asked for.
 ///
@@ -1266,7 +1516,7 @@ fn a_restart_after_a_cut_never_starts_a_release_in_anothers_jail() {
     let mut wrong = vec![];
     let r = Rig::with_two("cutjail", "Linux");
     r.serve("3");
-    for args in [&UPDATE[..], &["rollback"]] {
+    for args in [&UPDATE[..], &["rollback"], &INSTALL] {
         r.cut_at_each_step(args, |step| {
             let read = |at: PathBuf| fs::read_to_string(at).unwrap();
             let now = r.data().join("current");
@@ -1277,7 +1527,9 @@ fn a_restart_after_a_cut_never_starts_a_release_in_anothers_jail() {
             for start in [&["run", "--service"][..], &["start"]] {
                 let out = r.typed(start).unwrap().output().unwrap();
                 let said = String::from_utf8_lossy(&out.stderr);
-                let told = said.contains(&format!("skein-fleet {}", args[0]));
+                let told = ["update", "rollback"]
+                    .iter()
+                    .all(|c| said.contains(&format!("skein-fleet {c} ")));
                 if out.status.success() != same || !same && !told {
                     wrong.push(format!(
                         "{start:?} after {args:?} cut {step}: {same} {said}"
@@ -1308,11 +1560,14 @@ impl Rig {
         fs::write(share.join("owner"), "sbx\n").unwrap();
         fs::write(r.top.join("sandbox-boxes"), BOXES).unwrap();
         r.sandbox("running");
+        // The VM ends with what it was doing.
         r.script(
             "bin/half-way",
-            "[ -n \"${CUT:-}\" ] || exit 0\n\
-             echo \"half way through $*\" >> \"$CUT.n\"\n\
-             [ \"$(wc -l < \"$CUT.n\")\" != \"$(cat \"$CUT.at\")\" ] || kill -9 0",
+            &format!(
+                "[ -n \"${{CUT:-}}\" ] || exit 0\n\
+                 echo \"half way through $*\" >> \"$CUT.n\"\n\
+                 [ \"$(wc -l < \"$CUT.n\")\" != \"$(cat \"$CUT.at\")\" ] || {{ rm -f {t}/active; kill -9 0; }}"
+            ),
         );
         fs::write(
             r.top.join("skein-is"),

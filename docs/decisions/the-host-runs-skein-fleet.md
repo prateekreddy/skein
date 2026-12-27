@@ -88,8 +88,9 @@ answers to the VM's design, which he keeps outside this repository.
   whole under its `/boxes/.skein/set-aside`, never deleted, and the receive refuses a volume the
   sandbox's skein could not read before it changes anything. The volume has one owner throughout,
   the VM until that claim and the sandbox after it, and the claim checks that the VM stopped its
-  boxes for this very backup. A kill at any step leaves `.skein-move/back.request`, and the rerun
-  finishes from where it stopped. The request goes before the sandbox's last start, and a rerun
+  boxes for this very backup. A kill once the VM has restarted leaves `.skein-move/back.request`, and
+  the rerun finishes from where it stopped: while the VM is still writing the backup, it waits for that
+  one (SKEIN-2162). The request goes before the sandbox's last start, and a rerun
   after that gives the line that starts it. The sandbox is then started detached, which is how it stays up
   and gets its cockpit back. The VM's service is disabled, so it does not boot at the
   next login, and a later `skein-fleet migrate` enables it again. Nothing deletes the set-aside
