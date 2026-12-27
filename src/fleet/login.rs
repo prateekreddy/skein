@@ -1714,7 +1714,7 @@ mod tests {
     /// refreshed at `access_ms`, under `token`.
     fn a_login(token: &str, refresh_ms: i64, access_ms: i64) -> String {
         format!(
-            r#"{{"claudeAiOauth":{{"accessToken":"{token}","refreshToken":"r","expiresAt":{access_ms},"refreshTokenExpiresAt":{refresh_ms}}}}}"#
+            r#"{{"claudeAiOauth":{{"accessToken":"{token}","refreshToken":"r","scopes":["user:inference"],"expiresAt":{access_ms},"refreshTokenExpiresAt":{refresh_ms}}}}}"#
         )
     }
 
