@@ -138,6 +138,11 @@ pub struct Said {
     /// RFC3339, when that was written. Empty means never.
     #[serde(default)]
     pub at: String,
+    /// The boxes that announcement was for and could not be delivered to. Each look until the next
+    /// announcement tries these alone, so a box already told is not told again for another's sake
+    /// (SKEIN-2147).
+    #[serde(default)]
+    pub missed: Vec<String>,
 }
 
 /// Why nothing was said.
@@ -441,7 +446,7 @@ pub fn watch_fleet_disk() -> impl crate::reconcile::Reconciler {
 ///
 /// A failed announcement is the pass's error, recorded and said once per reason, and the next pass
 /// runs at its time. There is nothing else to do with it: the record is only written after a
-/// delivery, so the crossing is still a crossing on the next pass.
+/// delivery and names each box it did not reach ([`Said::missed`]), so the next pass tells those.
 pub struct FleetDisk<M, D> {
     every: Duration,
     policy: Policy,
@@ -497,37 +502,82 @@ pub fn announce_disk(
         told: Vec::new(),
     };
     let now = Utc::now();
-    let step = step(check.level, &said(), now, policy.repeat_after);
+    let last = said();
+    let step = step(check.level, &last, now, policy.repeat_after);
     match step {
+        Step::Quiet(Quiet::AlreadySaid) if !last.missed.is_empty() => {
+            // Nobody left to tell is nobody missed: the box is gone, or no longer asked for any.
+            let asks = audience(policy.audience, demand).unwrap_or_default();
+            let asks = asks.into_iter().filter(|a| last.missed.contains(&a.to));
+            let (told, missed) = deliver(check, asks.collect());
+            let why = undelivered(&missed);
+            record(&Said {
+                missed: missed.into_iter().map(|(to, _)| to).collect(),
+                ..last
+            })?;
+            match why {
+                Some(why) => Err(why),
+                None if told.is_empty() => Ok(quiet(step)),
+                None => Ok(Outcome {
+                    step: Step::Announce,
+                    told,
+                }),
+            }
+        }
         Step::Quiet(_) => Ok(quiet(step)),
         Step::Cleared => {
             record(&Said {
                 over: false,
                 at: now.to_rfc3339(),
+                missed: Vec::new(),
             })?;
             Ok(quiet(step))
         }
         Step::Announce => {
-            let told: Vec<Note> = audience(policy.audience, demand)?
-                .into_iter()
-                .map(|ask| Note {
-                    body: compose(check, &ask),
-                    to: ask.to,
-                })
-                .collect();
-            for note in &told {
-                crate::mailbox::send_message(&note.to, "fleet-disk", &note.body)?;
-            }
+            let (told, missed) = deliver(check, audience(policy.audience, demand)?);
+            let why = undelivered(&missed);
             // **After the delivery, never before.** A record written first would mean a failed
             // send silenced the warning for the rest of that crossing — the exact shape of the
-            // failure this module was written after, reintroduced one layer down.
-            record(&Said {
-                over: true,
-                at: now.to_rfc3339(),
-            })?;
-            Ok(Outcome { step, told })
+            // failure this module was written after, reintroduced one layer down. Told to nobody, it
+            // is still to be said.
+            if !told.is_empty() {
+                record(&Said {
+                    over: true,
+                    at: now.to_rfc3339(),
+                    missed: missed.into_iter().map(|(to, _)| to).collect(),
+                })?;
+            }
+            match why {
+                Some(why) => Err(why),
+                None => Ok(Outcome { step, told }),
+            }
         }
     }
+}
+
+/// Send each box its note: the notes delivered, and each box one could not be, with why. One box
+/// that cannot be told keeps no other from being told.
+fn deliver(check: &HealthCheck, asks: Vec<Ask>) -> (Vec<Note>, Vec<(String, String)>) {
+    let (mut told, mut missed) = (Vec::new(), Vec::new());
+    for ask in asks {
+        let body = compose(check, &ask);
+        match crate::mailbox::send_message(&ask.to, "fleet-disk", &body) {
+            Ok(()) => told.push(Note { to: ask.to, body }),
+            Err(why) => missed.push((ask.to, why)),
+        }
+    }
+    (told, missed)
+}
+
+/// The boxes a note could not be delivered to, in a sentence, or `None` when it reached them all.
+fn undelivered(missed: &[(String, String)]) -> Option<String> {
+    let each: Vec<String> = missed.iter().map(|(to, e)| format!("{to}: {e}")).collect();
+    (!each.is_empty()).then(|| {
+        format!(
+            "the note about the fleet's disk could not be delivered to {}",
+            each.join("; ")
+        )
+    })
 }
 
 /// Turn an [`Audience`] into the boxes [`crate::mailbox::send_message`] is given, and what each of
@@ -859,6 +909,7 @@ mod tests {
         let aged = Said {
             over: true,
             at: (Utc::now() - chrono::Duration::minutes(61)).to_rfc3339(),
+            missed: Vec::new(),
         };
         std::fs::write(
             said_path(),
@@ -1014,6 +1065,7 @@ mod tests {
         let over = Said {
             over: true,
             at: (now - chrono::Duration::minutes(30)).to_rfc3339(),
+            missed: Vec::new(),
         };
 
         // Once per crossing: still over, still quiet, however long it has been.
@@ -1045,6 +1097,7 @@ mod tests {
         let broken = Said {
             over: true,
             at: "not a time".into(),
+            missed: Vec::new(),
         };
         assert_eq!(
             step(
@@ -1232,6 +1285,43 @@ mod tests {
             a[0], b[0],
             "both boxes were sent the same words, so the amount in them is not this box's own"
         );
+    }
+
+    /// **A box that cannot be told is tried again at the next look, and the ones already told are
+    /// not told twice** (SKEIN-2147). It comes after one box and before another in the ranking, so
+    /// both sides of it are looked at.
+    ///
+    /// What would make it fail: the announcement ending at the first failure (the last box hears
+    /// nothing), the record not written while one box is missed (each look tells the first again),
+    /// or the missed one forgotten (it is told only an hour later).
+    #[test]
+    fn a_box_that_could_not_be_told_is_told_later_and_the_others_once() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let policy = Policy::default();
+        let split = holding(
+            30_000,
+            &[("half-a", 14_000), ("half-b", 13_000), ("half-c", 12_000)],
+        );
+        let look = |check: &HealthCheck| announce_disk(check, &policy, &split);
+        let heard = || ["half-a", "half-b", "half-c"].map(|name| inbox(&home, name).len());
+
+        // A file where half-b's inbox goes.
+        let blocked = crate::state::boxes::inbox(&home, "half-b");
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(&blocked, "").unwrap();
+        for _ in 0..2 {
+            let why = look(&over()).unwrap_err();
+            assert!(why.contains("half-b"), "{why}");
+            assert_eq!(heard(), [1, 0, 1]);
+        }
+        std::fs::remove_file(&blocked).unwrap();
+        assert_eq!(look(&over()).unwrap().to(), ["half-b"]);
+        assert_eq!(heard(), [1, 1, 1]);
+        assert_eq!(look(&over()).unwrap().step, Step::Quiet(Quiet::AlreadySaid));
+        assert_eq!(heard(), [1, 1, 1]);
     }
 
     /// **A third box is told when the first two do not cover it, and a fourth is not** (SKEIN-730).
