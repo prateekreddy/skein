@@ -9,13 +9,18 @@ use super::*;
 /// pending ask and a live grant are two states of one answer. Reading the queue execs into the
 /// sandbox; the grants are a host file, so they survive a fleet that is down.
 pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
-    let requests = blocking(skein::gitgate::fleet_requests).await?;
+    blocking(git_grants).await.map(Json)
+}
+
+/// [`api_git_grants`], which reads a dozen files and can wait for the host's `gh` and for GitHub.
+fn git_grants() -> serde_json::Value {
+    let requests = skein::gitgate::fleet_requests();
     // **Your GitHub identity, per repository** (SKEIN-1179): which credential skein reads each
     // managed repository with and which it posts, merges and labels with — the same answer
     // `gitgate::credential_for_repo` gives every call about the repository, so the page cannot
-    // describe a credential the calls do not use. Blocking because the last source is
-    // the host's `gh` login, which is a subprocess the first time it is asked.
-    let identity = blocking(|| {
+    // describe a credential the calls do not use. The last source is the host's `gh` login,
+    // which is a subprocess the first time it is asked.
+    let identity = {
         let repos: Vec<serde_json::Value> = skein::repos::load_repos()
             .iter()
             .filter_map(|repo| {
@@ -34,13 +39,10 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
             "viewer": skein::gitgate::host_token_source().key(),
             "repos": repos,
         })
-    })
-    .await
-    .unwrap_or_default();
+    };
     // The App's name, for its install link: kept when it was set up on the identities page, and
-    // asked of GitHub once for an App whose id was typed into the settings (SKEIN-1709). Blocking
-    // because that one ask is a request to GitHub.
-    let app_slug = blocking(skein::gitgate::app_slug).await?;
+    // asked of GitHub once for an App whose id was typed into the settings (SKEIN-1709).
+    let app_slug = skein::gitgate::app_slug();
     let on_record = skein::gitgate::grants_on_record();
     let pairs_unread = skein::gitgate::pair_grants_unread();
     let now = chrono::Utc::now();
@@ -48,7 +50,7 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
     // never a token. Unreadable is `null`, with why in `identities_unread`, never an empty list.
     let identities = skein::gitgate::load_identities().ok();
     let identity_of = |id: &str| Some(identities.as_ref()?.holding(id)?.id.clone());
-    Ok(Json(serde_json::json!({
+    serde_json::json!({
         "identity": identity,
         "requests": requests,
         // `access` is derived here rather than in the page: it compares an expiry against the
@@ -148,7 +150,7 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
             // would leave someone staring at a repo whose token "is configured" and does not work.
             "problem": c.problem().unwrap_or_default(),
         })).collect::<Vec<_>>(),
-    })))
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -272,13 +274,13 @@ fn turned_down(e: skein::gitgate::Refusal) -> Refused {
 
 /// What a write to an identity answers with: what the page lists it by, and nothing of its
 /// credentials, which `GET /api/fleet/git-grants` describes.
-fn identity_answer(i: skein::gitgate::Identity) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+fn identity_answer(i: skein::gitgate::Identity) -> serde_json::Value {
+    serde_json::json!({
         "id": i.id,
         "name": i.name,
         "commit_name": i.commit_name,
         "commit_email": i.commit_email,
-    }))
+    })
 }
 
 /// Make a GitHub identity that holds nothing yet (SKEIN-1668): `{name, commit_name?,
@@ -286,9 +288,10 @@ fn identity_answer(i: skein::gitgate::Identity) -> Json<serde_json::Value> {
 pub(super) async fn api_identity_create(
     Json(r): Json<skein::gitgate::IdentityEdit>,
 ) -> Answer<serde_json::Value> {
-    skein::gitgate::create_identity(&r)
-        .map(identity_answer)
-        .map_err(bad)
+    answered(bad, move || {
+        skein::gitgate::create_identity(&r).map(identity_answer)
+    })
+    .await
 }
 
 /// Rename an identity or change who it commits as (SKEIN-1668): any of `{name, commit_name,
@@ -299,18 +302,22 @@ pub(super) async fn api_identity_edit(
     Path(id): Path<String>,
     Json(r): Json<skein::gitgate::IdentityEdit>,
 ) -> Answer<serde_json::Value> {
-    skein::gitgate::edit_identity(&id, &r)
-        .map(identity_answer)
-        .map_err(bad)
+    answered(bad, move || {
+        skein::gitgate::edit_identity(&id, &r).map(identity_answer)
+    })
+    .await
 }
 
 /// Put the GitHub App this machine is set up with under an identity (SKEIN-1668). It leaves the
 /// identity that held it, so every box is refreshed behind the answer: the boxes of the one gain
 /// what the App gives, and the boxes of the other lose it.
 pub(super) async fn api_identity_app(Path(id): Path<String>) -> Answer<serde_json::Value> {
-    let now = skein::gitgate::set_app_identity(&id).map_err(bad)?;
+    let now = answered(bad, move || {
+        skein::gitgate::set_app_identity(&id).map(identity_answer)
+    })
+    .await?;
     refresh_every_box_behind();
-    Ok(identity_answer(now))
+    Ok(now)
 }
 
 #[derive(serde::Deserialize)]
@@ -428,11 +435,14 @@ pub(super) struct ReadTokenReq {
 /// handed to every tab that opens Settings. This one is write-only — no route serves it back, and
 /// the page only ever learns whether one is set.
 pub(super) async fn api_git_read_token(Json(r): Json<ReadTokenReq>) -> Result<Response, Refused> {
-    skein::gitgate::set_read_pat(&r.token).map_err(bad)?;
+    let forgets = r.token.trim().is_empty();
+    blocking(move || skein::gitgate::set_read_pat(&r.token))
+        .await?
+        .map_err(bad)?;
     // Reads are placed by the same sweep that places writes, so a token stored now reaches the
     // boxes without waiting for the next tick — and one forgotten is taken back before the reply,
     // as a forgotten write token is.
-    if r.token.trim().is_empty() {
+    if forgets {
         return Ok(withdrawn_from_every_box().await.into_response());
     }
     refresh_every_box_behind();
@@ -451,8 +461,12 @@ pub(super) async fn api_git_credential_remove(
     body: axum::body::Bytes,
 ) -> Answer<serde_json::Value> {
     let typed = super::typed_name(&body);
-    skein::gitgate::credential_removal_refused(&id, typed.as_deref()).map_err(bad)?;
-    skein::gitgate::remove_write_credential(&id).map_err(bad)?;
+    blocking(move || {
+        skein::gitgate::credential_removal_refused(&id, typed.as_deref())?;
+        skein::gitgate::remove_write_credential(&id)
+    })
+    .await?
+    .map_err(bad)?;
     withdrawn_from_every_box().await
 }
 
@@ -473,10 +487,11 @@ pub(super) async fn api_git_grant_revoke(
 ) -> Result<StatusCode, Refused> {
     // The repo arrives percent-encoded (`owner%2Fname`) because it is one path segment holding a
     // slash. axum decodes it before it reaches here.
-    let done = skein::gitgate::revoke(&name, &repo);
+    let of = name.clone();
+    let done = blocking(move || skein::gitgate::revoke(&of, &repo)).await;
     // Whatever it answered: a revoke can end the grant and still have something to say.
     tokio::task::spawn_blocking(move || skein::gitgate::refresh_tokens(&name));
-    done.map_err(bad)?;
+    done?.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -639,6 +654,89 @@ mod tests {
             Some("work".into())
         );
         assert!(!body.contains("credentials"), "{body}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A write to an identity, a token or a grant that waits for its lock keeps no other request
+    /// waiting**: this runtime has one thread, as every terminal of a one-core fleet shares one.
+    ///
+    /// What would make it fail: any of these run on the runtime's own thread.
+    #[test]
+    fn a_write_waiting_for_a_lock_holds_up_nothing_else() {
+        use std::future::Future;
+        use std::pin::Pin;
+        let _env = super::env_lock();
+        let home = super::scratch_dir("git-lock");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let named =
+            |name: &str| Json(serde_json::from_value(serde_json::json!({ "name": name })).unwrap());
+        type Asked = Pin<Box<dyn Future<Output = StatusCode> + Send>>;
+        fn asked<R: IntoResponse>(it: impl Future<Output = R> + Send + 'static) -> Asked {
+            Box::pin(async { it.await.into_response().status() })
+        }
+        let name = skein::util::Name::new("alpha-one").unwrap();
+        let of = Path(("alpha-one".to_string(), "acme/alpha".to_string()));
+        let token = ReadTokenReq {
+            token: "skein-test-read".into(),
+        };
+        let typed = axum::body::Bytes::from(r#"{"name":"none"}"#);
+        // In this order: the second and third write to what the first made.
+        let writes: Vec<(&str, Asked)> = vec![
+            ("make", asked(api_identity_create(named("Work")))),
+            (
+                "edit",
+                asked(api_identity_edit(Path("work".into()), named("Day"))),
+            ),
+            ("app", asked(api_identity_app(Path("work".into())))),
+            ("read token", asked(api_git_read_token(Json(token)))),
+            (
+                "remove",
+                asked(api_git_credential_remove(Path("none".into()), typed)),
+            ),
+            ("revoke", asked(api_git_grant_revoke(BoxName(name), of))),
+        ];
+        let mut config = skein::config::load_config();
+        config.github_app_id = "123".into();
+        skein::config::save_config(&config).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (what, write) in writes {
+            let identities = skein::state::locks::identities(&home);
+            let held = skein::state::locks::take(&identities).unwrap();
+            let grants = skein::state::access::grants_path(&home);
+            let (holds, holding) = std::sync::mpsc::channel();
+            let let_go = std::thread::spawn(move || {
+                skein::state::access::update_grants(&grants, |_| {
+                    holds.send(()).unwrap();
+                    std::thread::sleep(Duration::from_secs(1));
+                    Ok(false)
+                })
+                .unwrap();
+                drop(held);
+            });
+            holding.recv().unwrap();
+            let began = std::time::Instant::now();
+            let (other, status) = runtime.block_on(async {
+                let write = tokio::spawn(write);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                (began.elapsed(), write.await.unwrap())
+            });
+            let_go.join().unwrap();
+            assert!(status.is_success(), "{what}: {status}");
+            assert!(
+                began.elapsed() >= Duration::from_millis(900),
+                "{what} did not wait"
+            );
+            assert!(
+                other < Duration::from_millis(700),
+                "{what} held up another for {other:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
