@@ -678,7 +678,7 @@ pub(super) struct BoxFaults {
 /// Has a box in `state` had no time to report yet: its start is under way, or its agent started
 /// within the last minute ([`crate::signals::MOD_GRACE_SECS`])?
 fn still_starting(state: &str) -> bool {
-    ["starting", crate::registry::AGENT_STARTING].contains(&state)
+    ["starting", crate::signals::AGENT_STARTING].contains(&state)
 }
 
 /// What the board's rows say is wrong with the boxes themselves, put on the two checks it belongs to
@@ -1093,7 +1093,7 @@ mod tests {
         );
 
         // A box that is still starting has had no time to report, and is no fault for it.
-        for state in ["starting", crate::registry::AGENT_STARTING] {
+        for state in ["starting", crate::signals::AGENT_STARTING] {
             let (probes, _) = said(vec![crate::board::BoxView {
                 state: state.into(),
                 ..row("new", "never", "")
