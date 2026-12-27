@@ -85,6 +85,9 @@ libexec=/usr/local/libexec
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
 plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
 label=dev.skein.fleet
+# There from an update's stop of the VM until it has started it again: an update that finds one was cut
+# short, and is done again whatever `current` says.
+updating="$data/updating"
 maclog="$HOME/Library/Logs/skein-fleet.log"
 lingering=/var/lib/systemd/linger
 managers=/etc/systemd/system
@@ -875,7 +878,11 @@ cmd_update() {
     # The directory itself, by its number: a release that was replaced has its name and is another.
     stood=$(ls -di "$old" 2>/dev/null) || stood=''
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
-    if [ "$(ls -di "$rel")" = "$stood" ]; then say "already on $(basename "$rel")"; return 0; fi
+    if [ "$(ls -di "$rel")" = "$stood" ] && [ ! -e "$updating" ]; then
+        say "already on $(basename "$rel")"
+        return 0
+    fi
+    touch "$updating"
     cmd_stop
     host_setup "$rel"
     [ "$rel" = "$old" ] || run ln -sfn "$old" "$previous"
@@ -884,12 +891,18 @@ cmd_update() {
     run sh "$current/skein-fleet" service
     prune
     # Last: the update is done whether or not the VM can be started now (`port_refused`).
-    if [ "$rel" = "$old" ]; then
+    if [ "$(ls -di "$rel")" = "$stood" ]; then
+        say "an update to $(basename "$rel") was cut short, and is now finished"
+    elif [ "$rel" = "$old" ]; then
         say "release $(basename "$rel") is put back as it was published"
     else
         say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
     fi
-    cmd_start
+    # In a subshell, which a refused start ends: the update is finished then too.
+    started=0
+    (cmd_start) || started=$?
+    rm -f "$updating"
+    return "$started"
 }
 
 cmd_rollback() {
@@ -903,6 +916,7 @@ cmd_rollback() {
     use_release "$back"
     run sh "$current/skein-fleet" service
     say "rolled back from $(basename "$old") to $(basename "$back")"
+    rm -f "$updating"
     cmd_start
 }
 
@@ -947,7 +961,7 @@ cmd_uninstall() {
     dirs=''
     if [ -z "$delete_data" ] && [ -f "$manifest" ]; then dirs=$(grep -E '^(user)?dir ' "$manifest" || true); fi
     run rm -f "$link" "$manifest" "$maclog"
-    run rm -rf "$releases" "$current" "$previous"
+    run rm -rf "$releases" "$current" "$previous" "$updating"
     if [ -n "$delete_data" ]; then
         run rm -rf "$state" "$config"
         if [ -f "$data/made-share" ]; then

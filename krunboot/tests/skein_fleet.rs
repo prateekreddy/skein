@@ -142,19 +142,25 @@ impl Rig {
     }
 
     fn command(&self, script: &Path, args: &[&str], env: &[(&str, &Path)]) -> (Output, String) {
-        let path = std::env::var("PATH").unwrap();
-        let out = Command::new("sh")
-            .arg(script)
-            .args(args)
-            .env("HOME", self.top.join("home"))
-            .env("PATH", format!("{}:{path}", self.top.join("bin").display()))
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_DATA_HOME")
+        let out = self
+            .asks(script, args)
             .envs(env.iter().copied())
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         (out, said)
+    }
+
+    fn asks(&self, script: &Path, args: &[&str]) -> Command {
+        let path = std::env::var("PATH").unwrap();
+        let mut c = Command::new("sh");
+        c.arg(script)
+            .args(args)
+            .env("HOME", self.top.join("home"))
+            .env("PATH", format!("{}:{path}", self.top.join("bin").display()))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME");
+        c
     }
 
     /// The host's own folder is as it was, nothing of the backup is left in the sandbox, and the
@@ -747,6 +753,78 @@ fn an_update_to_the_release_in_use_downloads_nothing_large_and_repairs_it() {
         assert!(out.status.success(), "{said}");
         assert!(said.contains("skein-fleet: already on 2"), "{said}");
         assert_eq!(downloads(&said), times, "{said}");
+    }
+}
+
+/// **An update cut short anywhere is finished by the next one** (SKEIN-2141): the VM runs, by the
+/// service the new release writes, and a rollback goes back to the release before. The one after
+/// that has nothing to do. Each command the update runs from its stop on is cut off in turn, by a
+/// `kill` of the update itself, as a closed terminal or a power cut would.
+///
+/// What would make it fail: "already on" said because `current` names the new release, over a VM
+/// that is stopped and the old release's service.
+#[test]
+fn an_update_cut_short_is_finished_by_the_next() {
+    let update = ["update", "--release-url", "http://127.0.0.1:8765"];
+    for (n, (tool, asked)) in [
+        ("systemctl", "*' stop '*"),
+        ("ln", "*/previous"),
+        ("ln", "*/current"),
+        ("ln", "*/bin/skein-fleet"),
+        ("systemctl", "*' daemon-reload'"),
+        ("systemctl", "*' start '*"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = Rig::installed(&format!("cut{n}"), "1");
+        r.serve("2");
+        // The tool does its work, and then the update that ran it is gone.
+        let at = r.top.join("bin").join(tool);
+        let mut real = format!("/bin/{tool}");
+        if at.exists() {
+            real = r.top.join("bin/stood").display().to_string();
+            fs::rename(&at, &real).unwrap();
+        }
+        // But for the start, which is cut off before it has begun.
+        let first = if asked == "*' start '*" { ":" } else { &real };
+        let cut = r.top.join("cut").display().to_string();
+        r.script(
+            &format!("bin/{tool}"),
+            &format!(
+                "case \"$*\" in {asked}) if [ ! -f {cut} ]; then touch {cut}; {first} \"$@\"; \
+                 kill -9 -\"$(ps -o pgid= $$ | tr -d ' ')\"; fi ;; esac\nexec {real} \"$@\""
+            ),
+        );
+        let script = r.data().join("current/skein-fleet");
+        let mut whole = r.asks(&script, &update);
+        std::os::unix::process::CommandExt::process_group(&mut whole, 0);
+        let out = whole.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{asked}: {said}");
+        assert!(Path::new(&cut).exists(), "{asked}: {said}");
+
+        let (out, said) = r.run(&update);
+        assert!(out.status.success(), "{asked}: {said}");
+        assert!(
+            r.top.join("active").exists(),
+            "{asked}: not running: {said}"
+        );
+        assert!(
+            r.unit().contains("release 2, written by"),
+            "{asked}: {said}"
+        );
+        assert_eq!(r.releases(), ["1", "2"], "{asked}: {said}");
+        let (out, said) = r.run(&update);
+        assert!(out.status.success(), "{asked}: {said}");
+        assert!(
+            said.contains("skein-fleet: already on 2"),
+            "{asked}: {said}"
+        );
+        assert!(!said.contains("systemctl"), "{asked}: {said}");
+        let (out, said) = r.run(&["rollback"]);
+        assert!(out.status.success(), "{asked}: {said}");
+        assert!(said.contains("rolled back from 2 to 1"), "{asked}: {said}");
     }
 }
 

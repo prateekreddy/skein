@@ -5,7 +5,8 @@
 // is replaced by one that exits and the doorway told to start it. The owner is told what starts skein
 // again in the page that was open, in a new tab of that browser, and in a browser that has only the
 // link; a browser with none of these is told that it is stopped and where its owner looks. Each goes
-// on by itself once the build is mended.
+// on by itself once the build is mended. Then that build, which has answered, keeps crashing
+// (SKEIN-2141): the open page and a new tab say so, and both go on by themselves, with no reload asked for.
 //
 // What fails it: the command in the page itself or told to whoever asks; the browser's key or the
 // link's token not sent by the page (src/server-doorway.py); the open page's line saying only that
@@ -57,7 +58,7 @@ async function suite() {
   const base = `http://127.0.0.1:${door.port}`;
   ({ log } = await startServer({
     door, token: API_TOKEN,
-    env: { SKEIN_HOME: home, SKEIN_FLEET_ROOT: fleet, SKEIN_SERVER_PORT: String(door.port) },
+    env: { SKEIN_HOME: home, SKEIN_FLEET_ROOT: fleet, SKEIN_SERVER_PORT: String(door.port), SKEIN_DOORWAY_TRY_AGAIN_SECONDS: "4" },
     program: ["python3", doorway, String(door.port), path.join(dot, "skein-server"), stamp],
   }));
   const reload = () => process.kill(Number(fs.readFileSync(stamp, "utf8").split(" ")[0]), "SIGUSR1");
@@ -94,6 +95,21 @@ async function suite() {
   reload();
   for (const [who, page] of [["the open page", open], ["the new tab", tab], ["the link", link]]) {
     value(`${who} goes on by itself once skein runs`, await until(page, () => isIn(page), 45000), true);
+  }
+
+  put("skein-server", "#!/bin/sh\nexit 3\n");
+  const doorPid = fs.readFileSync(stamp, "utf8").split(" ")[0];
+  process.kill(Number(fs.readFileSync(`/proc/${doorPid}/task/${doorPid}/children`, "utf8").trim()), "SIGKILL");
+  value("a server that keeps crashing is said in the page that was open",
+    await until(open, async () => /keeps stopping.*run this on your host: .*start-door\.sh/.test(await open.locator("#lost").innerText()), 45000), true);
+  await tab.goto(base);
+  value("and in a new tab, with why", await until(tab, async () => {
+    const said = await body(tab);
+    return said.includes("keeps stopping") && said.includes("one: it exited with status 3.") && said.includes("start-door.sh");
+  }), true);
+  put("skein-server", fs.readFileSync(works));
+  for (const [who, page] of [["the open page", open], ["the new tab", tab]]) {
+    value(`${who} goes on by itself once a try works`, await until(page, () => isIn(page), 60000), true);
   }
 }
 

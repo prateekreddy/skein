@@ -69,11 +69,18 @@ that skein is stopped, and to its owner alone both errors and the command that m
 when the build it starts then answers, the `stopped` record goes too. What is written is the event
 alone, which build failed and why: which build serves is the `current` link.
 
-A build that has answered once is marked so (`answered` in its directory) and is restarted on a
-crash exactly as before: the fallback is for the build an update just installed, not for a server
-that worked and then fell over. An install with no `current` link — a fleet from before releases,
-or a test that writes a server straight to the path — has nothing to fall back to and is run as it
-always was.
+A build that has answered once is marked so (`answered` in its directory), and the fallback is not
+for it: going back from a build that worked is the owner's to choose. An install with no `current`
+link — a fleet from before releases, or a test that writes a server straight to the path — has
+nothing to fall back to.
+
+## A server that keeps crashing
+
+A server that exits is started again, two seconds later and with nothing said to anybody. One that
+exits `CRASHES` times within `CRASH_WINDOW_SECONDS` is not mended by that (`Crashes`): the doorway
+says so with the same answers as above, and starts it again every `TRY_AGAIN_SECONDS`. The answers
+stop while it does, since the server accepts on the same socket. So a cause that passes ends the
+page by itself, and a reload ends it at once.
 
 ## The stamp
 
@@ -109,6 +116,21 @@ BROKER = None
 # than as a squat. Generous against a slow sandbox and still far shorter than the window a
 # `sleep` in the supervisor would open, because nothing here is *waiting* on it in the good case.
 BIND_RETRY_SECONDS = 10.0
+
+# **What "keeps crashing" is: this many exits within this many seconds.** One exit is an accident, and
+# the next can be what that one left behind; a third says that starting it again does not mend it. The
+# window holds three starts that each take as long as a new build is given (`ANSWER_SECONDS`), and
+# three tries at the pace below, so a server that fails its next try is said again after that one exit.
+CRASHES = 3
+CRASH_WINDOW_SECONDS = float(os.environ.get("SKEIN_DOORWAY_CRASH_WINDOW_SECONDS") or 300)
+
+# How long the page of a server that keeps crashing is up between two tries.
+TRY_AGAIN_SECONDS = float(os.environ.get("SKEIN_DOORWAY_TRY_AGAIN_SECONDS") or 60)
+
+# How many callers the stopped page waits on at once for the rest of their request, and for how many
+# seconds each. A browser opens about six; past the limit the one that has waited longest is closed.
+CALLERS = 32
+CALLER_SECONDS = 2
 
 # The header on every answer of a server that is still starting (src/bin/skein-server/starting.rs).
 STARTING = "X-Skein-Starting"
@@ -442,10 +464,26 @@ def clear_stopped(skein_dir: str) -> None:
 
 def ended(status: int) -> str:
     if os.WIFEXITED(status):
-        return f"it exited with status {os.WEXITSTATUS(status)} before answering"
+        return f"it exited with status {os.WEXITSTATUS(status)}"
     if os.WIFSIGNALED(status):
-        return f"it was ended by signal {os.WTERMSIG(status)} before answering"
-    return f"it stopped before answering (wait status {status})"
+        return f"it was ended by signal {os.WTERMSIG(status)}"
+    return f"it stopped (wait status {status})"
+
+
+class Crashes:
+    """The server's last exits that no reload asked for, and whether it keeps crashing. A reload
+    starts the count again, as it replaces this process."""
+
+    def __init__(self) -> None:
+        self.exits = []  # (when, why), the last `CRASHES` of them
+
+    def add(self, status: int) -> None:
+        self.exits = (self.exits + [(time.monotonic(), ended(status))])[-CRASHES:]
+
+    def keep_on(self) -> bool:
+        return len(self.exits) == CRASHES and (
+            self.exits[-1][0] - self.exits[0][0] <= CRASH_WINDOW_SECONDS
+        )
 
 
 def stop_child(pid: int) -> None:
@@ -499,7 +537,7 @@ def answers(state: dict, port: int):
             done, status = child, 0
         if done:
             state["child"] = 0
-            return "reload" if state["reload"] else ended(status)
+            return "reload" if state["reload"] else f"{ended(status)} before answering"
         if state["reload"]:
             time.sleep(0.05)  # the handler has signalled the child; wait for it to go
             continue
@@ -557,9 +595,14 @@ STOPPED = (
 )
 
 
-def stopped_for_owner(skein_dir: str, failures: list) -> dict:
-    """What the owner is told: each build and why it did not answer, the log, and the command."""
-    if len(failures) > 1:
+def stopped_for_owner(skein_dir: str, failures: list, crashes: bool = False) -> dict:
+    """What the owner is told: each build and why it does not run, the log, and the command."""
+    if crashes:
+        lead = (
+            "The cockpit is not running: it keeps stopping soon after it starts. skein tries it again "
+            f"every {TRY_AGAIN_SECONDS:g} seconds, and it is back by itself once it stays up."
+        )
+    elif len(failures) > 1:
         lead = "The cockpit is not running: neither the new build nor the one before it answered."
     else:
         lead = "The cockpit is not running: the new build did not answer, and there is no earlier build to go back to."
@@ -574,7 +617,8 @@ def stopped_for_owner(skein_dir: str, failures: list) -> dict:
 
 # The page every address that is no API route gets, the same to everybody: it asks with what the
 # browser holds (`src/web/next/noauth.js`), or with the link's token, and draws what it is told. It
-# goes by itself once anything but this answers.
+# goes by itself once a server that has started answers: one that is still starting may be a try that
+# crashes, and a browser sent to it then is left on an error of its own.
 STOPPED_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>skein is not running</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem;overflow-wrap:anywhere}
@@ -590,10 +634,11 @@ async function look() {
   let answer;
   try { answer = await fetch("/api/fleet/owner", { headers }); } catch { return; }
   const said = await answer.json().catch(() => null);
-  if (!said?.stopped) return location.reload();
+  if (!said?.stopped && !said?.starting) return location.reload();
   const how = document.getElementById("how");
-  if (!said.command || how.childElementCount) return;
   document.getElementById("said").textContent = said.error;
+  how.hidden = !!said.starting;
+  if (!said.command || how.childElementCount || said.starting) return;
   how.append(
     el("ul", ...said.builds.map(b => el("li", el("b", b.build), `: ${b.why}.`))),
     el("p", "What each one printed is in ", el("code", said.log),
@@ -654,38 +699,64 @@ def stopped_answer(skein_dir: str, head: bytes, owners: dict) -> bytes:
     ).encode() + body
 
 
-def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict) -> None:
-    """Answer every request with `stopped_answer` until a reload. The doorway's only HTTP, and only
-    here."""
-    door.settimeout(0.5)
+def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict, seconds=None) -> None:
+    """Answer every request with `stopped_answer` until a reload, or for `seconds`. The doorway's only
+    HTTP, and only here.
+
+    A caller is answered when its request is whole, so one that says nothing keeps no other waiting:
+    `CALLERS` and `CALLER_SECONDS` are how many are held, and for how long.
+    """
+    import select
+
+    # The last thing in the log while it is stopped, which is where `STOPPED` sends an owner.
+    sys.stderr.write(
+        "server-doorway: skein is stopped. When you have dealt with it, run this on your host to "
+        f"start skein again: {owners['command']}\n"
+    )
+    ends = None if seconds is None else time.monotonic() + seconds
+    held = {}  # each caller's connection: when it is given up, and what it has sent; oldest first
+    door.settimeout(0)
     try:
-        while not state["reload"]:
-            try:
-                conn, _ = door.accept()
-            except (socket.timeout, InterruptedError):
-                continue
-            except OSError:
-                time.sleep(0.1)
-                continue
-            try:
-                # Two seconds for the whole request: the next caller waits behind this one.
-                until = time.monotonic() + 2
-                got = b""
-                while b"\r\n\r\n" not in got and len(got) < 65536:
-                    conn.settimeout(max(0.01, until - time.monotonic()))
+        while not state["reload"] and (ends is None or time.monotonic() < ends):
+            ready, _, _ = select.select([door, *held], [], [], 0.2)
+            for conn in [c for c in ready if c is not door]:
+                until, got = held.pop(conn)
+                try:
                     more = conn.recv(4096)
-                    if not more:
-                        break
                     got += more
-                conn.settimeout(2)
-                conn.sendall(stopped_answer(skein_dir, got.split(b"\r\n\r\n", 1)[0], owners))
-            except OSError:
-                pass
-            finally:
+                    if more and b"\r\n\r\n" not in got and len(got) < 65536:
+                        held[conn] = (until, got)
+                        continue
+                    # Smaller than a socket's send buffer, so this does not wait for the caller.
+                    conn.sendall(stopped_answer(skein_dir, got.split(b"\r\n\r\n", 1)[0], owners))
+                except OSError:
+                    pass
+                conn.close()
+            if door in ready:
+                try:
+                    conn, _ = door.accept()
+                    conn.settimeout(0)
+                    held[conn] = (time.monotonic() + CALLER_SECONDS, b"")
+                except OSError:
+                    pass  # it has gone again
+            late = [c for c, (until, _) in held.items() if until <= time.monotonic()]
+            for conn in late or list(held)[: max(0, len(held) - CALLERS)]:
+                del held[conn]
                 conn.close()
     finally:
+        for conn in held:
+            conn.close()
         # The timeout made the shared file description non-blocking; the next server is handed it.
         door.settimeout(None)
+
+
+def say_crashes(door: socket.socket, server: str, crashes: Crashes, state: dict) -> None:
+    """The stopped page for a server that keeps crashing, until its next try or a reload."""
+    skein_dir = os.path.dirname(os.path.abspath(server))
+    now = release(skein_dir, "current")
+    failures = [(now[1] if now else os.path.basename(server), crashes.exits[-1][1])]
+    owners = stopped_for_owner(skein_dir, failures, crashes=True)
+    serve_stopped(door, skein_dir, owners, state, TRY_AGAIN_SECONDS)
 
 
 def start_with_fallback(door: socket.socket, server: str, port: int, state: dict) -> bool:
@@ -735,13 +806,7 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
         # Which build is the one before is the `previous` link, which the swap above put back.
         fields["previous_why"] = failures[1][1]
     record(skein_dir, fields)
-    owners = stopped_for_owner(skein_dir, failures)
-    # The last thing in the log until a reload, which is where `STOPPED` sends an owner.
-    sys.stderr.write(
-        "server-doorway: skein is stopped. When you have dealt with it, run this on your host to "
-        f"start skein again: {owners['command']}\n"
-    )
-    serve_stopped(door, skein_dir, owners, state)
+    serve_stopped(door, skein_dir, stopped_for_owner(skein_dir, failures), state)
     return False
 
 
@@ -773,6 +838,7 @@ def main() -> None:
     # The supervisor IS the socket holder. A `while true` around this whole script would reopen
     # the socket per server crash, and the gap between close and bind is the squat window again.
     said_missing = False
+    crashes = Crashes()
     while True:
         if state["reload"]:
             state["reload"] = False
@@ -797,9 +863,16 @@ def main() -> None:
         state["child"] = 0
         if state["reload"]:
             continue  # straight to the re-exec at the top, with no restart delay in between
+        crashes.add(status)
+        if crashes.keep_on():
+            sys.stderr.write(
+                f"server-doorway: skein-server keeps crashing: {ended(status)}; trying it again in "
+                f"{TRY_AGAIN_SECONDS:g} seconds\n"
+            )
+            say_crashes(door, server, crashes, state)
+            continue
         sys.stderr.write(
-            f"server-doorway: skein-server exited (wait status {status}); "
-            f"restarting behind the same socket\n"
+            f"server-doorway: skein-server exited: {ended(status)}; restarting behind the same socket\n"
         )
         time.sleep(2)
 
