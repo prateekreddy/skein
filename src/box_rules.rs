@@ -1428,6 +1428,9 @@ mod tests {
             "box_rules::tests::a_line_cut_off_does_not_take_the_next_rule_with_it",
         ])
         .env(FULL_DISK, &path)
+        // Under `cargo llvm-cov` it writes a profile as it ends, and one cut at this limit spoils
+        // the report of the whole run.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .stdout(std::process::Stdio::null());
         // SAFETY: signal(2) and setrlimit(2) between fork and exec, on the child alone.
         unsafe {
