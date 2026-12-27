@@ -383,6 +383,8 @@ pub fn save_reading_token(
             c.expiry_asked = checked.expiry_asked.clone();
             c.reaches_all = false;
             c.reaches_more.clear();
+            // What GitHub last refused was the token before.
+            c.turned_down.clear();
         }
         Ok(())
     };
@@ -1565,9 +1567,14 @@ pub fn recheck_turned_down() -> Vec<String> {
 ///
 /// **Only an answer is written.** A date GitHub named, or its saying nothing of one for a token it
 /// accepted, replaces what was there, under the time it was asked. A refusal, a rate limit or a
-/// network out of reach writes nothing: what GitHub said last stays, with the older time beside
+/// network out of reach writes no date: what GitHub said last stays, with the older time beside
 /// it, because a 401 carries no date and is not the news that the token never expires. The date
 /// is kept as GitHub spelled it; whoever reads it does the arithmetic against its own clock.
+///
+/// **A 401 is filed as the token's refusal** ([`WriteCredential::turned_down`]): one revoked on
+/// GitHub after it was saved is asked about by no other check. [`recheck_turned_down`] asks again
+/// about one to push with, and clears it; it asks what a token can push to, so the refusal of one for
+/// reading only is cleared here, when GitHub accepts it.
 ///
 /// Written only if the token file is the one asked about, as [`recheck_unchecked`] does. Returns
 /// a sentence for each entry that could not be written.
@@ -1584,20 +1591,42 @@ pub fn recheck_expiry() -> Vec<String> {
         let Some(token) = crate::secret::read(&path).ok().flatten() else {
             continue;
         };
-        let Ok(expires) = crate::github::token_expiry(&token) else {
-            continue;
+        let answer = crate::github::token_expiry(&token).map(Option::unwrap_or_default);
+        let refusal = match &answer {
+            Ok(_) => None,
+            // One with a refusal on it already, or not checked yet, is the other checks'.
+            Err(why)
+                if crate::github::answered_status(why) == Some(401)
+                    && c.turned_down.is_empty()
+                    && c.unchecked.is_empty() =>
+            {
+                rejected(why).map(|said| format!("GitHub rejected it ({said})"))
+            }
+            Err(_) => None,
         };
-        let expires = expires.unwrap_or_default();
+        if answer.is_err() && refusal.is_none() {
+            continue;
+        }
         let asked = asked_now();
         let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
             let same = asked_about.is_some() && written(&path) == asked_about;
             if let Some(entry) = all.iter_mut().find(|e| e.id == c.id).filter(|_| same) {
-                entry.expires = expires.clone();
-                entry.expiry_asked = asked.clone();
+                if let Ok(expires) = &answer {
+                    entry.expires = expires.clone();
+                    entry.expiry_asked = asked.clone();
+                    if entry.reads_only {
+                        entry.turned_down.clear();
+                    }
+                }
+                if let Some(refusal) = &refusal {
+                    entry.turned_down = refusal.clone();
+                    entry.refused_asks = 0;
+                    entry.refused_asked = asked.clone();
+                }
             }
             Ok(())
         });
-        if let Err(why) = wrote {
+        if let Some(why) = wrote.err().or(refusal) {
             said.push(format!("the token {} uses: {why}", repos_phrase(&c.repos)));
         }
     }
@@ -3421,7 +3450,7 @@ mod tests {
     ///
     /// Saved: the date in the reply that said the token can push is filed with it, with no request
     /// of its own. On the tick: `/user` is asked, a date replaces the date, a reply with no date
-    /// for an accepted token is "no expiry", and a refusal writes nothing. Replaced: what was known
+    /// for an accepted token is "no expiry", and a refusal writes no date. Replaced: what was known
     /// of the token before goes.
     ///
     /// What fails it: `recheck_expiry` writing on an `Err` (the 401 empties the date); reading a
@@ -3473,10 +3502,10 @@ mod tests {
         assert!(recheck_expiry().is_empty());
         assert_eq!(stored(&id).expires, "2027-02-01 00:00:00 UTC");
 
-        // Refused, and out of reach: nothing is written, so the last answer stands.
+        // Refused, and out of reach: no date is written, so the last answer stands.
         for status in [401, 503] {
             set(route("/user", status, r#"{"message":"no"}"#));
-            assert!(recheck_expiry().is_empty());
+            recheck_expiry();
             assert_eq!(stored(&id).expires, "2027-02-01 00:00:00 UTC", "{status}");
         }
 
@@ -3506,6 +3535,77 @@ mod tests {
             ("", ""),
             "the date of the token before was kept for the one after"
         );
+    }
+
+    /// **A token revoked on GitHub after it was saved says so, and stops saying so once GitHub
+    /// accepts it**, one to push with and one for reading only alike (SKEIN-2163).
+    ///
+    /// What fails it: the 401 to [`recheck_expiry`] filed nowhere (both still read as working); a
+    /// GitHub out of reach filed as a refusal; the refusal of either never cleared.
+    #[test]
+    fn a_token_revoked_after_it_was_saved_is_said_to_be_refused_until_github_accepts_it() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let github = Github::start(vec![
+            route(
+                "/repos/a/one",
+                200,
+                r#"{"permissions":{"push":true},"default_branch":"main"}"#,
+            ),
+            route("/repos/a/one/commits/main/check-runs", 200, "{}"),
+            route("/repos/a/one/actions/runs", 200, "{}"),
+            route("/a/one.git/info/refs", 200, ""),
+            route("/orgs/a/repos", 200, "[]"),
+            route("/user", 503, "{}"),
+        ]);
+        pinned(&mut env, &home, &github.url);
+        let user = |status: u16, body: &str| {
+            let mut routes = github.routes.lock().unwrap();
+            routes.retain(|(p, ..)| p != "/user");
+            routes.push(route("/user", status, body));
+        };
+        store_repo_token_checked("a/one", "skein-test-pushes").unwrap();
+        let pushes = repo_credential_id("a/one");
+        update_credentials(|all: &mut Vec<WriteCredential>| {
+            all.push(WriteCredential {
+                id: "reads".into(),
+                repos: vec!["a/lib".into()],
+                reads_only: true,
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        set_credential_token("reads", "skein-test-reads").unwrap();
+        let refusals = || {
+            [write_credentials(), reading_credentials()].map(|list| {
+                let c = list.first().expect("the credential is stored");
+                c.turned_down.clone()
+            })
+        };
+
+        assert!(recheck_expiry().is_empty());
+        assert_eq!(refusals(), ["", ""], "GitHub was out of reach");
+
+        user(401, r#"{"message":"Bad credentials"}"#);
+        assert_eq!(recheck_expiry().len(), 2);
+        for why in refusals() {
+            assert!(why.contains("Bad credentials"), "{why:?}");
+        }
+        assert!(recheck_expiry().is_empty(), "said once, not every tick");
+
+        user(200, "{}");
+        recheck_expiry();
+        assert_eq!(refusals()[1], "", "the one for reading only");
+        // The one to push with is asked about a tick later, by the check that asks what it can do.
+        update_credentials(|all: &mut Vec<WriteCredential>| {
+            let c = all.iter_mut().find(|c| c.id == pushes).unwrap();
+            c.refused_asked.clear();
+            Ok(())
+        })
+        .unwrap();
+        recheck_turned_down();
+        assert_eq!(refusals(), ["", ""]);
     }
 
     /// **The address GitHub gives for single sign-on travels with the refusal, and only when it is

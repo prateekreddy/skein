@@ -107,9 +107,10 @@ pub struct WriteCredential {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub unchecked: String,
     /// What GitHub said when it was asked later, about a token saved `gitgate::unchecked`, and turned it
-    /// down. A token GitHub turns down while it is being saved is never saved, so only the later
-    /// check can set this; storing a new token clears it, and so does GitHub accepting this one
-    /// when the tick asks again (`gitgate::recheck_turned_down`).
+    /// down, or what it said once it no longer took a token it had taken (`gitgate::recheck_expiry`).
+    /// A token GitHub turns down while it is being saved is never saved, so only a later check can
+    /// set this; storing a new token clears it, and so does GitHub accepting this one when the tick
+    /// asks again (`gitgate::recheck_turned_down`, or `recheck_expiry` for one for reading only).
     ///
     /// `gitgate::unchecked`: WriteCredential::unchecked
     #[serde(default, skip_serializing_if = "String::is_empty")]
