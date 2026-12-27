@@ -37,6 +37,11 @@ pub const SIGNAL_CAP: u64 = 1 << 20;
 ///
 /// The check is on the open descriptor, so what was checked is what will be read.
 pub fn open(path: &Path) -> io::Result<(File, Metadata)> {
+    #[cfg(test)]
+    if let Some(errno) = FAILS.with(|f| f.borrow_mut().remove(path.file_name().unwrap_or_default()))
+    {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -49,6 +54,14 @@ pub fn open(path: &Path) -> io::Result<(File, Metadata)> {
         ));
     }
     Ok((file, meta))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The error the next [`open`] of a file by this name gives, on this thread, for a test of what
+    /// is made of an error that passes.
+    pub(crate) static FAILS: std::cell::RefCell<std::collections::HashMap<std::ffi::OsString, i32>> =
+        std::cell::RefCell::default();
 }
 
 /// `file`, given back only if what was opened is `root` or under it, by where it is and not by the
@@ -161,24 +174,62 @@ pub const DROP_BOX_CAP: u64 = 64 << 10;
 /// opened once, with [`open`]'s flags, and what was opened is what is read, through the directory
 /// held as a [`Dir`].
 ///
-/// Also the `*.json` names that were listed and
-/// could not be read by those rules (a link, a FIFO, over `cap`, not UTF-8, or gone), so a caller
-/// that answers the box can tell it why (`crate::outbox`, SKEIN-1517).
-pub fn drop_box_dir(dir: &Path, cap: u64) -> (Vec<(String, String)>, Vec<String>) {
-    let Ok(held) = Dir::open(dir) else {
-        return (Vec::new(), Vec::new());
+/// What was listed and not read is told apart by why (SKEIN-2142), so a caller that answers the box
+/// refuses only what will never read.
+pub fn drop_box_dir(dir: &Path, cap: u64) -> DropBox {
+    let mut found = DropBox::default();
+    let names = match Dir::open(dir).and_then(|held| Ok((names(&held)?, held))) {
+        Ok(names) => names,
+        Err(e) if never_reads(&e) || e.kind() == io::ErrorKind::NotFound => return found,
+        Err(e) => {
+            found.passing.push(format!("{}: {e}", dir.display()));
+            return found;
+        }
     };
-    let (mut read, mut unread) = (Vec::new(), Vec::new());
-    for name in names(&held) {
+    let (names, held) = names;
+    for name in names {
         if !name.ends_with(".json") || name == ".json" {
             continue;
         }
-        match read_named(&held, &name, cap) {
-            Some(text) => read.push((name, text)),
-            None => unread.push(name),
+        match read_text(&held.path(&name), cap) {
+            Ok(text) => found.read.push((name, text)),
+            Err(e) if never_reads(&e) => found.refused.push(name),
+            // Gone since it was listed, so there is nothing to read or to refuse.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => found.passing.push(format!("{name}: {e}")),
         }
     }
-    (read, unread)
+    found
+}
+
+/// What [`drop_box_dir`] found.
+#[derive(Debug, Default, PartialEq)]
+pub struct DropBox {
+    /// Each file read, as `(name, text)`.
+    pub read: Vec<(String, String)>,
+    /// The names of those that never will be: a link, a FIFO, over the cap, not UTF-8, or one its
+    /// mode keeps from skein.
+    pub refused: Vec<String>,
+    /// What could not be read this time, each with the error: skein had no descriptor left, or the
+    /// disk failed. The next look may read it.
+    pub passing: Vec<String>,
+}
+
+/// Whether `e` is about what is at the path, which reading again does not change, rather than about
+/// the moment it was read in.
+fn never_reads(e: &io::Error) -> bool {
+    match e.raw_os_error() {
+        None => true,
+        Some(n) => [
+            libc::ELOOP,
+            libc::ENOTDIR,
+            libc::ENXIO,
+            libc::ENODEV,
+            libc::EACCES,
+            libc::EPERM,
+        ]
+        .contains(&n),
+    }
 }
 
 /// The bytes of the file `name` in the drop-box directory `dir`, for a caller that needs one file
@@ -190,25 +241,15 @@ pub fn read_in(dir: &Path, name: &str, cap: u64) -> io::Result<String> {
 
 /// The names of files in `dir` a listing considers: UTF-8, not starting with a dot. Only names:
 /// nothing here is opened, and what each one is is decided by opening it, with [`read_text`].
-fn names(dir: &Dir) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir.path("")) else {
-        return Vec::new();
-    };
+fn names(dir: &Dir) -> io::Result<Vec<String>> {
+    let entries = std::fs::read_dir(dir.path(""))?.collect::<io::Result<Vec<_>>>()?;
     let mut out: Vec<String> = entries
-        .flatten()
+        .into_iter()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| !n.starts_with('.'))
         .collect();
     out.sort();
-    out
-}
-
-/// A `*.json` name in `dir`, read by [`read_text`], or `None`.
-fn read_named(dir: &Dir, name: &str, cap: u64) -> Option<String> {
-    if !name.ends_with(".json") || name == ".json" {
-        return None;
-    }
-    read_text(&dir.path(name), cap).ok()
+    Ok(out)
 }
 
 /// Make a FIFO at `path`, for a test that plants one where a box could.
@@ -374,7 +415,7 @@ mod tests {
     }
 
     fn listed(dir: &Path) -> Vec<String> {
-        let (read, _) = drop_box_dir(dir, DROP_BOX_CAP);
+        let read = drop_box_dir(dir, DROP_BOX_CAP).read;
         read.into_iter().map(|(name, _)| name).collect()
     }
 
@@ -397,7 +438,10 @@ mod tests {
         std::os::unix::fs::symlink(&secret, root.join("planted.json")).unwrap();
         assert_eq!(
             drop_box_dir(&root, DROP_BOX_CAP),
-            (Vec::new(), vec!["planted.json".to_string()])
+            DropBox {
+                refused: vec!["planted.json".to_string()],
+                ..DropBox::default()
+            }
         );
     }
 
@@ -409,7 +453,7 @@ mod tests {
         let (_dir, root, secret) = one_box();
         fs::write(root.join("r.json"), r#"{"id":"r"}"#).unwrap();
         let held = Dir::open(&root).unwrap();
-        let names = names(&held);
+        let names = names(&held).unwrap();
         assert_eq!(
             names,
             vec!["r.json".to_string()],
@@ -417,7 +461,7 @@ mod tests {
         );
         fs::remove_file(root.join("r.json")).unwrap();
         std::os::unix::fs::symlink(&secret, root.join("r.json")).unwrap();
-        assert_eq!(read_named(&held, "r.json", DROP_BOX_CAP), None);
+        assert!(read_text(&held.path("r.json"), DROP_BOX_CAP).is_err());
         assert!(
             read_in(&root, "r.json", DROP_BOX_CAP).is_err(),
             "the single-file read the write-backs use followed the link"

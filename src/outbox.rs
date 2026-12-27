@@ -627,6 +627,10 @@ static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// inbox either, where its refusal would replace the answer to the request it rewrote. It is
 /// returned in [`Pass::rewritten`], for the caller to tell the box once.
 ///
+/// An envelope that could not be read for a reason that passes ([`crate::boxfile::DropBox::passing`])
+/// is not refused: the pass copies the rest, except those that name another, and is an error that
+/// says so, and the next one reads it (SKEIN-2142).
+///
 /// An outbox a whole pass has read and nothing has written since ([`all_read`]) is not read again:
 /// envelopes stay a week after their answer, and this runs every [`COPY_EVERY`].
 pub fn copy_box(
@@ -638,7 +642,11 @@ pub fn copy_box(
     }
     with_requests_lock(box_name, || {
         let name = box_name.as_str();
-        let (read, unread) = crate::boxfile::drop_box_dir(
+        let crate::boxfile::DropBox {
+            read,
+            refused,
+            passing,
+        } = crate::boxfile::drop_box_dir(
             Path::new(&box_outbox_dir(name)),
             crate::boxfile::DROP_BOX_CAP,
         );
@@ -664,12 +672,19 @@ pub fn copy_box(
         let mut fresh: Vec<(String, Option<String>)> = read
             .into_iter()
             .map(|(file, text)| (stem(&file), Some(text)))
-            .chain(unread.into_iter().map(|file| (stem(&file), None)))
+            .chain(refused.into_iter().map(|file| (stem(&file), None)))
             // An id that cannot name an answer cannot be told anything, so it is not read.
             .filter(|(id, _)| id_is_nameable(id) && !have(id))
             .collect();
+        let done = |pass| match passing.is_empty() {
+            true => Ok(pass),
+            false => Err(format!(
+                "some of what it filed could not be read and is read again: {}",
+                passing.join(", ")
+            )),
+        };
         if fresh.is_empty() {
-            return Ok(pass);
+            return done(pass);
         }
         let order = |text: &Option<String>| {
             let v = text
@@ -682,6 +697,10 @@ pub fn copy_box(
         fresh.sort_by_cached_key(|(id, text)| (order(text), id.clone()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         for (id, text) in fresh {
+            // What it names may be what could not be read, and it would be refused for that.
+            if !passing.is_empty() && order(&text).1 {
+                continue;
+            }
             let verdict = match &text {
                 None => Err(Refusal::envelope(format!(
                     "skein could not read it: an envelope is a regular file of at most {} KB",
@@ -733,7 +752,7 @@ pub fn copy_box(
             pass.copied += 1;
             COPIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        Ok(pass)
+        done(pass)
     })
 }
 
@@ -1194,6 +1213,41 @@ mod tests {
     fn press(id: &str) -> Result<crate::asks::Ask, String> {
         let q = question("web-main", id).expect("skein holds the question");
         crate::asks::answer(&q, &crate::asks::Reply::Answer("Keep it".into()))
+    }
+
+    /// **A question that could not be read for a passing reason is read by the next pass, and one that
+    /// never will be is refused** (SKEIN-2142). The withdrawal that names the unread one waits with
+    /// it. What would make it fail: `boxfile::drop_box_dir` giving every error one meaning (the
+    /// question is refused for good), the pass keeping the outbox as read whole, or the withdrawal
+    /// judged while what it names is not there yet (refused as naming nothing).
+    #[test]
+    fn a_question_a_passing_error_kept_from_skein_is_read_by_the_next_pass() {
+        let f = fixture();
+        let outbox = PathBuf::from(box_outbox_dir("web-main"));
+        file("q-0e000011", &question_envelope("q-0e000011", "keep it?"));
+        file("q-0e000012", &question_envelope("q-0e000012", "and this?"));
+        withdraw("x-0e000011", "q-0e000011");
+        std::os::unix::fs::symlink("/dev/null", outbox.join("q-0e000013.json")).unwrap();
+        let refused = |id: &str| {
+            copies_dir("web-main")
+                .join(format!("{id}.refused"))
+                .exists()
+        };
+        for errno in [libc::EMFILE, libc::EIO] {
+            crate::boxfile::FAILS.with(|f| f.borrow_mut().insert("q-0e000011.json".into(), errno));
+            let failed = pass();
+            assert!(
+                failed.iter().any(|why| why.contains("q-0e000011.json: ")),
+                "{failed:?}"
+            );
+            assert!(!refused("q-0e000011"), "a passing error refused it");
+            assert!(!refused("x-0e000011"), "its withdrawal was refused");
+            assert_eq!(waiting_rows(), ["q-0e000012"], "the others wait for nobody");
+        }
+        assert!(refused("q-0e000013"), "a link is refused at once");
+        assert_eq!(pass(), Vec::<String>::new());
+        assert_eq!(waiting_rows(), ["q-0e000012"]);
+        assert_eq!(state_of(&f, "q-0e000011"), "withdrawn");
     }
 
     /// **A waiting question the box withdraws leaves the owner's Inbox, its inbox answer reads
