@@ -108,8 +108,10 @@ fn provisioned(note: String) -> serde_json::Value {
 }
 
 /// Read skein's app settings (the cockpit's toggles).
-pub(super) async fn api_settings() -> Json<serde_json::Value> {
-    Json(shown(&skein::config::load_config()))
+pub(super) async fn api_settings() -> Answer<serde_json::Value> {
+    blocking(|| shown(&skein::config::load_config()))
+        .await
+        .map(Json)
 }
 
 /// The settings as the page reads them: the file, plus `held` — which of its fields an environment
@@ -153,6 +155,11 @@ fn wants(like: &serde_json::Value) -> &'static str {
 pub(super) async fn api_set_settings(
     Json(patch): Json<serde_json::Value>,
 ) -> Answer<serde_json::Value> {
+    blocking(move || set_settings(&patch)).await?.map(Json)
+}
+
+/// [`api_set_settings`], which waits for the settings' lock and sometimes the repo list's.
+fn set_settings(patch: &serde_json::Value) -> Result<serde_json::Value, Refused> {
     let Some(patch) = patch.as_object() else {
         return Err(bad("settings must be an object"));
     };
@@ -198,7 +205,7 @@ pub(super) async fn api_set_settings(
                 }
                 merged.insert(key.clone(), value.clone());
             }
-            let next: skein::config::Config =
+            let mut next: skein::config::Config =
                 serde_json::from_value(serde_json::Value::Object(merged))
                     .map_err(|e| e.to_string())?;
             if let Err(why) = skein::fleet::browsers::limits_from(
@@ -227,6 +234,10 @@ pub(super) async fn api_set_settings(
                     return Err(why);
                 }
             }
+            // A throttle above the cap acts at the cap (`fleet::box_limits`), so it is kept as that.
+            if skein::fleet::throttle_is_above(&next.box_memory_max, &next.box_memory_high) {
+                next.box_memory_high = next.box_memory_max.clone();
+            }
             *c = next;
             Ok(())
         })
@@ -244,7 +255,7 @@ pub(super) async fn api_set_settings(
     // has run, so the closure's copy answered `"fleet_sandbox":""` while the file and every later
     // GET said `skein-fleet` (SKEIN-779).
     saved.map_err(failed)?;
-    Ok(api_settings().await)
+    Ok(shown(&skein::config::load_config()))
 }
 
 #[cfg(test)]
@@ -280,6 +291,61 @@ mod tests {
         let (status, why) = post(serde_json::json!({ "box_memory_max": "18g" }));
         assert_eq!(status, StatusCode::OK, "{why}");
         assert_eq!(skein::config::load_config().box_memory_max, "18g");
+    }
+
+    /// **A throttle above the cap is stored as the cap, where it acts, and is not refused**
+    /// (SKEIN-2170), whichever of the two is sent.
+    ///
+    /// What would make it fail: `set_settings` keeping what `box_limits` does not hand the kernel.
+    #[test]
+    fn a_throttle_above_the_cap_is_stored_as_the_cap() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("2170-throttle");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        for (sent, high) in [
+            (serde_json::json!({ "box_memory_high": "8g" }), "8g"),
+            (serde_json::json!({ "box_memory_max": "4096m" }), "4096m"),
+            (serde_json::json!({ "box_memory_high": "3g" }), "3g"),
+            (serde_json::json!({ "box_memory_high": "5g" }), "4096m"),
+        ] {
+            let (status, said) = answer_of(api_set_settings(Json(sent.clone())));
+            assert_eq!(status, StatusCode::OK, "{sent}: {said}");
+            assert_eq!(skein::config::load_config().box_memory_high, high, "{sent}");
+        }
+    }
+
+    /// **A save that waits for the settings' lock keeps no other request waiting** (SKEIN-2170): this
+    /// runtime has one thread, as every terminal of a one-core fleet shares one.
+    ///
+    /// What would make it fail: the save run on the runtime's own thread.
+    #[test]
+    fn a_save_waiting_for_the_lock_holds_up_nothing_else() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("2170-lock");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let held = skein::state::locks::take(&skein::state::locks::config(&home)).unwrap();
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(held);
+        });
+        let began = std::time::Instant::now();
+        let (other, saved) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let save = tokio::spawn(api_set_settings(Json(
+                    serde_json::json!({ "box_memory_max": "18g" }),
+                )));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                (began.elapsed(), save.await.unwrap())
+            });
+        let_go.join().unwrap();
+        assert!(saved.is_ok(), "{saved:?}");
+        assert!(began.elapsed() >= Duration::from_secs(3), "it did not wait");
+        assert!(other < Duration::from_secs(2), "held up for {other:?}");
     }
 
     /// **A setting skein does not have, or one of the wrong kind, is refused by name and nothing is
@@ -546,7 +612,7 @@ mod tests {
             .build()
             .expect("a tokio runtime for this test's body");
         let post = |body: serde_json::Value| answer_of(api_set_settings(Json(body)));
-        let shown = rt.block_on(api_settings()).0;
+        let shown = rt.block_on(api_settings()).unwrap().0;
         assert_eq!(
             shown["anthropic_telemetry"],
             serde_json::json!(false),
@@ -572,7 +638,7 @@ mod tests {
                 "the launcher's question does not read what was saved"
             );
             assert_eq!(
-                rt.block_on(api_settings()).0["anthropic_telemetry"],
+                rt.block_on(api_settings()).unwrap().0["anthropic_telemetry"],
                 serde_json::json!(on)
             );
             assert_eq!(
