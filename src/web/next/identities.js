@@ -166,7 +166,7 @@ function idsForm(c) {
       + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
   }
   if (f.kind === "remove") {
-    const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes);
+    const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, boxesRead());
     return `<div class="idform" data-form="remove" data-subject="${esc(idsFormKey())}"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
@@ -178,7 +178,7 @@ function idsForm(c) {
 }
 function idsTicks(c) {
   const listing = IDS.listing[IDS.open];
-  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, NX.boxes, IDS.q[c.id], IDS.page[c.id], { identity: IDS.open, grants: IDS.grants });
+  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, boxesRead(), IDS.q[c.id], IDS.page[c.id], { identity: IDS.open, grants: IDS.grants });
   const notes = [
     listing === null ? "Asking GitHub what this identity reaches…" : "",
     IDS.listErr[IDS.open] ? `GitHub could not be asked what it reaches, so only what is ticked is listed: ${idnRefusal(IDS.listErr[IDS.open])}` : "",

@@ -59,6 +59,12 @@
 // - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them, and
 //   a second failure in a row waits longer".
 //
+// - `tabDotOf` or `renderBoxHead` drawing "stop" for a box in no list, `fleetSummary` counting an
+//   unread list, or `renderFleet` listing jobs of boxes it has not read: "before the boxes are read,
+//   none is called stopped, missing or absent".
+// - `/api/repos` gone from `NX_STALE`: "a repo list that moved is read again"; `readJson` not
+//   calling `missedWhileStarting`: "what a starting skein refused is asked again, with no reload".
+//
 //   node tests/ui/stream.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -150,6 +156,26 @@ console.log("\nthe board, from the stream");
 const page = await opened();
 const board = () => page.evaluate(() => NX.boxes.map(b => `${b.name}:${b.state}`));   // state.js
 let mark = page.reads.length;
+await check("before the boxes are read, none is called stopped, missing or absent", async () => {
+  const said = await page.evaluate(() => {
+    NX.tabs.push("a");
+    NX.jobs = { jobs: [{ box: "a", id: "1", repo: "", state: "granted", cores: 1, short: "make" }] };
+    go("fleet");
+    renderAll();
+    const seen = { fleet: document.getElementById("place-fleet").innerText, sub: document.getElementById("fleetsub").textContent,
+      tab: document.querySelector('[data-tab="a"] .dot').className };
+    go("box", "a");
+    seen.head = document.querySelector("#boxhead .dot").className;
+    closeBox("a");
+    NX.jobs = null;
+    go("inbox");
+    return seen;
+  });
+  if (!said.fleet.includes("Reading the fleet…")) throw new Error(`Fleet says ${said.fleet}`);
+  if (/not one of this machine|No boxes/.test(said.fleet) || /\bbox/.test(said.sub)) throw new Error(`Fleet says ${JSON.stringify(said)}`);
+  if (said.tab !== "dot quiet" || said.head !== "dot quiet") throw new Error(`the dots: ${JSON.stringify(said)}`);
+});
+mark = page.reads.length;
 await check("a snapshot is drawn from what it carries, without the visiting box, with no read", async () => {
   send("snapshot", { event: "snapshot", boxes: [box("a", "live", 5), box("b", "live", 50), box("visiting-v", "live", 1)] });
   if (!(await until(page, async () => JSON.stringify(await board()) === JSON.stringify(["a:live", "b:live"])))) throw new Error(`board: ${JSON.stringify(await board())}`);
@@ -284,6 +310,23 @@ await check("a stale route is asked again, and only a route the page shows", asy
   await page.waitForTimeout(500);
   const rest = readsSince(page, mark).filter(r => r !== "GET /api/fleet/jobs");
   if (rest.length) throw new Error(`it also read ${rest}`);
+});
+await check("a repo list that moved is read again", async () => {
+  mark = page.reads.length;
+  send("stale", { event: "stale", route: "/api/repos" });
+  if (!(await until(page, async () => counted(page, mark, "/api/repos") === 1))) throw new Error("the repos were not read");
+});
+await check("what a starting skein refused is asked again, with no reload", async () => {
+  let refused = 0;
+  const conns = stream.conns.length;
+  const early = await browser.newPage();
+  await early.route("**/api/repos", route => (refused++ ? route.fulfill(json([{ id: "late-repo" }]))
+    : route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "skein is starting.", starting: true }) })));
+  await early.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  const listed = await until(early, async () => (await early.locator("#railbody").innerText()).includes("late-repo"));
+  await early.close();
+  stream.conns.length = conns;   // `send` writes to the newest, which is the first page's again
+  if (!listed) throw new Error(`the repos were asked for ${refused} time(s) and are not listed`);
 });
 await check("the heartbeat asks for nothing, nor does a minute of the clock", async () => {
   await page.waitForLoadState("networkidle").catch(() => {});

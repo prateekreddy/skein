@@ -283,6 +283,8 @@ function inboxReadWhen(box, limited) {
   }
   if (["working", "compacting", "live", "running"].includes(state)) return "It reads this when its turn ends.";
   if (state === "not-reporting") return "It has stopped reporting, so it may not read this until it is restarted.";
+  // Not in the list, or the list is not read yet, or skein cannot tell: nothing is said of it.
+  if (!state || state === "unknown") return "";
   return "It is not running, and reads this once it starts.";
 }
 

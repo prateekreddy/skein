@@ -314,7 +314,7 @@ export function idnTicks(c, detail, listing, repos, boxes, query, page, owner) {
       slug: r.slug, on, can: on || r.push,
       note: !r.push && !on ? "read only"
         : elsewhere ? (here.identity ? `${here.id} uses ${idnIdentityName(owner.grants, here.identity)}` : `${here.id} has no identity`)
-        : n ? idnPlural(n, "box", "boxes") : here ? "no box" : "",
+        : n ? idnPlural(n, "box", "boxes") : here && boxes ? "no box" : "",
     };
   }).sort((a, b) => (a.on === b.on ? (a.slug.toLowerCase() < b.slug.toLowerCase() ? -1 : 1) : a.on ? -1 : 1));
   const pages = Math.max(1, Math.ceil(rows.length / IDN_PAGE));
@@ -509,7 +509,8 @@ export function idnRemoveArmed(c, typed) {
 }
 
 // What removing one token takes away, said before it is removed: every box of every repo ticked
-// on this token and on no other token of its identity. `identity` is the identity's own entry.
+// on this token and on no other token of its identity. `identity` is the identity's own entry;
+// `boxes` is null until the list has been read.
 export function idnRemoval(c, identity, repos, boxes) {
   if (c.reads_only) {
     return { lines: [], bare: [], button: "Remove token",
@@ -530,9 +531,9 @@ export function idnRemoval(c, identity, repos, boxes) {
   const kept = (c.repos || []).filter(s => !only.includes(s));
   const says = lines.length
     ? `${idnPlural(lines.length, "box", "boxes")} would have nothing to push with:`
-    : only.length ? "No box pushes with this token now." : "Every repo ticked on it is also ticked on another token of this identity, so no box loses push access.";
+    : only.length ? boxes ? "No box pushes with this token now." : "skein is still reading which boxes push with this token." : "Every repo ticked on it is also ticked on another token of this identity, so no box loses push access.";
   const notes = [
-    idle.length ? `${idle.join(", ")} ${idle.length === 1 ? "has" : "have"} no box here; a box made for ${idle.length === 1 ? "it" : "them"} later would have nothing to push with.` : "",
+    idle.length && boxes ? `${idle.join(", ")} ${idle.length === 1 ? "has" : "have"} no box here; a box made for ${idle.length === 1 ? "it" : "them"} later would have nothing to push with.` : "",
     kept.length ? `${kept.join(", ")} ${kept.length === 1 ? "stays" : "stay"} ticked on another token.` : "",
     app && only.length ? "This identity also holds the GitHub App: a repo the App is installed on keeps pushing through it." : "",
     "The token is deleted from this machine and taken back from every box before this answers. It stays valid on GitHub until you delete it there.",

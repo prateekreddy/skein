@@ -1340,6 +1340,8 @@ const NX = {
 };
 const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
 const glyph = k => platformKeys(k, MAC);
+// The boxes, or null until their list has been read: none is said only of a list that was.
+const boxesRead = () => (NX.boxesAt ? NX.boxes : null);
 const boxNamed = name => NX.boxes.find(b => b.name === name) || null;
 
 // What survives a reload: the tabs, where you were, and what you folded. A convenience only — a
@@ -2051,6 +2053,7 @@ function renderNotices() {
 //
 // Which repos are open and which fold is `railTree` (cockpit/src/rail.mjs); this only draws it.
 const railBody = document.getElementById("railbody");
+const tabDotOf = b => tabDot(b, !!NX.boxesAt, st => railDot(st, groupOf));
 const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
 // The fold key of the archived repos' line; like RAIL_STOPPED, not a legal repo id.
 const RAIL_ARCHIVED = " archived";
@@ -2128,7 +2131,7 @@ const stripEl = document.getElementById("railstrip");
 function renderStrip() {
   const groups = ibGroups();
   const s = railStrip({ count: groups.needs.length, finished: groups.finished.length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res), mem: fleetMemGauge(NX.res),
-    dotOf: st => railDot(st, groupOf) });
+    tabDotOf });
   const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
     + `${esc(text)}${badge}</button>`;
   redraw(stripEl, `<span class="sword" aria-hidden="true">sk</span>`
@@ -2250,8 +2253,7 @@ async function loadLimits() {
 const tabsEl = document.getElementById("tabs");
 function renderTabs() {
   const strip = NX.tabs.map((name, i) => {
-    const b = boxNamed(name);
-    const dot = b ? railDot(b.state, groupOf) : "stop";
+    const dot = tabDotOf(boxNamed(name));
     const on = NX.place === "box" && NX.box === name;
     const drag = tabDrag && tabDrag.moving && tabDrag.name === name ? " dragging" : "";
     return `<button type="button" class="tab${on ? " on" : ""}${drag}" role="tab" aria-selected="${on}" data-tab="${esc(name)}" title="${esc(name)}${i < 9 ? ` (${glyph(`⌥${i + 1}`)})` : ""}">`
@@ -2582,7 +2584,7 @@ function ibListHtml(g, calm) {
         : "New questions, requests and failed checks appear here as they arrive, and the tab title shows the count."}</div></div>`)
     + (done ? ibGroupHtml("inboxfinished", "Finished, waiting for you", g.finished, ibBoxRow) : "")
     + (g.silent.length ? ibGroupHtml("inboxsilent", "Silent", g.silent, ibBoxRow) : "")
-    + ibGroupHtml("inboxworking", "Working now", g.working, ibBoxRow, "No box is working.")
+    + ibGroupHtml("inboxworking", "Working now", g.working, ibBoxRow, NX.boxesAt ? "No box is working." : "Reading the fleet…")
     + ibTodayHtml(calm);
 }
 function ibGroupHtml(id, name, items, row, none = "") {
@@ -3024,7 +3026,7 @@ function ibRestart(item, name) {
   IB.said = "";
   const plan = ibRestartPlan(name);
   if (!plan || !plan.can) {
-    IB.said = { key: item.key, open: name, text: boxNamed(name)?.state === "unknown"
+    IB.said = { key: item.key, open: name, text: !NX.boxesAt || boxNamed(name)?.state === "unknown"
       ? `skein cannot tell whether ${name} is running, so it was not restarted.`
       : `${name} is not running, so there is nothing to restart. Open it to start it: a start hands it the fleet's login too.` };
     renderInbox();
@@ -3459,11 +3461,11 @@ document.getElementById("fleetmachine").addEventListener("keydown", e => {
 function renderFleet() {
   if (NX.place === "fleet" && NX.machine === undefined && !FL.machineAsked) {
     FL.machineAsked = true;
-    loadMachineName().then(drawFleetMachine);
+    loadMachineName().then(m => { FL.machineAsked = !!m; drawFleetMachine(); });
   }
   drawFleetMachine();
   const list = document.getElementById("fleetlist");
-  document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res);
+  document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res, !!NX.boxesAt);
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
   if (NX.place === "fleet" && FL.loads === null) loadFleet();
 
@@ -3509,7 +3511,7 @@ function renderFleet() {
     : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes)
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   const listed = new Set(rows.map(r => r.name));
-  const strays = Object.keys(own).filter(b => !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
+  const strays = Object.keys(own).filter(b => NX.boxesAt && !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
     + `<div class="fcell"><span class="fn">${esc(b)}</span><span class="fw">not one of this machine's boxes</span></div>`
     + `${flBoxJobs(own[b])}</div>`).join("");
   const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";
@@ -4559,7 +4561,7 @@ function renderBoxHead() {
   const name = NX.box;
   const b = boxNamed(name);
   if (!b) {
-    redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
+    redraw(head, `<span class="dot ${tabDotOf(null)}"></span><span class="bname">${esc(name || "")}</span>`
       + `<span class="bstate">${nxLostAt ? nxStarting ? "skein is starting" : "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
@@ -6582,7 +6584,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [NX.boxesAt ? `${rows.length} box${rows.length === 1 ? "" : "es"}` : "", local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -6708,7 +6710,7 @@ function renderRepoRemove() {
   }
   const id = RP.id;
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
-  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only) });
+  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only), boxesRead: !!NX.boxesAt });
   const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
   redraw(el, `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`
@@ -8222,7 +8224,7 @@ function idsForm(c) {
       + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
   }
   if (f.kind === "remove") {
-    const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, NX.boxes);
+    const r = idnRemoval(idsCred(c.id) || { id: c.id, repos: [] }, idsIdentity(IDS.open), IDS.repos, boxesRead());
     return `<div class="idform" data-form="remove" data-subject="${esc(idsFormKey())}"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
@@ -8234,7 +8236,7 @@ function idsForm(c) {
 }
 function idsTicks(c) {
   const listing = IDS.listing[IDS.open];
-  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, NX.boxes, IDS.q[c.id], IDS.page[c.id], { identity: IDS.open, grants: IDS.grants });
+  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, boxesRead(), IDS.q[c.id], IDS.page[c.id], { identity: IDS.open, grants: IDS.grants });
   const notes = [
     listing === null ? "Asking GitHub what this identity reaches…" : "",
     IDS.listErr[IDS.open] ? `GitHub could not be asked what it reaches, so only what is ticked is listed: ${idnRefusal(IDS.listErr[IDS.open])}` : "",
@@ -10971,8 +10973,13 @@ async function askFor(url, { json, line, away, ...init } = {}) {
 }
 // The same for a caller that goes on either way: `ok` says which, and a refusal keeps what came with it.
 const askEither = (url, init) => ask(url, init).then(d => ({ ...d, ok: true }), e => ({ ...e.answer, ok: false, error: e.message }));
-// A read whose refusal is drawn as nothing known.
-const readJson = url => ask(url).catch(e => { if (e.status) return null; throw e; });
+// A read whose refusal is drawn as nothing known. One refused because skein was still starting is
+// asked again: every route the page follows is, as after a stream that was down (`follow`).
+const readJson = url => ask(url).catch(e => {
+  if (e.answer?.starting) missedWhileStarting();
+  if (e.status) return null;
+  throw e;
+});
 // A read whose failure is drawn, in skein's own words when it gave some.
 const readOrWhy = url => ask(url, { away: "skein did not answer" })
   .catch(e => { throw e.error === "" ? new Error(`skein answered ${e.status} and no reason`) : e; });
@@ -11023,6 +11030,7 @@ function takeBoxes(listed, at) {
   NX_LISTED = listed;
   // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
   const boxes = personsBoxes(listed);
+  const first = !NX.boxesAt;
   NX.boxes = boxes;
   NX.boxesAt = at;
   // A tab for a box this page knew and this list leaves out goes, and the view is saved without
@@ -11031,6 +11039,8 @@ function takeBoxes(listed, at) {
   for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name, true);
   for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
   renderAll();
+  // A repo's page opened before the list came had no box to ask what it would lose.
+  if (first && NX.place === "repo" && RP.rec) askRepoLosses(RP.id);
   frAfterBoxes();
   termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
@@ -11124,6 +11134,7 @@ function renderAll() {
 // The routes the stream names in a `stale` event, and what asks each again. A route not listed is
 // one this page does not show.
 const NX_STALE = {
+  "/api/repos": () => loadRepos(),
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
@@ -11163,6 +11174,14 @@ let nxFollowTries = 0;
 // so the open that ends it asks every `NX_STALE` route once (SKEIN-1945): once however many retries
 // failed meanwhile, and not on the first open, before which the page reads everything anyway.
 let nxStreamLost = false;
+// Whether the stream is open now.
+let nxStreamOpen = false;
+const askEveryRoute = () => { for (const ask of Object.values(NX_STALE)) ask(); };
+// A read of this page was refused by a skein still starting (`readJson`). The next open asks every
+// route again; a stream that opened before the refusal was read has already asked, so it is asked now.
+function missedWhileStarting() {
+  if (nxStreamOpen) askEveryRoute(); else nxStreamLost = true;
+}
 // Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
 // say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
 let nxLostAt = 0;
@@ -11220,6 +11239,7 @@ function follow() {
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
   events.addEventListener("pty-freed", ptyFreed);
   events.onopen = () => {
+    nxStreamOpen = true;
     nxFollowTries = 0;
     for (const wake of nxEveryWait()) wake();
     if (nxStreamLost) {
@@ -11229,7 +11249,7 @@ function follow() {
       sayLost();
       termsWaiting("skein");
       ptyFreed();
-      for (const ask of Object.values(NX_STALE)) ask();
+      askEveryRoute();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
     }
@@ -11241,6 +11261,7 @@ function follow() {
   // (`nxStreamLost`).
   events.onerror = () => {
     nxStreamLost = true;
+    nxStreamOpen = false;
     if (!nxLostAt) {
       nxLostAt = Date.now();
       // The stream was to bring these; with neither here yet, asking for them says why not.

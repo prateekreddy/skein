@@ -119,14 +119,16 @@ pub struct BoxLoad {
     pub mem_cache: u64,
     pub pids: u64,
     /// MiB on the fleet's shared disk, and this box's share of it. Merged in from
-    /// [`fleet_disk_usage`] rather than measured here: counting bytes means walking the tree, which
+    /// [`fleet_disk_shown`] rather than measured here: counting bytes means walking the tree, which
     /// is seconds per box on a big checkout and has no business inside a half-second CPU sample.
     /// That walk is already done and already gated, so this costs a map lookup.
     ///
     /// Present because "what is eating the machine" is asked about disk at least as often as about
     /// CPU — and unlike memory, disk is the one the fleet actually runs out of: this sandbox hit
     /// 100% mid-build while a single box transiently took 25 GB.
-    pub disk_mb: u64,
+    ///
+    /// `None` while it has not been measured, which is not zero.
+    pub disk_mb: Option<u64>,
     /// What this box is allowed, when it has an allowance. Measured, never enforced — one
     /// filesystem serves every box — so this says who took the space, not who may.
     pub disk_limit_mb: Option<u64>,
@@ -145,10 +147,10 @@ pub fn box_loads() -> Vec<BoxLoad> {
         .unwrap_or_default();
     // Folded in after the sample rather than during it: the disk figures come from their own gate,
     // and making the CPU measurement wait on a tree walk would widen a half-second interval into
-    // however long `du` takes over every box.
-    let usage = fleet_disk_usage();
+    // however long `du` takes over every box. Nor waited for: the CPU and memory are known now.
+    let usage = fleet_disk_shown().unwrap_or_default();
     for load in &mut loads {
-        load.disk_mb = usage.get(&load.name).copied().unwrap_or(0);
+        load.disk_mb = usage.get(&load.name).map(|(_, mb)| *mb);
         // A sampled name is a directory name, and one that is not a box's has no allowance.
         let limit = Name::new(&load.name).and_then(|name| box_disk_limit(&name));
         load.disk_limit_mb = usage.get(&load.name).and(limit);

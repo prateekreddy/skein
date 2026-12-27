@@ -86,11 +86,11 @@ export function trkSaveBody(id, { label, gateway_url, token }) {
 // whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
 // mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
 // inside it. Choosing a connection (`POST …/settings`) mints nothing. `state` is the box's, for the
-// one skein cannot tell about.
+// one skein cannot tell about; "" is a box that is in no list read so far, which is the same.
 export function trkBoxWire(cur, running, state = "") {
   const conn = (cur && cur.effective_connection) || "";
   if (!conn) return { disabled: true, label: "Wire up", says: "It claims work from nowhere: choose a connection above, or on its repo's page, first." };
-  if (!running && state === "unknown") return { disabled: true, label: `Wire up ${conn}`, says: "skein cannot tell whether it is running, and its token is written inside it while it runs. Wire up comes back once skein can tell that it is." };
+  if (!running && (!state || state === "unknown")) return { disabled: true, label: `Wire up ${conn}`, says: "skein cannot tell whether it is running, and its token is written inside it while it runs. Wire up comes back once skein can tell that it is." };
   if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running, and its token is written inside it, so start it first: opening its Agent or Shell tab starts it." };
   if (cur.wired) return { disabled: false, label: `Mint a new token at ${conn}`, says: `It holds a tracker token already. A new one from ${conn} replaces it.` };
   return { disabled: false, label: `Wire up ${conn}`, says: `Mints it its own token at ${conn} and registers the tracker inside it. Its agent sees the tracker from its next start.` };

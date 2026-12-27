@@ -157,7 +157,7 @@ export function repoBoxLoss(u) {
 // many would lose something, and the button's words. The button is never withheld for a loss: the
 // typed name is what arms it, and this only tells (the owner's "inform and offer, never perform").
 // `losses` maps a box's name to its unpushed answer; a box not in it is still being asked.
-export function repoRemoval(id, rows, losses = {}, { github = true, machineOnly = false } = {}) {
+export function repoRemoval(id, rows, losses = {}, { github = true, machineOnly = false, boxesRead = true } = {}) {
   const n = (rows || []).length;
   // A repo that lives only on this machine has no remote to leave untouched (SKEIN-1660): what
   // stays is its master copy, the only copy of what its boxes pushed.
@@ -165,6 +165,7 @@ export function repoRemoval(id, rows, losses = {}, { github = true, machineOnly 
     : github ? "The repo on GitHub is not touched." : "Its remote is not touched.";
   const says = n
     ? `This deletes the ${repoCount(n, "box", "boxes")} of ${id} and their checkouts from this machine. ${where}`
+    : !boxesRead ? `This deletes every box of ${id} and its checkout from this machine. skein is still reading which boxes it has. ${where}`
     : `${id} has no boxes, so this only stops skein listing it. ${where}`;
   const lines = (rows || []).map(r => {
     const l = repoBoxLoss(losses[r.name]);

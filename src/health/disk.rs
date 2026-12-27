@@ -71,7 +71,7 @@ pub fn disk_health() -> HealthCheck {
     // The disk skein's volume is on, and each box against its own allowance, are read whatever the
     // sandbox answered: neither comes from it (SKEIN-1286, `health::volume`).
     let over = super::volume::over_allowance(
-        &disk_shown(),
+        &disk_last(),
         // The walk's names are directory names, so each is minted as it is asked about.
         |name| crate::util::Name::new(name).and_then(|name| crate::fleet::box_disk_limit(&name)),
     );
@@ -222,10 +222,11 @@ fn still_true(mut found: Swept) -> Swept {
     found
 }
 
-/// Each box's MiB, without waiting for a walk: the event stream reads this report between two
-/// boards ([`crate::fleet::fleet_disk_shown`]).
-fn disk_shown() -> std::collections::HashMap<String, u64> {
-    crate::fleet::fleet_disk_shown()
+/// Each box's MiB as last walked ([`crate::fleet::fleet_disk_last`]). Only the first walk of all is
+/// waited for: a verdict with no figures would call no box over its allowance and name none to clear.
+/// Nothing waits for the verdict meanwhile, and the check reads "not checked yet" (`health::looks`).
+fn disk_last() -> std::collections::HashMap<String, u64> {
+    crate::fleet::fleet_disk_last()
         .unwrap_or_default()
         .into_iter()
         .map(|(name, (_, mb))| (name, mb))
@@ -239,7 +240,7 @@ fn disk_shown() -> std::collections::HashMap<String, u64> {
 /// Ties are broken by name so the order is total and the two cannot disagree on equal figures
 /// either.
 pub(crate) fn biggest_first() -> Vec<(String, u64)> {
-    let mut all: Vec<(String, u64)> = disk_shown().into_iter().collect();
+    let mut all: Vec<(String, u64)> = disk_last().into_iter().collect();
     all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     all
 }

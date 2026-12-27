@@ -68,6 +68,12 @@ export function railDot(state, groupOf) {
   return "done";
 }
 
+// The dot of an open tab, whose box may not be in the list: hollow is a box known not to run, so
+// until the list has been read (`boxesRead`) the tab has the dim dot of one skein cannot tell about.
+export function tabDot(box, boxesRead, dotOf) {
+  return box ? dotOf(box.state) : boxesRead ? "stop" : "quiet";
+}
+
 // Most urgent first, for the one dot a folded repo shows.
 const RAIL_URGENCY = ["attn", "wait", "work", "done", "quiet"];
 

@@ -1625,7 +1625,7 @@ impl<T: Clone> Gate<T> {
 
     /// [`get`](Self::get), for a caller that shows the last answer rather than wait for one skein
     /// has [`invalidate`](Self::invalidate)d: the new one is asked for behind it. A gate that has
-    /// never been answered is still waited on.
+    /// never been answered is still waited on; [`get_known`](Self::get_known) does not wait then either.
     pub(crate) fn get_last(
         &'static self,
         fresh: Duration,
@@ -1634,20 +1634,36 @@ impl<T: Clone> Gate<T> {
     where
         T: Send + 'static,
     {
-        let last = match fresh.is_zero() || self.remembered(fresh).is_some() {
-            true => None,
-            false => {
-                let cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
-                cell.good.clone()
-            }
-        };
-        match last {
-            Some(last) => {
-                self.refresh_behind(fresh, take);
-                Some(last)
-            }
+        match self.last_good() {
+            Some(_) => self.get_known(fresh, take),
             None => self.get(fresh, take),
         }
+    }
+
+    /// [`get_last`](Self::get_last), for a caller that waits for nothing: `None` while the question
+    /// has never been answered, with the ask running behind it. **`None` is "not known yet"**, and
+    /// the caller has to say or leave out that, never read it as an answer.
+    pub(crate) fn get_known(
+        &'static self,
+        fresh: Duration,
+        take: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<T>
+    where
+        T: Send + 'static,
+    {
+        if fresh.is_zero() {
+            return take();
+        }
+        if let Some(remembered) = self.remembered(fresh) {
+            return remembered;
+        }
+        self.refresh_behind(fresh, take);
+        self.last_good()
+    }
+
+    fn last_good(&self) -> Option<T> {
+        let cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
+        cell.good.clone()
     }
 
     /// The remembered answer when it is merely old, or `None` when the caller must wait for a real
@@ -1698,7 +1714,10 @@ impl<T: Clone> Gate<T> {
     /// **Unless the gate was invalidated while the ask ran.** Then what it took may predate the
     /// change skein just made, so it is not remembered: the clock stays clear and the next caller
     /// asks again, after the change. The caller of this ask is still handed what it took, which is
-    /// no worse than what it would have had if the invalidate had come a moment later.
+    /// no worse than what it would have had if the invalidate had come a moment later. And where
+    /// nothing was ever remembered it is kept as the last answer, with the clock still clear: a
+    /// caller that takes the last one ([`get_known`](Self::get_known)) would otherwise have none for as
+    /// long as each ask is overtaken by another change.
     ///
     /// A `take` that panics is an ask that failed: the panic is in the log, the last good answer
     /// is served as [`degraded`](Self::degraded), and the question is asked again.
@@ -1724,6 +1743,9 @@ impl<T: Clone> Gate<T> {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if cell.generation != began {
+            if cell.good.is_none() {
+                cell.good = taken.clone();
+            }
             return taken.or_else(|| cell.good.clone());
         }
         // A failed ask keeps the last good answer rather than reporting the fleet gone.

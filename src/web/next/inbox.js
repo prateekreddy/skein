@@ -189,7 +189,7 @@ function ibListHtml(g, calm) {
         : "New questions, requests and failed checks appear here as they arrive, and the tab title shows the count."}</div></div>`)
     + (done ? ibGroupHtml("inboxfinished", "Finished, waiting for you", g.finished, ibBoxRow) : "")
     + (g.silent.length ? ibGroupHtml("inboxsilent", "Silent", g.silent, ibBoxRow) : "")
-    + ibGroupHtml("inboxworking", "Working now", g.working, ibBoxRow, "No box is working.")
+    + ibGroupHtml("inboxworking", "Working now", g.working, ibBoxRow, NX.boxesAt ? "No box is working." : "Reading the fleet…")
     + ibTodayHtml(calm);
 }
 function ibGroupHtml(id, name, items, row, none = "") {
@@ -631,7 +631,7 @@ function ibRestart(item, name) {
   IB.said = "";
   const plan = ibRestartPlan(name);
   if (!plan || !plan.can) {
-    IB.said = { key: item.key, open: name, text: boxNamed(name)?.state === "unknown"
+    IB.said = { key: item.key, open: name, text: !NX.boxesAt || boxNamed(name)?.state === "unknown"
       ? `skein cannot tell whether ${name} is running, so it was not restarted.`
       : `${name} is not running, so there is nothing to restart. Open it to start it: a start hands it the fleet's login too.` };
     renderInbox();

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf } from "../src/groups.mjs";
-import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railEmpty, railMatches, railOrder, railTree } from "../src/rail.mjs";
+import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railEmpty, tabDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 
 // The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
@@ -180,6 +180,15 @@ test("a visiting box is not one of the page's boxes", () => {
   ];
   assert.deepEqual(personsBoxes(listed).map(b => b.name), ["storefront-amber", "web-visiting-x"]);
   assert.deepEqual(personsBoxes(null), []);
+});
+
+// SKEIN-2158. What would make it fail: a tab restored by a reload drawn with a stopped box's hollow dot
+// before the boxes have been read.
+test("an open tab's dot is a stopped box's only once the boxes have been read", () => {
+  const dotOf = state => `of ${state}`;
+  assert.equal(tabDot({ state: "working" }, true, dotOf), "of working");
+  assert.equal(tabDot(null, true, dotOf), "stop");
+  assert.equal(tabDot(null, false, dotOf), "quiet");
 });
 
 // Screen 15. What would make it fail: "no repos" said before the repos were read, said while a box or

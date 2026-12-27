@@ -1328,13 +1328,13 @@ function fleetMemBar(res, loads) {
 }
 
 // The page's subtitle: how many boxes and repos, and what the sandbox has.
-function fleetSummary(boxes, res) {
+function fleetSummary(boxes, res, boxesRead) {
   const list = Array.isArray(boxes) ? boxes : [];
   const repos = new Set(list.map(b => b.repo).filter(Boolean)).size;
-  const parts = [
+  const parts = boxesRead ? [
     `${list.length} box${list.length === 1 ? "" : "es"}`,
     `${repos} repo${repos === 1 ? "" : "s"}`,
-  ];
+  ] : [];
   const r = res || {};
   const has = [
     r.cpus > 0 && `${r.cpus} cores`,
@@ -2711,7 +2711,7 @@ function idnTicks(c, detail, listing, repos, boxes, query, page, owner) {
       slug: r.slug, on, can: on || r.push,
       note: !r.push && !on ? "read only"
         : elsewhere ? (here.identity ? `${here.id} uses ${idnIdentityName(owner.grants, here.identity)}` : `${here.id} has no identity`)
-        : n ? idnPlural(n, "box", "boxes") : here ? "no box" : "",
+        : n ? idnPlural(n, "box", "boxes") : here && boxes ? "no box" : "",
     };
   }).sort((a, b) => (a.on === b.on ? (a.slug.toLowerCase() < b.slug.toLowerCase() ? -1 : 1) : a.on ? -1 : 1));
   const pages = Math.max(1, Math.ceil(rows.length / IDN_PAGE));
@@ -2906,7 +2906,8 @@ function idnRemoveArmed(c, typed) {
 }
 
 // What removing one token takes away, said before it is removed: every box of every repo ticked
-// on this token and on no other token of its identity. `identity` is the identity's own entry.
+// on this token and on no other token of its identity. `identity` is the identity's own entry;
+// `boxes` is null until the list has been read.
 function idnRemoval(c, identity, repos, boxes) {
   if (c.reads_only) {
     return { lines: [], bare: [], button: "Remove token",
@@ -2927,9 +2928,9 @@ function idnRemoval(c, identity, repos, boxes) {
   const kept = (c.repos || []).filter(s => !only.includes(s));
   const says = lines.length
     ? `${idnPlural(lines.length, "box", "boxes")} would have nothing to push with:`
-    : only.length ? "No box pushes with this token now." : "Every repo ticked on it is also ticked on another token of this identity, so no box loses push access.";
+    : only.length ? boxes ? "No box pushes with this token now." : "skein is still reading which boxes push with this token." : "Every repo ticked on it is also ticked on another token of this identity, so no box loses push access.";
   const notes = [
-    idle.length ? `${idle.join(", ")} ${idle.length === 1 ? "has" : "have"} no box here; a box made for ${idle.length === 1 ? "it" : "them"} later would have nothing to push with.` : "",
+    idle.length && boxes ? `${idle.join(", ")} ${idle.length === 1 ? "has" : "have"} no box here; a box made for ${idle.length === 1 ? "it" : "them"} later would have nothing to push with.` : "",
     kept.length ? `${kept.join(", ")} ${kept.length === 1 ? "stays" : "stay"} ticked on another token.` : "",
     app && only.length ? "This identity also holds the GitHub App: a repo the App is installed on keeps pushing through it." : "",
     "The token is deleted from this machine and taken back from every box before this answers. It stays valid on GitHub until you delete it there.",
@@ -3570,6 +3571,8 @@ function inboxReadWhen(box, limited) {
   }
   if (["working", "compacting", "live", "running"].includes(state)) return "It reads this when its turn ends.";
   if (state === "not-reporting") return "It has stopped reporting, so it may not read this until it is restarted.";
+  // Not in the list, or the list is not read yet, or skein cannot tell: nothing is said of it.
+  if (!state || state === "unknown") return "";
   return "It is not running, and reads this once it starts.";
 }
 
@@ -5329,15 +5332,15 @@ const GAUGE_HIGH = 80;
 
 // The strip, top to bottom: the Inbox's count, Fleet, Memory (which rail.js draws), one dot per open
 // box in the tabs' order, the machine's three gauges as whole percentages, and Settings. `state` is
-// `{ count, finished, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what needs you, `finished` the
+// `{ count, finished, tabs, boxes, res, cpu, mem, tabDotOf }`: `count` is what needs you, `finished` the
 // boxes finished and waiting for their next word, `tabs` the open boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
-// `fleetMemGauge(res)`. A gauge with no reading says "–" rather than 0%, which would be a reading.
+// `fleetMemGauge(res)`, and `tabDotOf` rail.mjs's `tabDot` of a box, or of none. A gauge with no reading says "–" rather than 0%, which would be a reading.
 function railStrip(state) {
   const s = state || {};
   const boxes = Array.isArray(s.boxes) ? s.boxes : [];
   const dots = (Array.isArray(s.tabs) ? s.tabs : []).map(name => {
     const b = boxes.find(x => x && x.name === name);
-    return { name, dot: b ? s.dotOf(b.state) : "stop" };
+    return { name, dot: s.tabDotOf(b) };
   });
   const r = s.res || {};
   const pct = (used, total) => (total > 0 ? Math.max(0, Math.min(100, (used * 100) / total)) : null);
@@ -5535,6 +5538,12 @@ function railDot(state, groupOf) {
   // Not the hollow one, and not under "Stopped boxes": it may be running (SKEIN-2095).
   if (g === "unknown") return "quiet";
   return "done";
+}
+
+// The dot of an open tab, whose box may not be in the list: hollow is a box known not to run, so
+// until the list has been read (`boxesRead`) the tab has the dim dot of one skein cannot tell about.
+function tabDot(box, boxesRead, dotOf) {
+  return box ? dotOf(box.state) : boxesRead ? "stop" : "quiet";
 }
 
 // Most urgent first, for the one dot a folded repo shows.
@@ -5927,7 +5936,7 @@ function repoBoxLoss(u) {
 // many would lose something, and the button's words. The button is never withheld for a loss: the
 // typed name is what arms it, and this only tells (the owner's "inform and offer, never perform").
 // `losses` maps a box's name to its unpushed answer; a box not in it is still being asked.
-function repoRemoval(id, rows, losses = {}, { github = true, machineOnly = false } = {}) {
+function repoRemoval(id, rows, losses = {}, { github = true, machineOnly = false, boxesRead = true } = {}) {
   const n = (rows || []).length;
   // A repo that lives only on this machine has no remote to leave untouched (SKEIN-1660): what
   // stays is its master copy, the only copy of what its boxes pushed.
@@ -5935,6 +5944,7 @@ function repoRemoval(id, rows, losses = {}, { github = true, machineOnly = false
     : github ? "The repo on GitHub is not touched." : "Its remote is not touched.";
   const says = n
     ? `This deletes the ${repoCount(n, "box", "boxes")} of ${id} and their checkouts from this machine. ${where}`
+    : !boxesRead ? `This deletes every box of ${id} and its checkout from this machine. skein is still reading which boxes it has. ${where}`
     : `${id} has no boxes, so this only stops skein listing it. ${where}`;
   const lines = (rows || []).map(r => {
     const l = repoBoxLoss(losses[r.name]);
@@ -6673,11 +6683,11 @@ function trkSaveBody(id, { label, gateway_url, token }) {
 // whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
 // mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
 // inside it. Choosing a connection (`POST …/settings`) mints nothing. `state` is the box's, for the
-// one skein cannot tell about.
+// one skein cannot tell about; "" is a box that is in no list read so far, which is the same.
 function trkBoxWire(cur, running, state = "") {
   const conn = (cur && cur.effective_connection) || "";
   if (!conn) return { disabled: true, label: "Wire up", says: "It claims work from nowhere: choose a connection above, or on its repo's page, first." };
-  if (!running && state === "unknown") return { disabled: true, label: `Wire up ${conn}`, says: "skein cannot tell whether it is running, and its token is written inside it while it runs. Wire up comes back once skein can tell that it is." };
+  if (!running && (!state || state === "unknown")) return { disabled: true, label: `Wire up ${conn}`, says: "skein cannot tell whether it is running, and its token is written inside it while it runs. Wire up comes back once skein can tell that it is." };
   if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running, and its token is written inside it, so start it first: opening its Agent or Shell tab starts it." };
   if (cur.wired) return { disabled: false, label: `Mint a new token at ${conn}`, says: `It holds a tracker token already. A new one from ${conn} replaces it.` };
   return { disabled: false, label: `Wire up ${conn}`, says: `Mints it its own token at ${conn} and registers the tracker inside it. Its agent sees the tracker from its next start.` };

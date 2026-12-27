@@ -132,13 +132,13 @@ export function fleetMemBar(res, loads) {
 }
 
 // The page's subtitle: how many boxes and repos, and what the sandbox has.
-export function fleetSummary(boxes, res) {
+export function fleetSummary(boxes, res, boxesRead) {
   const list = Array.isArray(boxes) ? boxes : [];
   const repos = new Set(list.map(b => b.repo).filter(Boolean)).size;
-  const parts = [
+  const parts = boxesRead ? [
     `${list.length} box${list.length === 1 ? "" : "es"}`,
     `${repos} repo${repos === 1 ? "" : "s"}`,
-  ];
+  ] : [];
   const r = res || {};
   const has = [
     r.cpus > 0 && `${r.cpus} cores`,

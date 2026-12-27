@@ -2,6 +2,7 @@
 //
 // Which repos are open and which fold is `railTree` (cockpit/src/rail.mjs); this only draws it.
 const railBody = document.getElementById("railbody");
+const tabDotOf = b => tabDot(b, !!NX.boxesAt, st => railDot(st, groupOf));
 const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
 // The fold key of the archived repos' line; like RAIL_STOPPED, not a legal repo id.
 const RAIL_ARCHIVED = " archived";
@@ -79,7 +80,7 @@ const stripEl = document.getElementById("railstrip");
 function renderStrip() {
   const groups = ibGroups();
   const s = railStrip({ count: groups.needs.length, finished: groups.finished.length, tabs: NX.tabs, boxes: NX.boxes, res: NX.res, cpu: fleetCpuGauge(NX.res), mem: fleetMemGauge(NX.res),
-    dotOf: st => railDot(st, groupOf) });
+    tabDotOf });
   const place = (key, text, label, badge = "") => `<button type="button" class="sicon${NX.place === key ? " on" : ""}" data-strip-place="${key}" title="${esc(label)}" aria-label="${esc(label)}">`
     + `${esc(text)}${badge}</button>`;
   redraw(stripEl, `<span class="sword" aria-hidden="true">sk</span>`

@@ -27,8 +27,13 @@ async function askFor(url, { json, line, away, ...init } = {}) {
 }
 // The same for a caller that goes on either way: `ok` says which, and a refusal keeps what came with it.
 const askEither = (url, init) => ask(url, init).then(d => ({ ...d, ok: true }), e => ({ ...e.answer, ok: false, error: e.message }));
-// A read whose refusal is drawn as nothing known.
-const readJson = url => ask(url).catch(e => { if (e.status) return null; throw e; });
+// A read whose refusal is drawn as nothing known. One refused because skein was still starting is
+// asked again: every route the page follows is, as after a stream that was down (`follow`).
+const readJson = url => ask(url).catch(e => {
+  if (e.answer?.starting) missedWhileStarting();
+  if (e.status) return null;
+  throw e;
+});
 // A read whose failure is drawn, in skein's own words when it gave some.
 const readOrWhy = url => ask(url, { away: "skein did not answer" })
   .catch(e => { throw e.error === "" ? new Error(`skein answered ${e.status} and no reason`) : e; });
@@ -79,6 +84,7 @@ function takeBoxes(listed, at) {
   NX_LISTED = listed;
   // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
   const boxes = personsBoxes(listed);
+  const first = !NX.boxesAt;
   NX.boxes = boxes;
   NX.boxesAt = at;
   // A tab for a box this page knew and this list leaves out goes, and the view is saved without
@@ -87,6 +93,8 @@ function takeBoxes(listed, at) {
   for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name, true);
   for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
   renderAll();
+  // A repo's page opened before the list came had no box to ask what it would lose.
+  if (first && NX.place === "repo" && RP.rec) askRepoLosses(RP.id);
   frAfterBoxes();
   termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
@@ -180,6 +188,7 @@ function renderAll() {
 // The routes the stream names in a `stale` event, and what asks each again. A route not listed is
 // one this page does not show.
 const NX_STALE = {
+  "/api/repos": () => loadRepos(),
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
@@ -219,6 +228,14 @@ let nxFollowTries = 0;
 // so the open that ends it asks every `NX_STALE` route once (SKEIN-1945): once however many retries
 // failed meanwhile, and not on the first open, before which the page reads everything anyway.
 let nxStreamLost = false;
+// Whether the stream is open now.
+let nxStreamOpen = false;
+const askEveryRoute = () => { for (const ask of Object.values(NX_STALE)) ask(); };
+// A read of this page was refused by a skein still starting (`readJson`). The next open asks every
+// route again; a stream that opened before the refusal was read has already asked, so it is asked now.
+function missedWhileStarting() {
+  if (nxStreamOpen) askEveryRoute(); else nxStreamLost = true;
+}
 // Since when it has been down, in ms, or 0. Unlike `nxStreamLost` it is about what the page may
 // say meanwhile: that skein is not answering, and so not that a box or a repo is gone.
 let nxLostAt = 0;
@@ -276,6 +293,7 @@ function follow() {
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
   events.addEventListener("pty-freed", ptyFreed);
   events.onopen = () => {
+    nxStreamOpen = true;
     nxFollowTries = 0;
     for (const wake of nxEveryWait()) wake();
     if (nxStreamLost) {
@@ -285,7 +303,7 @@ function follow() {
       sayLost();
       termsWaiting("skein");
       ptyFreed();
-      for (const ask of Object.values(NX_STALE)) ask();
+      askEveryRoute();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
     }
@@ -297,6 +315,7 @@ function follow() {
   // (`nxStreamLost`).
   events.onerror = () => {
     nxStreamLost = true;
+    nxStreamOpen = false;
     if (!nxLostAt) {
       nxLostAt = Date.now();
       // The stream was to bring these; with neither here yet, asking for them says why not.
