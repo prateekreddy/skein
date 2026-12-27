@@ -55,6 +55,8 @@ enum Probe {
     Fenced,
     /// A skein server that is still starting, in its words. It does nothing it is asked yet.
     Starting(String),
+    /// The doorway, with no server behind it that stays up or answers, in its words.
+    Stopped(String),
     /// Something answered, and it is not this fleet's server.
     NotOurs(String),
     /// Nothing answered in time.
@@ -75,7 +77,7 @@ pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
     match found {
         Probe::Ours => return Ok(Some(server)),
         Probe::Fenced => return Ok(None),
-        Probe::NotOurs(why) => return Err(why),
+        Probe::NotOurs(why) | Probe::Stopped(why) => return Err(why),
         Probe::Starting(_) | Probe::Silent => {}
     }
     let sandbox = fleet_sandbox();
@@ -92,7 +94,7 @@ pub fn server_for(verb: &str) -> Result<Option<Server>, String> {
         match server.probe() {
             Probe::Ours => return Ok(Some(server)),
             Probe::Fenced => return Ok(None),
-            Probe::NotOurs(why) => return Err(why),
+            Probe::NotOurs(why) | Probe::Stopped(why) => return Err(why),
             Probe::Starting(why) if std::time::Instant::now() >= deadline => {
                 return Err(format!(
                     "{why} Nothing was done: run `skein {verb}` again later."
@@ -153,6 +155,31 @@ fn starting(body: &str) -> Option<String> {
     (said["starting"] == true).then(|| said["error"].as_str().unwrap_or_default().to_string())
 }
 
+/// What the doorway says while no build of skein answers (`stopped_answer` in
+/// `src/server-doorway.py`), or `None` for any other answer. It tells the owner alone why, and the
+/// command.
+fn stopped(body: &str) -> Option<String> {
+    let said: serde_json::Value = serde_json::from_str(body).ok()?;
+    if said["stopped"] != true {
+        return None;
+    }
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let mut out = text(&said["error"]);
+    for build in said["builds"].as_array().into_iter().flatten() {
+        out += &format!(" {}: {}.", text(&build["build"]), text(&build["why"]));
+    }
+    out += " Nothing was done.";
+    let (command, ends) = (text(&said["command"]), text(&said["ends"]));
+    if !command.is_empty() {
+        out += " To start skein again, run this on your host";
+        if !ends.is_empty() {
+            out += &format!(". {ends} The command");
+        }
+        out += &format!(": {command}");
+    }
+    Some(out)
+}
+
 /// The fleet's API token as it is on disk now, or `None` before the server has minted one. Read,
 /// never minted: minting is the server's.
 fn token() -> Option<crate::secret::Secret> {
@@ -181,9 +208,12 @@ impl Server {
             Ok((401, _)) => Probe::NotOurs(self.not_ours("refuses this volume's API token")),
             Ok((status, body)) => match starting(&body) {
                 Some(why) => Probe::Starting(why),
-                None => Probe::NotOurs(self.not_ours(&format!(
-                    "answers {status} where skein's server answers 200"
-                ))),
+                None => match stopped(&body) {
+                    Some(why) => Probe::Stopped(why),
+                    None => Probe::NotOurs(self.not_ours(&format!(
+                        "answers {status} where skein's server answers 200"
+                    ))),
+                },
             },
             Err(_) => Probe::Silent,
         }
@@ -396,5 +426,39 @@ mod tests {
         });
         assert!(matches!(server_for("new"), Ok(Some(_))));
         served.join().unwrap();
+    }
+
+    /// **A verb asked while no build of skein answers says so, with why and what starts it again**
+    /// (SKEIN-2165). What would make it fail: that answer read as a program that is not skein's.
+    #[test]
+    fn a_verb_says_that_skein_is_stopped_and_what_starts_it() {
+        let said = |body: &str| stopped(body).unwrap();
+        let mut answer = serde_json::json!({
+            "error": "The cockpit is not running.", "stopped": true, "ends": "",
+            "builds": [{ "build": "v2", "why": "it exited with status 1" }],
+            "command": "sbx exec f start-door.sh",
+        });
+        let done = "The cockpit is not running. v2: it exited with status 1. Nothing was done.";
+        assert_eq!(
+            said(&answer.to_string()),
+            format!("{done} To start skein again, run this on your host: sbx exec f start-door.sh")
+        );
+        answer["ends"] = "Your boxes' work ends.".into();
+        assert!(said(&answer.to_string()).ends_with("ends. The command: sbx exec f start-door.sh"));
+
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = door.local_addr().unwrap().to_string();
+        let served = std::thread::spawn(move || {
+            let (mut asked, _) = door.accept().unwrap();
+            let _ = asked.read(&mut [0; 2048]);
+            let body = r#"{"error":"skein is stopped.","stopped":true}"#;
+            write!(asked, "HTTP/1.1 503 X\r\nConnection: close\r\n\r\n{body}").unwrap();
+        });
+        let verb = "new".to_string();
+        let found = Server { addr, verb }.probe();
+        served.join().unwrap();
+        assert!(
+            matches!(found, Probe::Stopped(why) if why == "skein is stopped. Nothing was done.")
+        );
     }
 }
