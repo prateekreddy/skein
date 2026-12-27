@@ -108,6 +108,8 @@ jobs:
       - run: python3 .github/try.py run
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
+        # Logs alone: GitHub not taking them says nothing of what was tested.
+        continue-on-error: true
         with:
           name: try-logs
           path: ${{ runner.temp }}/try-logs

@@ -226,6 +226,8 @@ jobs:
           cat "$RUNNER_TEMP/boot-logs/kernel.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
+        # Logs alone: GitHub not taking them says nothing of what was tested.
+        continue-on-error: true
         with:
           name: install-logs
           path: |
@@ -340,6 +342,8 @@ jobs:
           python3 krunboot/ci/leftovers.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
       - uses: actions/upload-artifact@v7
         if: always()
+        # Logs alone: GitHub not taking them says nothing of what was tested.
+        continue-on-error: true
         with:
           name: documents-logs
           path: ${{ runner.temp }}/boot-logs
@@ -467,6 +471,8 @@ jobs:
           grep -h 'the first install used at most' "$RUNNER_TEMP/boot-logs/console.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
+        # Logs alone: GitHub not taking them says nothing of what was tested.
+        continue-on-error: true
         with:
           name: first-install-${{ matrix.fault }}
           path: ${{ runner.temp }}/boot-logs
@@ -633,6 +639,8 @@ jobs:
           cat "$RUNNER_TEMP/boot-logs/result" "$RUNNER_TEMP/boot-logs/back.result" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         if: always()
+        # Logs alone: GitHub not taking them says nothing of what was tested.
+        continue-on-error: true
         with:
           name: migrate-logs
           path: ${{ runner.temp }}/boot-logs

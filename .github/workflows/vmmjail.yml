@@ -131,6 +131,8 @@ jobs:
         run: cargo test --locked --no-fail-fast -p skein-vmmjail -- --include-ignored --skip libkrun_boots_in_the_jail
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
+        # Logs alone: GitHub not taking them says nothing of what was tested.
+        continue-on-error: true
         with:
           name: seccomp-trace
           path: ${{ runner.temp }}/derive/trace
