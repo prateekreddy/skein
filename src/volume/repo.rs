@@ -908,6 +908,48 @@ fn cannot_land(id: &str, boxes: &[String], their_root: &str) -> Option<String> {
     })
 }
 
+/// Why the row `note` brings can never be a repo's here: its store is not the one skein makes for
+/// that repo, which goes with it, or its address is a path, which was one on the machine it left.
+fn row_cannot_land(note: &RepoNote) -> Option<String> {
+    let id = &note.row.id;
+    let own = below(&note.row.store, &note.home).and_then(|rest| {
+        let name = rest.strip_prefix(&format!("/repos/{id}/store/"))?;
+        (!name.contains('/') && !matches!(name, "" | "." | "..")).then_some(())
+    });
+    if own.is_none() {
+        return Some(format!(
+            "{id}'s store is said to be at {:?}, which is not where skein keeps the store of {id}.",
+            plain(&note.row.store)
+        ));
+    }
+    let source = note.row.source.trim();
+    let path = !note.row.machine_only && !source.is_empty() && !crate::repos::is_address(source);
+    path.then(|| {
+        format!(
+            "{id} is said to come from {:?}, which is not a repository's address, so nothing here \
+             could fetch it. Remove it there and add it by its https:// address, then move it.",
+            plain(source)
+        )
+    })
+}
+
+/// Why a directory of repo `row`'s that skein mounts or runs git in is not one here: a link in its
+/// place would be another's.
+fn not_its_own_dir(row: &Repo, import: &Import) -> Option<String> {
+    let own = crate::state::home::repo(&import.home, &import.id);
+    let store = crate::state::home::repo_store(&import.home, &import.id);
+    let mirror = crate::state::home::repo_mirror(&import.home, &import.id);
+    let master = crate::state::home::repo_master(&import.home, &import.id);
+    let data = Path::new(&row.store)
+        .file_name()
+        .map(|name| store.join(name));
+    [Some(own), Some(store), data, Some(mirror), Some(master)]
+        .into_iter()
+        .flatten()
+        .find(|at| fs::symlink_metadata(at).is_ok() && !real_dir(at))
+        .map(|at| format!("{} is not a directory", plain(&at.to_string_lossy())))
+}
+
 /// What of repo `id` or its boxes is already on this machine, said as the refusal says it.
 fn already_here(import: &Import) -> Vec<String> {
     let mut paths: Vec<PathBuf> = import
@@ -1174,7 +1216,9 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
             plain(&id)
         ));
     }
-    if let Some(why) = cannot_land(&id, &note.boxes, &note.fleet_root) {
+    if let Some(why) =
+        cannot_land(&id, &note.boxes, &note.fleet_root).or_else(|| row_cannot_land(&note))
+    {
         return Err(format!("{file}: {why} Nothing was imported."));
     }
     let import = Import::here(&id, &note.boxes);
@@ -1542,10 +1586,15 @@ fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
 
 /// **Check the copy here before it is registered** (`docs/designs/move-a-repo.md` §6): every unit
 /// was checked by its hash as it landed; then every object of the mirror, which is skein's own
-/// repository, read by git, and every box's branch heads against those the bundle recorded. Answers what was
+/// repository and is made so first ([`crate::repos::settle_arrived_mirror`]), read by git, and every
+/// box's branch heads against those the bundle recorded. Answers what was
 /// checked, as the import's report says it.
 fn check_copy(note: &RepoNote, import: &Import) -> Result<String, String> {
     let mirror = crate::state::home::repo_mirror(&import.home, &import.id);
+    if let Some(why) = not_its_own_dir(&note.row, import) {
+        return Err(why);
+    }
+    crate::repos::settle_arrived_mirror(&note.row, &mirror)?;
     let fsck = if mirror.join("HEAD").is_file() && mirror.join("objects").is_dir() {
         // Every object its refs reach, read and hashed. Not `git fsck`, which also fails a commit
         // of long ago that was written badly, though git clones and fetches it (SKEIN-2159).

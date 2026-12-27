@@ -30,6 +30,7 @@ impl Vm {
             ("/boxes/.skein", "boxes/.skein"),
             ("/var/tmp", "tmp"),
             ("/proc/cmdline", "cmdline"),
+            ("/dev/disk/by-id", "disks"),
         ] {
             assert!(text.contains(from), "{from}");
             text = text.replace(from, &top.join(to).display().to_string());
@@ -151,6 +152,54 @@ fn a_move_that_cannot_be_received_says_so() {
     let (out, said) = vm.boot();
     assert!(!out.status.success(), "{said}");
     assert_eq!(vm.read("status"), "1\n", "{said}");
+}
+
+/// **Nothing is installed, received or opened where the disk of the boxes is attached and not
+/// mounted**, and the console says so in the two lines the host's wait and status read. Mounted, or
+/// with no such disk at all, the boot goes on.
+///
+/// What would make it fail: the mount not asked for, which installs a new, empty skein beside the
+/// disk; asked for after the move or the door.
+#[test]
+fn nothing_is_installed_where_the_disk_of_the_boxes_is_not_mounted() {
+    let vm = Vm::new(
+        "unmounted",
+        "skein.source=https://127.0.0.1/skein.git skein.move=1",
+    );
+    vm.script(
+        "bin/git",
+        &format!("touch {}/cloned; exit 1", vm.top.display()),
+    );
+    vm.script("boxes/.skein/skein", "echo received");
+    fs::write(vm.moving("move.bundle"), "the boxes\n").unwrap();
+    fs::create_dir_all(vm.top.join("disks")).unwrap();
+    let disk = vm.top.join("disks/virtio-skein-boxes");
+    fs::write(&disk, "").unwrap();
+    vm.script("bin/mountpoint", "[ \"$*\" != '-q /boxes' ]");
+    let (out, said) = vm.boot();
+    assert!(!out.status.success(), "{said}");
+    for line in [
+        "skein-cockpit: the first install stopped: the disk that holds your boxes",
+        "skein-cockpit: to go on: skein-fleet stop",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+    assert_eq!(vm.read("status"), "", "a move was received: {said}");
+    for made in ["cloned", "opened"] {
+        assert!(!vm.top.join(made).exists(), "{made}: {said}");
+    }
+
+    fs::remove_file(vm.moving("move.bundle")).unwrap();
+    for (what, mounts) in [("no disk", "exit 1"), ("mounted", "exit 0")] {
+        vm.script("bin/mountpoint", mounts);
+        match what {
+            "no disk" => fs::remove_file(&disk).unwrap(),
+            _ => fs::write(&disk, "").unwrap(),
+        }
+        let (_, said) = vm.boot();
+        assert!(vm.top.join("opened").exists(), "{what}: {said}");
+        fs::remove_file(vm.top.join("opened")).unwrap();
+    }
 }
 
 /// **A first install that waits for the network says so more often than the host's wait gives up on a

@@ -270,8 +270,11 @@ fn private_covers(of: &CoverOf) -> Vec<Wall> {
             vec![Check::Dir(fleet_private)],
         ));
     }
-    if plain(of.state) {
-        let home_private = format!("{}/private", dirname(&dirname(of.state)));
+    if !of.state.is_empty() {
+        // However the home is written, an empty step or a `.` in it left out.
+        let home = dirname(&dirname(of.state));
+        let home: std::path::PathBuf = std::path::Path::new(&home).components().collect();
+        let home_private = format!("{}/private", home.display());
         walls.push(wall(
             Mount::Tmpfs(home_private.clone()),
             vec![Check::Dir(home_private)],
@@ -891,8 +894,12 @@ pub fn render_walls(walls: &[Wall]) -> String {
             Mount::RoBind { from, to } => ("ro-bind", from, to),
             Mount::Bind { from, to } => ("bind", from, to),
         };
-        let fits =
-            renderable(from) && renderable(to) && w.when.iter().all(|c| renderable(c.rendered().1));
+        // A cover at a path that is not whole, or climbs, could land beside what it must cover.
+        let climbs = !to.starts_with('/') || to.split('/').any(|step| step == "..");
+        let fits = !(w.mount.covers() && climbs)
+            && renderable(from)
+            && renderable(to)
+            && w.when.iter().all(|c| renderable(c.rendered().1));
         if !fits {
             if w.mount.covers() {
                 out.push_str("refuse\ta path it must cover cannot be handed to the launcher\t-\n");
@@ -1420,6 +1427,39 @@ mod tests {
         assert!(unmatched
             .iter()
             .all(|w| !w.mount.at().starts_with("/host/.skein/repos")));
+    }
+
+    /// **`private/` is covered however skein's home is written, and a cover at a path that climbs or
+    /// is not whole stops the start.**
+    ///
+    /// What would make it fail: the cover left out for a home with an empty step or a `.` in it.
+    #[test]
+    fn private_is_covered_however_the_home_is_written() {
+        let walls = |state: &str| {
+            cover(&CoverOf {
+                privileged: true,
+                state,
+                ..covered(MOUNTS, STORE, MASTER)
+            })
+        };
+        for home in [
+            "/host/.skein",
+            "/host//.skein",
+            "/host/./.skein",
+            "/host/.skein/",
+        ] {
+            let state = crate::state::boxes::of_box(std::path::Path::new(home), "web-one");
+            let walls = walls(&state.to_string_lossy());
+            let private = Mount::Tmpfs("/host/.skein/private".into());
+            assert!(
+                walls.iter().any(|w| w.mount == private),
+                "{home}: {walls:?}"
+            );
+            assert!(!render_walls(&walls).contains("refuse"), "{home}");
+        }
+        for state in ["/host/../x/boxes/web-one", "host/.skein/boxes/web-one"] {
+            assert!(render_walls(&walls(state)).contains("refuse"), "{state}");
+        }
     }
 
     /// **The covers past the fleet's own paths (slice 8b): `/run`, the shell-environment file, the

@@ -89,6 +89,7 @@ allowed sh -c 'echo -500 > /proc/4242/oom_score_adj'
 # src/package-install.sh, and its copy in bootstrap.sh
 allowed fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock
 allowed apt-get update -qq
+allowed dpkg --configure -a
 allowed apt-get install -y -qq tmux
 allowed apt-get install -y -qq libnss3 g++ build-essential python3.13
 # src/fleet/quota.rs: `limit` (the rule in skein-quota)
@@ -110,6 +111,7 @@ sleep 300 & pid=$!
 ran "kill -KILL -- $pid" sudo -n kill -KILL -- "$pid"
 wait "$pid" 2>/dev/null; [ $? -eq 137 ] || { echo "the sleep was not killed"; bad=1; }
 ran "apt-get update -qq" sudo -n apt-get update -qq
+ran "dpkg --configure -a" sudo -n dpkg --configure -a
 ran "apt-get install -y -qq hello" sudo -n apt-get install -y -qq hello
 hello >/dev/null || { echo "hello is not installed"; bad=1; }
 

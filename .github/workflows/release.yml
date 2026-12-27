@@ -6,6 +6,10 @@ name: release
 # them, the fleet's own release (fleet-release.yml): what `skein-fleet install` fetches, for Linux
 # and Apple silicon hosts. Nothing is published to crates.io; see "Releases" in CONTRIBUTING.md.
 #
+# A tag with a suffix (`v0.3.0-rc.1`, the same in Cargo.toml) is a test version: its release is
+# marked a prerelease, which GitHub never serves as the latest, and its install.sh fetches from that
+# release itself. Everybody else's install goes on fetching the latest.
+#
 # Nothing here pushes a tag. Cutting one is the owner's decision; this workflow is what happens
 # after it.
 
@@ -91,12 +95,12 @@ jobs:
           if-no-files-found: error
 
   # The fleet's release, which `skein-fleet install` fetches from releases/latest/download
-  # (krunboot/install/skein-fleet), built by the same jobs install.yml runs on every push.
+  # (krunboot/install/skein-fleet), or a test version's from its own tag, built by the same jobs install.yml runs on every push.
   fleet:
     needs: gates
     uses: ./.github/workflows/fleet-release.yml
     with:
-      url: https://github.com/${{ github.repository }}/releases/latest/download
+      url: https://github.com/${{ github.repository }}/releases/${{ contains(github.ref_name, '-') && format('download/{0}', github.ref_name) || 'latest/download' }}
       version: ${{ github.ref_name }}
 
   publish:
@@ -128,15 +132,18 @@ jobs:
       # `tests/platform_gates.rs` runs this block against a stub `gh`, both ways.
       - run: |
           ls -l dist
+          # A test version: never the latest, which is what an install fetches.
+          case "$GITHUB_REF_NAME" in *-*) test=--prerelease ;; *) test= ;; esac
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
             echo "release $GITHUB_REF_NAME already exists: uploading into it, title and notes untouched"
+            [ -z "$test" ] || gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" $test
             gh release upload "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
+              --verify-tag $test \
               --title "skein $GITHUB_REF_NAME" \
               --generate-notes
           fi

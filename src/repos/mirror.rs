@@ -273,6 +273,95 @@ fn clear_part_made_mirror(left: &Path) -> Result<(), String> {
     }
 }
 
+/// **Make the mirror that came with a moved repo the one skein makes here**: its config is written
+/// new, with where `repo` comes from as its origin, and it has no hooks and names no other
+/// repository. skein runs git in a mirror, and git does what the repository it is run in says. Kept
+/// from the config that came is how the objects and refs are written, without which git cannot read
+/// them. No mirror is nothing to do: the first box start clones one.
+pub(crate) fn settle_arrived_mirror(repo: &Repo, mirror: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(mirror).is_err() {
+        return Ok(());
+    }
+    if let Some(link) = first_link(mirror)? {
+        return Err(format!(
+            "its mirror has a link in it, {}, and one skein made has none",
+            link.display()
+        ));
+    }
+    // state-paths: the git config of a mirror, not the home's settings
+    let config = mirror.join("config");
+    let came = fs::read_to_string(&config).unwrap_or_default();
+    let mut formats = Vec::new();
+    crate::boxgit::edit_config(&came, |c| {
+        for (key, known) in [
+            ("extensions.objectformat", ["sha1", "sha256"]),
+            ("extensions.refstorage", ["files", "reftable"]),
+        ] {
+            let value = c.get(&["--get", key]);
+            if known.contains(&value.as_str()) {
+                formats.push((key, value));
+            }
+        }
+        false
+    });
+    let origin = repo_origin_url(repo);
+    let version = if formats.is_empty() { "0" } else { "1" };
+    let new = crate::boxgit::edit_config("", |c| {
+        let mut values = vec![
+            ("core.repositoryformatversion", version),
+            ("core.filemode", "true"),
+            ("core.bare", "true"),
+        ];
+        values.extend(formats.iter().map(|(key, value)| (*key, value.as_str())));
+        if let Some(origin) = &origin {
+            values.extend([
+                ("remote.origin.url", origin.as_str()),
+                ("remote.origin.fetch", "+refs/*:refs/*"),
+                ("remote.origin.mirror", "true"),
+            ]);
+        }
+        values.iter().all(|(key, value)| c.set(&[key, value]))
+    })
+    .ok_or("its mirror's git config could not be written")?;
+    for other in [
+        "hooks",
+        "commondir",
+        "config.worktree",
+        "objects/info/alternates",
+        "objects/info/http-alternates",
+    ] {
+        let at = mirror.join(other);
+        let gone = match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&at),
+            Ok(_) => fs::remove_file(&at),
+            Err(_) => Ok(()),
+        };
+        gone.map_err(|e| format!("removing {}: {e}", at.display()))?;
+    }
+    crate::util::write_atomic(&config, mirror, new.as_bytes())
+}
+
+/// The first link under `dir`, however deep.
+fn first_link(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let failed = |e: std::io::Error| format!("reading {}: {e}", dir.display());
+    if fs::symlink_metadata(dir).map_err(failed)?.is_symlink() {
+        return Ok(Some(dir.to_path_buf()));
+    }
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let kind = entry.file_type().map_err(failed)?;
+        if kind.is_symlink() {
+            return Ok(Some(entry.path()));
+        }
+        if kind.is_dir() {
+            if let Some(link) = first_link(&entry.path())? {
+                return Ok(Some(link));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Fetch the mirror from its origin, pruning **branches and tags** the origin no longer has.
 ///
 /// `--prune` matters more here than in a checkout: a mirror keeps every branch, so without it a

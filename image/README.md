@@ -118,7 +118,7 @@ sudo in a fleet, each with its arguments held by a regular expression to the sha
 | skein's cgroups: make, write, kill, remove | `src/box-session.sh`, `fleet::apply_box_limits`, `fleet::box_cgroup_kill`, `src/sandbox.rs`'s destroy script, `jobs::cgroup`, `src/place/argv.rs`, `skein doctor` | `mkdir`, `rmdir`, `tee` and nine fixed `sh -c` scripts, every path under `/sys/fs/cgroup/skein` |
 | a job's process skein may not signal | `jobs::kill_pid` | `kill -KILL -- <pid>` |
 | rootless dockerd's and containerd's OOM score | `dockerd::shield` | `sh -c 'echo -500 > /proc/<pid>/oom_score_adj'`, that value only |
-| packages | `src/package-install.sh` and bootstrap.sh's copy | `fuser` on apt's two locks, `apt-get update -qq`, `apt-get install -y -qq <names>` |
+| packages | `src/package-install.sh` and bootstrap.sh's copy | `fuser` on apt's two locks, `apt-get update -qq`, `dpkg --configure -a`, `apt-get install -y -qq <names>` |
 | a box's disk limit | `src/fleet/quota.rs` | `setquota -P … /boxes` (`skein-quota`) |
 
 Read from every `sudo` in `src/`, `image/` and `bootstrap.sh` (`git grep -n -w sudo -- src image
