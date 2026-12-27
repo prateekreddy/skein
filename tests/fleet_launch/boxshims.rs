@@ -263,7 +263,7 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
         "the agent was not told where the ask went, or that retrying is pointless: {said}"
     );
     assert!(
-        said.contains("this box's GitHub helper hands its token only to this box's own repository"),
+        said.contains("this box's GitHub helper hands a token to push with only to this box's own repository"),
         "the refusal must describe where the helper hands the token: {said}"
     );
 

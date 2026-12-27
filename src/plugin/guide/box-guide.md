@@ -11,8 +11,8 @@ search first.
 - Other repos' boxes are hidden, and `${SKEIN_FLEET_ROOT:-/boxes}/.skein` is read-only. For what is
   behind a wall, ask the owner with `skein_ask_person`.
 - `sudo` does not work. Ask for a system package or library with `skein_request_package`.
-- Push only this box's repo; for another, ask with `skein_request_write` (`reading_only` true when
-  fetching is enough, as for a private submodule), and for more disk with `skein_request_disk`.
+- Push only this box's repo; for another, ask with `skein_request_write` (`reading_only` to
+  fetch, never push), and for more disk with `skein_request_disk`.
 - Boxes share one Docker daemon: `docker` refuses to stop, remove or prune another box's
   containers; ask the owner before running the override it prints.
 
