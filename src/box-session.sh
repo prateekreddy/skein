@@ -152,7 +152,7 @@ unset SKEIN_FLEET_LIMITS
 # then execs this file, in the same process, with those directories open and their numbers in
 # `SKEIN_BOX_HELD`, which `--bwrap` below reads.
 #
-# What this file runs last, in place of bwrap: the `skein` that held those descriptors.
+# What this file runs last, which runs bwrap: the `skein` that held those descriptors.
 skein_exec="${SKEIN_BOX_EXEC-}"
 unset SKEIN_BOX_EXEC
 if [ ! -x "$skein_exec" ]; then
@@ -233,9 +233,9 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
 printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
-# bwrap is exec'd by `skein box-start --bwrap`, which builds the mount list, puts the wall that keeps
+# bwrap is run by `skein box-start --bwrap`, which builds the mount list, puts the wall that keeps
 # the box's signals in behind it, and has it run the box's session (`fleet::boxstart::exec_bwrap`,
-# `fleet::boxsession`). The same process: the descriptors are still open, and the pid skein started
-# is bwrap's. So this file is what a start does to cgroups, and nothing else.
+# `fleet::boxsession`). The same process as this one: the descriptors are still open, and it waits for
+# bwrap. So this file is what a start does to cgroups, and nothing else.
 exec "$skein_exec" box-start --bwrap "$box" "$root" "$state" "$pidfile" "$session" \
   -- "$@"

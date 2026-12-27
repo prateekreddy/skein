@@ -17,7 +17,7 @@ use super::*;
 /// is that skein's own idea of its argv is not the authority on what those mounts mean.
 fn own_binds(
     own: &skein::fleet::binds::Own,
-    can_overlay: &dyn Fn(&str) -> bool,
+    can_overlay: &dyn Fn(&str) -> Result<(), String>,
 ) -> (Vec<String>, String) {
     let mut said = String::new();
     let words = skein::fleet::binds::own_binds(own, can_overlay, &mut |line| {
@@ -71,7 +71,7 @@ impl Homes {
         box_name: &str,
         probe: &str,
         rewrite: &dyn Fn(Vec<String>) -> Vec<String>,
-        can_overlay: &dyn Fn(&str) -> bool,
+        can_overlay: &dyn Fn(&str) -> Result<(), String>,
     ) -> String {
         let box_home = self.dir.join(box_name);
         fs::create_dir_all(box_home.join(".local/state")).unwrap();
@@ -167,7 +167,9 @@ fn a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_sh
          printf 'state %s\\n' \"$(echo mine > \"$HOME/.local/state/skein-test-stamp\" 2>/dev/null \
            && echo wrote || echo no)\"\n"
     );
-    let seen = f.start_probed("box-a", &probe, &|w| w, &|_| false);
+    let seen = f.start_probed("box-a", &probe, &|w| w, &|_| {
+        Err("bwrap: Unknown option --overlay-src".into())
+    });
     assert_eq!(
         answer(&seen, "ran"),
         "shared",

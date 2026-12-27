@@ -5,7 +5,7 @@
 //! with the ssh-agent's cover among them, each built from what was checked or held before it, in the
 //! order bwrap is given them.
 //!
-//! `skein box-start --bwrap` runs them all and execs bwrap (`fleet::boxstart`): [`own_binds`], the
+//! `skein box-start --bwrap` runs them all and then bwrap (`fleet::boxstart`): [`own_binds`], the
 //! sudo shim (`sudo_binds`), the walls ([`wall_binds`]), what the repo and the fleet give
 //! (`fleet_binds`), and the command shims (`command_binds`).
 //!
@@ -186,24 +186,48 @@ pub struct Own<'a> {
     pub vartmp_fd: Option<i32>,
 }
 
-/// Whether bwrap here can put a writable layer over `at`: asked by making exactly that mount.
-pub fn overlay_probe(at: &str) -> bool {
-    std::process::Command::new("bwrap")
-        .args([
-            "--dev-bind",
-            "/",
-            "/",
-            "--overlay-src",
-            at,
-            "--tmp-overlay",
-            at,
-            "--",
-            "/bin/true",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// Whether bwrap here can put a writable layer over `at`: asked by making exactly that mount. What
+/// bwrap said when it cannot.
+pub fn overlay_probe(at: &str) -> Result<(), String> {
+    let args = [
+        "--dev-bind",
+        "/",
+        "/",
+        "--overlay-src",
+        at,
+        "--tmp-overlay",
+        at,
+        "--",
+        "/bin/true",
+    ]
+    .map(str::to_string);
+    let quiet = |bwrap: &mut std::process::Command| {
+        bwrap.stdout(std::process::Stdio::null());
+    };
+    match super::bwraprun::run(&args, &quiet) {
+        Err(e) => Err(format!("bwrap did not run ({e})")),
+        Ok(ended) if ended.status.success() => Ok(()),
+        Ok(ended) if ended.said.trim().is_empty() => Err(format!("bwrap: {}", ended.status)),
+        Ok(ended) => Err(ended.said.trim().to_string()),
+    }
+}
+
+/// What gets `~/<rel>` its writable layer back, by what bwrap `said` of it. Nothing for words that
+/// name no cause known here.
+fn overlay_cure(rel: &str, said: &str) -> String {
+    if super::bwraprun::mount_went_away(said) {
+        format!(
+            " A mount in the sandbox went away each of the {} times skein tried, while bwrap was \
+             copying the sandbox's mounts. Restarting the box tries again.",
+            super::bwraprun::TRIES
+        )
+    } else if said.contains("Unknown option --overlay-src") {
+        " bubblewrap 0.10 or newer is what gets the writable layer back.".to_string()
+    } else if said.contains("Can't make overlay mount on") && said.ends_with(": Invalid argument") {
+        format!(" A mount point under ~/{rel} is one cause of that.")
+    } else {
+        String::new()
+    }
 }
 
 // The reasons for each of these, moved here from the launcher with the sections themselves
@@ -404,10 +428,11 @@ pub fn make_project_history(box_name: &str, state: &str) -> Result<(), String> {
 /// box's start fails with.
 pub fn own_binds(
     o: &Own,
-    can_overlay: &dyn Fn(&str) -> bool,
+    can_overlay: &dyn Fn(&str) -> Result<(), String>,
     tell: &mut dyn FnMut(&str),
 ) -> Result<Vec<String>, String> {
     let (b, home) = (o.box_name, o.home);
+    let mut refused = Vec::new();
     let overlays: Vec<Overlay> = OVERLAY_PATHS
         .iter()
         .map(|rel| {
@@ -416,17 +441,20 @@ pub fn own_binds(
             Overlay {
                 rel,
                 there,
-                writable: there && can_overlay(&at),
+                writable: there
+                    && can_overlay(&at)
+                        .map_err(|why| refused.push((*rel, why)))
+                        .is_ok(),
             }
         })
         .collect();
     let read_only = read_only(&overlays);
-    for rel in &read_only {
+    for (rel, why) in &refused {
         tell(&format!(
-            "skein: bwrap here cannot overlay ~/{rel}, so it is READ-ONLY in {b} rather than \
-             copy-on-write — every tool is still there, but nothing inside the box can install into \
-             it. bubblewrap 0.10 or newer, and a ~/{rel} with no mount points under it, is what gets \
-             the writable upper layer back."
+            "skein: bwrap could not put a writable layer over ~/{rel}, so it is READ-ONLY in {b}: \
+             every tool is still there, but nothing inside the box can install into it. What it \
+             said: {why}.{}",
+            overlay_cure(rel, why)
         ));
     }
     let state_at = format!("{home}/{OWN_STATE}");
@@ -1416,8 +1444,9 @@ mod tests {
                 state_fd: 12,
                 vartmp_fd: Some(13),
             };
+            let can = |_: &str| writable.then_some(()).ok_or("bwrap: no".to_string());
             let mut said = Vec::new();
-            let words = own_binds(&own, &|_| writable, &mut |s| said.push(s.to_string())).unwrap();
+            let words = own_binds(&own, &can, &mut |s| said.push(s.to_string())).unwrap();
             let local = format!("{home}/.local");
             let want = if writable {
                 vec![
@@ -1445,11 +1474,57 @@ mod tests {
                 vartmp_fd: None,
                 ..own.clone()
             };
-            let why = own_binds(&unheld, &|_| writable, &mut |_| {}).unwrap_err();
+            let why = own_binds(&unheld, &can, &mut |_| {}).unwrap_err();
             assert_eq!(
                 why,
                 "skein: web-main cannot start: its /var/tmp was not held by skein box-start"
             );
+        }
+    }
+
+    /// **A box whose `~/.local` is read-only is told what bwrap said, and only a cause that is in
+    /// it** (SKEIN-2139).
+    ///
+    /// What makes it fail: bwrap's words left out, or one cause named for another's words. The last
+    /// words are nobody's, so nothing is named for them.
+    #[test]
+    fn a_read_only_local_is_blamed_on_what_bwrap_said() {
+        let causes = [
+            (
+                "bwrap: Can't bind mount /oldroot/ on /newroot/: Unable to apply mount flags: \
+                 remount \"/newroot/mnt/x\": Invalid argument",
+                "went away each of the 5 times",
+            ),
+            (
+                "bwrap: Unknown option --overlay-src",
+                "bubblewrap 0.10 or newer",
+            ),
+            (
+                "bwrap: Can't make overlay mount on /newroot/h/.local with options \
+                 lowerdir=/oldroot/h/.local,userxattr: Invalid argument",
+                "A mount point under ~/.local",
+            ),
+            ("bwrap: Creating new namespace failed: No space left", ""),
+        ];
+        for (said, cause) in causes {
+            let dir = crate::testutil::tempdir();
+            let (home, state) = (dir.join("home"), dir.join("state"));
+            std::fs::create_dir_all(home.join(".local")).unwrap();
+            let own = Own {
+                box_name: "web-main",
+                home: home.to_str().unwrap(),
+                root: "/boxes/web-main",
+                state: state.to_str().unwrap(),
+                home_fd: 11,
+                state_fd: 12,
+                vartmp_fd: Some(13),
+            };
+            let mut told = String::new();
+            own_binds(&own, &|_| Err(said.into()), &mut |s| told.push_str(s)).unwrap();
+            assert!(told.contains(said), "bwrap's words are not told: {told}");
+            for (_, other) in causes.iter().filter(|(_, c)| !c.is_empty()) {
+                assert_eq!(told.contains(other), *other == cause, "{said}: {told}");
+            }
         }
     }
 
