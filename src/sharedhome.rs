@@ -81,7 +81,9 @@ trap 'rm -rf "$stage"' EXIT
 warnings="$stage/.tar-warnings"
 
 # `--ignore-failed-read` skips only source entries tar cannot stat/read. Capture every warning so the
-# import is explicitly best-effort rather than silently claiming parity with the old home.
+# import is explicitly best-effort rather than silently claiming parity with the old home. It exits 1
+# when a file changed while it was read, which is a warning too; past that the copy is not whole.
+copied=0
 tar -C "$HOME" -cf - --ignore-failed-read \
   --exclude='*/.*' \
   --exclude='*/node_modules' --exclude='*/node_modules/*' \
@@ -95,7 +97,8 @@ tar -C "$HOME" -cf - --ignore-failed-read \
   --exclude='*/secrets' --exclude='*/secrets/*' --exclude='*/secrets.*' \
   --exclude='*/auth.json' --exclude='*/token.json' \
   --exclude='*/id_rsa*' --exclude='*/id_ed25519*' --exclude='*.pem' --exclude='*.key' \
-  -- "$@" 2>"$warnings" | tar -C "$stage" -xf -
+  -- "$@" 2>"$warnings" | tar -C "$stage" -xf - || copied=$?
+[ "$copied" -le 1 ] || { cat "$warnings" >&2; echo 'the copy stopped part-way, so nothing was imported' >&2; exit 1; }
 
 imported_list="$stage/.imported"
 : >"$imported_list"
@@ -211,6 +214,62 @@ mod tests {
     use std::env;
     use std::fs;
     use std::process::Command;
+
+    /// **A file that changed while it was copied is a warning, and a copy that stopped says why**
+    /// (SKEIN-2170). `tar` exits 1 for the first and 2 for the second.
+    ///
+    /// What makes it fail: the script ended by `tar`'s status, which takes its messages with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_import_of_a_file_that_is_being_written_lands_and_a_broken_one_says_why() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", dir.join("skein-home"));
+        let (work, store, home) = (dir.join("work"), dir.join("store"), dir.join("home"));
+        ensure_store(&store).unwrap();
+        fs::create_dir_all(work.join(".claude")).unwrap();
+        symlink(store.join("skein"), work.join(".claude/skein")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        // The real `tar`, which says a file changed and ends with `$TAR_ENDS` when it reads.
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            bin.join("tar"),
+            "#!/bin/sh\nPATH=${PATH#*:}\ntar \"$@\" || exit\ncase \" $* \" in *' -cf '*) \
+             echo 'tar: notes: file changed as we read it' >&2; exit $TAR_ENDS;; esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("tar"), fs::Permissions::from_mode(0o755)).unwrap();
+        let import = |name: &str, ends: &str| {
+            fs::write(home.join(name), "kept").unwrap();
+            Command::new("bash")
+                .args(["-c", &import_script(&[name.to_string()])])
+                .current_dir(&work)
+                .env("HOME", &home)
+                .env("TAR_ENDS", ends)
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), env::var("PATH").unwrap()),
+                )
+                .output()
+                .unwrap()
+        };
+        let changed = import("notes", "1");
+        assert!(changed.status.success(), "{changed:?}");
+        assert!(String::from_utf8_lossy(&changed.stdout).contains("file changed as we read it"));
+        let landed = crate::kit::shared_home_dir(&store).join("notes");
+        assert_eq!(fs::read_to_string(landed).unwrap(), "kept");
+
+        let broken = import("other", "2");
+        assert!(!broken.status.success(), "{broken:?}");
+        let why = String::from_utf8_lossy(&broken.stderr).into_owned();
+        assert!(
+            why.contains("file changed as we read it") && why.contains("nothing was imported"),
+            "no reason given: {why:?}"
+        );
+    }
 
     /// Linux only: the inventory and import shells use `sort -z` and `tar --ignore-failed-read`,
     /// both GNU-only and both deliberate — they run in a box, where that is the userland.
