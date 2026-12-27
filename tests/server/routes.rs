@@ -753,9 +753,9 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
 /// not be** (SKEIN-1278).
 ///
 /// Run behind the reply, the withdrawal would throw away everything it said, and "Forget" would read
-/// as done while a box could still hold the token. Here one box's token directory is a symbolic link, which `withdraw_now`
-/// refuses to write through or empty and says so; that sentence has to be in the reply, under the
-/// box's name.
+/// as done while a box could still hold the token. Here one box's token directory is a symbolic
+/// link, which `withdraw_now` refuses to write through or empty and says so; that sentence has to be
+/// in the reply, under the box's name.
 ///
 /// What makes this fail: putting the withdrawal back behind the reply (`tokio::spawn_blocking`
 /// without waiting) — the reply is then a bare 204 with no `problems` — or dropping the box name
@@ -840,6 +840,97 @@ fn a_box_of_thing(tag: &str, archived: bool) -> (Scratch, PathBuf) {
     let tokens = home.to_path_buf().join("boxes/thing-held/git-tokens");
     std::fs::create_dir_all(&tokens).unwrap();
     (home, tokens)
+}
+
+/// **A forgotten token is out of the boxes when the route answers, while GitHub answers nothing**:
+/// removed with its entry, or by an empty token in its place. The server's first token pass is asking
+/// GitHub all the while, and is not waited for.
+///
+/// What makes this fail: either route answering before it takes the token back, or doing that with a
+/// refresh, which waits for GitHub.
+#[test]
+fn a_forgotten_token_is_out_of_the_boxes_whatever_github_answers() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, tokens) = a_box_of_thing("forget-silent", false);
+    let secret = |path: PathBuf, id: &str| {
+        std::fs::write(&path, format!("skein-test-{id}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{
+            "id": "thing",
+            "source": "https://github.com/acme/thing.git",
+            "store": home.join("repos/thing/store/.claude").to_string_lossy(),
+            "identity": "me",
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"own","label":"own","repos":["acme/thing"]},
+            {"id":"two","label":"two","repos":["acme/two"]},
+            {"id":"reads","label":"reads","repos":["acme/lib"],"reads_only":true}]}]}"#,
+    )
+    .unwrap();
+    // The one to read is asked about at GitHub before it is placed, which holds the first pass.
+    std::fs::write(
+        home.join("git-grants.json"),
+        br#"[{"box":"thing-held","repo":"acme/two","expires":""},
+             {"made":"reads-only","reads":{"box":"thing-held","repo":"acme/lib","expires":""}}]"#,
+    )
+    .unwrap();
+    let pats = home.join("private/github-pats");
+    std::fs::create_dir_all(&pats).unwrap();
+    for id in ["own", "two", "reads"] {
+        secret(pats.join(id), id);
+    }
+    // Takes every connection, by its backlog, and never answers one.
+    let github = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env(
+                "SKEIN_GITHUB_API",
+                format!("http://{}", github.local_addr().unwrap()),
+            )
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    secret(tokens.join("acme%2Fthing"), "own");
+    secret(tokens.join("acme%2Ftwo"), "two");
+
+    let began = Instant::now();
+    let raw = format!(
+        "DELETE /api/fleet/git-credentials/own HTTP/1.1\r\nHost: {addr}\r\n\
+         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 14\r\n\r\n{{\"name\":\"own\"}}"
+    );
+    let (st, body) = send(&addr, "DELETE a write token", raw.as_bytes());
+    assert_eq!(st, 200, "{body}");
+    assert!(!tokens.join("acme%2Fthing").exists(), "removed: {body}");
+    assert!(tokens.join("acme%2Ftwo").exists(), "and no other");
+    let (st, body) = http_post(
+        &addr,
+        "/api/fleet/git-credentials",
+        "Content-Type: application/json\r\n",
+        br#"{"id":"two","label":"two","repos":["acme/two"],"token":""}"#,
+    );
+    assert_eq!(st, 204, "{body}");
+    assert!(!tokens.join("acme%2Ftwo").exists(), "emptied: {body}");
+    // A question GitHub does not answer is given up after 15 s.
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_secs(15),
+        "waited for GitHub: {took:?}"
+    );
 }
 
 /// What a token pass can leave in a box: a write token for its own repository and for a granted
