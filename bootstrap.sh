@@ -14,6 +14,8 @@
 # It is also **the one implementation of the build**. The cockpit's Update button runs all of this
 # same file (`fleet::build_script_for_update`), so an upgrade from the cockpit and a first install
 # cannot come out differently — a second copy in Rust would be right on the day it was written.
+# The button starts the copy the running server was built with, which hands over to the fetched
+# version's own as soon as that is here ("the fetched version's own script", below).
 #
 # ## Why the toolchain is not the sandbox's own
 #
@@ -71,10 +73,16 @@ from="${SKEIN_BOOTSTRAP_FROM:-}"
 if [ "$from" = update ]; then
   what=update
   again="press Update skein again"
+  untouched="Nothing was installed: the skein that is running stays as it is."
 else
   what=install
   again="run bootstrap.sh again"
+  untouched="skein was not installed."
 fi
+
+# Whether an update's first script fetched the source and handed over to this one, the source's own.
+handed_over=''
+if [ "$from" = update ] && [ "${1:-}" = fetched ]; then handed_over=yes; fi
 
 say() { printf 'skein: %s\n' "$1" >&2; }
 
@@ -211,25 +219,30 @@ fi
 # the obvious home for this, but it runs from a skein binary — and a prerequisite of BUILDING that
 # binary cannot live behind it. Same shape as the fleet root above: the steps that come before there
 # is a skein are the ones this file has to own.
-need=''
-command -v cc      >/dev/null 2>&1 || need="$need build-essential"
-command -v git     >/dev/null 2>&1 || need="$need git"
+#
+# Each is `command:package`. A package the build cannot do without goes in `builds`, and the run ends
+# below, before anything is replaced, while its command is missing.
+builds='cc:build-essential git:git'
 # The supervisor the cockpit runs under is a tmux session, so this file runs `tmux` itself — which
 # the `shell` image does not have either. It got as far as a finished release build and then
 # `bash: line 227: tmux: command not found`, with the binary already installed and nothing serving
 # it.
-command -v tmux    >/dev/null 2>&1 || need="$need tmux"
+later='tmux:tmux'
 # Needed a few lines down to fetch rustup, and only then — but apt is one round trip and this is the
 # round trip.
-command -v curl    >/dev/null 2>&1 || need="$need curl"
+later="$later curl:curl"
 # The doorway is a python3 script. Not fatal here, because `SKEIN_BOOTSTRAP_STOP_AFTER=build` is a
 # real and complete use of this file that never runs it.
-command -v python3 >/dev/null 2>&1 || need="$need python3"
+later="$later python3:python3"
 # `jq` is the one package here this script never runs. It belongs to `ensure_substrate`, which
 # installs it when a box starts — but that is a round trip to apt in a few minutes' time, and this
 # is a round trip to apt now. Named here as a head start and nothing more: substrate keeps the list,
 # asks `command -v` the same way, and finding it already installed is the whole point.
-command -v jq      >/dev/null 2>&1 || need="$need jq"
+later="$later jq:jq"
+need=''
+for want in $builds $later; do
+  command -v "${want%%:*}" >/dev/null 2>&1 || need="$need ${want#*:}"
+done
 
 # >>> package-install.sh — a byte-for-byte copy of src/package-install.sh; edit that file, not this
 # skein's one apt install. Every place skein installs a package runs it: the fleet sandbox's
@@ -325,17 +338,24 @@ if [ -n "$need" ]; then
   }
 fi
 
-# Asked of the PATH, not of apt. `cc` and `git` only: they are what the lines below run, and the
-# other two are wanted later or not at all.
-missing=''
-for t in cc git; do
-  command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+# Asked of the PATH, not of apt. `builds` only: the others are wanted later or not at all.
+missing='' packages=''
+for want in $builds; do
+  command -v "${want%%:*}" >/dev/null 2>&1 && continue
+  missing="$missing ${want%%:*}"
+  packages="$packages ${want#*:}"
 done
 if [ -n "$missing" ]; then
   say "this sandbox image is missing$missing and apt could not install it"
-  say "cc is rustc's linker, so without it no Rust builds here at all — not skein's dependencies,"
-  say "not its build scripts. Try 'sudo apt-get update && sudo apt-get install -y build-essential'"
-  say "inside the sandbox to see what apt says."
+  case "$missing " in
+    *" cc "*)
+      say "cc is rustc's linker, so without it no Rust builds here at all — not skein's dependencies,"
+      say "not its build scripts."
+      ;;
+  esac
+  say "$untouched"
+  say "Try 'sudo apt-get update && sudo apt-get install -y$packages' inside the sandbox to see what"
+  say "apt says. Once that works, $again."
   exit 1
 fi
 
@@ -776,7 +796,9 @@ net_tries_left=0
 # whatever environment the server was started in. A variable set to nothing is a choice for the
 # branch, the remote's default, and none for the address.
 source_ref="$skein_dir/source-ref"
-if [ -d "$src/.git" ]; then
+if [ "$handed_over" = yes ]; then
+  : # The run that handed over to this one has fetched it, and recorded both.
+elif [ -d "$src/.git" ]; then
   if [ -z "${SKEIN_SOURCE_URL:-}" ]; then
     built_from=$(git -C "$src" config --get remote.origin.url 2>/dev/null || true)
     [ -z "$built_from" ] || url=$built_from
@@ -798,11 +820,30 @@ else
     source_git "$url" clone --depth 1 "$url" "$src"
   fi
 fi
-printf '%s\n' "$ref" > "$source_ref.new"
-mv "$source_ref.new" "$source_ref"
+if [ "$handed_over" != yes ]; then
+  printf '%s\n' "$ref" > "$source_ref.new"
+  mv "$source_ref.new" "$source_ref"
+fi
 # The record speaks from here on. A server started below would otherwise carry this run's values
 # for as long as it runs, past a later run given others.
 unset SKEIN_SOURCE_URL SKEIN_SOURCE_REF
+
+# ---- the fetched version's own script --------------------------------------------------------------
+
+# What a version needs to be built is in ITS bootstrap.sh: the packages above, the Rust below, the
+# steps after the build. The button runs the bytes the running server was built with, so a version
+# that needs one package more could never be built from it (SKEIN-2147). So the update goes on with
+# the fetched file, from its top and in this same process, before anything is built or replaced.
+# It is the same source the build below compiles and runs, by the same user, so it is trusted with
+# nothing new. A run by hand goes on with the file the person was given and could read.
+#
+# An argument and not a variable: a server started by a script that did not know the variable would
+# keep it, and no later update from that server would fetch. A script from before this one takes no
+# argument, and fetches again.
+if [ "$from" = update ] && [ "$handed_over" != yes ] && [ -f "$src/bootstrap.sh" ]; then
+  say "going on with the fetched version's own install script"
+  exec bash "$src/bootstrap.sh" fetched
+fi
 
 # ---- the Rust the source asks for ---------------------------------------------------------------
 
@@ -837,7 +878,12 @@ say "building skein and skein-server — minutes on a cold build, and that cost 
 # sibling of the running executable — "the two binaries are built and installed together" — and this
 # script built only the server, so the lookup found nothing, fell back to a bare `skein` that is on
 # no sandbox's PATH, and every box start died on `sh: skein: command not found`.
-cargo build --release --locked --manifest-path "$src/Cargo.toml" --bin skein-server --bin skein
+cargo build --release --locked --manifest-path "$src/Cargo.toml" --bin skein-server --bin skein || {
+  rc=$?
+  say "the build did not finish; the reason is above, in cargo's words. $untouched"
+  say "When that is put right, $again."
+  exit "$rc"
+}
 
 # ---- the release: each build in a directory of its own, and the one before it kept -------------
 #

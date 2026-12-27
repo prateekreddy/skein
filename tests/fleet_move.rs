@@ -1180,16 +1180,19 @@ impl Install {
             crate::common::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
         };
         // `git`: any call leaves a checkout carrying the doorway in `doorway.py` (the real one,
-        // unless a test changed it), and the two questions the script asks of it are answered
+        // unless a test changed it) and, when a test wrote one, the fetched version's own
+        // bootstrap.sh; and the two questions the script asks of it are answered
         // with the revision this run is "at".
         stub(
             "git",
             format!(
                 "mkdir -p '{src}/.git' '{src}/src'\n\
                  cat '{doorway}' > '{src}/src/server-doorway.py'\n\
+                 if [ -f '{script}' ]; then cat '{script}' > '{src}/bootstrap.sh'; fi\n\
                  case \"$*\" in *rev-parse*|*describe*) cat '{rev}' ;; esac\nexit 0",
                 src = src.display(),
                 doorway = root.join("doorway.py").display(),
+                script = root.join("fetched-bootstrap.sh").display(),
                 rev = root.join("rev").display(),
             ),
         );
@@ -3425,6 +3428,109 @@ fn the_update_button_ends_with_the_new_build_answering_over_a_doorway_that_ignor
             "pid {pid} of the stale supervisor is still running:\n{}",
             ran.log
         );
+    }
+}
+
+impl Install {
+    /// The version the next update fetches cannot be built without the command `new-linker`, which
+    /// its own bootstrap.sh installs and the running one has never heard of. `sudo` is what the
+    /// fixture's `sudo` does for `apt-get install`, with the packages in `$*`.
+    fn fetched_version_needs_a_new_package(&self, sudo: &str) {
+        let ours = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/bootstrap.sh"));
+        let ours = ours.expect("bootstrap.sh");
+        let theirs = ours.replace(
+            "\nbuilds='cc:build-essential git:git'\n",
+            "\nbuilds='cc:build-essential git:git new-linker:new-linker-pkg'\n",
+        );
+        assert_ne!(ours, theirs, "bootstrap.sh's list of packages moved");
+        fs::write(self.root.join("fetched-bootstrap.sh"), theirs).unwrap();
+
+        let cargo = self.root.join("bin/cargo");
+        let builds = fs::read_to_string(&cargo).unwrap();
+        if !builds.contains("new-linker") {
+            let needs = "#!/bin/sh\ncase \"$*\" in *build*) command -v new-linker >/dev/null || \
+                         { echo 'error: linker new-linker not found' >&2; exit 101; } ;; esac\n";
+            crate::common::write_executable(&cargo, builds.replacen("#!/bin/sh\n", needs, 1));
+        }
+        crate::common::write_executable(
+            &self.root.join("bin/sudo"),
+            format!("#!/bin/sh\ncase \"$*\" in *'apt-get install'*) {sudo} ;; esac\nexit 1\n"),
+        );
+    }
+}
+
+/// **The Update button installs what the NEW version needs to be built** (SKEIN-2147), though the
+/// script it starts is the running version's, whose list has not got it.
+///
+/// **What would make it fail:** taking the hand-over to the fetched bootstrap.sh out of
+/// bootstrap.sh. The build then stops on the missing linker and the old build goes on answering.
+#[test]
+fn the_update_button_installs_a_package_only_the_new_version_asks_for() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+
+    let tool = root.join("bin/new-linker");
+    fleet.fetched_version_needs_a_new_package(&format!(
+        "case \"$*\" in *new-linker-pkg*) printf '#!/bin/sh\\n' > '{0}'; chmod 755 '{0}'; exit 0 ;; esac",
+        tool.display()
+    ));
+    let ran = fleet.update("bbbb222", Duration::from_secs(90), &[]);
+    assert!(ran.finished, "the update did not end:\n{}", ran.log);
+    assert_eq!(
+        fleet.answering().as_deref(),
+        Some("bbbb222"),
+        "a version that needs one more package cannot be reached from the button:\n{}",
+        ran.log
+    );
+    assert_eq!(ran.marker.as_deref(), Some("0"), "{}", ran.log);
+    assert!(tool.exists());
+}
+
+/// **A package the new version needs and cannot have leaves the running skein as it was, and the
+/// log says why, that nothing changed, and what to do** (SKEIN-2147): no network, no such package,
+/// no rights.
+///
+/// **What would make it fail:** the fetched script's packages not in the check that ends the run
+/// (the build is started and only cargo's words are left), or that check no longer saying what
+/// stays and what to do.
+#[test]
+fn an_update_that_cannot_install_a_package_leaves_the_running_build() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let before = fleet.link("current");
+
+    for why in [
+        "E: Could not resolve 'deb.debian.org'",
+        "E: Unable to locate package new-linker-pkg",
+        "sudo: a password is required",
+    ] {
+        fleet.fetched_version_needs_a_new_package(&format!("echo \"{why}\" >&2"));
+        let ran = fleet.update("bbbb222", Duration::from_secs(90), &[]);
+        assert!(ran.finished, "the update did not end:\n{}", ran.log);
+        assert_eq!(ran.marker.as_deref(), Some("1"), "{}", ran.log);
+        for said in [
+            why,
+            "missing new-linker and apt could not install it",
+            "the skein that is running stays as it is",
+            "sudo apt-get install -y new-linker-pkg",
+            "press Update skein again",
+        ] {
+            assert!(ran.log.contains(said), "no {said:?} in:\n{}", ran.log);
+        }
+        assert_eq!(fleet.link("current"), before, "{}", ran.log);
+        assert_eq!(fleet.answering().as_deref(), Some("aaaa111"), "{}", ran.log);
     }
 }
 
