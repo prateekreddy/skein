@@ -228,8 +228,38 @@ pub(super) fn no_memory_ceiling() -> HealthCheck {
     }
 }
 
+/// The board [`board_moved`] was last given, until a look at the boxes takes it.
+static MOVED: std::sync::Mutex<Option<Board>> = std::sync::Mutex::new(None);
+
+/// How old a board may be and still be what a look at the boxes goes by.
+const MOVED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Have the boxes looked at now, by `board`: the caller has just read it and a row of it changed.
+/// While boxes work that is every turn of the page's stream, so the look does not read the fleet
+/// again for itself, which costs more than the board did (SKEIN-2125).
+pub fn board_moved(board: Board) {
+    *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(board);
+    crate::reconcile::happened(crate::reconcile::Happened::Board);
+}
+
+/// The board for one look: the one that woke it, with what the boxes have written since, or else
+/// one read now. Not one whose reading began before something was last done here, a box stopped or a
+/// setting saved, which it may not show.
+fn board_to_look_at() -> Board {
+    let acted = crate::reconcile::registry().acted();
+    let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    moved
+        .filter(|b| b.began.elapsed() < MOVED_FOR && acted.is_none_or(|at| at < b.began))
+        .map_or_else(crate::board::read, Board::caught_up)
+}
+
 /// The look at the boxes and what they share: their stores and reports, the board's rows, the
 /// fleet's memory and its logins. One look for six checks, because they are read from the same rows.
+///
+/// It is over in a few milliseconds, so where no setting was ever saved, `/api/health` and `skein
+/// doctor` can show a fault written just after a row changed up to 1.6 s later than a look that read
+/// the fleet again, slowly, for itself would; the Inbox shows none later, and that is accepted
+/// (SKEIN-2146).
 pub(super) fn look_at_the_boxes() -> Found {
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
@@ -326,6 +356,8 @@ pub(super) fn look_at_the_boxes() -> Found {
             probe_errors.push(format!("{} shared-home directory missing", repo.id));
         }
     }
+    // Only now, so that the rows are as late a reading as this look can go by.
+    let board = board_to_look_at();
     // Each box's boot report, out of its own reports (SKEIN-1954): it was the store's
     // `skein/boot/<box>.json`, where any box of the repo could write lines about a sibling here.
     if let Ok(entries) = fs::read_dir(crate::reports::reports_dir()) {
@@ -334,7 +366,15 @@ pub(super) fn look_at_the_boxes() -> Found {
                 continue;
             };
             let box_name = name.as_str();
-            let said = crate::signals::Reports::read(box_name);
+            // A folder with no row, of a box that is not placed, is read here.
+            let read;
+            let said = match board.said.get(box_name) {
+                Some(said) => said,
+                None => {
+                    read = crate::signals::Reports::read(box_name);
+                    &read
+                }
+            };
             let boot = said.boot.as_ref();
             let jq_available = boot.and_then(|value| value.get("jq")?.as_bool());
             if jq_available == Some(false) {
@@ -379,13 +419,12 @@ pub(super) fn look_at_the_boxes() -> Found {
     }
     let mut probes = probes_line(repos.len(), &probe_errors);
     let mailbox = mailbox_line(&mailbox_errors);
-    let views = load_views();
     let BoxFaults {
         dark_boxes,
         stale_boxes,
         uncovered,
         uncapped_boxes,
-    } = box_faults(views, &mut probes, &mut memory);
+    } = box_faults(board.views, &mut probes, &mut memory);
     if crate::fleet::docker_rootless() {
         let tree = crate::fleet::boxes_tree();
         let there = boxes_in_tree(&tree);
@@ -641,10 +680,13 @@ pub(super) struct BoxFaults {
 /// with the step that clears it. Apart from [`look_at_the_boxes`] so a test can hand it rows, since the
 /// board's tokens for these are drawn nowhere and these lines are where a person reads them.
 pub(super) fn box_faults(
-    views: Vec<crate::board::BoxView>,
+    mut views: Vec<crate::board::BoxView>,
     probes: &mut HealthCheck,
     memory: &mut HealthCheck,
 ) -> BoxFaults {
+    // By name, not in the board's order, which moves whenever a box changes state: the same faults
+    // of the same boxes read as other ones then, and the box a step names was another each time.
+    views.sort_by(|a, b| a.name.cmp(&b.name));
     let dark_boxes = views
         .iter()
         .filter(|view| view.hook_health == "never")
@@ -818,6 +860,105 @@ fn install_cure(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What is wrong with the boxes reads the same whatever order the board has them in**
+    /// (SKEIN-2146). The board's order is "who needs you first", so it moves as they work.
+    ///
+    /// What would make it fail: a check that lists boxes, or picks the one its step names, in the
+    /// order of the rows it was given.
+    #[test]
+    fn the_same_faults_read_the_same_whatever_the_boards_order() {
+        let said = |names: [&str; 2]| {
+            let row = |name: &str, hook_health: &str| crate::board::BoxView {
+                name: name.into(),
+                hook_health: hook_health.into(),
+                cover: "older".into(),
+                stale: vec!["launcher".into()],
+                ceiling: "uncapped no-limit-computed".into(),
+                ..Default::default()
+            };
+            let mut said = String::new();
+            for health in ["never", "stale", "misfiled"] {
+                let mut probes = HealthCheck::satisfied("");
+                let mut memory = HealthCheck::satisfied("");
+                let views = names.map(|name| row(name, health)).to_vec();
+                let faults = box_faults(views, &mut probes, &mut memory);
+                let cover = cover_health(&faults.uncovered);
+                said += &format!("{probes:?} {memory:?} {cover:?} {:?}", faults.dark_boxes);
+            }
+            said
+        };
+        let first = said(["api-main", "web-main"]);
+        assert!(first.contains("web-main") && first.contains("api-main"));
+        assert_eq!(first, said(["web-main", "api-main"]));
+    }
+
+    /// **A look at the boxes goes by the board that woke it, once, and never by one begun before
+    /// something was done here** (SKEIN-2125). The board handed over has a row no file says, so
+    /// what the look answers tells which of the two it went by.
+    ///
+    /// What would make it fail: the look reading the fleet for itself when it was given a board;
+    /// a board used for a second look; one used that a box's stop, a start or a saved setting came
+    /// after; or a row used of a box that has reported since, or any row where a box was placed
+    /// since, which would keep the old answer until the next look.
+    #[test]
+    fn a_look_goes_by_the_board_that_woke_it_unless_something_was_done_since() {
+        let _g = crate::testutil::env_lock();
+        let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
+        let home = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        let moved = || {
+            let mut board = crate::board::read();
+            assert!(board.views.is_empty());
+            board.views.push(crate::board::BoxView {
+                name: "web-main".into(),
+                hook_health: "never".into(),
+                ..Default::default()
+            });
+            board
+        };
+        let dark = || look_at_the_boxes().boxes.unwrap().dark_boxes;
+
+        board_moved(moved());
+        assert_eq!(dark(), ["web-main"], "it read the fleet for itself");
+        assert!(dark().is_empty(), "one board was used for two looks");
+
+        let before = moved();
+        crate::reconcile::happened(crate::reconcile::Happened::Boxes);
+        board_moved(before);
+        assert!(dark().is_empty(), "it went by a board from before the act");
+        board_moved(moved());
+        assert_eq!(dark(), ["web-main"], "no board is used after an act");
+
+        // Longer than a file's stamp may be behind the clock.
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(60));
+        let reports = crate::reports::box_reports_dir("web-main");
+        fs::create_dir_all(&reports).unwrap();
+        fs::write(reports.join("turn.json"), "{}").unwrap();
+        pause();
+        board_moved(moved());
+        assert_eq!(
+            dark(),
+            ["web-main"],
+            "a report from before it was read again"
+        );
+        let before = moved();
+        pause();
+        fs::write(reports.join("turn.json"), "{ }").unwrap();
+        board_moved(before);
+        assert!(dark().is_empty(), "it went by a row its box reported after");
+
+        // Past the box's own report, so that only the placement is news.
+        pause();
+        let before = moved();
+        pause();
+        fs::create_dir_all(crate::state::places::dir(&home)).unwrap();
+        board_moved(before);
+        assert!(dark().is_empty(), "it went by rows from before a placement");
+    }
 
     /// **Boxes set to go through the broker while it is not running are named on the GitHub line,
     /// by name and as using their own tokens** (SKEIN-2024), and no box makes no line. Fails if the

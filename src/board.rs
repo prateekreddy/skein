@@ -32,13 +32,66 @@ use crate::signals::{
 use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, SystemTime};
+
+/// The fleet as one look found it: the rows, and what each box reported that its row was worked out
+/// from, by the box's name.
+pub struct Board {
+    /// When the look began.
+    pub began: std::time::Instant,
+    /// The same by the clock that files are stamped with.
+    began_at: SystemTime,
+    pub said: HashMap<String, Reports>,
+    pub views: Vec<BoxView>,
+}
+
+/// How far a file's stamp may be behind the clock: the kernel stamps with the time of its last
+/// timer tick.
+const STAMP_BEHIND: Duration = Duration::from_millis(20);
+
+impl Board {
+    /// This board with what has been written since it was begun: the rows of the boxes that have
+    /// reported since are read again, and every row where a box was placed, started or removed.
+    pub fn caught_up(mut self) -> Board {
+        let since = self.began_at - STAMP_BEHIND;
+        if crate::fleet::placed_or_started_since(since) {
+            return read();
+        }
+        let moved: BTreeSet<String> = self
+            .views
+            .iter()
+            .map(|view| view.name.clone())
+            .filter(|name| Reports::written_since(name, since))
+            .collect();
+        if !moved.is_empty() {
+            let now = read_rows(Some(&moved));
+            self.views.retain(|view| !moved.contains(&view.name));
+            self.said.retain(|name, _| !moved.contains(name));
+            self.views.extend(now.views);
+            self.said.extend(now.said);
+            sort(&mut self.views);
+        }
+        self
+    }
+}
 
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
 ///
 /// Not a `Result`: no path through the body returned `Err`, and a `Result` that is never `Err` had
 /// its callers writing `unwrap_or_default()` for a case that does not exist (SKEIN-1285).
 pub fn load_views() -> Vec<BoxView> {
+    read().views
+}
+
+/// [`load_views`], with the reports the rows were worked out from.
+pub fn read() -> Board {
+    read_rows(None)
+}
+
+/// [`read`], or only the rows of the boxes `only` names.
+fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
+    let (began, began_at) = (std::time::Instant::now(), SystemTime::now());
     // **Which boxes exist is a question the placements answer, and `sbx ls` cannot** — see the
     // module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes
     // `placed_boxes` unconditional here rather than one arm of a fork.
@@ -87,6 +140,9 @@ pub fn load_views() -> Vec<BoxView> {
     // Last: the sandbox that hosts the boxes is not one of them, and it would otherwise appear as a
     // box that is permanently stale with no repo and no branch.
     names.remove(&fleet);
+    if let Some(only) = only {
+        names.retain(|name| only.contains(name));
+    }
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
     let usage = crate::fleet::fleet_disk_shown().unwrap_or_default();
@@ -96,7 +152,7 @@ pub fn load_views() -> Vec<BoxView> {
     let queue_unread = queue.is_err();
     let running_jobs = crate::jobs::running_by_box(&queue.unwrap_or_default());
 
-    let mut views: Vec<BoxView> = names
+    let (said, mut views): (HashMap<String, Reports>, Vec<BoxView>) = names
         .into_iter()
         .map(|name| {
             // Everything the box says of itself, read once: what the row says of it is worked out
@@ -285,7 +341,7 @@ pub fn load_views() -> Vec<BoxView> {
                 .and_then(|l| l.resume_failed);
             let unattended = unattended_job(&state, running_jobs.get(&name));
             let jobs_unread = queue_unread && !in_a_turn(&state);
-            BoxView {
+            let view = BoxView {
                 name: name.clone(),
                 state,
                 tier,
@@ -356,16 +412,27 @@ pub fn load_views() -> Vec<BoxView> {
                     (true, Some(why)) => crate::signals::stopped_words(why).to_string(),
                     _ => String::new(),
                 },
-            }
+            };
+            ((name, said), view)
         })
-        .collect();
+        .unzip();
+    sort(&mut views);
+    Board {
+        began,
+        began_at,
+        said,
+        views,
+    }
+}
+
+/// "Who needs me first": by tier, then what the row waits for, then name.
+fn sort(views: &mut [BoxView]) {
     views.sort_by(|a, b| {
         a.tier
             .cmp(&b.tier)
             .then(a.pause.rank().cmp(&b.pause.rank()))
             .then(a.name.cmp(&b.name))
     });
-    views
 }
 
 /// **A box's headline, from what it reported**: the first of these that applies to a row in `state`,

@@ -316,10 +316,16 @@ fn queue_differs(held: Option<&[Row]>, rows: &[Row]) -> bool {
 ///
 /// One is built at a time. A turn that finds one still out owes another, built from the board of
 /// the turn that finds it done, so the Inbox always ends at a board no older than what made it due.
+///
+/// Between turns, one is built when a health check has found something else ([`Self::checks_moved`]),
+/// from the board last published: a changed row has the boxes looked at, and what that finds would
+/// otherwise wait for the next turn (SKEIN-2146).
 #[derive(Default)]
 pub struct InboxBuild {
     out: Option<tokio::task::JoinHandle<()>>,
     owed: bool,
+    /// A check found something else since the last build began.
+    found: bool,
 }
 
 impl InboxBuild {
@@ -327,6 +333,31 @@ impl InboxBuild {
     /// run first, and the next page be sent this one's rows as today's).
     pub fn is_out(&self) -> bool {
         self.out.as_ref().is_some_and(|out| !out.is_finished())
+    }
+
+    /// Wait until a health check has found something else than before, which `moved` waits for, and
+    /// no Inbox is being built. Dropped before then, it forgets nothing.
+    pub async fn checks_moved(&mut self, moved: impl std::future::Future<Output = ()>) {
+        if !self.found {
+            moved.await;
+            self.found = true;
+        }
+        if let Some(out) = &mut self.out {
+            let _ = out.await;
+            self.out = None;
+        }
+    }
+
+    /// Build the Inbox between turns, from the board last published. Nothing before the first.
+    pub fn follow_checks(&mut self, build: impl FnOnce(&[BoxView]) -> Vec<Row> + Send + 'static) {
+        self.found = false;
+        let latest = producer().latest.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(views) = latest.clone() {
+            drop(latest);
+            // What is asked here is answered here, not again at the next turn.
+            crate::queue::take_moved();
+            self.follow(true, move || build(&views));
+        }
     }
 
     /// Build the Inbox with `build` and publish it when it comes, if this turn is `due` one, an
@@ -345,6 +376,7 @@ impl InboxBuild {
             return;
         }
         self.owed = false;
+        self.found = false;
         self.out = Some(tokio::task::spawn_blocking(move || {
             let _name = crate::util::thread_named("inbox");
             publish_queue(build());
@@ -945,6 +977,40 @@ mod tests {
             hear().as_deref(),
             Some("inbox waiting"),
             "the Inbox of a turn that found one out was never built"
+        );
+        while inbox.is_out() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // A check that finds something else while an Inbox is being built: that one may have read
+        // the checks already, so another follows it, with no turn between (SKEIN-2146).
+        let (let_inbox, inbox_held) = std::sync::mpsc::channel::<()>();
+        let held = move |views: &[BoxView]| {
+            let _ = inbox_held.recv_timeout(std::time::Duration::from_secs(60));
+            rows(views)
+        };
+        let (mail, loops) = none();
+        let fourth = vec![view("slow-inbox", "working")];
+        rt.block_on(finish_turn(fourth, &mut inbox, true, held, mail, loops));
+        assert_eq!(hear().as_deref(), Some("board working"));
+        let (let_checks, checks_held) = std::sync::mpsc::channel::<()>();
+        rt.spawn(async move {
+            inbox.checks_moved(std::future::ready(())).await;
+            let _ = let_checks.send(());
+            inbox.follow_checks(move |views| {
+                let mut found = rows(views);
+                found[0].state = "with what it found".into();
+                found
+            });
+        });
+        let early = checks_held.recv_timeout(std::time::Duration::from_millis(200));
+        assert!(early.is_err(), "two Inboxes were being built at once");
+        let_inbox.send(()).unwrap();
+        assert_eq!(hear().as_deref(), Some("inbox working"));
+        assert_eq!(
+            hear().as_deref(),
+            Some("inbox with what it found"),
+            "what a check found waited for the next turn"
         );
     }
 

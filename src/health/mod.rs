@@ -8,7 +8,7 @@
 //! had. Tests sit in a `mod tests` beside the code they test; helpers two files share are in
 //! `testkit.rs`.
 
-use crate::board::load_views;
+use crate::board::Board;
 use crate::repos::load_repos;
 use crate::runtime::*;
 use crate::util::*;

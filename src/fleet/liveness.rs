@@ -174,6 +174,13 @@ pub fn may_be_running(names: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// Whether a box was placed, started or removed at `since` or later, by the records kept of each.
+pub fn placed_or_started_since(since: std::time::SystemTime) -> bool {
+    let written = |dir: std::path::PathBuf| crate::util::written_since(&dir, since);
+    written(crate::state::places::dir(&crate::config::skein_home()))
+        || written(crate::state::starts::dir(&crate::config::skein_home()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
