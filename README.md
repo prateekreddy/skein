@@ -461,8 +461,8 @@ Existing boxes migrate by restarting. Nothing moves on disk and no ownership cha
 keeps the namespace it was given, and gets the new one at its next start.
 
 **skein's developer box.** One box can opt out, under *box settings → skein developer box*: the box
-you develop and debug skein itself in. It sees every box's files and keeps the fleet agent's token,
-because debugging skein means looking at the other boxes. Off by default, per box, and it announces itself on its own terminal at every start —
+you develop and debug skein itself in. It sees every box's files, the tokens placed in them included,
+and not skein's own `private/`, because debugging skein means looking at the other boxes. Off by default, per box, and it announces itself on its own terminal at every start —
 a box that can read every other box's credentials should never be one you have to look up.
 
 ### Opening the cockpit
@@ -494,7 +494,8 @@ open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"
 ```
 
 and open the new link once at each other address and device. Boxes and their agents go on working.
-The second line is for an sbx sandbox; for skein's own VM, see [Changing the cockpit's
+The second line is for an sbx sandbox. In an Incus container it is
+`incus exec skein-fleet -- su - agent -c /boxes/.skein/start-door.sh`; for skein's own VM, see [Changing the cockpit's
 token](docs/operating.md#changing-the-cockpits-token).
 
 ### Remote access (Tailscale)
@@ -552,10 +553,10 @@ sbx exec skein-fleet skein version  # or help
 Example:
 
 ```
-  BOX           STATE  BRANCH           SEEN     DIR
-● my-feature    live   feat/my-feature  12s ago  ~/work/.../gadget-demo
-● bugfix-login  idle   fix/login        8m ago   ~/work/.../gadget-demo
-○ thing-export  stale  export           9h ago   ~/work/.../gadget-demo
+  BOX           STATE    BRANCH           SEEN     DIR
+● my-feature    active   feat/my-feature  12s ago  ~/work/.../gadget-demo
+● bugfix-login  waiting  fix/login        8m ago   ~/work/.../gadget-demo
+○ thing-export  stale    export           9h ago   ~/work/.../gadget-demo
 
 3 boxes
 ```
@@ -566,8 +567,9 @@ rule rather than a table drawn by hand — the one it replaces had been edited b
 `stale` row no longer lined up with the two above it, which is the one thing a sample of aligned
 output cannot afford to get wrong.
 
-State prefers the explicit status a box's hooks report (`needs-input` / `waiting` / `working` /
-`done`); with no report it falls back to `live` (<2m) / `idle` (<30m) / `stale` from `lastSeen`.
+The state is what the box's agent last reported (`needs-input`, `waiting`, `working` and the rest).
+`active` is a box that runs and has reported nothing, and `stale` one that is stopped. Only when skein
+cannot tell whether a box runs does it go by when it was last seen.
 
 ## Build
 

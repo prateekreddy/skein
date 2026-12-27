@@ -198,8 +198,8 @@ wrong. No reconciler is handed an operation as a value.
 
 ```
 host
-  ├── sbx          the sandbox backend
-  └── warden       optional; audits, observes, keeps a tunnel open (§6)
+  ├── the fleet's way   sbx, skein's own VM (`skein-fleet`) or an Incus container
+  └── warden            optional, with sbx; audits, observes, keeps a tunnel open (§6)
         ▼
   fleet sandbox
     ├── volume     $SKEIN_HOME, mounted at create
@@ -211,8 +211,10 @@ host
 The doorway is `src/server-doorway.py`. It opens the cockpit's port when the fleet is created, before
 any box exists, and hands the same socket to every server it starts, so the port is never free for a
 box to take ([`the-cockpit-port-is-never-free.md`](decisions/the-cockpit-port-is-never-free.md)).
-Every host act, the warden or not, is an `sbx` command skein shows the person
-([`warden-audits-and-observes.md`](decisions/warden-audits-and-observes.md)).
+Every host act, the warden or not, is one command skein shows the person: `sbx`'s, `skein-fleet`'s
+or `incus`'s, by the way the fleet runs (`place::Way`,
+[`a-fleet-runs-in-one-of-three-ways.md`](decisions/a-fleet-runs-in-one-of-three-ways.md),
+[`warden-audits-and-observes.md`](decisions/warden-audits-and-observes.md)).
 
 ---
 
@@ -509,12 +511,9 @@ real login or key; the probe and its logs are in the shared notes,
   `changed` naming `rateLimits`, then `classic.StopFailure` with `error: 'rate_limit'` and the
   screen's text as `last_assistant_message`, then `turn.complete` with `reason: 'error'`, all in one
   millisecond. A credit balance too low is `error: 'billing_error'`; a 429 without those headers is
-  `rate_limit` with "not your usage limit". `attention.ts` already writes the first into the engine
-  file as `limit` (mark 100, by `onMeasure`); `EngineSignal` (`src/signals.rs`) does not read
-  `limit`, so `engine_decides` shows a quota-stopped box as `error`, not `Blocked::Auth`. The
-  smallest change is host-side: read `limit`, and an `error` state whose `limit` is at 100 with
-  `resetsAt` still ahead is the quota. The classic command hook's payload names the kind `error`,
-  not `error_type`, which `src/probe/box-status.sh` reads, so its detail is always "API error".
+  `rate_limit` with "not your usage limit". `attention.ts` writes the first into the engine
+  file as `limit` (mark 100, by `onMeasure`), and the row's headline says when it resets
+  (`engine_limit_line`).
 * **The trust dialog comes before any mod, and its two overrides are the agent's environment.** In
   an untrusted folder, and in a trusted one under `CLAUDE_CODE_IGNORE_PERSISTED_TRUST=1`, the
   dialog opened (default "No, exit") and the mod heard nothing, not even `session.start`; under

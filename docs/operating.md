@@ -241,7 +241,7 @@ needed. The agent runs inside a `skein-agent` tmux session, so reconnecting (att
 terminal instead of spawning a parallel `claude --continue`.
 
 **Settings** (⌘K → "Settings", stored in `~/.skein/config.json`): Cost, GitHub identities, Update,
-Fleet, Work tracking, Import a repo and Keyboard shortcuts. Where the table below lists a matching
+Fleet, Other machines, Work tracking, Import a repo and Keyboard shortcuts. Where the table below lists a matching
 `$SKEIN_*` variable, that variable can hold the matching switch off, and never on. The branch a new
 box starts from is per repo, on its page (`base_branch` in `repos.json`), and `fleet::base_branch` checks it against what the remote
 actually has (`git ls-remote --symref`) before using it.
@@ -251,9 +251,8 @@ actually has (`git ls-remote --symref`) before using it.
 enforces it; no box keeps the sbx proxy's account credential for GitHub any more (SKEIN-1643) —
 see [One repo to write, the rest to read](#one-repo-to-write-the-rest-to-read), and SKEIN-548. skein
 speaks only HTTPS to git hosts (`docs/decisions/https-only.md`): `skein add` refuses an SSH address
-(`git@…`/`ssh://…`) and names the https one to give instead, and a repo registered by a GitHub SSH
-address before that is moved to HTTPS when skein starts, with nothing for you to do. One on another
-host cannot be moved; the Inbox names it, and adding it again by its https address fixes it.
+(`git@…`/`ssh://…`) and names the https one to give instead. A repo registered by an SSH address before that is not
+moved: add it again by its https address.
 Note that scoping does **not** cover SSH: `github.com:22` is reachable direct and the host agent is
 also reachable at `SSH_AUTH_SOCK_GATEWAY=gateway.docker.internal:3129`, so any key in the host agent is usable by every box for
 every repo it reaches (SKEIN-929) — the launcher's socket cover blanks only the box's local agent.
@@ -716,12 +715,6 @@ store kept elsewhere with the old `--store` (gone since SKEIN-1607) keeps it at 
 every box for that repo; concurrent edits use ordinary filesystem/last-writer-wins semantics. A box
 writes it without a prompt: it is in the box's `permissions.additionalDirectories`.
 
-A store from before the move has it at `store/.claude/shared-home/`. skein moves it beside the store
-the next time it starts a box of that repo. If both places hold files, skein moves nothing and says
-so, and boxes leave `$HOME/shared` unlinked until one is left: move what you want to keep into
-`store/shared-home/`, remove `store/.claude/shared-home/`, and start the box again. A box that was
-already running when the files moved gets `$HOME/shared` back when it restarts.
-
 Real `$HOME` remains private to each box. Skein never shares agent/auth state (`.claude`),
 credentials (`.ssh`, `.aws`, gh config), caches, toolchains, sockets, or locks. Startup creates or
 repairs the `shared` symlink but refuses to replace a real file/directory at that path, and box startup
@@ -761,15 +754,11 @@ written and where it leads, in auto mode and with `--add-dir` alike. Each repo's
 `~/.skein/repos/<id>/store/.claude`, so every memory note, every mailbox post and every edit of a
 surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`).
 
-- **When it moves.** At the next start of `skein-server`, by a rename, and `repos.json`'s `store`
-  with it. A store kept elsewhere with the old `--store` is yours and is not renamed.
-- **If it refuses.** Both `store/.claude` and `store/data` holding files, or a link at either name,
-  is refused, the server log names both paths, and the repo keeps `store/.claude` and works as it
-  did. Move what you want to keep into `store/data`, remove `store/.claude`, and restart the server.
-- **A box already running** loses nothing. Its store is bound into it, and a bind follows the
-  directory, not the name, so it goes on writing into the renamed one. What it gets only at its
-  next restart: memory read straight from the store, and surfaced files editable. skein's developer box sees the volume itself; its hooks find the store at
-  the new name on their own.
+- **A store made by v0.1.0** is not moved by this skein: its row in `~/.skein/repos.json` still
+  names `store/.claude`, and it is read and written there, with the prompts above. Do not empty that
+  directory: skein makes a new, empty store wherever the row points. To move one, stop the server
+  and every box of the repo, rename `store/.claude` to `store/data`, move `shared-home/` out of it to
+  stand beside it if it is there, change the row's `store` to the new path, and start again.
 - **Memory** is the store's `memory/`, set as `autoMemoryDirectory` in the box's own
   `.claude/settings.local.json` rather than reached through a link under `~/.claude`. The checkout's
   `.claude` links only the store's `skein/` and what Claude Code reads there (`skills/`,
@@ -861,7 +850,7 @@ shells out (`git`, `curl`, a box's `tmux`) or touches the filesystem must go thr
 whole duration and starves any terminal websocket scheduled on it: keystrokes stop echoing
 until it returns.
 
-The subtle case was the 2s fleet-snapshot tick (`load_views` — `sbx ls` + a per-box `git`,
+The subtle case was the 2s fleet-snapshot tick (`load_views` — a per-box `git`,
 1-2s for a busy fleet). Run inline it caused a periodic "typing lags **only when the box is
 idle**" freeze — mid-stream the output flood hid the gap, but at rest a lone keystroke's
 echo waited out the stall. Every `skein::` call in `src/bin/skein-server/` is on `spawn_blocking`
@@ -897,8 +886,7 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    *Failure means* the check was a TCP connect, which a squatter accepts exactly as the doorway
    does. skein publishes nothing itself (SKEIN-576), and since SKEIN-1515 nothing asks the warden
    to publish either: the create line's `-p 7878:7878` is the only publish.
-3. **The volume a serving fleet mounts is covered.** From inside any ordinary box (the workshop box
-   is exempt by design), `cat "$SKEIN_HOME/private/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
+3. **The volume a serving fleet mounts is covered.** From inside any ordinary box, `cat "$SKEIN_HOME/private/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
    "$SKEIN_HOME/private/github-pats"` all fail, while the box's own store, checkout and git token still
    read — check one in the same breath, so a pass means "covered" rather than "broke everything".
    *Failure means* the fleet predates the cover or the launcher in the sandbox is stale; a box that

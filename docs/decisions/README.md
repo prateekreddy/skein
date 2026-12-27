@@ -65,10 +65,10 @@ not deleted: a reversed decision says what replaced it and why.
 | [harness-as-a-plugin.md](harness-as-a-plugin.md) | research, parked and superseded by skein-is-a-mod.md: which part of the box harness could be a Claude Code plugin |
 | [less-structure-around-the-agent.md](less-structure-around-the-agent.md) | structure around the agents is kept for accidents, resources, credentials and the person's attention; otherwise the agent has control |
 | [five-nouns-replace-the-primitives.md](five-nouns-replace-the-primitives.md) | skein is described with state, request, signal, act and reconciler, and `docs/architecture.md` says only what the code does |
-| [a-signal-says-where-it-came-from.md](a-signal-says-where-it-came-from.md) | turn state fuses edges with the screen and says which it rests on; every board signal declares its cost; one event producer |
+| [a-signal-says-where-it-came-from.md](a-signal-says-where-it-came-from.md) | turn state is what the engine and the hooks report, and says which it rests on; every board signal declares its cost; one event producer |
 | [the-approving-side-keeps-the-bytes.md](the-approving-side-keeps-the-bytes.md) | a box's request is input, never state: skein acts on the copy it showed, and writes the answer where no box can |
 | [the-volume-is-the-only-thing-that-persists.md](the-volume-is-the-only-thing-that-persists.md) | one versioned volume, declared files under a lock, and a repo is a remote |
-| [the-warden-is-a-separate-host-service.md](the-warden-is-a-separate-host-service.md) | fleet create and destroy live in a host warden with its own approval, at-most-once operations and a narrow listening address |
+| [the-warden-is-a-separate-host-service.md](the-warden-is-a-separate-host-service.md) | superseded in part by warden-audits-and-observes.md, which took its acts away: the warden is a separate host program with its own approval and a narrow listening address |
 | [the-cockpit-port-is-never-free.md](the-cockpit-port-is-never-free.md) | the cockpit keeps a TCP port, guarded by its token, a doorway that holds the socket from fleet create, and a doorstep |
 | [skein-and-its-boxes-share-one-uid.md](skein-and-its-boxes-share-one-uid.md) | the uid split was designed and declined; a box's anchor is never read from a file it can write |
 | [a-box-is-covered-not-enumerated.md](a-box-is-covered-not-enumerated.md) | a box's launcher covers whole directories and binds back what the box is entitled to; no shared writable path holds what another box runs |
