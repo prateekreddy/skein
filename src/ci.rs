@@ -885,4 +885,27 @@ mod tests {
         assert_eq!(now.keys().collect::<Vec<_>>(), ["acme/site"]);
         assert_eq!(now["acme/site"].failing.as_ref().unwrap().sha, "abc");
     }
+
+    /// **A repo list that cannot be read clears no red commit** (SKEIN-2174): the row stays, nothing
+    /// is asked, and the pass says why.
+    ///
+    /// What would make it fail: the list read as no repos, whose watches are dropped.
+    #[test]
+    fn a_repo_list_that_cannot_be_read_keeps_the_red_row() {
+        let _hold = crate::github::HoldClear::new();
+        let api = github();
+        let (_lock, home, _env) = fleet(&api);
+        api.answer_with(
+            CHECKS,
+            200,
+            &runs(&[run("clippy", RED, "completed", Some("failure"))]),
+        );
+        watch_pass().unwrap();
+        assert_eq!(alerts().len(), 1);
+
+        std::fs::write(crate::state::home::repos(&home), "[ {").unwrap();
+        let why = watch_pass().expect_err("a pass over a list nobody could read");
+        assert!(why.contains("cannot read your repo list"), "{why}");
+        assert_eq!(alerts().len(), 1, "the red commit's row went away");
+    }
 }

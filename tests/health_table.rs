@@ -157,6 +157,14 @@ const CASES: &[(&str, Plant)] = &[
     ("a repo has no store", |f| {
         fs::remove_dir_all(f.store()).unwrap();
     }),
+    ("a repo's store cannot be looked at", |f| {
+        fs::remove_dir_all(f.store()).unwrap();
+        std::os::unix::fs::symlink("data", f.store()).unwrap();
+    }),
+    ("the repo list cannot be read", |f| {
+        write(&f.home().join("repos.json"), "[ {");
+        let _ = skein::repos::reread_repos();
+    }),
     ("a repo's store is missing a probe and its mailbox", |f| {
         fs::remove_dir_all(f.store().join("mailbox")).unwrap();
         fs::remove_file(f.store().join("skein/bin/box-status.sh")).unwrap();

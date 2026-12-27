@@ -4771,4 +4771,41 @@ mod tests {
             .collect();
         assert_eq!(ids, ["work", "client-a", "work-2", "github"]);
     }
+
+    /// **A repo list that cannot be read takes no token out of a box** (SKEIN-2174): neither a
+    /// refresh nor a box opened again, and each says why.
+    ///
+    /// What would make it fail: a box whose repo cannot be told read as a box of no repo, which holds
+    /// no token for one.
+    #[test]
+    fn a_repo_list_that_cannot_be_read_takes_no_token_out() {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        web_main_has_an_identity();
+        tokens_for(&["acme/web"]);
+        refresh_tokens("web-main");
+        let dir = box_tokens_dir(&crate::util::Name::new("web-main").unwrap());
+        let held = || {
+            let mut files = crate::ghbroker::book::files_under(&dir);
+            files.sort();
+            files
+        };
+        let before = held();
+        let own = std::path::Path::new("acme%2Fweb");
+        assert!(
+            before.iter().any(|file| file == own),
+            "the box was given no token of its own: {before:?}"
+        );
+
+        std::fs::write(crate::state::home::repos(&home), "[ { \"id\": ").unwrap();
+        for said in [refresh_tokens("web-main"), fit_tokens_to_route("web-main")] {
+            assert_eq!(held(), before, "a token was taken out: {said:?}");
+            assert!(
+                said.iter()
+                    .any(|why| why.contains("cannot read your repo list")),
+                "nothing says why no token was renewed: {said:?}"
+            );
+        }
+    }
 }

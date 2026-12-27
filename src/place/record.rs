@@ -868,4 +868,30 @@ mod tests {
         assert!(unlistable("/home/agent/.skein/places", &denied)
             .ends_with("— make it readable by the user skein runs as"));
     }
+
+    /// **A box whose placement record cannot be read is not said to be one skein never placed**
+    /// (SKEIN-2174), and is not deleted as one whose start failed.
+    ///
+    /// What would make it fail: the reason dropped where the record is read.
+    #[test]
+    fn a_record_that_cannot_be_read_is_said_to_be_that() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        fs::create_dir_all(crate::state::places::dir(&dir)).unwrap();
+        fs::write(place_record_path("web-main"), "{ \"sandb").unwrap();
+        let name = Name::new("web-main").unwrap();
+        for said in [
+            located(&name).unwrap_err(),
+            crate::fleet::absent_box_reason("web-main").unwrap(),
+            crate::sandbox::stop_box(&name, crate::reports::StopReason::Move).unwrap_err(),
+        ] {
+            assert!(said.contains("cannot read its record"), "{said}");
+        }
+        assert!(located(&Name::new("web-other").unwrap())
+            .unwrap_err()
+            .contains("has not placed"));
+    }
 }

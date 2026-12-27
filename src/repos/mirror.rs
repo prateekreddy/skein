@@ -1174,4 +1174,49 @@ mod tests {
             )
         );
     }
+
+    /// **A mirror that cannot be read is left as it is, and one that reads as half-made is replaced
+    /// only by a whole one** (SKEIN-2174).
+    ///
+    /// What would make it fail: any error on `HEAD` read as no mirror; or what is at the path removed
+    /// before the clone that replaces it has worked.
+    #[test]
+    fn a_mirror_is_never_removed_for_a_clone_that_may_fail() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        no_host_credential(&home, &mut env);
+        let upstream = home.join("upstream");
+        origin_repo(&upstream);
+        let mut repo = registered("web", &upstream);
+        let (mirror, head) = (mirror_path("web"), mirror_path("web").join("HEAD"));
+
+        // A link to itself: there, and an error to look at, whoever asks.
+        let was = fs::read_to_string(&head).unwrap();
+        fs::remove_file(&head).unwrap();
+        std::os::unix::fs::symlink("HEAD", &head).unwrap();
+        let why = ensure_mirror(&repo).expect_err("an unreadable mirror was taken for none");
+        assert!(why.contains("cannot be read"), "{why}");
+        assert!(fs::symlink_metadata(&head).is_ok(), "it was replaced");
+
+        // No HEAD for now, and the remote cannot be reached.
+        fs::remove_file(&head).unwrap();
+        repo.source = home.join("nowhere").to_string_lossy().into_owned();
+        ensure_mirror(&repo).expect_err("there is nothing to clone");
+        fs::write(&head, was).unwrap();
+        assert!(mirror_is_made(&mirror), "the failed clone took the mirror");
+
+        // And with the remote back, a half-made one is replaced, with nothing left beside it.
+        fs::remove_file(&head).unwrap();
+        repo.source = upstream.to_string_lossy().into_owned();
+        ensure_mirror(&repo).unwrap();
+        assert!(!git(&mirror, &["rev-parse", "HEAD"]).is_empty());
+        for beside in ["new", "old"] {
+            assert!(
+                !mirror.with_extension(beside).exists(),
+                "mirror.{beside} left"
+            );
+        }
+    }
 }

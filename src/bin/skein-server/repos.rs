@@ -825,4 +825,27 @@ mod tests {
         assert_eq!(repo.identity.as_deref(), Some(work.as_str()));
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// **A repo list that cannot be read is a refusal with the reason, not a fleet with no repos**
+    /// (SKEIN-2174), and nothing about a repo is said to be gone.
+    ///
+    /// What would make it fail: the list answered as empty, or a repo's own route answering that
+    /// there is no such repo.
+    #[test]
+    fn a_repo_list_that_cannot_be_read_is_not_served_as_none() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("2174-unread");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        std::fs::write(skein::state::home::repos(&home), "[ {").unwrap();
+        let _ = skein::repos::reread_repos();
+        let (listed, why) = answer_of(api_repos());
+        assert_eq!(listed, StatusCode::INTERNAL_SERVER_ERROR, "{why}");
+        assert!(why.contains("cannot read your repo list"), "{why}");
+        let (_, said) = answer_of(api_check_master(Path("web".into())));
+        assert!(said.contains("cannot read your repo list"), "{said}");
+        std::fs::remove_file(skein::state::home::repos(&home)).unwrap();
+        let _ = skein::repos::reread_repos();
+    }
 }

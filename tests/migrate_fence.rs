@@ -631,6 +631,31 @@ fn a_fleet_that_cannot_write_its_id_is_not_locked_out() {
     assert!(read_owner(&v.home).unwrap().is_none());
 }
 
+/// Fails if an id that is there and cannot be read is taken for no id: the owner is then told that
+/// another fleet has its volume, and offered a take-over from itself.
+#[test]
+fn an_owner_that_cannot_read_its_id_is_not_another_fleet() {
+    let v = volume("unread-id");
+    let a = v.fleet("fleet-a");
+    assert!(v.skein(&a, &["repos"]).status.success());
+    let owner = v.owner();
+    let id = a.join(".skein/fleet-id");
+    let was = fs::read(&id).unwrap();
+    // Not text, so it is there and no read of it is an id.
+    fs::write(&id, [0xff, 0xfe]).unwrap();
+    let out = v.skein(&a, &["repos"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("own id at"), "{}", said(&out));
+    assert!(!said(&out).contains("claim"), "{}", said(&out));
+    assert!(!v
+        .skein(&a, &["fleet-owner", "claim", &owner.fleet_id])
+        .status
+        .success());
+    assert_eq!(v.owner(), owner);
+    fs::write(&id, was).unwrap();
+    assert!(v.skein(&a, &["repos"]).status.success());
+}
+
 /// Fails if a box can adopt: what it sees at `$SKEIN_HOME` is its own cover, not the volume.
 #[test]
 fn a_box_never_adopts() {

@@ -979,12 +979,7 @@ struct FleetBoxes {
 
 impl skein::volume::RollbackBoxes for FleetBoxes {
     fn running(&self) -> Result<Vec<String>, String> {
-        let mut names: std::collections::BTreeSet<String> =
-            skein::fleet::fleet_liveness().into_keys().collect();
-        // A box whose record cannot be read may be one of this fleet's, and working.
-        let placed = skein::place::placed_boxes(&skein::place::fleet_sandbox())?;
-        names.extend(placed.names().map(|name| name.to_string()));
-        Ok(skein::fleet::may_be_running(names))
+        skein::fleet::fleet_may_be_running()
     }
     fn idle(&self, name: &str) -> skein::fleet::idle::Idle {
         let (state, exact, _) = skein::board::engine_now(name);

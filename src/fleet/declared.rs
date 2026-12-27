@@ -1066,4 +1066,23 @@ mod tests {
         }
         std::env::remove_var("SKEIN_HOME");
     }
+
+    /// **A box is not started, nor called uncovered, while the repo list cannot be read**
+    /// (SKEIN-2174), even one allowed to start uncovered.
+    ///
+    /// What would make it fail: the list read as no repos, so every box matches none.
+    #[test]
+    fn a_box_is_not_called_uncovered_over_a_list_that_cannot_be_read() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home);
+        let name = crate::util::Name::new("web-main").unwrap();
+        allow_uncovered(&name, true).unwrap();
+        std::fs::write(crate::state::home::repos(&home), "[ {").unwrap();
+        let why = refuse_if_uncovered(&name).expect_err("it was let through");
+        assert!(why.contains("cannot read your repo list"), "{why}");
+        assert!(!why.contains("UNCOVERED"), "{why}");
+        assert!(crate::fleet::create_line("skein-fleet").is_err());
+    }
 }

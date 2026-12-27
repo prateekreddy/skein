@@ -578,8 +578,8 @@ fn repos_unread_line(why: &str) -> HealthCheck {
         "make that file readable by the user skein runs as, or if its contents are damaged, repair \
          them or put back a copy. skein reads it again by itself, with no restart. Do not delete \
          it: it is the only record of your repos and their settings",
-        "no box starts, no repo's page opens and no GitHub token is renewed until it reads. Boxes \
-         that are running go on, with the tokens they have",
+        "no box starts and no GitHub token is renewed until it reads. Boxes that are running go on, \
+         with the tokens they have",
     )
 }
 
