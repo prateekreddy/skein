@@ -501,7 +501,7 @@ fn the_console_is_shown_without_control_characters() {
 
 impl Rig {
     /// Put the script this host's paths, so what it reads and writes as root is in the rig, and
-    /// what it runs as root is written to `<top>/root`.
+    /// what it runs as root is written to `<top>/root`; of that, only files are put in place.
     fn host(&self) {
         let t = self.top.display().to_string();
         self.sandbox("stopped");
@@ -518,7 +518,10 @@ impl Rig {
         }
         fs::write(self.top.join("kvm"), "").unwrap();
         fs::write(self.top.join("restricted"), "0\n").unwrap();
-        self.script("bin/sudo", &format!("echo \"$@\" >> {t}/root"));
+        self.script(
+            "bin/sudo",
+            &format!("echo \"$@\" >> {t}/root; case $1 in install | mkdir) \"$@\" ;; esac"),
+        );
         self.script("bin/passt", "");
         // A fetch is a copy out of `<top>/serve`; the cockpit answers with what `<top>/http` holds.
         self.script(
