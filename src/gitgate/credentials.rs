@@ -1668,7 +1668,8 @@ pub fn remove_write_credential(id: &str) -> Result<(), String> {
     if !valid_credential_id(id) {
         return Err(format!("not a credential id: {id:?}"));
     }
-    let _ = set_credential_token(id, "");
+    // Said when it fails: the token would still be stored, and every box would keep it.
+    set_credential_token(id, "")?;
     update_credentials(|all: &mut Vec<WriteCredential>| {
         all.retain(|c| c.id != id);
         Ok(())

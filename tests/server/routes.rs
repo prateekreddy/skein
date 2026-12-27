@@ -753,13 +753,13 @@ fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
 /// not be** (SKEIN-1278).
 ///
 /// Run behind the reply, the withdrawal would throw away everything it said, and "Forget" would read
-/// as done while a box could still hold the token. Here one box's token directory is a symbolic link, which `refresh_tokens`
+/// as done while a box could still hold the token. Here one box's token directory is a symbolic link, which `withdraw_now`
 /// refuses to write through or empty and says so; that sentence has to be in the reply, under the
 /// box's name.
 ///
 /// What makes this fail: putting the withdrawal back behind the reply (`tokio::spawn_blocking`
 /// without waiting) — the reply is then a bare 204 with no `problems` — or dropping the box name
-/// from `refresh_every_box`'s lines.
+/// from its lines.
 #[test]
 fn forgetting_a_write_token_answers_with_what_the_boxes_could_not_give_back() {
     let home = token_home("forget-token");
@@ -936,12 +936,12 @@ fn archiving_a_repo_takes_the_tokens_out_of_its_boxes_before_it_answers() {
 /// server that stopped between writing the archive and withdrawing heals: here the repo is already
 /// archived when the server starts and its box still holds what was placed.
 ///
-/// Forgetting a write token runs the same pass (`refresh_every_box`) and waits for it, which is
-/// what makes this readable without waiting on a timer. Emptied, and not pruned file by file: an
+/// Forgetting a write token takes out of every box what it may not hold (`gitgate::withdraw_now`) and
+/// waits for that, which is what makes this readable without waiting on a timer. Emptied, and not pruned file by file: an
 /// ordinary pass leaves `read/` and `why/` standing.
 ///
-/// What makes this fail: `refresh_every_box` skipping an archived repo's boxes, as it did
-/// (SKEIN-1657), or `gitgate::refresh_tokens` not withdrawing for one.
+/// What makes this fail: the loop over every box skipping an archived repo's boxes, as it did
+/// (SKEIN-1657), or neither pass withdrawing for one.
 #[test]
 fn the_token_pass_empties_the_boxes_of_a_repo_that_is_already_archived() {
     let (home, tokens) = a_box_of_thing("archived-pass", true);

@@ -1231,7 +1231,7 @@ fn mirror_not_refreshed(name: &str, why: &str) -> String {
 }
 
 /// A box started without its write token (SKEIN-752). The server's twenty-minute tick places
-/// tokens in every box (`refresh_every_box`), so this clears by itself once `problem` is put
+/// tokens in every box (`refresh_every_box_for_the_log`), so this clears by itself once `problem` is put
 /// right; `problem` carries its own step where there is one.
 fn no_write_token_yet(name: &str, problem: &str) -> String {
     format!(
