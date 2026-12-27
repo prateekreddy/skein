@@ -560,7 +560,7 @@ fn older_box_answer(name: &skein::util::Name) -> Option<Refused> {
             return Some(conflict(said).with("unfinished", why));
         }
     }
-    let stale = skein::fleet::why_cover_is_stale(name, &record);
+    let stale = skein::fleet::only_a_whole_start(skein::fleet::why_cover_is_stale(name, &record));
     if stale.is_empty() {
         return None;
     }

@@ -157,10 +157,10 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   const unfinished = boxStartUnfinished(box);
   if (unfinished) lines.push(unfinished);
   if (box && box.cover === "older" && !["stale", "unknown"].includes(groupOf(state))) {
-    const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
-    const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
-    lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
-      + `picks up: Restart does that.`);
+    lines.push(boxToolsOnly(box)
+      ? `Its agent started before ${BOX_RESTART_REASONS.plugin}: Restart restarts the agent, which picks them up.`
+      : `It started before ${boxStaleWords(box).join(" and before ")}, which only a restart of the whole box `
+        + `picks up: Restart does that.`);
   }
   // SKEIN-2024: its broker switch is on and skein's broker is not running, so it went the direct
   // way with its own token. Said as itself, since a restart would take the direct way again; it
@@ -433,6 +433,9 @@ export const BOX_RESTART_REASONS = {
   // SKEIN-2024: the GitHub broker route is the box's namespace, so the switch applies only once the
   // whole box starts again, and an agent-only restart leaves it on the route it had.
   "gh-broker": "its \"GitHub through the broker\" setting was changed",
+  // Its agent's session runs them until it ends, so a restart of the agent alone is enough
+  // (`boxToolsOnly`).
+  plugin: "skein's tools for its agent were updated",
   // SKEIN-2012: a covered box born before skein's own home was walled off from it can read and
   // write it until it restarts.
   home: "a security fix that keeps skein's own files out of reach",
@@ -444,6 +447,14 @@ export const BOX_RESTART_REASONS = {
   // Not a `stale` key either: a box whose repo's page offers its restart after that change
   // (`repoStillOld`, cockpit/src/repopage.mjs). The caches are mounted as the box starts.
   caches: "its repo's shared caches were changed",
+};
+
+// The one `stale` key a restart of the agent alone settles, when it is the only one there is.
+const boxToolsOnly = box => (box.stale || []).length > 0 && box.stale.every(k => k === "plugin");
+// The words of the reasons that only the whole box's start settles.
+const boxStaleWords = box => {
+  const said = (box.stale || []).filter(k => k !== "plugin").map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+  return [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
 };
 
 const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
@@ -485,9 +496,9 @@ export function boxRestartPlan(box, groupOf, also = []) {
       doing: `Restarting ${name}…`, done: `${name} restarted.`, failed: `${name} not restarted`,
     };
   }
-  if (box.cover === "older" || extra.length) {
-    const stale = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
-    const older = box.cover !== "older" ? [] : stale.length ? stale : [BOX_RESTART_REASONS.launcher];
+  const wholeOlder = box.cover === "older" && !boxToolsOnly(box);
+  if (wholeOlder || extra.length) {
+    const older = wholeOlder ? boxStaleWords(box) : [];
     const reasons = [...new Set([...older, ...extra])];
     const before = reasons.join(" and before ");
     return {

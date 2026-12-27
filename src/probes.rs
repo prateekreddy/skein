@@ -288,6 +288,43 @@ pub(crate) fn runtime_manifest() -> String {
         .collect()
 }
 
+/// The name [`session_parts_revision`] is installed under, beside [`PROBE_REVISION`].
+pub(crate) const SESSION_PARTS: &str = "session-parts";
+
+/// The files of the full plugin that a Claude session reads once, as it starts: its tools and its
+/// monitor, which are processes it runs until it ends. Claude Code loads the hooks module again when
+/// its files change, and everything else is run afresh each time.
+const SESSION_PART_FILES: [&str; 4] = [
+    ".mcp.json",
+    "bin/skein-mcp",
+    "monitors/monitors.json",
+    "bin/skein-resources",
+];
+
+/// Which of those a session runs, by their content but for comment lines (SKEIN-2165). A session's
+/// start says it in the box's launch record (`probe/box-launch.sh`), and `fleet::why_cover_is_stale`
+/// holds that against this build's.
+pub(crate) fn session_parts_revision() -> String {
+    static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REVISION
+        .get_or_init(|| {
+            let mut hash = 0xcbf29ce484222325u64;
+            for name in SESSION_PART_FILES {
+                let (_, body) = crate::runtime::PLUGIN_FILES
+                    .iter()
+                    .find(|(rel, _)| *rel == name)
+                    .expect("a file the plugin ships");
+                let lines = body.lines().filter(|l| !l.trim_start().starts_with('#'));
+                for byte in lines.flat_map(|l| l.bytes().chain([b'\n'])).chain([0]) {
+                    hash ^= u64::from(byte);
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+            }
+            format!("{hash:016x}")
+        })
+        .clone()
+}
+
 /// Content-derived revision for lifecycle *wiring* loaded when an agent starts. Probe scripts live
 /// on the shared mount and update in place, so hashing their bodies made harmless docs/implementation
 /// edits demand agent restarts. Only generated hook configuration belongs here — the store's
@@ -734,6 +771,11 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
             body.to_string(),
         ));
     }
+    // Beside `box-launch.sh`, which reads it.
+    out.push((
+        format!("{narrow}/{PLUGIN_PROBE_DIR}/{SESSION_PARTS}"),
+        format!("{}\n", session_parts_revision()),
+    ));
     out.push((
         format!("{narrow}/{PLUGIN_PROBE_DIR}/{SETTINGS_DEFAULTS_JSON}"),
         pretty(&settings_defaults()),

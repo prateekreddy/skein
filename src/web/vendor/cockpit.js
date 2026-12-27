@@ -598,10 +598,10 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   const unfinished = boxStartUnfinished(box);
   if (unfinished) lines.push(unfinished);
   if (box && box.cover === "older" && !["stale", "unknown"].includes(groupOf(state))) {
-    const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
-    const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
-    lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
-      + `picks up: Restart does that.`);
+    lines.push(boxToolsOnly(box)
+      ? `Its agent started before ${BOX_RESTART_REASONS.plugin}: Restart restarts the agent, which picks them up.`
+      : `It started before ${boxStaleWords(box).join(" and before ")}, which only a restart of the whole box `
+        + `picks up: Restart does that.`);
   }
   // SKEIN-2024: its broker switch is on and skein's broker is not running, so it went the direct
   // way with its own token. Said as itself, since a restart would take the direct way again; it
@@ -874,6 +874,9 @@ const BOX_RESTART_REASONS = {
   // SKEIN-2024: the GitHub broker route is the box's namespace, so the switch applies only once the
   // whole box starts again, and an agent-only restart leaves it on the route it had.
   "gh-broker": "its \"GitHub through the broker\" setting was changed",
+  // Its agent's session runs them until it ends, so a restart of the agent alone is enough
+  // (`boxToolsOnly`).
+  plugin: "skein's tools for its agent were updated",
   // SKEIN-2012: a covered box born before skein's own home was walled off from it can read and
   // write it until it restarts.
   home: "a security fix that keeps skein's own files out of reach",
@@ -885,6 +888,14 @@ const BOX_RESTART_REASONS = {
   // Not a `stale` key either: a box whose repo's page offers its restart after that change
   // (`repoStillOld`, cockpit/src/repopage.mjs). The caches are mounted as the box starts.
   caches: "its repo's shared caches were changed",
+};
+
+// The one `stale` key a restart of the agent alone settles, when it is the only one there is.
+const boxToolsOnly = box => (box.stale || []).length > 0 && box.stale.every(k => k === "plugin");
+// The words of the reasons that only the whole box's start settles.
+const boxStaleWords = box => {
+  const said = (box.stale || []).filter(k => k !== "plugin").map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+  return [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
 };
 
 const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
@@ -926,9 +937,9 @@ function boxRestartPlan(box, groupOf, also = []) {
       doing: `Restarting ${name}…`, done: `${name} restarted.`, failed: `${name} not restarted`,
     };
   }
-  if (box.cover === "older" || extra.length) {
-    const stale = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
-    const older = box.cover !== "older" ? [] : stale.length ? stale : [BOX_RESTART_REASONS.launcher];
+  const wholeOlder = box.cover === "older" && !boxToolsOnly(box);
+  if (wholeOlder || extra.length) {
+    const older = wholeOlder ? boxStaleWords(box) : [];
     const reasons = [...new Set([...older, ...extra])];
     const before = reasons.join(" and before ");
     return {
@@ -6522,12 +6533,14 @@ function lostLine(since, held, now, localStamp) {
 // The same across the top when the server answers that it is still starting: `said` is that refusal's
 // answer (`starting`, src/bin/skein-server/starting.rs), whose words say which step it is on, and
 // what to run when that step has taken too long. Or that it is stopped, with what starts it
-// (`stopped_for_owner`, src/server-doorway.py). Null when it is no such answer.
+// (`stopped_for_owner`, src/server-doorway.py). `ends` is what that command ends in the boxes, where it
+// ends anything. Null when it is no such answer.
 function startingLine(said, held) {
-  if (said?.stopped === true) return said.command ? `${said.error} To start skein again, run this on your host: ${said.command}` : said.error;
+  const again = () => `To start skein again, run this on your host${said.ends ? `. ${said.ends} The command` : ""}: ${said.command}`;
+  if (said?.stopped === true) return said.command ? `${said.error} ${again()}` : said.error;
   if (!said || said.starting !== true) return null;
   return `${said.error} ${held ? "What is shown is from before that. " : ""}`
-    + (said.slow && said.command ? `To start skein again, run this on your host: ${said.command}` : "This page goes on by itself when it is ready.");
+    + (said.slow && said.command ? again() : "This page goes on by itself when it is ready.");
 }
 
 // What a `stale` event naming `route` asks again: the page's own ask for it from `table` (route →
@@ -6780,7 +6793,7 @@ const UPD_WORDS = {
   // the older build, so the sentence does not call it new.
   boxesOld: names => `The cockpit is on the new build, but ${updBoxCount(names.length)} still ${names.length === 1 ? "runs" : "run"} as the build before it started ${names.length === 1 ? "it" : "them"}: ${names.join(", ")}.`,
   boxesOldRolled: names => `${updBoxCount(names.length)} started under a different build from the one the cockpit is on now: ${names.join(", ")}.`,
-  boxesOldWhy: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
+  boxesOldWhy: "A box picks up a build's launcher, setup scripts and agent tools only when it restarts. Restart them all here, or open one and press Restart; until then it keeps working as it is.",
   rollBack: "Roll back",
   rollForward: "Roll forward",
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
@@ -6894,9 +6907,9 @@ const UPD_WORDS = {
 function updVerdict(u) {
   u = u || {};
   if (!u.source) return { tone: "", text: UPD_WORDS.noCheckout };
-  if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
   if (u.behind) return { tone: "behind", text: UPD_WORDS.behind };
   if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
+  if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
   // On the build before, by a fall-back or a person's roll back: the checkout is the newer build,
   // so "a build that did not finish" would be a wrong guess at why they differ (SKEIN-1877).
   if (u.unbuilt && u.release && /^rolled-back/.test(u.release.state || "")) return { tone: "warn", text: UPD_WORDS.onEarlier };
@@ -6943,13 +6956,14 @@ function updBoxCount(n) {
   return `${n} running ${n === 1 ? "box" : "boxes"}`;
 }
 
-// Which `stale` keys an update moves (`fleet::why_cover_is_stale`): the launcher and the kit. The
-// others are settings a person changed, which the box's own header says.
-const UPD_BOX_KEYS = ["launcher", "kit"];
+// Which `stale` keys an update moves (`fleet::why_cover_is_stale`): the launcher, the kit
+// and the tools its agent's session runs. The others are settings a person changed, which the box's own
+// header says.
+const UPD_BOX_KEYS = ["launcher", "kit", "plugin"];
 
 // The lasting line for server new, boxes old (SKEIN-1557), from `/api/boxes` and `/api/update`'s
-// `release`: `{ text, why, names }`, or null when every running box is on this build's launcher and
-// kit. A box the board reads `cover: "older"` is running (`board::BoxView::cover`), and an older
+// `release`: `{ text, why, names }`, or null when every running box is on this build's launcher,
+// kit and tools. A box the board reads `cover: "older"` is running (`board::BoxView::cover`), and an older
 // cover with no keys is an older launcher, as the box header reads it (`boxHeadState`).
 function updBoxesOld(boxes, release) {
   const names = (Array.isArray(boxes) ? boxes : [])

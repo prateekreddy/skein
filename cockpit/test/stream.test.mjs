@@ -97,13 +97,16 @@ test("the line for a server that does not answer says since when, and what is on
 });
 
 // A server that answers and is still starting (SKEIN-2120). What would make it fail: any other
-// refusal taken for one, or the command given before the step has taken too long.
+// refusal taken for one, the command given before the step has taken too long, or a command that ends
+// what runs in the boxes given without that.
 test("a server that is still starting is said in its own words", () => {
   const said = { error: "skein is starting. It is mending the fleet.", starting: true, command: "sbx exec f x" };
   assert.equal(startingLine(said, true),
     "skein is starting. It is mending the fleet. What is shown is from before that. This page goes on by itself when it is ready.");
   assert.equal(startingLine({ ...said, slow: true }, false),
     "skein is starting. It is mending the fleet. To start skein again, run this on your host: sbx exec f x");
+  assert.equal(startingLine({ ...said, slow: true, ends: "Your boxes' work ends." }, false),
+    "skein is starting. It is mending the fleet. To start skein again, run this on your host. Your boxes' work ends. The command: sbx exec f x");
   for (const other of [null, {}, { error: "no" }]) assert.equal(startingLine(other, true), null);
 });
 
@@ -112,5 +115,7 @@ test("a skein that is stopped is said, and to its owner with what starts it", ()
   const said = { error: "The cockpit is not running.", stopped: true };
   assert.equal(startingLine({ ...said, command: "sbx exec f x" }, true),
     "The cockpit is not running. To start skein again, run this on your host: sbx exec f x");
+  assert.equal(startingLine({ ...said, command: "stop && start", ends: "Your boxes' work ends." }, true),
+    "The cockpit is not running. To start skein again, run this on your host. Your boxes' work ends. The command: stop && start");
   assert.equal(startingLine(said, true), "The cockpit is not running.");
 });

@@ -29,7 +29,8 @@ fn old_boxes() -> Vec<String> {
 }
 
 fn on_old_build(stale: &[String]) -> bool {
-    stale.is_empty() || stale.iter().any(|k| k == "launcher" || k == "kit")
+    let moved = ["launcher", "kit", "plugin"];
+    stale.is_empty() || stale.iter().any(|k| moved.contains(&k.as_str()))
 }
 
 /// The run, or null when none stands and none ended lately.
@@ -213,7 +214,7 @@ mod tests {
     fn only_what_an_update_moves_makes_a_box_old() {
         let old =
             |keys: &[&str]| on_old_build(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
-        assert!(old(&[]) && old(&["launcher"]) && old(&["ceiling", "kit"]));
+        assert!(old(&[]) && old(&["launcher"]) && old(&["ceiling", "kit"]) && old(&["plugin"]));
         assert!(!old(&["ceiling"]));
     }
 }
