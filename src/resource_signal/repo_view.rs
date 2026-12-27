@@ -214,7 +214,7 @@ pub(crate) fn write_views(
             .iter()
             .map(|m| box_row(m, places, liveness, queue, &order, procs))
             .collect();
-        for m in &boxes {
+        for m in boxes.iter().filter(|m| !(places.destroyed)(m.name)) {
             let view = RepoView {
                 schema: SCHEMA,
                 at: super::stamp(at),
@@ -979,7 +979,8 @@ mod tests {
     /// `repo_for_box` made to return the first registered repo for every box, `web-a`'s view
     /// listed `api-a` and this failed; with the fleet's repo record ignored, `web-a`'s view listed
     /// `web-c` and this failed. The test above passed under both. And a box that is only a state
-    /// directory not said to be destroyed, or one with its reports said to be.
+    /// directory not said to be destroyed, or one with its reports said to be; or a file written for
+    /// that box, which nobody reads (SKEIN-2151).
     #[test]
     fn the_tick_over_two_registered_repos_shows_each_box_its_own_repos_boxes() {
         let _lock = crate::testutil::env_lock();
@@ -1033,7 +1034,11 @@ mod tests {
         )
         .unwrap();
 
-        super::super::write_every_box().expect("the tick writes every box");
+        let written = super::super::write_every_box().expect("the tick writes every box");
+        assert_eq!(written, boxes.len(), "the boxes that are there");
+        let left = std::fs::read_dir(crate::state::boxes::of_box(&home, "web-gone")).unwrap();
+        let left: Vec<_> = left.flatten().map(|e| e.path()).collect();
+        assert!(left.is_empty(), "written for a box that is gone: {left:?}");
 
         // The tick lists boxes in the state directory's order, so the names are compared sorted.
         let sorted = |v: &RepoView| -> Vec<String> {

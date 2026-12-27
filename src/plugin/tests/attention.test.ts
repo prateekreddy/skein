@@ -125,7 +125,6 @@ test('an interactive session in a box says it is at the prompt, with the mod\'s 
     detail: '',
     stop: '',
     prompt: '',
-    agent: '',
     limit: null,
     // The facts an unattended restart is decided on: nothing runs, nothing is asked.
     turn: { complete: true, asks: 0, subagents: 0 },

@@ -157,7 +157,6 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     detail: '',
     stop: '',
     prompt: '',
-    agent: '',
     asking: '',
     asked: null,
     limit: null,
@@ -276,7 +275,7 @@ export async function onToolCall($: EngineInterface, e: ToolCallInput, origin?: 
     const settles = was.asking === e.tool_use_id || (was.asking === '' && unnamed)
     if (was.state !== 'permission' && was.state !== 'question') return null
 
-    return settles ? moved(was, 'working', { detail: '', asking: '', agent: '' }) : null
+    return settles ? moved(was, 'working', { detail: '', asking: '' }) : null
   })
   await remember($, was => (was.asked?.id === e.tool_use_id ? { ...was, asked: null } : was))
 }
@@ -293,7 +292,7 @@ export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): 
           ? 'refused'
           : 'error'
   // Before `keep`, which waits on the engine first: a turn that began meanwhile would be put back.
-  await change($, was => moved(was, state, { stop: e.reason, asking: '', agent: '', detail: '', asked: null }))
+  await change($, was => moved(was, state, { stop: e.reason, asking: '', detail: '', asked: null }))
   await keep($, 'turn.complete')
 }
 
@@ -354,11 +353,11 @@ export async function onMeasure($: EngineInterface, e: SessionMeasureInput): Pro
  */
 export async function onEnd($: EngineInterface, e: SessionEndInput): Promise<void> {
   if (e.reason === 'clear' || e.reason === 'resume') {
-    await change($, was => moved(was, 'waiting', { detail: e.reason, stop: '', asking: '', agent: '' }))
+    await change($, was => moved(was, 'waiting', { detail: e.reason, stop: '', asking: '' }))
     await keep($, 'session.end')
     return
   }
-  await change($, was => moved(was, 'ended', { detail: e.reason, stop: '', asking: '', agent: '' }))
+  await change($, was => moved(was, 'ended', { detail: e.reason, stop: '', asking: '' }))
   heartbeat?.cancel()
   heartbeat = null
 }
@@ -394,7 +393,7 @@ export function register(on: On): void {
   // A question put to the person opens as its call starts; `onToolCall` sees it answered.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     await change($, was =>
-      moved(was, 'question', { detail: '', asking: e.tool_use_id, agent: e.agentId ?? '' }),
+      moved(was, 'question', { detail: '', asking: e.tool_use_id }),
     )
 
     return next(e)
@@ -412,7 +411,7 @@ export function register(on: On): void {
     if (verdict.decision === 'ask' && e.tool !== 'AskUserQuestion' && isCall) {
       await remember($, was => ({
         ...was,
-        asked: { id: e.tool_use_id ?? '', tool: e.tool, agent: e.agentId ?? '' },
+        asked: { id: e.tool_use_id ?? '', tool: e.tool },
       }))
     }
 
@@ -429,7 +428,6 @@ export function register(on: On): void {
       moved(was, 'permission', {
         detail: was.asked?.tool ?? '',
         asking: was.asked?.id ?? '',
-        agent: was.asked?.agent ?? '',
         asked: null,
       }),
     )
@@ -442,7 +440,7 @@ export function register(on: On): void {
   // the permission dialog the notification names no call. It is settled by the notification that it
   // was answered, or by the MCP call that held it returning (`onToolCall`).
   on('classic.Notification', { notification_type: 'elicitation_dialog' }, async ($, e, next) => {
-    await change($, was => moved(was, 'question', { detail: '', asking: '', agent: '' }))
+    await change($, was => moved(was, 'question', { detail: '', asking: '' }))
 
     return next(e)
   })
@@ -470,7 +468,7 @@ export function highestMark(percent: number): number {
 function moved(
   was: SkeinAttention,
   state: SkeinAttentionState,
-  fields: Partial<Pick<SkeinAttention, 'detail' | 'stop' | 'prompt' | 'asking' | 'agent' | 'asked'>>,
+  fields: Partial<Pick<SkeinAttention, 'detail' | 'stop' | 'prompt' | 'asking' | 'asked'>>,
 ): SkeinAttention {
   return { ...was, ...fields, state, at: '' }
 }
@@ -521,7 +519,6 @@ async function write($: EngineInterface, held: SkeinAttention, seen: string): Pr
     // Left out, not written empty, for what a session held from before this field: the host reads
     // its absence as a mod that does not report the prompt, and shows no task line from it.
     prompt: held.prompt,
-    agent: held.agent,
     limit: held.limit,
     turn: {
       complete: TURN_OVER.includes(held.state),

@@ -1,7 +1,8 @@
 //! The real doorway (`src/server-doorway.py`) over a build that worked and then keeps stopping
 //! (SKEIN-2141): what it does with one crash and with one after another, and what it tells whoever
-//! asks meanwhile. The server behind it is a stand-in that does as a file says; who is the owner is
-//! for the real `skein`.
+//! asks meanwhile; and over one that stops answering with its process alive (SKEIN-2151), which it
+//! ends, and one that is only busy or waiting for the disk, which it never does. The server behind it
+//! is a stand-in that does as a file says; who is the owner is for the real `skein`.
 //!
 //! Linux only, as the doorway is.
 #![cfg(target_os = "linux")]
@@ -12,6 +13,7 @@ use common::Scratch;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,23 +22,57 @@ const TOKEN: &str = "fixture-token";
 
 /// Answers every request with its pid while `<home>/broken` is not there, and exits while it is.
 /// Each start is a line in `<home>/starts`.
+///
+/// A second thread only waits, as most of a server's do. It takes one request at a time. Once it has
+/// answered the doorway (`HEAD`), so that it is no longer starting, the next one holds it up while
+/// `<home>/hold` is there: on a lock nobody gives back (`lock`, whose process also has a `box` of its
+/// own); by work, until the file is gone (`work`); or in a sleep nothing interrupts, as a read from a
+/// slow disk is, until something opens `<home>/fifo` (`disk`: a spawn waits so for its child, which
+/// waits to open it).
 const SERVER: &str = r#"#!/usr/bin/env python3
-import http.server, os, socket, sys
+import http.server, os, socket, subprocess, sys, threading
 home = os.environ["SKEIN_HOME"]
 with open(home + "/starts", "a") as f:
     f.write("%d\n" % os.getpid())
 if os.path.exists(home + "/broken"):
     print("the stand-in says why", flush=True)
     sys.exit(3)
+seen = threading.Event()
+def held():
+    if not seen.is_set():
+        return
+    try:
+        how = open(home + "/hold").read()
+    except OSError:
+        return
+    if how == "lock":
+        box = subprocess.Popen(["sleep", "600"], start_new_session=True)
+        with open(home + "/box", "a") as f:
+            f.write("%d\n" % box.pid)
+        lock = threading.Lock()
+        lock.acquire()
+        lock.acquire()
+    if how == "work":
+        while os.path.exists(home + "/hold"):
+            pass
+    if how == "disk":
+        os.posix_spawn("/bin/true", ["true"], {}, file_actions=[(os.POSIX_SPAWN_OPEN, 0, home + "/fifo", os.O_RDONLY, 0)])
 class Answers(http.server.BaseHTTPRequestHandler):
+    def handle(self):
+        held()
+        super().handle()
     def do_GET(self):
         body = b'{"pid": %d}' % os.getpid()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def do_HEAD(self):
+        self.do_GET()
+        seen.set()
     def log_message(self, *args):
         pass
+threading.Thread(target=threading.Event().wait, daemon=True).start()
 server = http.server.HTTPServer(("", 0), Answers, bind_and_activate=False)
 server.socket.close()
 server.socket = socket.socket(fileno=3)
@@ -53,7 +89,15 @@ impl Drop for Door {
     fn drop(&mut self) {
         // Its server dies with it (`die_with_parent`).
         let _ = self.doorway.kill();
+        // The stand-in for a disk that does not answer lets go, or its server could not be ended.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(self.home.join("fifo"));
         let _ = self.doorway.wait();
+        for pid in self.boxes() {
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+        }
     }
 }
 
@@ -149,6 +193,28 @@ impl Door {
         let ended = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(ended.unwrap().success());
         pid
+    }
+
+    /// Hold the server up as `how` says.
+    fn hold(&self, how: &str) {
+        fs::write(self.home.join("hold.new"), how).unwrap();
+        fs::rename(self.home.join("hold.new"), self.home.join("hold")).unwrap();
+    }
+
+    fn let_go(&self) {
+        fs::remove_file(self.home.join("hold")).unwrap();
+    }
+
+    /// What the servers held by a lock left running, by pid.
+    fn boxes(&self) -> Vec<String> {
+        let boxes = fs::read_to_string(self.home.join("box")).unwrap_or_default();
+        boxes.lines().map(str::to_string).collect()
+    }
+
+    fn signal(&self, what: &str) {
+        let doorway = self.doorway.id().to_string();
+        let sent = Command::new("kill").args([what, &doorway]).status();
+        assert!(sent.unwrap().success());
     }
 
     fn broken(&self) -> PathBuf {
@@ -270,4 +336,166 @@ fn idle_connections_do_not_hold_the_owner_up() {
         !held(0) && held(99),
         "the first is held, or the last is not"
     );
+}
+
+/// A question a second, so a server is hung after ten.
+const FAST: (&str, &str) = ("SKEIN_DOORWAY_ASK_SECONDS", "1");
+
+/// **A server that answered and then hangs is ended and started again, what its threads stood in is in
+/// the log, and what it had started goes on running** (SKEIN-2151).
+///
+/// What would make it fail: the doorway only waiting for the server to exit (the browser then waits
+/// for ever); nothing said of where it stood; the server ended with everything below it.
+#[test]
+fn a_server_that_hangs_is_ended_and_started_again() {
+    let door = Door::open("skein-hung-it", &[FAST]);
+    let first = door.serving().unwrap();
+    door.hold("lock");
+    door.until("the server held up", 20, || !door.boxes().is_empty());
+    door.let_go();
+    door.until("another server", 60, || {
+        door.serving().is_some_and(|pid| pid != first)
+    });
+    assert_eq!(door.starts(), 2);
+    let said = door.said();
+    assert!(said.contains("has not answered for"), "{said}");
+    assert!(said.contains("futex"), "where it stood: {said}");
+    for pid in door.boxes() {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        assert!(stat.contains("(sleep) S"), "its box: {stat:?}");
+    }
+}
+
+/// **One that keeps hanging is said to its owner like one that keeps crashing**, though each hang
+/// takes longer to be sure of than crashes may be apart.
+///
+/// What would make it fail: the time a hung server said nothing counted as time it ran, or why it
+/// ended given as the signal it was ended with.
+#[test]
+fn a_server_that_keeps_hanging_is_said_to_its_owner() {
+    let door = Door::open(
+        "skein-hung-again-it",
+        &[FAST, ("SKEIN_DOORWAY_CRASH_WINDOW_SECONDS", "20")],
+    );
+    door.hold("lock");
+    door.until("the owner told", 120, || door.stopped());
+    let (_, told) = door.owner().unwrap();
+    let why = told["builds"][0]["why"].as_str().unwrap();
+    assert!(why.contains("stopped answering"), "{told}");
+}
+
+/// Hold the server up as `how` for longer than a hung one is given, let it go, and see that it is the
+/// same one, that the doorway said it left it, and that it answers again.
+fn is_left_alone(name: &str, how: &str, let_go: impl FnOnce(&Door)) {
+    let door = Door::open(name, &[FAST]);
+    let made = Command::new("mkfifo").arg(door.home.join("fifo")).status();
+    assert!(made.unwrap().success());
+    let first = door.serving().unwrap();
+    door.hold(how);
+    door.until("said to be left", 60, || {
+        assert_eq!(door.starts(), 1, "it was ended: {}", door.said());
+        door.said().contains("It is left running")
+    });
+    // As long again as it had: the count begins anew each time.
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(door.starts(), 1, "{}", door.said());
+    let_go(&door);
+    door.until("an answer", 20, || door.serving().is_some());
+    assert_eq!(door.serving(), Some(first), "{}", door.said());
+    assert_eq!(door.starts(), 1, "{}", door.said());
+}
+
+/// **A server too busy to answer is never ended, however long it is** (SKEIN-2151).
+///
+/// What would make it fail: silence taken for a hang with no look at what the server is doing.
+#[test]
+fn a_busy_server_is_never_ended() {
+    is_left_alone("skein-busy-it", "work", Door::let_go);
+}
+
+/// **Nor one that waits for a disk that does not answer**, which the next would wait for too.
+///
+/// What would make it fail: a thread in a wait nothing interrupts not read as at work.
+#[test]
+fn a_server_waiting_for_the_disk_is_never_ended() {
+    is_left_alone("skein-slowdisk-it", "disk", |door| {
+        door.let_go();
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .open(door.home.join("fifo")),
+        );
+    });
+}
+
+/// **Nor any while an update is under way**, and a hung one is once that is over.
+///
+/// What would make it fail: `update.log` not looked at, or an update that ended still counted as one.
+#[test]
+fn no_server_is_ended_while_an_update_is_under_way() {
+    let door = Door::open("skein-hung-update-it", &[FAST]);
+    fs::write(door.home.join("update.log"), "skein: building\n").unwrap();
+    door.hold("lock");
+    door.until("said to be left", 60, || {
+        assert_eq!(door.starts(), 1, "it was ended: {}", door.said());
+        door.said().contains("It is left running")
+    });
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(door.starts(), 1, "{}", door.said());
+    door.let_go();
+    fs::write(door.home.join("update.done"), "1").unwrap();
+    door.until("another server", 60, || door.starts() == 2);
+}
+
+/// **A machine that slept starts the count again**: a server that woke with it has all its time.
+///
+/// The doorway stopped for a while is what a sleep is to it. What would make it fail: the questions
+/// before the sleep, or the one it fell into, counted with those after it.
+#[test]
+fn a_sleep_starts_the_count_again() {
+    let door = Door::open("skein-hung-sleep-it", &[FAST]);
+    door.hold("lock");
+    door.until("the server held up", 20, || !door.boxes().is_empty());
+    door.let_go();
+    std::thread::sleep(Duration::from_secs(5));
+    door.signal("-STOP");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(
+        door.starts(),
+        1,
+        "ended before the sleep: this proves nothing"
+    );
+    door.signal("-CONT");
+    // Five more questions would have been the tenth.
+    std::thread::sleep(Duration::from_secs(9));
+    assert_eq!(door.starts(), 1, "{}", door.said());
+    door.until("another server", 60, || door.starts() == 2);
+}
+
+/// **A server that waits for a folder of the computer skein runs on is at work, and so is one that
+/// nobody can tell of** (SKEIN-2151). Linux shows the first asleep like any other.
+///
+/// What would make it fail: only the state looked at, and not what a thread waits in.
+#[test]
+fn a_wait_for_a_shared_folder_is_told_from_a_hang() {
+    let doorway = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server-doorway.py");
+    let script = r#"
+import runpy, sys
+at_work = runpy.run_path(sys.argv[1])["at_work"]
+idle = ("w", "S", "futex_do_wait", "202")
+for want, seen in [
+    (False, [idle, ("w", "S", "do_epoll_wait", "22")]),
+    (True, [idle, ("w", "S", "request_wait_answer", "56")]),
+    (True, [idle, ("w", "S", "fuse_direct_io", "63")]),
+    (True, [("w", "S", "0", "202"), ("w", "S", "", "?")]),
+    (True, []),
+]:
+    assert at_work(seen) == want, (want, seen)
+"#;
+    let out = Command::new("python3")
+        .args(["-c", script, doorway])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
 }

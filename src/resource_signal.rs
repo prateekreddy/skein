@@ -2479,10 +2479,23 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
 /// A box's measure asks that wait, each with when skein copied it (`fleet::self_asks::measure_asks`).
 type MeasureAsks = Vec<(String, DateTime<Utc>)>;
 
-/// One tick over the whole fleet: a file for every box that has a state directory.
+/// Whether nothing but its state directory is left of box `n`: a destroy takes its placement and the
+/// reports its launcher made, and leaves that.
+fn destroyed(n: &Name) -> bool {
+    let there = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+    !there(crate::state::places::record(
+        &crate::config::skein_home(),
+        n,
+    )) && !there(crate::reports::box_reports_dir(n))
+}
+
+/// One tick over the whole fleet: a file for every box that has a state directory and is not
+/// [`destroyed`].
 ///
 /// The state directories are the list, as they are for the owner's inbox (`mailbox::load_mailbox`):
-/// a box whose file skein can put there is a box whose launcher binds it back read-only. A stopped
+/// a box whose file skein can put there is a box whose launcher binds it back read-only. A box that
+/// is gone is in the list for the other boxes' view of their repo, and nothing is worked out for it or
+/// written into its directory (SKEIN-2151). A stopped
 /// box still gets its disk figures; its cgroup is gone, so its memory and process bands stay where
 /// they were until it runs again.
 pub fn write_every_box() -> Result<usize, String> {
@@ -2509,6 +2522,7 @@ pub fn write_every_box() -> Result<usize, String> {
         .collect();
     let afresh: Vec<&str> = boxes
         .iter()
+        .filter(|(name, _, _)| !destroyed(name))
         .filter(|(name, _, prev)| {
             measure_afresh(prev.as_ref()) || asked.iter().any(|(n, _)| n == name)
         })
@@ -2534,6 +2548,10 @@ pub fn write_every_box() -> Result<usize, String> {
     // Each box with the signals just written for it, for its repo's view after the loop.
     let mut members: Vec<(Name, PathBuf, Option<Signals>)> = Vec::new();
     for (name, path, prev) in boxes {
+        if destroyed(&name) {
+            members.push((name, path, None));
+            continue;
+        }
         let reading = Reading {
             at,
             disk_mb: usage.get(name.as_str()).map(|(_, mb)| *mb),
@@ -2595,15 +2613,6 @@ pub fn write_every_box() -> Result<usize, String> {
         .collect();
     let box_dir = |n: &Name| PathBuf::from(crate::fleet::box_root(n));
     let home = |n: &Name| crate::fleet::unstopped_record(n).map(|r| r.home);
-    // Neither a placement nor the reports its launcher made: a destroy takes both and leaves the
-    // state directory.
-    let destroyed = |n: &Name| {
-        let there = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
-        !there(crate::state::places::record(
-            &crate::config::skein_home(),
-            n,
-        )) && !there(crate::reports::box_reports_dir(n))
-    };
     if let Err(e) = repo_view::write_views(
         &views,
         &|n| crate::repos::repo_for_box(n).map(|r| r.id),

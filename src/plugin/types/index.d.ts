@@ -118,15 +118,13 @@ export type SkeinAttention = {
    * row; empty before the first. Absent only in what a session held before the field existed.
    */
   prompt?: string
-  /** The subagent whose call is waiting, or empty for the main loop. */
-  agent: string
   /** The tool call a person is being asked about, so its return is seen to settle it. */
   asking: string
   /**
    * The last call `tool.check` put to a person, not yet shown to them: a mode's classifier may still
    * settle it. The permission dialog's notification names no call, so this names it.
    */
-  asked: { id: string; tool: string; agent: string } | null
+  asked: { id: string; tool: string } | null
   /** The last mark crossed, kept until a higher one. */
   limit: SkeinAttentionLimit | null
   /** The highest mark each window has reached, by window kind. */

@@ -3534,6 +3534,65 @@ fn an_update_that_cannot_install_a_package_leaves_the_running_build() {
     }
 }
 
+/// **An update that cannot fit says so before it builds, and one that can is built** (SKEIN-2151).
+///
+/// **What would make it fail:** no look at the disk before the build (the first install and the first
+/// update go through); a first build asked for as little as one over the last; or an update asked for
+/// more than it takes, which is 116 MiB and two programs of 38 together.
+#[test]
+fn a_build_that_cannot_fit_is_said_before_it_starts() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let free = |mib: u64| {
+        crate::common::write_executable(
+            root.join("bin/df"),
+            format!(
+                "#!/bin/sh\necho Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                 echo /dev/vda 9000000 0 {} 1% /\n",
+                mib * 1024
+            ),
+        );
+    };
+    let built = fleet.fleet_root.join(".skein/src/target/release");
+
+    free(500);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(!ok, "a first build was started with 500 MiB:\n{said}");
+    assert!(
+        said.contains("needs 700 MiB of free disk, and this sandbox has 500 MiB"),
+        "{said}"
+    );
+    // The words a VM's first install knows a full disk by, and answers with the resize to run.
+    assert!(said.contains("No space left on device"), "{said}");
+    assert!(!built.exists(), "{said}");
+    free(800);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    fs::create_dir_all(built.join("deps")).unwrap();
+
+    free(150);
+    let ran = fleet.update("bbbb222", Duration::from_secs(90), &[]);
+    assert_eq!(ran.marker.as_deref(), Some("1"), "{}", ran.log);
+    for said in [
+        "needs 200 MiB of free disk, and this sandbox has 150 MiB",
+        "the skein that is running stays as it is",
+        "press Update skein again",
+    ] {
+        assert!(ran.log.contains(said), "no {said:?} in:\n{}", ran.log);
+    }
+    assert!(!ran.log.contains("building skein"), "{}", ran.log);
+    assert_eq!(fleet.answering().as_deref(), Some("aaaa111"));
+
+    free(250);
+    let ran = fleet.update("bbbb222", Duration::from_secs(90), &[]);
+    assert_eq!(ran.marker.as_deref(), Some("0"), "{}", ran.log);
+    assert_eq!(fleet.answering().as_deref(), Some("bbbb222"));
+}
+
 /// Holds the cockpit's port as an old build, with this fleet's volume in its environment — both
 /// halves of what bootstrap calls "provably ours" — and runs the update BENEATH itself, as the
 /// tmux server hosting the Update pane does when the cockpit's own server started it and it

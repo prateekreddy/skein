@@ -4592,6 +4592,8 @@ fn said_in(b: &Box_, state: &std::path::Path, tool: &str, args: Value) -> (Value
 fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
     let b = Box_::new(prefix);
     fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
+    // Its launcher's too, without which it is a box that is gone (`resource_signal::destroyed`).
+    fs::create_dir_all(b.at("fleet/.skein/reports/example")).unwrap();
     let state = b.at("home/boxes/example");
     b.put(
         "home/boxes/example/signals/resources.json",

@@ -203,6 +203,10 @@ fn ticks_over_a_building_box_list_less_than_the_box() {
         .values()
         .filter(|d| d.starts_with(root.join("app-a")))
         .count();
+    // As a launcher makes them; not among what is watched, since the tick only asks if they are there.
+    for name in BOXES {
+        fs::create_dir_all(skein::reports::box_reports_dir(name)).unwrap();
+    }
 
     skein::resource_signal::write_every_box().unwrap();
     let first = seen.take();

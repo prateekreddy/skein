@@ -22,7 +22,7 @@
 // * `mod.json`, the box's own word: the server reads a missing field as not said, and a file of
 //   another `shape` as no file.
 //
-// `mod.json`'s `agent`, `heart` and `limit.percentUsed` are for whoever looks at the file: skein does
+// `mod.json`'s `heart` and `limit.percentUsed` are for whoever looks at the file: skein does
 // not read them.
 //
 // Read by the Rust test as JSON: everything after `BOX_FILES = ` must stay JSON. The two stamps are
@@ -247,7 +247,6 @@ export const BOX_FILES = {
     "detail": "",
     "stop": "answer",
     "prompt": "fix the flaky board test",
-    "agent": "",
     "limit": { "kind": "five_hour", "mark": 80, "percentUsed": 82, "resetsAt": "2026-01-01T00:00:00.000Z" },
     "turn": { "complete": true, "asks": 0, "subagents": 0 },
     "watchers": [{ "kind": "shell", "what": "npm run dev" }],
