@@ -205,9 +205,11 @@ const LOOK: Duration = Duration::from_secs(1);
 const CONNECT: Duration = Duration::from_secs(5);
 const STEP: Duration = Duration::from_secs(15);
 
+type Tls = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
+
 /// A finished TLS handshake with the machine port at `at`, and the fingerprint it presented.
 pub(super) struct Open {
-    tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    tls: Tls,
     pub(super) theirs: String,
     at: Address,
 }
@@ -351,7 +353,7 @@ impl Open {
 /// machine says for progress, and writes again. A far end that hung up with its window shut is only
 /// probed by the kernel, so a move whose link was cut then stood still for 92 s (SKEIN-2150).
 struct Upload<'a, 'g> {
-    tls: &'a mut rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    tls: &'a mut Tls,
     go_on: GoOn<'g>,
     /// What `go_on` said when it ended the write.
     over: Option<String>,
