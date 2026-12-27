@@ -567,11 +567,13 @@ pub(super) async fn api_finish_arrival(
 
 /// What deleting the copy a move left here removes: [`skein::repos::copy_left_behind`] over the
 /// boxes `skein delete-copy` lists ([`skein::volume::repo_boxes`]), as
-/// `{"paths": [{path, bytes, size}], "bytes", "size"}`, each size in the words the command line
+/// `{"paths": [{path, bytes, size}], "bytes", "size", "only_here"}`, `only_here` what the move did
+/// not carry ([`skein::volume::only_here`]) and each size in the words the command line
 /// lists it in ([`skein::repos::sized`]). Refused for a repo whose move has not arrived.
 pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Answer<serde_json::Value> {
     answered(bad, move || {
-        let listed = skein::repos::copy_left_behind(&id, &skein::volume::repo_boxes(&id))?;
+        let boxes = skein::volume::repo_boxes(&id);
+        let listed = skein::repos::copy_left_behind(&id, &boxes)?;
         let total: u64 = listed.iter().map(|(_, bytes)| bytes).sum();
         let paths: Vec<serde_json::Value> = listed
             .iter()
@@ -587,6 +589,7 @@ pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Answer<serde
             "paths": paths,
             "bytes": total,
             "size": skein::repos::sized(total),
+            "only_here": skein::volume::only_here(&id, &boxes)?,
         }))
     })
     .await
@@ -611,7 +614,8 @@ pub(super) async fn api_delete_copy(
 ) -> Answer<impl serde::Serialize> {
     answered(bad, move || {
         let boxes = skein::volume::repo_boxes(&id);
-        skein::sandbox::delete_copy_left_behind(&id, &boxes, Some(&req.name))
+        let only_here = skein::volume::only_here(&id, &boxes)?;
+        skein::sandbox::delete_copy_left_behind(&id, &boxes, &only_here, Some(&req.name))
     })
     .await
 }

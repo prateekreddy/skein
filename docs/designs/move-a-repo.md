@@ -133,7 +133,10 @@ rules and no memory history (`src/volume/send.rs`), and only transcripts travel 
 state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs`): tokens,
-logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
+logins, `.credentials*`, SSH keys, the cockpit token. In a box's checkout a name is not enough: a
+folder called `tokens` is the person's work and goes, and so does a `.pem` that holds no private key
+(`stays_of_checkout`). What of the work does stay is named with the move's result and before Delete
+the copy here (`src/volume/repo.rs`, `only_here`). A git config with a password in a remote URL
 refuses the whole send, as today (`src/volume/send.rs`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
@@ -186,7 +189,7 @@ a file is made without build output unless you tick it.
 
 ### 6. Check the copy there
 
-Every unit's hash is checked as it lands. Then `git fsck` on the mirror, and every box's branch head
+Every unit's hash is checked as it lands. Then every object of the mirror, read by git, and every box's branch head
 against the head the manifest recorded. Then the target confirms to the source, and the source's
 record reads "moved to mac-studio". Only after that does the target unarchive the repo and start
 the boxes that were running.
@@ -315,7 +318,7 @@ files every current repo already has.
 2. Carry the owner's rules and memory history in every send (SKEIN-1716), which this needs too.
 3. Import into a running skein: stage in the volume, row last and archived, paths rewritten, the
    receipt, refusals for a taken id or key.
-4. Check on the target: hashes, `git fsck`, branch heads; then the confirm back to the source.
+4. Check on the target: hashes, the mirror's objects, branch heads; then the confirm back to the source.
    Built (SKEIN-1748), with the confirmation carried as two codes.
 5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
    copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774). Not

@@ -208,7 +208,7 @@ await check("a paired machine is moved to with Move, its refusal said with nothi
     stage = "send";
     route.fulfill(json({ to: "mac-studio" }));
   });
-  await page.route("**/api/repos/web/move-progress", route => route.fulfill(json(stage ? { stage, to: "mac-studio", file: "", said: stage === "done" ? "web is on mac-studio, checked and running there." : "", bytes: 4000, bytes_size: "4 KB", written: 1000, written_size: "1 KB" } : null)));
+  await page.route("**/api/repos/web/move-progress", route => route.fulfill(json(stage ? { stage, to: "mac-studio", file: "", said: stage === "done" ? "web is on mac-studio, checked and running there." : "", bytes: 4000, bytes_size: "4 KB", written: 1000, written_size: "1 KB", left: ["/boxes/web-one/tree/server.pem"] } : null)));
   await page.locator('#rpmovebox input[value="aa"]').check();
   if (!(await until(() => visible("#mvpeer")))) throw new Error("nothing is said for mac-studio");
   // web has an agent mid-turn, so Move now is the second button.
@@ -233,6 +233,8 @@ await check("a paired machine is moved to with Move, its refusal said with nothi
   if (!(await until(() => visible("#mvdone")))) throw new Error("the move did not end");
   if (await steps() !== "xxxxx") throw new Error(`done, the steps read ${await steps()}`);
   if (!(await text("#mvdone")).startsWith("web is on mac-studio")) throw new Error(`it says ${JSON.stringify(await text("#mvdone"))}`);
+  // Broken by: repoMoveLeftHtml not drawn where a move ended (SKEIN-2159).
+  if (!(await text("#mvleft").catch(() => "")).includes("/boxes/web-one/tree/server.pem")) throw new Error(`what did not go is not named: ${JSON.stringify(await text("#rpmovebox"))}`);
   await page.unroute("**/api/repos/web/move-to-machine");
   await page.unroute("**/api/repos/web/move-progress");
   // Back to the dialog as it opens, for the move by file below.

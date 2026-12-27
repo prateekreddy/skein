@@ -45,7 +45,7 @@ pub static ROOM: Route = Route {
     answers: 1 << 20,
 };
 /// The target may take long to import a whole repo once its stream is in: it checks every unit's
-/// hash, runs `git fsck` on the mirror and asks GitHub which identity reaches it.
+/// hash, reads every object of the mirror and asks GitHub which identity reaches it.
 pub static SEND: Route = Route {
     path: SEND_PATH,
     asks: None,
@@ -81,6 +81,9 @@ const PATIENCE: Patience = Patience {
 pub struct RoomAsk {
     pub id: String,
     pub boxes: Vec<String>,
+    /// The fleet root its boxes run under. Empty from a skein that did not say it.
+    #[serde(default)]
+    pub fleet_root: String,
     pub home_bytes: u64,
     pub fleet_bytes: u64,
 }

@@ -392,6 +392,19 @@ pub fn sized(bytes: u64) -> String {
     }
 }
 
+/// The most paths kept or said of what a move left here.
+const NAMED: usize = 200;
+
+/// `paths`, cut to what is kept or said of them, with how many more there are last.
+pub fn cut_short(mut paths: Vec<String>) -> Vec<String> {
+    let more = paths.len().saturating_sub(NAMED);
+    paths.truncate(NAMED);
+    if more > 0 {
+        paths.push(format!("and {more} more"));
+    }
+    paths
+}
+
 /// What deleting the copy left behind did.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeletedCopy {
@@ -405,12 +418,14 @@ pub struct DeletedCopy {
 ///
 /// Each of `boxes` goes first through `destroy`, as a box's own Delete does (`sandbox::destroy_box`,
 /// passed in because `sandbox` depends on this module), and the first that will not go stops it
-/// with nothing else removed. Then the files of [`copy_left_behind`], and the repo's row last, so
+/// with nothing else removed. `only_here` is what the move did not carry
+/// ([`crate::volume::only_here`]), named in the list. Then the files of [`copy_left_behind`], and the repo's row last, so
 /// a deletion that stops partway is listed again and finished by asking again. The copy on the
 /// machine it went to is not touched.
 pub fn delete_copy(
     id: &str,
     boxes: &[String],
+    only_here: &[String],
     typed: Option<&str>,
     mut destroy: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<DeletedCopy, String> {
@@ -422,8 +437,16 @@ pub fn delete_copy(
             .iter()
             .map(|(path, size)| format!("  {} ({})", path.display(), sized(*size)))
             .collect();
+        let kept = match only_here {
+            [] => String::new(),
+            _ => format!(
+                " These did not go with the move, so the only copy of each is here: {}. Copy out \
+                 what you need first.",
+                only_here.join(", ")
+            ),
+        };
         return Err(format!(
-            "Deleting the copy of {id} left here removes, for good:\n{}\n{} in all. {id} on {} is \
+            "Deleting the copy of {id} left here removes, for good:\n{}\n{} in all.{kept} {id} on {} is \
              not touched. It is deleted only when given its name, {id}, to confirm. Nothing was \
              changed.",
             lines.join("\n"),
@@ -862,7 +885,7 @@ mod tests {
         );
         let boxes = vec!["acme-one".to_string()];
 
-        let listed = delete_copy("acme", &boxes, None, |_| Ok(None)).unwrap_err();
+        let listed = delete_copy("acme", &boxes, &[], None, |_| Ok(None)).unwrap_err();
         assert!(
             listed.contains(&format!(
                 "{} (2 KB)",
@@ -873,14 +896,15 @@ mod tests {
         );
         assert!(crate::state::home::repo(&home, "acme").exists());
 
-        let stayed = delete_copy("acme", &boxes, Some("acme"), |_| Err("busy".into())).unwrap_err();
+        let stayed =
+            delete_copy("acme", &boxes, &[], Some("acme"), |_| Err("busy".into())).unwrap_err();
         assert!(
             stayed.contains("acme-one could not be deleted (busy)"),
             "{stayed}"
         );
         assert!(crate::state::home::repo(&home, "acme").exists() && load_repos().len() == 1);
 
-        let done = delete_copy("acme", &boxes, Some("acme"), |_| Ok(None)).expect("deleted");
+        let done = delete_copy("acme", &boxes, &[], Some("acme"), |_| Ok(None)).expect("deleted");
         assert_eq!(done.removed.len(), 4);
         for gone in [
             crate::state::home::repo(&home, "acme"),

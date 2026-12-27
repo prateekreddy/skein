@@ -886,7 +886,8 @@ fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
         )?,
         None => {
             let boxes = skein::volume::repo_boxes(id);
-            skein::sandbox::delete_copy_left_behind(id, &boxes, confirm)?
+            let only_here = skein::volume::only_here(id, &boxes)?;
+            skein::sandbox::delete_copy_left_behind(id, &boxes, &only_here, confirm)?
         }
     };
     println!(

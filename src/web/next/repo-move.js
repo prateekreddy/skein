@@ -40,6 +40,13 @@ function repoMoveOffer() {
     + `<button type="button" class="btn" id="rpmove">Move to another machine…</button></div>`
     + `<span class="rpwhen">Takes its boxes with their work, its shared folder, memories, rules and settings. Never its tokens or logins. Lists what goes and its size before anything stops.</span></div>`;
 }
+// What of the work a move did not carry, so that it is copied out before the copy here goes: `paths`
+// as the server lists them, none said when there are none.
+function repoMoveLeftHtml(paths, id) {
+  if (!paths || !paths.length) return "";
+  return `<div class="rpsaid bad" id="${id}">These did not go with the move, and the only copy of each is here. Copy out what you need before you delete the copy here.`
+    + paths.map(p => `<div class="mono rpmvpath">${esc(p)}</div>`).join("") + `</div>`;
+}
 // On a repo moving by file, the file again: to download, or to see how its writing goes.
 function repoMoveFileRow(rec) {
   const to = rec && rec.moving && rec.moving.to;
@@ -179,14 +186,14 @@ function renderRepoMove() {
     const there = ["check", "start"].includes(pr.stage);
     left = `<div class="mvsec"><div class="lab">To</div><div>${machine ? esc(machine) : "A file, sealed with your passphrase"}</div></div>`;
     if (machine && pr.stage === "done") {
-      left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>`;
+      left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>` + repoMoveLeftHtml(pr.left, "mvleft");
     } else if (there) {
       left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || pr.said || (pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. Cancel brings ${id} back here, and a copy that lands there stays switched off.` : `${machine} has checked the copy; starting it there.`))}</div>`;
     } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
         + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="${keyed(`/api/repos/${encodeURIComponent(id)}/move-file`)}" download>Download the sealed file</a></div>`
         + `<div class="dim">On this machine it is at <span class="mono" id="mvfile">${esc(pr.file)}</span>. It stays there until you remove it.</div>`
-        + `<div id="mvnext">On the other machine: Settings, Import a repo, choose the file and type the passphrase. Its import ends with a code: type it on ${esc(id)}'s page here, under Move.</div>`;
+        + `<div id="mvnext">On the other machine: Settings, Import a repo, choose the file and type the passphrase. Its import ends with a code: type it on ${esc(id)}'s page here, under Move.</div>` + repoMoveLeftHtml(pr.left, "mvleft");
     } else if (running) {
       left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || (machine ? `Nothing has started on ${machine}. Cancel brings it back here.` : "Nothing has left this machine. Cancel brings it back here."))}</div>`;
     } else {

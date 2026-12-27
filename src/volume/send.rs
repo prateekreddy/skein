@@ -1,7 +1,8 @@
 //! `skein migrate send`: one new file holding this whole skein. It only reads the fleet.
 //!
 //! Skein's own state travels by allow-list, so a secret file added later stays behind by default.
-//! A box travels whole except for credentials and the named tool caches. Bytes are read directly,
+//! A box travels whole except for credentials and the named tool caches, and what of its checkout
+//! stays behind is named ([`of_the_work`]). Bytes are read directly,
 //! so no git hook, filter or config runs; only the opt-in build-output check asks git, sandboxed.
 
 use super::bundle::{
@@ -11,7 +12,8 @@ use super::bundle::{
 };
 use super::plan::{
     declared_output, docker_names, holds_git_history, ignored_by_own_git, never_moves,
-    never_packed, plain, stays_inside, tool_caches, FLOOR_KB,
+    never_packed, plain, public_pem, stays_inside, stays_of_checkout, tool_caches, within_checkout,
+    FLOOR_KB, PEM_CAP,
 };
 use super::rollback::{differences, quiesce, take_stock, what_of, Boxes, Stopping};
 use super::{available_kb, human, moved_to, schema_of, SCHEMA};
@@ -37,7 +39,7 @@ const REPORTS: &str = "reports";
 const BUILD_DIRS: &[&str] = &["target", ".target", "node_modules"];
 /// Directories of a git directory whose entries are named by the person: a branch called `tokens`
 /// is a ref, and a worktree called `tokens` is work.
-const GIT_NAMED: &[&str] = &["refs", "logs", "worktrees", "modules"];
+pub(super) const GIT_NAMED: &[&str] = &["refs", "logs", "worktrees", "modules"];
 /// Bytes of framing per unit, on top of its tar, as an upper bound for the space check.
 const UNIT_OVERHEAD: u64 = 64 * 1024;
 
@@ -487,7 +489,7 @@ impl<W: Write> Sink for Emit<'_, '_, W> {
 }
 
 /// Whether a git directory is what `dir` is, by the three things git itself requires.
-fn is_git_dir(dir: &Path) -> bool {
+pub(super) fn is_git_dir(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join("HEAD")).is_ok_and(|m| m.is_file())
         && real_dir(&dir.join("objects"))
         && real_dir(&dir.join("refs"))
@@ -570,6 +572,8 @@ impl Walk<'_> {
                 }
             }
         }
+        let checkout = (Path::new(OsStr::from_bytes(tar)).strip_prefix("fleet").ok())
+            .and_then(within_checkout);
         for name in names {
             let child = source.join(&name);
             let mut child_tar = tar.to_vec();
@@ -578,7 +582,17 @@ impl Walk<'_> {
             let named_by_git =
                 names_are_git || (git_dir && GIT_NAMED.iter().any(|dir| name == OsStr::new(dir)));
             let child_meta = fs::symlink_metadata(&child).ok();
-            if (!named_by_git && never_moves(&name, source)) || never_packed(&child_tar) {
+            // A folder called `x.pem`, or a link, holds no key itself.
+            let public = || {
+                !child_meta.as_ref().is_some_and(|m| m.is_file())
+                    || public_pem(crate::boxfile::read(&child, PEM_CAP))
+            };
+            let stays = !named_by_git
+                && match checkout {
+                    Some(within) => stays_of_checkout(&name, within, public),
+                    None => never_moves(&name, source),
+                };
+            if stays || never_packed(&child_tar) {
                 self.left.credentials.push(shown(&child_tar));
                 if let Some(meta) = child_meta.as_ref().filter(|m| m.is_file()) {
                     self.secrets.insert((meta.dev(), meta.ino()));
@@ -775,15 +789,55 @@ pub(super) fn listed(items: &[String]) -> String {
     text
 }
 
+/// Whether `tar`, a path in a bundle, is in a box's checkout or beside it, or in a repo's own
+/// folder: the person's work, and not a login a box's home is given again.
+fn is_work(tar: &str) -> bool {
+    match tar.split('/').collect::<Vec<_>>()[..] {
+        ["fleet", of] => !of.starts_with('.'),
+        ["fleet", of, part, ..] => !of.starts_with('.') && part != "home",
+        ["home", "repos", _, ..] => true,
+        _ => false,
+    }
+}
+
+/// **What of the work a bundle does not hold**, by its path there, so that nobody deletes the only
+/// copy of it unasked (SKEIN-2159).
+pub(super) fn of_the_work(left: &LeftOut) -> Vec<String> {
+    [
+        &left.credentials,
+        &left.build_output,
+        &left.unreadable,
+        &left.other_filesystem,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|tar| is_work(tar))
+    .cloned()
+    .collect()
+}
+
 /// The plain-language lines about what stayed behind, shared with `receive`.
 pub(super) fn left_out_text(left: &LeftOut) -> String {
     let mut text = String::new();
+    let (work, logins): (Vec<String>, Vec<String>) = left
+        .credentials
+        .iter()
+        .cloned()
+        .partition(|tar| is_work(tar));
+    if !work.is_empty() {
+        text.push_str(&format!(
+            "  Private keys and logins among the work, which never travel, so this file does not \
+             hold them ({}): {}\n",
+            work.len(),
+            crate::repos::cut_short(work.clone()).join(", ")
+        ));
+    }
     let mut line = |label: &str, items: &[String]| {
         if !items.is_empty() {
             text.push_str(&format!("  {label} ({}): {}\n", items.len(), listed(items)));
         }
     };
-    line("Credentials, which never travel", &left.credentials);
+    line("Credentials, which never travel", &logins);
     line("Tool caches, which are rebuilt", &left.tool_caches);
     line("Build output, as you asked", &left.build_output);
     // Every reason, each with its own list already cut short.

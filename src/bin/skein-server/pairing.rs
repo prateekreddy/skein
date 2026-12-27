@@ -597,16 +597,56 @@ pub(super) fn served() -> Vec<Served> {
     ]
 }
 
-/// The routes `served`, each asking of its caller what it says.
-fn machine_routes(served: Vec<Served>) -> Router {
-    served.into_iter().fold(Router::new(), |all, (route, by)| {
+/// A request's body, ended with an error once nothing of it has come for `quiet`: a machine that lost
+/// its power says no goodbye, and what waits for the rest would wait for ever (SKEIN-2159).
+struct Heard {
+    body: axum::body::BodyDataStream,
+    quiet: Duration,
+    /// Runs only while more is waited for.
+    until: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl tokio_stream::Stream for Heard {
+    type Item = Result<axum::body::Bytes, axum::BoxError>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        if let Poll::Ready(more) = std::pin::Pin::new(&mut self.body).poll_next(cx) {
+            self.until = None;
+            return Poll::Ready(more.map(|part| part.map_err(Into::into)));
+        }
+        let quiet = self.quiet;
+        let until = (self.until).get_or_insert_with(|| Box::pin(tokio::time::sleep(quiet)));
+        std::future::Future::poll(until.as_mut(), cx).map(|()| {
+            let why = format!("nothing more came for {} seconds", quiet.as_secs());
+            Some(Err(why.into()))
+        })
+    }
+}
+
+/// The routes `served`, each asking of its caller what it says, and each request's body [`Heard`].
+fn machine_routes(served: Vec<Served>, quiet: Duration) -> Router {
+    let heard = axum::middleware::map_request(move |asked: axum::extract::Request| async move {
+        asked.map(|body| {
+            axum::body::Body::from_stream(Heard {
+                body: body.into_data_stream(),
+                quiet,
+                until: None,
+            })
+        })
+    });
+    let routes = served.into_iter().fold(Router::new(), |all, (route, by)| {
         let most = route.asks.map_or_else(
             axum::extract::DefaultBodyLimit::disable,
             axum::extract::DefaultBodyLimit::max,
         );
         let asks = axum::middleware::from_fn_with_state(route, admitted);
         all.route(route.path, by.layer(most).route_layer(asks))
-    })
+    });
+    routes.layer(heard)
 }
 
 /// How many connections may be waiting on the machine port's doorstep at once (SKEIN-1780): TLS
@@ -626,7 +666,8 @@ pub(super) fn machine_doorstep() -> &'static std::sync::Arc<skein::knock::Doorst
     ONE.get_or_init(|| skein::knock::Doorstep::with_room(MACHINE_ROOM))
 }
 
-/// How long a connection may be open with no request on its way.
+/// How long a connection may be open with no request on its way, and a request go on with nothing
+/// more of it coming.
 pub(super) const IDLE: Duration = Duration::from_secs(60);
 
 /// The machine port's accept loop: TLS first, then the routes, with the handshake's two
@@ -658,7 +699,8 @@ pub(super) async fn serve_machine_port(
     let door = machine_doorstep();
     let grace = skein::knock::grace();
     let mut failing = 0u32;
-    let routes = machine_routes(served).layer(axum::middleware::from_fn(super::starting::hold));
+    let routes =
+        machine_routes(served, idle).layer(axum::middleware::from_fn(super::starting::hold));
     loop {
         let arrived = tokio::select! {
             arrived = listener.accept() => arrived,

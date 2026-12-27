@@ -286,6 +286,11 @@ pub struct Move {
     /// (`util::process_now`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<(u32, String, u64)>,
+    /// What of the work was not packed, by its path here, so it is only here: named with the move's
+    /// result and before the copy here is deleted ([`crate::volume::only_here`]). `None` until a
+    /// pack finishes, and in a move packed by a skein that did not write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<String>>,
 }
 
 /// A repo moved here, checked, and waiting for the machine it left to record that

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -95,17 +96,35 @@ fn verdict(need: Size, free: Option<u64>) -> &'static str {
     }
 }
 
-/// A name the walk neither enters nor measures.
+/// A name the walk neither enters nor measures, outside a box's checkout.
 fn holds_credentials(name: &OsStr, parent: &Path) -> bool {
-    let name = name.to_string_lossy();
-    matches!(name.as_ref(), "github-pats" | "git-tokens" | "tokens")
-        || name.starts_with(".credentials")
-        || name.ends_with(".pem")
-        || (name == "private" && parent.file_name() == Some(OsStr::new(".skein")))
+    let text = name.to_string_lossy();
+    matches!(text.as_ref(), "github-pats" | "git-tokens" | "tokens")
+        || text.starts_with(".credentials")
+        || text.ends_with(".pem")
+        || (text == "private" && parent.file_name() == Some(OsStr::new(".skein")))
 }
 
-/// What never leaves this machine in a bundle: [`holds_credentials`] and the other secrets a box
-/// or a volume keeps under a fixed name.
+/// A login, by the name or the path that Claude, git, SSH, a cloud's tools and skein keep one under.
+fn holds_login(name: &OsStr, parent: &Path) -> bool {
+    let name = name.to_string_lossy();
+    let dir = parent.file_name().map(OsStr::to_string_lossy);
+    let dir = dir.as_deref().unwrap_or("");
+    let above = parent.parent().and_then(Path::file_name);
+    name.starts_with(".credentials")
+        || matches!(name.as_ref(), ".git-credentials" | ".netrc")
+        || (name == "private" && dir == ".skein")
+        // Claude's account record, and possibly an API key. The launcher rebuilds what a box needs.
+        || (name == ".claude.json" && matches!(dir, "home" | "fleet-home"))
+        || (name == "env" && dir == "sync" && above == Some(OsStr::new(".config")))
+        || (dir == ".ssh" && name.starts_with("id_") && !name.ends_with(".pub"))
+        || (name == "credentials" && dir == ".aws")
+        || (name == "hosts.yml" && dir == "gh" && above == Some(OsStr::new(".config")))
+}
+
+/// What never leaves this machine in a bundle, wherever it is but in a box's checkout
+/// ([`stays_of_checkout`]): [`holds_credentials`], [`holds_login`] and the other secrets a box or a
+/// volume keeps under a fixed name.
 ///
 /// **A secret, not a file about secrets.** `identities.json` (SKEIN-1599) says which credential
 /// serves which repository and holds no secret of its own, so it is not here and travels with the
@@ -114,28 +133,56 @@ fn holds_credentials(name: &OsStr, parent: &Path) -> bool {
 /// repository's identity by id, and with no `identities.json` beside it every one of them reads as
 /// an identity that does not exist, which hands out no credential at all. A restored skein instead
 /// shows each token credential as having no token stored, and the person pastes the tokens back
-/// into identities that are still there. The match here is on a bare name anywhere in the walk,
-/// which is a second reason to keep a non-secret off it: a repository's own `identities.json`
-/// would be left out too.
+/// into identities that are still there.
 pub(super) fn never_moves(name: &OsStr, parent: &Path) -> bool {
-    if holds_credentials(name, parent) {
+    if holds_credentials(name, parent) || holds_login(name, parent) {
         return true;
     }
     let name = name.to_string_lossy();
-    let dir = parent.file_name().map(OsStr::to_string_lossy);
-    let dir = dir.as_deref().unwrap_or("");
-    let above = parent.parent().and_then(Path::file_name);
     matches!(
         name.as_ref(),
-        "api-token" | "github-read-token" | "github-pats.json" | ".git-credentials" | ".netrc"
+        "api-token" | "github-read-token" | "github-pats.json"
     ) || name.starts_with("fleet-agent.")
-        || (name == "secret" && dir == "warden")
-        // Claude's account record, and possibly an API key. The launcher rebuilds what a box needs.
-        || (name == ".claude.json" && matches!(dir, "home" | "fleet-home"))
-        || (name == "env" && dir == "sync" && above == Some(OsStr::new(".config")))
-        || (dir == ".ssh" && name.starts_with("id_") && !name.ends_with(".pub"))
-        || (name == "credentials" && dir == ".aws")
-        || (name == "hosts.yml" && dir == "gh" && above == Some(OsStr::new(".config")))
+        || (name == "secret" && parent.file_name() == Some(OsStr::new("warden")))
+}
+
+/// **What of a box's checkout stays behind** (SKEIN-2159): a login, and a `.pem` not known to be
+/// `public` ([`public_pem`]). Any other name there is the person's work, a folder called `tokens`
+/// too. `within` is the directory it is in, relative to the checkout; a `.skein` in it is skein's
+/// own place, where the whole of [`never_moves`] holds.
+pub(super) fn stays_of_checkout(
+    name: &OsStr,
+    within: &Path,
+    public: impl FnOnce() -> bool,
+) -> bool {
+    if within.components().any(|part| part.as_os_str() == ".skein") {
+        return never_moves(name, within);
+    }
+    holds_login(name, within) || (name.as_bytes().ends_with(b".pem") && !public())
+}
+
+/// The most of a `.pem` that is read to say what it holds: many times every public authority's
+/// certificate together.
+pub(super) const PEM_CAP: u64 = 8 << 20;
+
+/// Whether a `.pem` that reads as `text` holds something public and no private key. One that could
+/// not be read, or is of no form known here, is not known to be public.
+pub(super) fn public_pem(text: std::io::Result<Vec<u8>>) -> bool {
+    text.is_ok_and(|text| {
+        let says =
+            |words: &[u8]| (text.windows(words.len())).any(|part| part.eq_ignore_ascii_case(words));
+        says(b"-----BEGIN ") && !says(b"PRIVATE KEY")
+    })
+}
+
+/// Where in a box's checkout `under_fleet` is, a path relative to the fleet root: empty for the
+/// checkout itself, `None` for one that is in no checkout.
+pub(super) fn within_checkout(under_fleet: &Path) -> Option<&Path> {
+    let mut parts = under_fleet.components();
+    let of = parts.next()?;
+    let tree = parts.next()?;
+    let a_box = !of.as_os_str().as_bytes().starts_with(b".");
+    (a_box && tree.as_os_str() == "tree").then(|| parts.as_path())
 }
 
 /// **What of skein's own state is a credential, by its path in a bundle**, asked of everything about to
@@ -153,9 +200,9 @@ pub(super) fn never_packed(tar: &[u8]) -> bool {
     }
 }
 
-/// Whether anything under `path` holds its own git history.
+/// Whether anything under `path`, which is in a checkout, holds its own git history.
 pub(super) fn holds_git_history(path: &Path) -> bool {
-    walk(path, &mut Links::default()).holds_git
+    walk(path, Some(path), &mut Links::default()).holds_git
 }
 
 #[derive(Default)]
@@ -230,14 +277,21 @@ impl Links {
 }
 
 /// Measure `start` without following a link or leaving its filesystem. Anything it could not read
-/// or would have had to cross into leaves the result incomplete.
-fn walk(start: &Path, links: &mut Links) -> Walked {
+/// or would have had to cross into leaves the result incomplete. What is under `checkout` is entered
+/// as a checkout's is ([`stays_of_checkout`]), and each `.pem` there counts, since none is read here.
+fn walk(start: &Path, checkout: Option<&Path>, links: &mut Links) -> Walked {
+    let stays = |name: &OsStr, parent: &Path| match checkout
+        .and_then(|tree| parent.strip_prefix(tree).ok())
+    {
+        Some(within) => stays_of_checkout(name, within, || true),
+        None => holds_credentials(name, parent),
+    };
     let mut walked = Walked {
         complete: true,
         ..Walked::default()
     };
     if let (Some(name), Some(parent)) = (start.file_name(), start.parent()) {
-        if holds_credentials(name, parent) {
+        if stays(name, parent) {
             walked.unopened = 1;
             return walked;
         }
@@ -265,7 +319,7 @@ fn walk(start: &Path, links: &mut Links) -> Walked {
             };
             let name = entry.file_name();
             walked.holds_git |= name == ".git";
-            if holds_credentials(&name, &dir) {
+            if stays(&name, &dir) {
                 walked.unopened += 1;
                 continue;
             }
@@ -406,7 +460,7 @@ fn ignored_part(tree: &Path, links: &mut Links) -> (Size, Option<String>) {
     let ignored = match ignored_by_own_git(tree) {
         Ok(ignored) => ignored,
         Err(why) => {
-            let inside = walk(tree, &mut Links::default()).size();
+            let inside = walk(tree, Some(tree), &mut Links::default()).size();
             let unknown = Size {
                 low: 0,
                 high: inside.high,
@@ -421,10 +475,10 @@ fn ignored_part(tree: &Path, links: &mut Links) -> (Size, Option<String>) {
     let mut with_history = 0;
     for path in ignored {
         let path = tree.join(path);
-        if walk(&path, &mut Links::default()).holds_git {
+        if walk(&path, Some(tree), &mut Links::default()).holds_git {
             with_history += 1;
         } else {
-            sum = sum.plus(walk(&path, links).size());
+            sum = sum.plus(walk(&path, Some(tree), links).size());
         }
     }
     let note = (with_history > 0).then(|| {
@@ -446,7 +500,7 @@ fn rebuildable(box_dir: &Path, has_tree: bool) -> Rebuild {
     for rel in caches_of(box_dir) {
         let path = box_dir.join(&rel);
         if stays_inside(box_dir, Path::new(&rel)) && fs::symlink_metadata(&path).is_ok() {
-            caches = caches.plus(walk(&path, &mut links).size());
+            caches = caches.plus(walk(&path, None, &mut links).size());
         }
     }
     Rebuild {
@@ -465,7 +519,7 @@ fn cache_carried(box_dir: &Path) -> (Size, Size) {
     if fs::symlink_metadata(&cache).map_or(true, |m| !m.is_dir()) {
         return (Size::ZERO, Size::ZERO);
     }
-    let whole = walk(&cache, &mut Links::default()).size();
+    let whole = walk(&cache, None, &mut Links::default()).size();
     let mut links = Links::default();
     let mut tools = Size::ZERO;
     for rel in caches_of(box_dir)
@@ -474,12 +528,12 @@ fn cache_carried(box_dir: &Path) -> (Size, Size) {
     {
         let path = box_dir.join(&rel);
         if stays_inside(box_dir, Path::new(&rel)) && fs::symlink_metadata(&path).is_ok() {
-            tools = tools.plus(walk(&path, &mut links).size());
+            tools = tools.plus(walk(&path, None, &mut links).size());
         }
     }
     let skein = cache.join("skein");
     let own = if fs::symlink_metadata(&skein).is_ok() {
-        walk(&skein, &mut Links::default()).size()
+        walk(&skein, None, &mut Links::default()).size()
     } else {
         Size::ZERO
     };
@@ -690,7 +744,7 @@ fn survey(sandbox: &str) -> Result<(Vec<Entry>, u64), String> {
         named.insert(name.clone());
         let path = item.path();
         let is_dir = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-        let walked = walk(&path, &mut Links::default());
+        let walked = walk(&path, Some(&path.join("tree")), &mut Links::default());
         unopened += walked.unopened;
         let total = walked.size();
         let record = records.get(&name);
@@ -1081,5 +1135,73 @@ mod tests {
         assert!(!moves("github-pats", home));
         assert!(!moves("github-read-token", home));
         assert!(!moves("api-token", home));
+    }
+
+    /// **In a box's checkout a name is not enough to stay behind, and a login still stays**
+    /// (SKEIN-2159).
+    ///
+    /// What fails it: `never_moves` asked in a checkout (the first list stays); a rule of
+    /// `holds_login` dropped, the rule of a `.skein` in it, or a `.pem` taken for public by default
+    /// (the second goes).
+    #[test]
+    fn a_checkout_keeps_back_logins_and_private_keys_and_nothing_else() {
+        let key = |label: &str| format!("-----BEGIN {label}-----\nMA==\n");
+        let stays = |path: &str, text: &str| {
+            let path = Path::new(path);
+            let public = || public_pem(Ok(text.as_bytes().to_vec()));
+            stays_of_checkout(path.file_name().unwrap(), path.parent().unwrap(), public)
+        };
+        for goes in [
+            "tokens",
+            "src/tokens",
+            "git-tokens",
+            "github-pats",
+            "github-pats.json",
+            "api-token",
+            "github-read-token",
+            "src/fleet-agent.rs",
+            "warden/secret",
+            "private",
+            ".ssh/id_ed25519.pub",
+        ] {
+            assert!(!stays(goes, ""), "{goes} stayed");
+        }
+        assert!(!stays("certifi/cacert.pem", &key("CERTIFICATE")));
+        assert!(!stays("jwt.pem", &key("PUBLIC KEY")));
+        for login in [
+            ".claude/.credentials.json",
+            ".credentials-old",
+            "home/.claude.json",
+            ".git-credentials",
+            ".netrc",
+            ".ssh/id_ed25519",
+            ".aws/credentials",
+            ".config/gh/hosts.yml",
+            ".config/sync/env",
+            ".skein/private",
+            ".skein/tokens",
+            "sub/.skein/github-pats",
+            ".skein/api-token",
+        ] {
+            assert!(stays(login, ""), "{login} went");
+        }
+        assert!(stays(".skein/agent.pem", &key("CERTIFICATE")));
+        for private in [
+            key("PRIVATE KEY"),
+            key("CERTIFICATE") + &key("RSA PRIVATE KEY"),
+            key("OPENSSH PRIVATE KEY"),
+            "0\u{82}\u{4}".into(),
+            String::new(),
+        ] {
+            assert!(stays("server.pem", &private), "{private:?} went");
+        }
+        assert!(!public_pem(Err(std::io::Error::other("unreadable"))));
+
+        let within = |path| within_checkout(Path::new(path));
+        assert_eq!(within("web-one/tree"), Some(Path::new("")));
+        assert_eq!(within("web-one/tree/a/b"), Some(Path::new("a/b")));
+        for other in ["web-one", "web-one/tree-2/a", ".skein/tree/a"] {
+            assert_eq!(within(other), None, "{other}");
+        }
     }
 }
