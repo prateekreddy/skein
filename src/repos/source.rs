@@ -99,6 +99,11 @@ pub(crate) fn is_git_url(source: &str) -> bool {
         || source.ends_with(".git")
 }
 
+/// Whether `source` is an address on some host, HTTPS or SSH, and not a path.
+pub(crate) fn is_address(source: &str) -> bool {
+    !matches!(registrable_source(source), Err(Unregistrable::NotARemote))
+}
+
 /// Is this an SSH git remote (`git@host:…` / `ssh://…`)? skein speaks only HTTPS to git hosts, so
 /// this is asked to refuse one ([`registrable_source`]); nothing fetches or pushes over it.
 pub(crate) fn is_ssh_url(s: &str) -> bool {

@@ -899,6 +899,127 @@ fn a_copy_that_does_not_check_out_is_not_registered() {
     assert_eq!(fx.rows(&fx.to).len(), 0);
 }
 
+/// **An import's store is the one skein makes for that repo, and its address is not a path**: any
+/// other is refused with nothing imported.
+///
+/// What fails it: the row taken as it was sent.
+#[test]
+fn an_import_with_another_store_or_a_path_for_its_address_is_refused() {
+    let Some(fx) = fixture("row") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let file = fx.base.join("out/row.bundle");
+    let there = |path: &str| fx.from.join(path).to_string_lossy().into_owned();
+    for (field, value) in [
+        (
+            "store",
+            fx.to.join("repos/other/store/data").display().to_string(),
+        ),
+        ("store", there("repos/web-two/store/data")),
+        ("store", there("repos/web/mirror")),
+        ("store", there("repos/web/store/..")),
+        ("store", String::new()),
+        ("source", there("repos/other/mirror")),
+        ("source", "/srv/other.git".into()),
+        ("source", "file:///srv/other".into()),
+    ] {
+        let edit = |m: &mut serde_json::Value| m["repo"]["row"][field] = value.clone().into();
+        fs::write(&file, with_manifest(&raw, edit)).unwrap();
+        let out = fx.receive_from(&file);
+        assert!(!out.status.success(), "{field} {value}: it was imported");
+        assert!(
+            said(&out).contains("Nothing was imported"),
+            "{field} {value}: {}",
+            said(&out)
+        );
+        assert!(!fx.to.join("repos/web").exists(), "{field} {value}");
+    }
+}
+
+/// **The mirror a repo arrives with is made the one skein makes for it**: its git config is written
+/// here, with the repo's address for its origin, and nothing else beside its objects and refs is
+/// kept; how it writes its objects is. One with a link in it is refused.
+///
+/// What fails it: the mirror used as it came; the config written with no word of how the objects are
+/// written (the check then reads none of them).
+#[test]
+fn an_arrived_mirror_is_the_one_skein_makes() {
+    for format in ["sha1", "sha256"] {
+        let Some(fx) = fixture(&format!("mirror-{format}")) else {
+            return;
+        };
+        let mirror = fx.from.join("repos/web/mirror");
+        if format == "sha256" {
+            fs::remove_dir_all(&mirror).unwrap();
+            fs::create_dir_all(&mirror).unwrap();
+            let init = [
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                "--object-format=sha256",
+            ];
+            git_in(&mirror, &init);
+            let tree = git_in(&mirror, &["write-tree"]);
+            let commit = git_in(&mirror, &["commit-tree", "-m", "first", tree.trim()]);
+            git_in(&mirror, &["update-ref", "refs/heads/main", commit.trim()]);
+        }
+        let main = git_in(&mirror, &["rev-parse", "main"]);
+        git_in(&mirror, &["config", "skein.came", "along"]);
+        git_in(&mirror, &["config", "remote.origin.url", "/srv/other"]);
+        write(&mirror.join("hooks/came"), "along\n");
+        write(&mirror.join("objects/info/alternates"), "");
+        fx.send();
+        fx.become_the_other_machine();
+        fx.receive();
+
+        let mirror = fx.to.join("repos/web/mirror");
+        let config = git_in(&mirror, &["config", "--local", "--list"]);
+        let mut want = vec![
+            "core.bare=true",
+            "core.filemode=true",
+            "remote.origin.fetch=+refs/*:refs/*",
+            "remote.origin.mirror=true",
+            "remote.origin.url=https://example.invalid/web.git",
+        ];
+        match format {
+            "sha1" => want.push("core.repositoryformatversion=0"),
+            _ => want.extend([
+                "core.repositoryformatversion=1",
+                "extensions.objectformat=sha256",
+            ]),
+        }
+        want.sort();
+        let mut got: Vec<&str> = config.lines().collect();
+        got.sort();
+        assert_eq!(got, want);
+        for gone in ["hooks", "objects/info/alternates"] {
+            assert!(!mirror.join(gone).exists(), "{format}: {gone} arrived");
+        }
+        assert_eq!(git_in(&mirror, &["rev-parse", "main"]), main);
+    }
+
+    for (tag, at) in [("link", "mirror"), ("link-inside", "mirror/refs/tags")] {
+        let Some(fx) = fixture(tag) else { return };
+        let at = fx.from.join("repos/web").join(at);
+        let aside = fx.from.join("repos/web/aside");
+        fs::rename(&at, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &at).unwrap();
+        fx.send();
+        fx.become_the_other_machine();
+        let out = fx.receive_from(&fx.bundle());
+        assert!(!out.status.success(), "{tag}: it was imported");
+        assert!(
+            said(&out).contains("did not check out here"),
+            "{tag}: {}",
+            said(&out)
+        );
+        assert_eq!(fx.rows(&fx.to).len(), 0, "{tag}");
+    }
+}
+
 /// **A mirror with a commit that was written badly long ago is imported** (SKEIN-2159): git clones
 /// and fetches it, and `git fsck` calls it an error.
 ///
