@@ -114,6 +114,16 @@ fn add_repo_with_token_with(
              origin` prints it."
         ));
     }
+    // An address from before a rename is the repository's still, so it is added by its name now.
+    let named = crate::gitgate::slug_from_url(source);
+    let now = match &named {
+        Some(was) => {
+            let now = crate::gitgate::name_to_add(was)?;
+            crate::gitgate::readdressed(source, was, &now)
+        }
+        None => None,
+    };
+    let source = now.as_deref().unwrap_or(source);
     let slug = match (token, crate::gitgate::slug_from_url(source)) {
         (AddToken::None, _) => String::new(),
         (_, Some(slug)) => slug,
@@ -131,6 +141,15 @@ fn add_repo_with_token_with(
     if let Some(why) = id_collision(&load_repos(), &id, source) {
         return Err(why);
     }
+    let had = load_repos().into_iter().find(|r| r.id == id);
+    if let Some(why) = had.as_ref().and_then(add_refused) {
+        return Err(why);
+    }
+    if let Some(slug) = crate::gitgate::slug_from_url(source) {
+        crate::gitgate::meant(&slug)?;
+    }
+    let kept = had.map(|had| had.store).filter(|kept| !kept.is_empty());
+    let store = kept.map_or(store, PathBuf::from);
     // **A store the fleet would refuse to mount is refused here, before anything is written** —
     // the store, the mirror, `repos.json`. The mounter's rule is the one asked
     // (`fleet::volume_exposure`), not a copy of it (SKEIN-943, from when `--store` could name any
@@ -271,23 +290,56 @@ fn add_repo_with_token_with(
         if let Some(why) = id_collision(repos, &id, source) {
             return Err(why);
         }
-        // Re-added with no token, it keeps the identity it had. Set to no identity, it stays so
-        // with a token too: only a choice made for the repo itself changes that (SKEIN-2031).
-        let mut repo = repo.clone();
-        if let Some(had) = repos.iter().find(|r| r.id == id) {
-            let declined = had.no_identity && had.identity.is_none();
-            if declined || (repo.identity.is_none() && had.identity.is_some()) {
-                repo.identity = had.identity.clone();
-                repo.no_identity = declined;
-                repo.identity_candidates.clear();
-                repo.identity_note.clear();
-            }
+        let Some(had) = repos.iter_mut().find(|r| r.id == id) else {
+            repos.push(repo.clone());
+            repos.sort_by(|a, b| a.id.cmp(&b.id));
+            return Ok(repo);
+        };
+        if let Some(why) = add_refused(had) {
+            return Err(why);
         }
-        repos.retain(|r| r.id != id); // replace the same repo's entry, re-added
-        repos.push(repo.clone());
-        repos.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(repo.clone())
+        // Added again, it is the same repo with the address typed, and the identity of a token
+        // given with it; nothing else was said about it. One set to no identity stays so with a
+        // token too: only a choice made for the repo itself changes that (SKEIN-2031).
+        had.source = repo.source;
+        if had.store.is_empty() {
+            had.store = repo.store;
+        }
+        let declined = had.no_identity && had.identity.is_none();
+        if !declined && repo.identity.is_some() && had.identity != repo.identity {
+            had.identity = repo.identity;
+            // Chosen among the tokens of the identity it had.
+            had.token = None;
+        }
+        if declined || had.identity.is_some() {
+            had.identity_candidates.clear();
+            had.identity_note.clear();
+        } else {
+            had.identity_candidates = repo.identity_candidates;
+            had.identity_note = repo.identity_note;
+        }
+        Ok(had.clone())
     })
+}
+
+/// Why a repo that is here cannot be added again as it is, if it cannot: it is archived, or in the
+/// middle of a move, and adding it would not say which of its states the person means.
+fn add_refused(had: &Repo) -> Option<String> {
+    let id = &had.id;
+    let why = unarchive_refused(had).or_else(|| match (&had.moving, had.archived) {
+        (Some(on), _) => Some(format!(
+            "It is archived for its move to {}. Unarchive on {id}'s page calls the move off and \
+             lets its boxes start here again.",
+            move_to_text(&on.to)
+        )),
+        (None, true) => Some(format!(
+            "It is archived. Unarchive on {id}'s page brings it back as it was."
+        )),
+        (None, false) => None,
+    })?;
+    Some(format!(
+        "{id} is here already, so it was not added again and nothing was changed. {why}"
+    ))
 }
 
 /// Have `mirror` fetch from `origin`, if it does not already; or git's words for why not.
@@ -675,6 +727,108 @@ mod tests {
             !later.contains("registers repos by remote"),
             "a URL was rejected by the path check, so the refusal above proves nothing: {later}"
         );
+    }
+
+    /// **Adding a repo that is here changes its address as typed and nothing else**, and one that is
+    /// archived or in a move is left as it is, with what to do.
+    ///
+    /// No network: the mirror is already on disk, so the add clones nothing.
+    ///
+    /// What would make this fail: the entry written anew from a starting `Repo`, as an add of a new
+    /// repo is; or `add_refused` not asked before anything is written.
+    #[test]
+    fn a_repo_added_again_keeps_what_was_set_on_it_and_what_guards_it() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
+        let held = "https://gitlab.example.com/acme/tools";
+        let typed = "https://gitlab.example.com/acme/tools.git";
+        let mirror = mirror_path("tools");
+        fs::create_dir_all(&mirror).unwrap();
+        crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
+        crate::repos::testkit::git(&mirror, &["remote", "add", "origin", held]);
+        let had = Repo {
+            id: "tools".into(),
+            source: held.into(),
+            store: crate::state::home::repo_store(&home, "tools")
+                .join("elsewhere")
+                .to_string_lossy()
+                .into_owned(),
+            base_branch: "develop".into(),
+            plane_project: "TOOLS".into(),
+            sync_connection: "work".into(),
+            kinds: Some(Vec::new()),
+            identity: Some("me".into()),
+            token: Some("one".into()),
+            jobs_may_leave: true,
+            move_ended: Some(MoveEnded {
+                to: MoveTo::Machine("desk".into()),
+                said: "called off".into(),
+                restarted: true,
+            }),
+            ..Repo::default()
+        };
+        save_repos(std::slice::from_ref(&had)).unwrap();
+        add_repo(typed, Some("tools")).expect("the same repository");
+        let now = load_repos();
+        let wanted = Repo {
+            source: typed.into(),
+            ..had.clone()
+        };
+        let as_json = |repo: &Repo| serde_json::to_value(repo).unwrap();
+        assert_eq!(now.len(), 1);
+        assert_eq!(as_json(&now[0]), as_json(&wanted));
+
+        let moving = |arrived: bool| {
+            Some(Move {
+                to: MoveTo::Machine("desk".into()),
+                arrived,
+                ..Move::default()
+            })
+        };
+        let arrival = Arrival {
+            bundle: "b".into(),
+            checked_at: "2026-12-01T00:00:00Z".into(),
+            start: Vec::new(),
+        };
+        let archived = Repo {
+            archived: true,
+            ..had.clone()
+        };
+        for (guarded, step) in [
+            (archived.clone(), "Unarchive on tools's page brings it back"),
+            (
+                Repo {
+                    moving: moving(false),
+                    ..archived.clone()
+                },
+                "Unarchive on tools's page calls the move off",
+            ),
+            (
+                Repo {
+                    moving: moving(true),
+                    ..archived.clone()
+                },
+                "Bring it back here",
+            ),
+            (
+                Repo {
+                    arrival: Some(arrival),
+                    ..archived.clone()
+                },
+                "Record the arrival",
+            ),
+        ] {
+            save_repos(std::slice::from_ref(&guarded)).unwrap();
+            let why = add_repo(typed, Some("tools")).expect_err("it is guarded");
+            assert!(why.contains(step), "no step in: {why}");
+            assert_eq!(as_json(&load_repos()[0]), as_json(&guarded));
+        }
     }
 
     /// **A repo added again under another spelling of its address is the same repo, and its kept
