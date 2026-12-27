@@ -84,9 +84,6 @@ pub struct Entry {
     pub id: String,
     /// When the ref was given.
     pub since: String,
-    /// When an answer sent by this ref was recorded. Empty while it waits.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub answered: String,
 }
 
 /// The file: the next number to spell, and every ref still kept.
@@ -162,7 +159,6 @@ pub fn give_refs(keys: &[Key]) -> Result<Vec<String>, String> {
                         box_name: key.1.clone(),
                         id: key.2.clone(),
                         since: now.to_rfc3339(),
-                        answered: String::new(),
                     },
                 );
             }
@@ -186,21 +182,6 @@ pub fn find(r: &str) -> Result<Option<Entry>, String> {
     };
     Ok(crate::util::read_json_or_why::<Refs>(&refs_path())?
         .and_then(|mut refs| refs.refs.remove(&r)))
-}
-
-/// Note that an answer sent by `r` was recorded by its kind's judge. A note that cannot be written
-/// is logged and changes nothing about the answer, which is already the box's.
-pub fn mark_answered(r: &str) {
-    let Some(r) = typed(r) else { return };
-    let done = crate::state::locks::update_json(&refs_path(), |refs: &mut Refs| {
-        if let Some(e) = refs.refs.get_mut(&r) {
-            e.answered = chrono::Utc::now().to_rfc3339();
-        }
-        Ok(())
-    });
-    if let Err(why) = done {
-        eprintln!("skein: ref {r} was answered, and that was not noted: {why}");
-    }
 }
 
 /// A clause closed as a sentence: a full stop added when it ends in none.

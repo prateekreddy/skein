@@ -35,11 +35,9 @@
 //!
 //! # What is still the owner's to choose
 //!
-//! [`Policy`] is deliberately small and deliberately explicit, because who gets interrupted and how
-//! often is a decision about somebody's attention rather than about code. Its default is the
-//! owner's own answer to both halves — the fewest boxes that can clear the line, told again every
-//! hour while it is still crossed — and every other arrangement is a different value of the same
-//! two fields.
+//! Who gets interrupted and how often is a decision about somebody's attention rather than about
+//! code. The owner's answer is the fewest boxes that can clear the line ([`cover`]), told again every
+//! hour while it is still crossed ([`Policy`]).
 
 use crate::health::{DiskDemand, HealthCheck, Level};
 use chrono::{DateTime, Utc};
@@ -47,47 +45,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Who hears it.
-///
-/// Both arms are real and both are one line to select. Which one is right is a judgement about
-/// attention, not about correctness: one filesystem serves every box, so *any* box's build is the
-/// one that dies — but the box holding 14 GB is the only one whose action changes the number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Audience {
-    /// **As many of the biggest boxes as it takes to get back under the line, and no more.**
-    ///
-    /// The owner's rule, 2026-09-09 (SKEIN-730), and the case it was chosen against is the one it
-    /// refuses to interrupt: *a box holding 2% beside a box holding 90% is not told*. "Always the
-    /// top two" would have told it, and an agent told it is a problem when it is not is how a
-    /// warning stops being read — which is the failure this whole module exists to leave behind.
-    ///
-    /// So the count is derived rather than chosen: [`crate::health::DiskDemand::over_by`] says how
-    /// much has to go, the ranking says who is holding it, and the answer is the shortest prefix of
-    /// that ranking which covers the overage. A box holding 90% covers it alone; two holding 45%
-    /// each do not, so both are told.
-    ///
-    /// **There is no cap on how many, and the reason is not obvious from the rule.** The owner's,
-    /// same day: *"maybe don't restrict to 2, go till you can have more free memory. Sometimes it
-    /// is possible that 1 can't free anymore because it needs all of that actively rn."* Holding
-    /// disk and being able to give it back are different things — a box mid-build needs every byte
-    /// of what it is holding — so a set that covers the overage *on paper* is not a set that will
-    /// actually clear it, and a cap on how many are asked is a cap on how likely the fleet is to
-    /// come back under. The ranking is biggest-first, so this is still the fewest boxes that could
-    /// possibly cover it; it is just not truncated to a number.
-    ///
-    /// What keeps that from being a spiral of interruptions is [`Policy::repeat_after`]: a box that
-    /// was asked and could not comply is still holding the disk an hour later, so it is still in
-    /// the ranking and still named, and the fleet re-ranks around whoever *did* free something
-    /// rather than accumulating a wider and wider audience within one crossing.
-    TheFewestThatCoverIt,
-    /// Every box in the fleet, through the mailbox's own fan-out.
-    EveryBox,
-}
-
-/// When it fires and who hears it — the part that is a decision about a person, not about code.
+/// How often it is said — the part that is a decision about a person, not about code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
-    pub audience: Audience,
     /// Say it again after this long while the fleet is still over the line, or never repeat.
     ///
     /// `None` is once per crossing: the fleet has to come back under and go over again before
@@ -114,7 +74,6 @@ impl Default for Policy {
     /// number is chosen against.
     fn default() -> Policy {
         Policy {
-            audience: Audience::TheFewestThatCoverIt,
             repeat_after: Some(Duration::from_secs(60 * 60)),
         }
     }
@@ -507,7 +466,7 @@ pub fn announce_disk(
     match step {
         Step::Quiet(Quiet::AlreadySaid) if !last.missed.is_empty() => {
             // Nobody left to tell is nobody missed: the box is gone, or no longer asked for any.
-            let asks = audience(policy.audience, demand).unwrap_or_default();
+            let asks = cover(demand()).unwrap_or_default();
             let asks = asks.into_iter().filter(|a| last.missed.contains(&a.to));
             let (told, missed) = deliver(check, asks.collect());
             let why = undelivered(&missed);
@@ -534,7 +493,7 @@ pub fn announce_disk(
             Ok(quiet(step))
         }
         Step::Announce => {
-            let (told, missed) = deliver(check, audience(policy.audience, demand)?);
+            let (told, missed) = deliver(check, cover(demand())?);
             let why = undelivered(&missed);
             // **After the delivery, never before.** A record written first would mean a failed
             // send silenced the warning for the rest of that crossing — the exact shape of the
@@ -580,34 +539,38 @@ fn undelivered(missed: &[(String, String)]) -> Option<String> {
     })
 }
 
-/// Turn an [`Audience`] into the boxes [`crate::mailbox::send_message`] is given, and what each of
-/// them is asked for.
-///
-/// `EveryBox` is one `broadcast`, which that function fans out over the registry — rather than a
-/// list assembled here, because a list assembled here is a second answer to "which boxes exist"
-/// and the two would disagree the first time one of them was wrong. It asks for nothing: a fan-out
-/// has no "this box", and a share of the overage is meaningless to a reader who may be holding
-/// none of it. **It does not read the demand at all**, so choosing it costs no measurement.
-fn audience(who: Audience, demand: impl FnOnce() -> DiskDemand) -> Result<Vec<Ask>, String> {
-    match who {
-        Audience::EveryBox => Ok(vec![Ask {
-            to: "broadcast".to_string(),
-            over_by: 0,
-            free: 0,
-            others: Vec::new(),
-            short_by: 0,
-        }]),
-        Audience::TheFewestThatCoverIt => cover(demand()),
-    }
-}
-
 /// The shortest prefix of the ranking that covers the overage, and what to ask each box in it for.
+///
+/// **As many of the biggest boxes as it takes to get back under the line, and no more.**
+///
+/// The owner's rule, 2026-09-09 (SKEIN-730), and the case it was chosen against is the one it
+/// refuses to interrupt: *a box holding 2% beside a box holding 90% is not told*. "Always the
+/// top two" would have told it, and an agent told it is a problem when it is not is how a
+/// warning stops being read — which is the failure this whole module exists to leave behind.
+///
+/// So the count is derived rather than chosen: [`crate::health::DiskDemand::over_by`] says how
+/// much has to go, the ranking says who is holding it, and the answer is the shortest prefix of
+/// that ranking which covers the overage. A box holding 90% covers it alone; two holding 45%
+/// each do not, so both are told.
+///
+/// **There is no cap on how many, and the reason is not obvious from the rule.** The owner's,
+/// same day: *"maybe don't restrict to 2, go till you can have more free memory. Sometimes it
+/// is possible that 1 can't free anymore because it needs all of that actively rn."* Holding
+/// disk and being able to give it back are different things — a box mid-build needs every byte
+/// of what it is holding — so a set that covers the overage *on paper* is not a set that will
+/// actually clear it, and a cap on how many are asked is a cap on how likely the fleet is to
+/// come back under. The ranking is biggest-first, so this is still the fewest boxes that could
+/// possibly cover it; it is just not truncated to a number.
+///
+/// What keeps that from being a spiral of interruptions is [`Policy::repeat_after`]: a box that
+/// was asked and could not comply is still holding the disk an hour later, so it is still in
+/// the ranking and still named, and the fleet re-ranks around whoever *did* free something
+/// rather than accumulating a wider and wider audience within one crossing.
 ///
 /// **A fold over a list skein already computes**, which is the whole reason the owner's rule is
 /// implementable as stated: [`crate::health::DiskDemand`] carries the two numbers, the boxes arrive
 /// biggest-first from [`crate::health::biggest_first`], and this walks them until they add up. No
-/// threshold, no cap, no similarity, no second ordering — see [`Audience::TheFewestThatCoverIt`]
-/// for why a cap would be a cap on the fleet coming back under rather than on interruption.
+/// threshold, no cap, no similarity, no second ordering.
 ///
 /// The prefix is never empty. **An overage of zero still tells the biggest box** — that is the
 /// image store being full while the boxes' filesystem has room, and nobody is asked for a number,
@@ -749,8 +712,7 @@ mod tests {
     /// * *below the line delivers nothing* — make [`step`]'s `Level::Satisfied` arm return
     ///   `Step::Announce`.
     /// * *crossing delivers, into the biggest box's inbox, naming it* — make the `Level::Unsatisfied`
-    ///   arm return `Step::Quiet(Quiet::RoomLeft)`; or make [`audience`] answer `EveryBox`'s
-    ///   `broadcast` for both arms, which with no registry delivers nowhere.
+    ///   arm return `Step::Quiet(Quiet::RoomLeft)`.
     /// * *still over says nothing more* — drop the `!said.over` guard so every reading announces.
     /// * *back under, then over again, is a second crossing* — make `Step::Cleared` not call
     ///   [`record`], so the record stays `over: true` and the second crossing reads as
@@ -1053,12 +1015,10 @@ mod tests {
         );
     }
 
-    /// The two [`Policy`] fields, each doing the one thing it is there for.
+    /// Once per crossing or again after a while, as [`Policy`] says, and to the boxes [`cover`] names.
     ///
     /// Sabotage for the cadence half: make [`step`] ignore `repeat_after` and always answer
-    /// `AlreadySaid` while over — the `Announce` assertion after the hour fails. For the audience
-    /// half: make [`audience`] answer the biggest box for both arms — the `broadcast` assertion
-    /// fails, and with it the claim that the fan-out is the mailbox's and not a second list.
+    /// `AlreadySaid` while over — the `Announce` assertion after the hour fails.
     #[test]
     fn the_policy_decides_who_is_told_and_how_often_and_nothing_else_does() {
         let now = Utc::now();
@@ -1109,21 +1069,14 @@ mod tests {
             Step::Announce
         );
 
-        // The audience is the mailbox's own fan-out, not a list assembled here — and it asks a
-        // broadcast for nothing, because a share of the overage means nothing to a reader who may
-        // be holding none of it.
-        let every = audience(Audience::EveryBox, demand).unwrap();
-        assert_eq!(every.len(), 1);
-        assert_eq!(every[0].to, "broadcast");
-        assert_eq!((every[0].over_by, every[0].free), (0, 0));
         // 3,140 MiB have to go and proj-s6 is holding 14,336 of them, so it is asked for the
         // overage and nobody else is asked for anything.
-        let biggest = audience(Audience::TheFewestThatCoverIt, demand).unwrap();
+        let biggest = cover(demand()).unwrap();
         assert_eq!(biggest.len(), 1, "{biggest:?}");
         assert_eq!(biggest[0].to, "proj-s6");
         assert_eq!((biggest[0].free, biggest[0].short_by), (3_140, 0));
         // Over the line with nobody holding it is reported, not swallowed.
-        assert!(audience(Audience::TheFewestThatCoverIt, DiskDemand::default).is_err());
+        assert!(cover(DiskDemand::default()).is_err());
     }
 
     /// The words carry the diagnosis, the way out, and the promise that skein will not act on it.
@@ -1160,7 +1113,7 @@ mod tests {
     }
 
     /// One box asked for the whole overage — [`demand`]'s own case, spelled out as an [`Ask`] for
-    /// the tests that call [`compose`] without going through [`audience`].
+    /// the tests that call [`compose`] without going through [`cover`].
     fn asked(free: u64) -> Ask {
         Ask {
             to: "proj-s6".to_string(),

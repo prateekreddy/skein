@@ -10,33 +10,6 @@ use super::*;
 /// sandbox; the grants are a host file, so they survive a fleet that is down.
 pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
     let requests = blocking(skein::gitgate::fleet_requests).await?;
-    // **Your GitHub identity, per repository** (SKEIN-1179): which credential skein reads each
-    // managed repository with and which it posts, merges and labels with — the same answer
-    // `gitgate::credential_for_repo` gives every call about the repository, so the page cannot
-    // describe a credential the calls do not use. Blocking because the last source is
-    // the host's `gh` login, which is a subprocess the first time it is asked.
-    let identity = blocking(|| {
-        let repos: Vec<serde_json::Value> = skein::repos::load_repos()
-            .iter()
-            .filter_map(|repo| {
-                let slug = skein::gitgate::repo_slug(repo)?;
-                Some(serde_json::json!({
-                    "repo": repo.id,
-                    "slug": slug,
-                    "reads": skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Read).key(),
-                    "writes": skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Write).key(),
-                }))
-            })
-            .collect();
-        serde_json::json!({
-            // The host's own login — what names no repository, and so may be a token stored for
-            // some other repository.
-            "viewer": skein::gitgate::host_token_source().key(),
-            "repos": repos,
-        })
-    })
-    .await
-    .unwrap_or_default();
     // The App's name, for its install link: kept when it was set up on the identities page, and
     // asked of GitHub once for an App whose id was typed into the settings (SKEIN-1709). Blocking
     // because that one ask is a request to GitHub.
@@ -49,7 +22,6 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
     let identities = skein::gitgate::load_identities().ok();
     let identity_of = |id: &str| Some(identities.as_ref()?.holding(id)?.id.clone());
     Ok(Json(serde_json::json!({
-        "identity": identity,
         "requests": requests,
         // `access` is derived here rather than in the page: it compares an expiry against the
         // host's clock and looks at what is placed in the box, neither of which a browser can see.

@@ -55,7 +55,7 @@ const PROBE_TASK_SH: &str = include_str!("probe/box-task.sh");
 // its own reports so the board can show it for clone-mode boxes, where the git repo
 // lives inside the sandbox and is not visible to the host.
 const PROBE_DIFF_SH: &str = include_str!("probe/box-diff.sh");
-// box-journal.sh: wired from Stop — copies `.skein/journal.md`'s tail to <store>/journals/<vmid>.md,
+// box-journal.sh: wired from Stop — copies `.skein/journal.md`'s tail to where the host reads it,
 // the same "host can't see inside the clone" problem box-diff.sh solves, applied to the journal so
 // the cockpit's Session tab can actually show it for clone-mode boxes (read_journal reads this first).
 const PROBE_JOURNAL_SH: &str = include_str!("probe/box-journal.sh");

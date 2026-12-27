@@ -704,7 +704,7 @@ pub struct BoxView {
     /// [`crate::signals::StatusFrom`].
     pub status_from: String,
     /// Whether skein's mod is reporting for this box: "" | "absent" | "stale". See
-    /// [`crate::signals::engine_health`]. Quiet by design: a box without the mod is a box on the
+    /// [`crate::signals::mod_load`]. Quiet by design: a box without the mod is a box on the
     /// inference every box had before the mod existed, not a box with a fault.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub engine_health: String,

@@ -671,13 +671,10 @@ pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
 // ───────────────────────────── the queue ─────────────────────────────
 
 /// Parse a JSON array of asks. A value that is not an ask is dropped, not fatal.
-pub fn parse_asks(json: &str) -> Vec<Ask> {
-    asks_from(serde_json::from_str::<Vec<serde_json::Value>>(json).unwrap_or_default())
-}
-
-/// [`parse_asks`], over values already parsed.
-fn asks_from(values: Vec<serde_json::Value>) -> Vec<Ask> {
-    let mut out: Vec<Ask> = values
+#[cfg(test)]
+pub(crate) fn parse_asks(json: &str) -> Vec<Ask> {
+    let mut out: Vec<Ask> = serde_json::from_str::<Vec<serde_json::Value>>(json)
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|v| serde_json::from_value::<Ask>(v).ok())
         .filter(|a| !a.id.is_empty())

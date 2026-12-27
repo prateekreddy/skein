@@ -1204,26 +1204,6 @@ fn resources_by_adds_the_listing_beside_the_signal_file() {
     );
 }
 
-/// **`skein_top` still answers, for one release, with the same listing and a line naming
-/// `skein_resources`** (SKEIN-1611): an agent with the old name in its context is not stranded.
-///
-/// What would make it fail: the old name removed (`unknown-tool`), answering with something other
-/// than the listing `skein_resources` gives under `top`, or saying nothing about the new name.
-#[test]
-fn the_old_skein_top_answers_and_points_at_skein_resources() {
-    let b = Box_::new("skein-tools-it-old-top");
-    b.in_cgroup("/skein/example");
-    b.put("root/sys/fs/cgroup/skein/example/cgroup.procs", "100\n");
-    b.process(100, 1, 2_000, 50, "cargo build");
-    let (old, said) = b.call_said("example", "skein_top", json!({"by": "cpu"}));
-    assert_eq!(old, b.top("example", json!({"by": "cpu"})), "{old}");
-    assert_eq!(pids(&old), vec![100], "{old}");
-    assert!(
-        said.contains("skein_resources with by") && said.contains("next release"),
-        "{said:?}"
-    );
-}
-
 /// **The server speaks MCP over stdio**: it answers `initialize`, is silent on a notification,
 /// lists exactly the tools named below, only the ones that merely read marked read-only, and
 /// answers an unknown method with an error rather than exiting.
@@ -1260,7 +1240,6 @@ fn it_speaks_mcp_over_stdio() {
         names,
         vec![
             "skein_resources",
-            "skein_top",
             "skein_clean",
             "skein_repo",
             "skein_requests",
@@ -1396,7 +1375,6 @@ runpy.run_path({shipped:?}, run_name="__main__")
         ("skein_resources".into(), json!({"measure": "disk"})),
         ("skein_requests".into(), json!({})),
         ("skein_repo".into(), json!({})),
-        ("skein_top".into(), json!({"by": "disk"})),
         ("skein_clean".into(), json!({"paths": [fixture.pip()]})),
         ("skein_lane".into(), json!({"action": "list"})),
     ]);

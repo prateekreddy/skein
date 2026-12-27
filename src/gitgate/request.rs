@@ -12,17 +12,6 @@ use super::*;
 /// that reason is one nobody remembers giving.
 pub const DEFAULT_GRANT_HOURS: i64 = 24;
 
-/// What a box may do with a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Access {
-    /// Its own repo: push freely.
-    Write,
-    /// A repo it holds a live cockpit grant for.
-    Granted,
-    /// Anything else: the read token serves, and this box is given nothing to push with.
-    Read,
-}
-
 /// One box's ask for write access to a repository that is not its own.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -302,27 +291,6 @@ pub fn same_repo(a: &str, b: &str) -> bool {
     !a.is_empty() && a.eq_ignore_ascii_case(b)
 }
 
-/// What `box_name` may do with `target`, given its own repo and the live grants.
-pub fn access(
-    own: &str,
-    target: &str,
-    box_name: &str,
-    grants: &[Grant],
-    now: chrono::DateTime<chrono::Utc>,
-) -> Access {
-    if same_repo(own, target) {
-        return Access::Write;
-    }
-    let granted = grants.iter().any(|g| {
-        g.box_name == box_name && same_repo(&g.repo, target) && !g.reads_only && g.is_live(now)
-    });
-    if granted {
-        Access::Granted
-    } else {
-        Access::Read
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,41 +344,14 @@ mod tests {
     fn the_case_an_owner_typed_never_files_a_request_against_the_boxs_own_repo() {
         // GitHub preserves case and resolves without it. Comparing exactly would have a box whose
         // remote says `Acme/Thing` asking permission to push to itself.
-        assert_eq!(
-            access("acme/thing", "Acme/Thing", "b", &[], now()),
-            Access::Write
-        );
-    }
-
-    #[test]
-    fn a_box_may_write_its_own_repo_and_only_read_any_other() {
-        assert_eq!(access("a/own", "a/own", "b", &[], now()), Access::Write);
-        assert_eq!(access("a/own", "a/other", "b", &[], now()), Access::Read);
-    }
-
-    #[test]
-    fn a_live_grant_opens_one_repo_and_no_more() {
-        let g = [grant("b", "a/other", "2026-08-14T00:00:00Z")];
-        assert_eq!(access("a/own", "a/other", "b", &g, now()), Access::Granted);
-        assert_eq!(access("a/own", "a/third", "b", &g, now()), Access::Read);
-    }
-
-    #[test]
-    fn a_grant_belongs_to_the_box_it_was_given_to() {
-        // Grants are keyed by box, not by repo: approving one box's ask must not quietly approve
-        // every other box of the same repo.
-        let g = [grant("b", "a/other", "")];
-        assert_eq!(access("a/own", "a/other", "b", &g, now()), Access::Granted);
-        assert_eq!(
-            access("a/own", "a/other", "elsewhere", &g, now()),
-            Access::Read
-        );
+        assert!(same_repo("acme/thing", "Acme/Thing"));
+        assert!(!same_repo("a/own", "a/other") && !same_repo("", ""));
     }
 
     #[test]
     fn an_expired_grant_is_not_a_grant() {
-        let g = [grant("b", "a/other", "2026-08-13T11:59:00Z")];
-        assert_eq!(access("a/own", "a/other", "b", &g, now()), Access::Read);
+        assert!(!grant("b", "a/other", "2026-08-13T11:59:00Z").is_live(now()));
+        assert!(grant("b", "a/other", "2026-08-14T00:00:00Z").is_live(now()));
     }
 
     #[test]

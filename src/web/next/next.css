@@ -197,7 +197,6 @@
   button.irow:hover { background:var(--elevated); }
   .iblock.flat .irow { border-bottom:0; min-height:26px; }
   .irow .ib-box { flex:0 0 120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
-  .irow .ib-repo { flex:0 0 90px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .irow .ib-what { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .irow .ib-did { color:var(--text); }
   .idetail { flex:999 1 520px; min-width:0; display:flex; flex-direction:column; min-height:0; }
@@ -346,7 +345,6 @@
      column, and the page with it, sideways (next-layout.mjs). */
   .frecon .fjc { flex-wrap:wrap; row-gap:1px; }
   .frecon .fwhere, .frecon .fjl { white-space:normal; min-width:0; overflow-wrap:anywhere; }
-  .ffirst { color:var(--waiting); }
   .fend.pass { color:var(--done); }
   .fend.fail { color:var(--attn); font-weight:600; }
   .fago { font-size:11px; white-space:nowrap; }

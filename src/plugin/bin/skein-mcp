@@ -18,8 +18,6 @@
 #                     envelope in its outbox. With `measure: "disk"`, a `measure` envelope there
 #                     that has skein measure the box's disk at its next look (SKEIN-1870);
 #                     `skein_clean` files it too, after a removal.
-#   skein_top         the old name of `skein_resources` with `by` (SKEIN-1611): the same listing on
-#                     its own, and a line pointing at the new name. It answers for one release.
 #   skein_repo        this box's repo's boxes, each with its worktrees and their branches, lane
 #                     items and state, its jobs with their place in the queue and, while one waits,
 #                     roughly when it is likely to start (SKEIN-1891), its CPU and its disk
@@ -551,18 +549,6 @@ def top_disk_all(n):
 
 
 TOP_BY = ("memory", "cpu", "disk")
-
-# What `skein_top` says after its answer while the old name still answers (SKEIN-1611).
-TOP_MOVED = (
-    "skein: skein_top is now skein_resources with by, which answers this under top beside what "
-    "skein asks of this box. skein_top goes in the next release."
-)
-
-
-def old_top(args):
-    """`skein_top`, kept for one release: the listing as it was, and the line naming its new home."""
-    return reply(top(args), TOP_MOVED)
-
 
 def top(args):
     by = args.get("by", "memory")
@@ -2908,20 +2894,6 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
-        "name": "skein_top",
-        "description": "The old name of skein_resources with by, answering for one more "
-        "release: use skein_resources with by memory, cpu or disk instead.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "by": {"type": "string", "enum": list(TOP_BY)},
-                "n": {"type": "integer", "minimum": 1, "maximum": TOP_MAX},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": True, "openWorldHint": False},
-    },
-    {
         "name": "skein_clean",
         "description": "What in this box can be removed and made again: its download caches, build "
         "output and the old copies earlier builds left in it, scratchpads, the repo's old download cache, and the tool versions in the repo's "
@@ -3084,7 +3056,6 @@ TOOLS = [
 
 HANDLERS = {
     "skein_resources": resources,
-    "skein_top": old_top,
     "skein_clean": clean,
     "skein_repo": repo_view,
     "skein_requests": requests,
