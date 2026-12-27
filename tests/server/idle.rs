@@ -9,7 +9,7 @@
 use super::*;
 
 /// Boxes in the fleet: about the owner's (19 on 2026-12-22).
-const BOXES: usize = 20;
+pub(super) const BOXES: usize = 20;
 
 /// How long the server is given to start and finish its first passes (the usage reading among them,
 /// whose first pass runs at start) before the measured minute begins.
@@ -37,11 +37,11 @@ const PEAK_RSS_BUDGET: f64 = 150.0;
 
 /// The kernel's clock ticks per second for `/proc/<pid>/stat` times: `USER_HZ`, fixed at 100 on
 /// Linux whatever the kernel's own `HZ`.
-const USER_HZ: f64 = 100.0;
+pub(super) const USER_HZ: f64 = 100.0;
 
 /// One transcript line of each kind a conversation is made of, with ids from `n`. A tool's output
 /// is most of a real conversation's bytes, so most lines carry `payload`.
-fn turn_lines(n: usize, session: &str, payload: &str) -> String {
+pub(super) fn turn_lines(n: usize, session: &str, payload: &str) -> String {
     let ts = "2026-12-21T12:00:00.000Z";
     format!(
         "{{\"type\":\"user\",\"isSidechain\":false,\"promptId\":\"p-{p}\",\"timestamp\":\"{ts}\",\
@@ -79,7 +79,7 @@ fn transcript(path: &Path, bytes: usize, payload: &str) {
 /// The fleet: placed boxes of one registered repo, each with its reports, a checkout to walk and
 /// a conversation record. Four boxes hold a long conversation (120 MB, where the owner's reach a
 /// gigabyte), the rest 8 MB; every box has three older sessions and a subagent's records.
-fn fleet(home: &Path) -> Vec<String> {
+pub(super) fn fleet(home: &Path) -> Vec<String> {
     let fleet_root = fleet_root_in(home);
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
@@ -204,7 +204,7 @@ fn build_session(target: &Path, n: usize) {
 }
 
 /// `utime + stime + cutime + cstime` of `pid`, in clock ticks.
-fn cpu_ticks(pid: u32) -> u64 {
+pub(super) fn cpu_ticks(pid: u32) -> u64 {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     let rest = &stat[stat.rfind(')').unwrap() + 2..];
     let fields: Vec<&str> = rest.split_whitespace().collect();
@@ -227,7 +227,7 @@ fn status_kb(pid: u32, field: &str) -> u64 {
 
 /// A page with the event stream open: the producer runs only while somebody listens. Read and
 /// thrown away until `stop` is set.
-fn listen(
+pub(super) fn listen(
     addr: &str,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> std::thread::JoinHandle<u64> {
