@@ -641,10 +641,13 @@ pub(super) struct BoxFaults {
 /// with the step that clears it. Apart from [`look_at_the_boxes`] so a test can hand it rows, since the
 /// board's tokens for these are drawn nowhere and these lines are where a person reads them.
 pub(super) fn box_faults(
-    views: Vec<crate::board::BoxView>,
+    mut views: Vec<crate::board::BoxView>,
     probes: &mut HealthCheck,
     memory: &mut HealthCheck,
 ) -> BoxFaults {
+    // By name, not in the board's order, which moves whenever a box changes state: the same faults
+    // of the same boxes read as other ones then, and the box a step names was another each time.
+    views.sort_by(|a, b| a.name.cmp(&b.name));
     let dark_boxes = views
         .iter()
         .filter(|view| view.hook_health == "never")
@@ -818,6 +821,38 @@ fn install_cure(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What is wrong with the boxes reads the same whatever order the board has them in**
+    /// (SKEIN-2146). The board's order is "who needs you first", so it moves as they work.
+    ///
+    /// What would make it fail: a check that lists boxes, or picks the one its step names, in the
+    /// order of the rows it was given.
+    #[test]
+    fn the_same_faults_read_the_same_whatever_the_boards_order() {
+        let said = |names: [&str; 2]| {
+            let row = |name: &str, hook_health: &str| crate::board::BoxView {
+                name: name.into(),
+                hook_health: hook_health.into(),
+                cover: "older".into(),
+                stale: vec!["launcher".into()],
+                ceiling: "uncapped no-limit-computed".into(),
+                ..Default::default()
+            };
+            let mut said = String::new();
+            for health in ["never", "stale", "misfiled"] {
+                let mut probes = HealthCheck::satisfied("");
+                let mut memory = HealthCheck::satisfied("");
+                let views = names.map(|name| row(name, health)).to_vec();
+                let faults = box_faults(views, &mut probes, &mut memory);
+                let cover = cover_health(&faults.uncovered);
+                said += &format!("{probes:?} {memory:?} {cover:?} {:?}", faults.dark_boxes);
+            }
+            said
+        };
+        let first = said(["api-main", "web-main"]);
+        assert!(first.contains("web-main") && first.contains("api-main"));
+        assert_eq!(first, said(["web-main", "api-main"]));
+    }
 
     /// **Boxes set to go through the broker while it is not running are named on the GitHub line,
     /// by name and as using their own tokens** (SKEIN-2024), and no box makes no line. Fails if the
