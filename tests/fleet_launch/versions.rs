@@ -1414,6 +1414,7 @@ fn two_concurrent_auto_installs_are_serialised_by_the_shim() {
                    rustup toolchain install 1.91.0 > /tmp/c.out 2>&1 & rustup component add clippy > /tmp/d.out 2>&1; wait; \
                    printf 'direct %s\\n' \"$(@DIRECT@ +1.93.0 build 2>/dev/null)\"; \
                    printf 'nested %s\\n' \"$(RUSTUP_TOOLCHAIN_SOURCE=env RUSTUP_TOOLCHAIN=1.90.0 cargo +1.92.0 build 2>/dev/null)\"; \
+                   for run in a b; do printf \"$run-said %s\\n\" \"$(tr '\\n' '|' < /tmp/$run.err)\"; done; \
                  } > /tmp/rs.tmp && mv /tmp/rs.tmp /tmp/rs.report; exec sleep 300"
         .replace("@DIRECT@", &direct);
     let (_launched, anchor, report) = start_in_repo("rustlock-main", &prefix, &store, agent, "rs");
