@@ -250,6 +250,28 @@ test('a turn that ends with the ask open takes it out of the Inbox', async ($, o
   expect(box.removed).toEqual([])
 })
 
+// SKEIN-2167. What would make it fail: the main loop's turn ending taken for the end of every ask,
+// so a background subagent's leaves the Inbox while its dialog still waits; or the subagent's own
+// turn ending leaving it there.
+test("a subagent's ask outlives the main loop's turn, and ends with the subagent's own", async ($, on) => {
+  const end = (agentId?: string) =>
+    $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer', ...(agentId === undefined ? {} : { agentId }) })
+  let afterMain: string[] = ['not yet']
+  const box: Box = engine(on, () => null, async () => {
+    await end()
+    afterMain = [...box.withdrawn]
+    await end('lane-1')
+  })
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  await $.tool.check({ tool: 'Bash', input: INPUT, tool_use_id: 'toolu_1', approver: 'person', agentId: 'lane-1' })
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: INPUT, permission_suggestions: RULES, agent_id: 'lane-1' })
+  expect(afterMain).toEqual([])
+  expect(box.goneMeanwhile).toBe(true)
+  expect(box.withdrawn).toEqual(['toolu_1'])
+})
+
 test("a session's start withdraws what an earlier session left unsettled, and nothing answered or withdrawn", async ($, on) => {
   const box = engine(on, () => null)
   const env = (id: string) => JSON.stringify({ schema: 1, id, kind: 'permission', at: 't', body: { session: 'old', tool: 'Bash' } })

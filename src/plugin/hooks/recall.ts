@@ -11,11 +11,13 @@
 //
 // Facts and pointers are those files, written with Claude's own memory tooling, so recall reads
 // them rather than skein keeping a second kind of record beside them. It ranks nothing and keeps no
-// index of its own: a match is a rule or a file holding every word asked, case ignored.
+// index of its own: a match is a rule or a file holding every word asked, case ignored. Asked with no
+// words it lists every standing rule in force, which is how the agent reads the ones left out of a
+// session's start or a compaction (keeper.ts): `/skein-rule` is the person's to type.
 
 import type { EngineInterface, On } from 'claude-code'
 
-import { current } from './keeper'
+import { current, listRules } from './keeper'
 import type { Rule } from './keeper'
 
 type Engine = EngineInterface
@@ -37,11 +39,11 @@ export async function onStart($: Engine): Promise<void> {
     name: 'recall',
     description:
       "Search what this box remembers: its standing rules and the repo's memory files (Claude's memory directory, " +
-      'including files MEMORY.md does not name). Give a few words; every word must appear, case ignored. Each match ' +
+      'including files MEMORY.md does not name). Give a few words; every word must appear, case ignored. An empty query lists every standing rule. Each match ' +
       'says where it came from: a rule with its id and who set it, a file with its path and the lines that matched.',
     inputSchema: {
       type: 'object',
-      properties: { query: { type: 'string', description: 'The words to look for.' } },
+      properties: { query: { type: 'string', description: 'The words to look for; empty for every standing rule.' } },
       required: ['query'],
     },
   })
@@ -76,7 +78,11 @@ export async function memoryDir($: Engine): Promise<string | null> {
 /** Every match for the query, said as the tool answers. */
 export async function recall($: Engine, query: string): Promise<string> {
   const words = wordsOf(query)
-  if (words.length === 0) return 'nothing to look for: give recall a few words.'
+  if (words.length === 0) {
+    const listed = listRules(await current($))
+
+    return listed === '' ? 'no standing rules are recorded for this box.' : `every standing rule for this box:\n${listed}`
+  }
   const has = (text: string): boolean => {
     const t = text.toLowerCase()
     return words.every(w => t.includes(w))

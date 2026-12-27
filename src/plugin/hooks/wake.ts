@@ -1,7 +1,8 @@
 // An idle agent is woken with the owner's answer to its question (SKEIN-1467), with mail another
 // box sent it (SKEIN-1468), when CI finishes on a commit it pushed (ci.ts), and when the usage limit
 // its last turn stopped on resets (limit.ts), each told in the prompt as what woke it (SKEIN-1368).
-// A window near its limit holds the wakes nothing is waiting on (limit.ts, "Pacing"). What a
+// A window near its limit holds the wakes nothing is waiting on, and a spent one every wake but the
+// owner's own words once its reading is old (limit.ts, "Pacing"). What a
 // subagent (a lane) reports needs nothing here: the engine delivers it and wakes the session with
 // it, as the Stop hook's `background_tasks` says ("paused waiting for background work to wake it").
 //
@@ -76,7 +77,7 @@
 import type { EngineInterface, SessionStartInput, Timer, TurnCompleteInput, TurnStartInput } from 'claude-code'
 
 import { finished as ciFinished, onStart as ciStart, onTurnComplete as ciTurnComplete, onTurnStart as ciTurnStart } from './ci'
-import { PACE_PERCENT, fullest, onTurnStart as limitTurnStart, reset as limitReset } from './limit'
+import { PACE_PERCENT, fullest, isFresh, onTurnComplete as limitTurnComplete, onTurnStart as limitTurnStart, reset as limitReset } from './limit'
 
 type Engine = EngineInterface
 
@@ -152,6 +153,7 @@ export async function onTurnStart($: Engine, e: TurnStartInput): Promise<void> {
 }
 
 export async function onTurnComplete($: Engine, e: TurnCompleteInput): Promise<void> {
+  await limitTurnComplete($)
   if (e.agentId !== undefined) return
   isBusy = false
   await ciTurnComplete($)
@@ -180,9 +182,11 @@ export async function tick($: Engine): Promise<void> {
   isLooking = true
   try {
     // A window at its limit holds every wake, and takes nothing: a woken turn would end on it at
-    // once. One near it holds CI's (limit.ts, "Pacing").
+    // once. Once that reading is old it no longer holds the owner's own words, and still holds the
+    // rest. One near its limit holds CI's (limit.ts, "Pacing").
     const full = await fullest($)
-    if (full >= 100) return
+    const isSpent = full >= 100
+    if (isSpent && (await isFresh($))) return
     // What reset the limit is said first, as what the turn is for; the owner's answers last, after
     // the boxes' mail and CI, as `mailbox.sh inbox` tells them: last is where the eye ends.
     const before = await strings($, UNTOLD_KEY)
@@ -199,11 +203,13 @@ export async function tick($: Engine): Promise<void> {
       await $.store.set(UNTOLD_KEY, all())
     }
     const unkept = (lines: string[]) => lines.filter(l => !before.includes(l))
-    await keep('reset', await limitReset($))
+    if (!isSpent) await keep('reset', await limitReset($))
     if (full < PACE_PERCENT) await keep('ci', await ciFinished($))
-    await ownerAnswers($, lines => keep('owner', unkept(lines)))
-    await restartNotice($, lines => keep('restart', unkept(lines)))
-    await keep('mail', await mail($))
+    await ownerAnswers($, isSpent, lines => keep('owner', unkept(lines)))
+    if (!isSpent) {
+      await restartNotice($, lines => keep('restart', unkept(lines)))
+      await keep('mail', await mail($))
+    }
     const said = all()
     if (said.length === 0) return
     // Submitted even if a turn began since the look above: a plugin's prompt waits for the session
@@ -252,9 +258,10 @@ export function timeLeft(secs: number): string {
 /**
  * The inbox lines that wake (the head of this file) neither path has delivered, given to `keep` and
  * then marked delivered; given up again (`keep` with none) if they cannot be marked. Kept first, so
- * that an ending between the two tells them twice and never loses them.
+ * that an ending between the two tells them twice and never loses them. With `onlyTheirs`, only what
+ * the owner answered or wrote: skein's own refusals and notes stay where they are.
  */
-async function ownerAnswers($: Engine, keep: (lines: string[]) => Promise<void>): Promise<void> {
+async function ownerAnswers($: Engine, onlyTheirs: boolean, keep: (lines: string[]) => Promise<void>): Promise<void> {
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
   const box = (await $.env.get('SKEIN_BOX')) ?? ''
   const home = (await $.env.get('HOME')) ?? ''
@@ -275,8 +282,8 @@ async function ownerAnswers($: Engine, keep: (lines: string[]) => Promise<void>)
   const found: { name: string; line: string }[] = []
   for (const name of names) {
     if (seen.has(name) || woken.has(name)) continue
-    const line = await answer($, `${inbox}/${name}`, box)
-    if (line !== null) found.push({ name, line })
+    const told = await answer($, `${inbox}/${name}`, box)
+    if (told !== null && (told.isTheirs || !onlyTheirs)) found.push({ name, line: told.line })
   }
   if (found.length === 0) return
 
@@ -335,8 +342,8 @@ export function fromABox(from: string, body: string, cut: boolean): string {
 
 /** What the agent is told of one inbox file, or null when it is not an answer to a question for
  * it, a refusal of what it filed, the owner's own words, or the note of its restart or of a
- * rewrite. */
-async function answer($: Engine, path: string, box: string): Promise<string | null> {
+ * rewrite. `isTheirs` when the owner answered or wrote it, and not skein. */
+async function answer($: Engine, path: string, box: string): Promise<{ line: string; isTheirs: boolean } | null> {
   let m: unknown
   try {
     m = JSON.parse(await $.fs.read(path))
@@ -348,11 +355,13 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   if (msg.from !== 'skein' || msg.to !== box || typeof msg.body !== 'string') return null
   // The restart note, whole: skein wrote every word of it but the quoted lines, which it says are
   // this box's own.
-  if (msg.kind === RESTARTED_KIND || msg.kind === REWRITTEN_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
+  if (msg.kind === RESTARTED_KIND || msg.kind === REWRITTEN_KIND) return msg.body === '' ? null : { line: `skein: ${msg.body}`, isTheirs: false }
   // The owner's own words, which no box can have written: this inbox is read-only in here.
-  if (msg.kind === OWNER_WORDS_KIND) return msg.body === '' ? null : `skein: the owner wrote to you from the Inbox: ${msg.body}`
+  if (msg.kind === OWNER_WORDS_KIND) return msg.body === '' ? null : { line: `skein: the owner wrote to you from the Inbox: ${msg.body}`, isTheirs: true }
   if (msg.kind !== 'answer') return null
-  return toldAnswer(msg.answers, msg.ts)
+  const line = toldAnswer(msg.answers, msg.ts)
+
+  return line === null ? null : { line, isTheirs: (msg.answers as Partial<Answers>).state !== 'refused' }
 }
 
 /** What the agent is told of the owner's answer to one of its questions, disk asks, package or

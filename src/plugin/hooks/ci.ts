@@ -20,9 +20,14 @@
 //   that may not read check runs finds nothing, and the push ages out without a wake.
 // * **A GitHub that does not answer is asked less and less often.** After a look where `gh` failed for
 //   every push asked about, the wait to the next look doubles, up to `CI_BACKOFF_MAX_MS`; the first
-//   answer brings back `CI_POLL_MS`. A push GitHub alone does not know slows nothing.
+//   answer brings back `CI_POLL_MS`, and so does a turn's start, which may push. A push GitHub alone does not know slows nothing.
 // * **Once per commit** (`CI_TOLD_KEY`, in `$.store`, so a reload or a restart does not tell it
 //   again). Several branches at one commit are one event and one line.
+// * **Not for a commit a newer push replaced and whose CI was cancelled for it** (SKEIN-2167). GitHub
+//   cancels a branch's older run when a workflow asks it to (`cancel-in-progress`), and that is no
+//   failure. Where every branch the commit went to has been pushed since, and each check that did
+//   not pass was cancelled, it is dropped: the newer commit's CI is the one waited on. A check that
+//   did fail is told all the same, and so is one cancelled on a commit nothing replaced.
 // * **Not when the agent watched it itself.** CI that was pushed and finished inside one turn of the
 //   main loop was there to be seen by the turn that pushed it, which may have waited on it: it is
 //   marked told and wakes nothing. CI that finished in any other turn, or while idle, wakes.
@@ -94,6 +99,7 @@ export async function onStart($: Engine, checkout: string): Promise<void> {
 /** A main-loop turn started. */
 export async function onTurnStart($: Engine): Promise<void> {
   turns = [...turns, { start: await $.clock.now(), end: null }].slice(-20)
+  wait = CI_POLL_MS
 }
 
 /** A main-loop turn ended. */
@@ -114,7 +120,10 @@ export async function finished($: Engine): Promise<string[]> {
   const since = await $.store.get(CI_SINCE_KEY)
   const from = Math.max(typeof since === 'number' ? since : now, now - WATCH_MS)
   const told = new Set(await strings($, CI_TOLD_KEY))
-  const watched = byCommit((await pushes($)).filter(p => p.at >= from && !told.has(p.sha))).slice(0, MOST)
+  const all = await pushes($)
+  // Each branch's newest push: a reflog is in the order it was written.
+  const tips = new Map(all.map(p => [p.branch, p.sha]))
+  const watched = byCommit(all.filter(p => p.at >= from && !told.has(p.sha))).slice(0, MOST)
 
   const done: string[] = []
   const said: string[] = []
@@ -139,6 +148,8 @@ export async function finished($: Engine): Promise<string[]> {
     settled.delete(w.sha)
     done.push(w.sha)
     const at = Math.max(...runs.map(r => r.completedAt))
+    const isReplaced = w.branches.every(b => tips.get(b) !== w.sha)
+    if (isReplaced && wasOnlyCancelled(runs)) continue
     if (!sawItself(w.at, at)) said.push(toldCi(w.branches, w.sha, runs))
   }
   wait = answered ? CI_POLL_MS : Math.min(wait * 2, CI_BACKOFF_MAX_MS)
@@ -245,6 +256,13 @@ async function checkRuns($: Engine, sha: string): Promise<Run[] | null> {
       },
     ]
   })
+}
+
+/** Whether some check was cancelled and none that did not pass did so any other way. */
+function wasOnlyCancelled(runs: Run[]): boolean {
+  const failed = runs.filter(r => r.conclusion === null || !PASSED.has(r.conclusion))
+
+  return failed.length > 0 && failed.every(r => r.conclusion === 'cancelled')
 }
 
 /** True when one main-loop turn ran from before the push until after CI finished. */

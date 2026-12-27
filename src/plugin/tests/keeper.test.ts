@@ -174,7 +174,7 @@ test('rules are said newest first with the day each was set, and a long list dro
   const shown = cut.slice(1, -1)
   expect(shown).toEqual(Array.from({ length: shown.length }, (_, k) => `- ${long(19 - k)} (a-${19 - k}, set in this box on 2026-11-${20 - k})`))
   expect(shown.length).toBeGreaterThan(9)
-  expect(cut.at(-1)).toBe(`(${20 - shown.length} older rules set in this box are left out here: /skein-rule lists them all)`)
+  expect(cut.at(-1)).toBe(`(${20 - shown.length} older rules set in this box are left out here: recall with an empty query lists them all)`)
 })
 
 // What would make it fail: an old rule of the owner's left out while a newer one the box set is said;
@@ -195,7 +195,7 @@ test("the owner's rules are said before any the box set, and those there is no r
   const fits = await said()
   expect(fits[0]).toBe(`- ${text(19)} (a-19, set in this box on 2026-11-20)`)
   expect(fits.at(-2)).toBe('- never push to main (o-1, set by the owner on 2026-10-04)')
-  expect(fits.at(-1)).toBe(`(${20 - (fits.length - 2)} older rules set in this box are left out here: /skein-rule lists them all)`)
+  expect(fits.at(-1)).toBe(`(${20 - (fits.length - 2)} older rules set in this box are left out here: recall with an empty query lists them all)`)
 
   // Twenty of the owner's, older than the box's three, of which a short one would still fit.
   w.files.set(OWNER_RULES, many(20, 'o', '10'))
@@ -206,9 +206,9 @@ test("the owner's rules are said before any the box set, and those there is no r
   expect(shown).toEqual(Array.from({ length: shown.length }, (_, k) => `- ${text(19 - k)} (o-${19 - k}, set by the owner on 2026-10-${20 - k})`))
   expect(over.at(-2)).toBe(
     `(There is no room here for ${20 - shown.length} older rules the owner set, and they still hold. Read ${OWNER_RULES}, the owner's record, ` +
-      'before you go on: one change a line, and of two about one rule the later counts. /skein-rule lists every rule.)',
+      'before you go on: one change a line, and of two about one rule the later counts. recall with an empty query lists every rule.)',
   )
-  expect(over.at(-1)).toBe('(3 rules set in this box are left out here: /skein-rule lists them all)')
+  expect(over.at(-1)).toBe('(3 rules set in this box are left out here: recall with an empty query lists them all)')
 })
 
 // What would make it fail: a subagent's compaction told the rules, the requests or what the session
@@ -342,7 +342,7 @@ test("nothing in the box's own log changes a rule the owner set", async ($, on) 
 // Watched: with `changeRule` writing an owner rule's retraction straight to the box's log, the
 // last record was a `retract`, not a `propose`.
 test("change_rule changes the box's own rules at once and asks the owner about theirs", async ($, on) => {
-  const w = world(on, { SKEIN_STATE: STATE })
+  const w = world(on, IN_BOX)
   mock.clock(on, { now: NOW })
   const owner = line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: 't0' })
   w.files.set(OWNER_RULES, owner)
@@ -376,7 +376,7 @@ test("change_rule changes the box's own rules at once and asks the owner about t
 // would lose ", every box in every repo"), or if a box could change such a rule itself rather than
 // ask (the last record would be a `retract`, and the owner's record would be written).
 test('a rule the owner set for every box is said so, and the box asks to change it', async ($, on) => {
-  const w = world(on, { SKEIN_STATE: STATE })
+  const w = world(on, IN_BOX)
   mock.clock(on, { now: NOW })
   const owner = line({ op: 'add', id: 'o-p', text: 'narrate before acting', scope: 'person', at: 't0' })
   w.files.set(OWNER_RULES, owner)
@@ -423,7 +423,7 @@ test('a box asks for a rule for every box, and asks to widen one of its own', as
 
 // Watched: with the scope ignored, the repo-wide rule was added as the box's own and listed.
 test('a rule for every box of the repo is asked of the owner, and the compaction says it waits', async ($, on) => {
-  const w = world(on, { SKEIN_STATE: STATE })
+  const w = world(on, IN_BOX)
   mock.clock(on, { now: NOW })
   compactor(on)
 
@@ -603,10 +603,38 @@ test('a box with no outbox it can write files no ask, and keeps each in its log'
   w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }))
 
   await start($)
-  await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'run clippy before pushing', scope: 'repo' })
+  const done = await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'run clippy before pushing', scope: 'repo' })
 
+  // SKEIN-2167: fails if the owner is said to have been asked.
+  expect(String(done.result)).toContain('recorded, but not sent to the owner yet (p-')
   expect(records(w, OWN_RULES)).toHaveLength(2)
   expect([...w.files.keys()].filter(k => k.endsWith('.json'))).toEqual([])
+})
+
+// SKEIN-2167. What would make it fail: the same thing asked twice put to the owner on two cards; an
+// ask that was never sent said to have been; or an answered one taken for one that waits.
+test('the same thing asked of the owner again is the ask that waits, sent if it was not', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: 't0' }))
+  await start($)
+  const add = async (scope = 'repo') => String((await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'run clippy before pushing', scope })).result)
+  const retract = async () => String((await $.tool.call({ tool: 'mcp__skein__change_rule', change: 'retract', id: 'o-1' })).result)
+
+  w.outbox = false
+  expect(await add()).toContain('recorded, but not sent')
+  w.outbox = true
+  expect(await add()).toContain('already asked the owner (p-')
+  expect(filed(w).size).toBe(1)
+  expect(await add('everywhere')).toMatch(/^asked the owner/)
+  expect(await retract()).toMatch(/^asked the owner/)
+  expect(await retract()).toContain('already asked the owner')
+  expect(filed(w).size).toBe(3)
+  expect(records(w, OWN_RULES)).toHaveLength(3)
+
+  const id = records(w, OWN_RULES).at(-1)?.id
+  w.files.set(OWNER_RULES, `${w.files.get(OWNER_RULES) ?? ''}${line({ op: 'decline', proposal: id, at: 't9' })}`)
+  expect(await retract()).toMatch(/^asked the owner/)
 })
 
 // Watched: with `askDir` ignoring a missing SKEIN_BOX, the ask was filed under `requests//rule`.

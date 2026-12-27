@@ -96,7 +96,7 @@ export type Pending = {
 // Set by `onStart` for an interactive session in a box; null everywhere else.
 let places: Places | null = null
 // The asks `tool.check` put to a person, by call, so the PermissionRequest that follows has its id.
-const asked = new Map<string, { tool: string; input: string }>()
+const asked = new Map<string, { tool: string; input: string; agent: string }>()
 // The asks carried out and not yet settled, by id.
 const open = new Map<string, Pending>()
 
@@ -197,11 +197,11 @@ export async function onToolCall($: EngineInterface, e: ToolCallInput): Promise<
   if (open.has(id)) await settle($, id)
 }
 
-/** The main loop's turn ended: every ask still open in it is over. */
+/** A turn ended, the main loop's or a subagent's: every ask of its own still open is over. */
 export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): Promise<void> {
-  if (e.agentId !== undefined) return
-  asked.clear()
-  for (const id of [...open.keys()]) await settle($, id)
+  const agent = e.agentId ?? ''
+  for (const [id, ask] of asked) if (ask.agent === agent) asked.delete(id)
+  for (const [id, ask] of [...open]) if (ask.agent === agent) await settle($, id)
 }
 
 export function register(on: On): void {
@@ -210,7 +210,7 @@ export function register(on: On): void {
   on('tool.check', { approver: 'person' }, async ($, e, next) => {
     const verdict = await next(e)
     if (verdict.decision === 'ask' && e.tool_use_id !== undefined && places !== null && e.tool !== QUESTION_TOOL) {
-      asked.set(e.tool_use_id, { tool: e.tool, input: canonical(e.input) })
+      asked.set(e.tool_use_id, { tool: e.tool, input: canonical(e.input), agent: e.agentId ?? '' })
     }
 
     return verdict

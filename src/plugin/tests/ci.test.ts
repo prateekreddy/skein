@@ -179,6 +179,53 @@ test('once gh answers again GitHub is asked at the usual pace', async ($, on) =>
   expect(await gaps(b, 6)).toEqual([1, 1])
 })
 
+// What would make it fail: the longer wait kept through a turn, which may have pushed and shows
+// somebody is at work (SKEIN-2167): the look after it then comes up to 15 minutes later.
+test('a turn brings back the usual pace after a GitHub that did not answer', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.reflog = [pushed('lane/wake', SHA, NOW + 1_000)]
+  await gaps(b, 16)
+  const asked = b.asked.length
+
+  await $.turn.start({ text: 'push again', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' })
+  await b.clock.advance(LOOK + TICK)
+  expect(b.asked.length).toBe(asked + 1)
+})
+
+// What would make it fail: a box woken for a run GitHub cancelled because the branch was pushed
+// again (SKEIN-2167); or a real failure, or a cancelled run nothing replaced, dropped with it.
+test('a run cancelled for a newer push to its branch wakes nothing; a failure or a lone cancel does', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const [failed, lone, moved] = ['c'.repeat(40), 'd'.repeat(40), 'e'.repeat(40)]
+  b.reflog = [
+    pushed('lane/wake', SHA, NOW + 1_000),
+    pushed('lane/wake', OTHER, NOW + 2_000),
+    pushed('lane/two', failed, NOW + 1_000),
+    pushed('lane/two', moved, NOW + 2_000),
+    pushed('lane/lone', lone, NOW + 1_000),
+  ]
+  b.runs.set(SHA, [done('fmt', 'success', NOW + 3_000), done('image', 'cancelled', NOW + 3_000)])
+  b.runs.set(OTHER, [running('image')])
+  b.runs.set(moved, [running('image')])
+  b.runs.set(failed, [done('test', 'failure', NOW + 3_000), done('image', 'cancelled', NOW + 3_000)])
+  b.runs.set(lone, [done('image', 'cancelled', NOW + 3_000)])
+
+  await b.clock.advance(TICK + LOOK * 3)
+  const said = b.submitted.join('\n')
+  expect(said).not.toContain(SHA.slice(0, 12))
+  expect(said).toContain(`lane/two (${failed.slice(0, 12)}), which this box pushed to origin: 2 of 2 checks did not pass`)
+  expect(said).toContain(`lane/lone (${lone.slice(0, 12)}), which this box pushed to origin: 1 of 1 checks did not pass: image (cancelled).`)
+  // Dropped for good, and not asked about at every look.
+  expect(b.asked.filter(s => s === SHA)).toHaveLength(2)
+
+  b.runs.set(OTHER, [done('image', 'success', NOW + 300_000)])
+  await b.clock.advance(LOOK * 2)
+  expect(b.submitted.at(-1)).toContain(`lane/wake (${OTHER.slice(0, 12)}), which this box pushed to origin: all 1 checks passed.`)
+})
+
 // What would make it fail: one commit GitHub cannot answer for slowing the looks at the others.
 test('one push gh cannot answer for does not slow the rest', async ($, on) => {
   const b = engine(on)
