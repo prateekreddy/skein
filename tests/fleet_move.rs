@@ -747,8 +747,15 @@ fn a_doorway_that_dies_takes_the_server_with_it_and_is_replaced_at_once() {
     eprintln!("the door was re-opened after {took:?}");
     assert!(
         took < Duration::from_millis(1500),
-        "the cockpit's port stood empty for {took:?} after the doorway died — every millisecond \
-         of that is a box's chance to bind it (architecture §3)"
+        "{}",
+        common::unless_starved_at(
+            &common::loadavg_file(),
+            format!(
+                "the cockpit's port stood empty for {took:?} after the doorway died — every \
+                 millisecond of that is a box's chance to bind it (architecture §3)"
+            ),
+            "how soon the door is opened again"
+        )
     );
 }
 
@@ -1295,21 +1302,27 @@ impl Install {
         )
     }
 
-    fn supervising(&self, sock: &str) -> bool {
-        Command::new("tmux")
-            .args(["-S", sock, "has-session", "-t", "skein-server"])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-
-    /// The cockpit supervisors running, by socket name — so a failure says which, and an empty list
-    /// says none.
-    fn supervisors(&self) -> Vec<&'static str> {
-        let mut on = vec![];
-        if self.supervising(&self.new_sock()) {
-            on.push("private/server.tmux");
-        }
+    /// The cockpit supervisors running, by the socket each was started on, under `.skein` — so a
+    /// failure says which, and an empty list says none.
+    ///
+    /// Every tmux server that names this fleet, found by process and not by asking a socket: one
+    /// question put to one socket can never see a second supervisor on another.
+    fn supervisors(&self) -> Vec<String> {
+        let skein = format!("{}/", self.fleet_root.join(".skein").display());
+        let mut on: Vec<String> = supervisor_procs(&self.root)
+            .into_iter()
+            .filter(|pid| {
+                fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|comm| comm.starts_with("tmux: server"))
+            })
+            .filter_map(|pid| {
+                let argv = fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
+                let mut argv = argv.split('\0').skip_while(|a| *a != "-S");
+                let sock = argv.nth(1)?;
+                Some(sock.strip_prefix(&skein).unwrap_or(sock).to_string())
+            })
+            .collect();
+        on.sort();
         on
     }
 
