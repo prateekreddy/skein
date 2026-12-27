@@ -437,6 +437,8 @@ pub enum LossFrom {
     /// Read from the stopped box's checkout on the fleet's side, without its git config
     /// ([`crate::diff::checkout_unpushed_script`]).
     Checkout,
+    /// Read from nowhere: the box was never made ([`crate::fleet::never_made`]).
+    Nothing,
 }
 
 impl LossFrom {
@@ -444,6 +446,7 @@ impl LossFrom {
         match self {
             LossFrom::Box => "box",
             LossFrom::Checkout => "checkout",
+            LossFrom::Nothing => "nothing",
         }
     }
 }
@@ -490,6 +493,14 @@ pub fn destroy_loss(name: &Name) -> Loss {
                 )),
             },
             None => unknown(format!("skein has no record of where {name}'s checkout is")),
+        },
+        Liveness::Unknown if crate::fleet::never_made(name) => Loss::Known {
+            unpushed: crate::diff::Unpushed {
+                commits: 0,
+                changes: 0,
+                stashes: 0,
+            },
+            from: LossFrom::Nothing,
         },
         Liveness::Unknown if shared_record(name).is_none() => unknown(format!(
             "skein has not placed {name}, so it holds no checkout skein can read. Destroying it \
@@ -3670,7 +3681,8 @@ mod tests {
     /// the box's git config (the argv is checked for the scratch repository's isolation); a
     /// crossing that failed or answered nonsense read as nothing to lose; a running box read from
     /// its checkout rather than asked; a box with no placement said to be unreadable rather than
-    /// that a destroy of it touches nothing.
+    /// that a destroy of it touches nothing; a box that never started said to be unreadable, or one
+    /// whose failed start left something said to hold nothing.
     #[test]
     fn what_a_destroy_would_lose_is_read_for_a_stopped_box_from_its_checkout() {
         let _g = env_lock();
@@ -3777,6 +3789,27 @@ mod tests {
             ),
             known => panic!("a box nothing placed was read as {known:?}"),
         }
+        // A box whose first start failed before it made anything holds nothing; one that left
+        // anything under its name is not known to (SKEIN-2149).
+        let failed = crate::util::Name::new("thing-failed").unwrap();
+        crate::fleet::remember_start_failure(&failed, "the clone was refused");
+        assert_eq!(
+            destroy_loss(&failed),
+            Loss::Known {
+                unpushed: crate::diff::Unpushed {
+                    commits: 0,
+                    changes: 0,
+                    stashes: 0
+                },
+                from: LossFrom::Nothing
+            }
+        );
+        fs::create_dir_all(fleet.join("thing-failed/tree")).unwrap();
+        let left = destroy_loss(&failed);
+        assert!(
+            matches!(left, Loss::Unknown { .. }),
+            "a failed start's leavings were read as nothing: {left:?}"
+        );
         assert!(
             seen.lock().unwrap().is_empty(),
             "a box nothing placed was crossed into"

@@ -21,7 +21,7 @@ marked.use({
 
 // The server's own words when it refuses, trimmed to one line; a plain sentence when nothing
 // answered at all.
-const boxAsk = url => ask(url, { line: 200, away: "the host is not answering" });
+const boxAsk = url => ask(url, { line: 200 });
 const filesPane = document.getElementById("bp-files");
 const filesAt = new Map();   // box -> { dir, file, places, asked }: `asked` counts the folders asked for
 const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;

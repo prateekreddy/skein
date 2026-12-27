@@ -162,13 +162,28 @@ await check("a connection added with its token is saved by the real route, and t
   CONN = s.connections[0].id;
   if (!s.connections[0].token_set || s.connections[0].label !== "Plane") throw new Error(`the server has ${JSON.stringify(s.connections)}`);
   if (fs.readFileSync(path.join(home, "private", "tokens", CONN), "utf8").trim() !== PLANE_TOKEN) throw new Error("the token stored is not the one typed");
-  if (!(await until(async () => (await page.locator(`${card(CONN)} [data-state]`).count()) && (await text(`${card(CONN)} [data-state]`)) === "ready"))) {
+  if (!(await until(async () => (await page.locator(`${card(CONN)} [data-state]`).count()) && (await text(`${card(CONN)} [data-state]`)) === "not checked"))) {
     throw new Error(`the card says ${JSON.stringify(await text("#tracking"))}`);
   }
   if (!(await text(`${card(CONN)} [data-said]`)).includes("Saved, with its token.")) throw new Error(`the card says ${await text(card(CONN))}`);
   const values = await page.locator('#tracking input[data-field="token"]').evaluateAll(is => is.map(i => i.value));
   if (values.some(Boolean) || (await page.content()).includes(PLANE_TOKEN)) throw new Error("the token is still on the page");
-  if (!(await text("#trknote")).startsWith("Ready.")) throw new Error(`the note says ${await text("#trknote")}`);
+  if (!(await text("#trknote")).startsWith("Plane is saved and not checked")) throw new Error(`the note says ${await text("#trknote")}`);
+});
+// SKEIN-2149. What would make it fail: the browser's own words for a request nothing answered.
+await check("a save nothing answers says the host is not answering, in skein's words", async () => {
+  const route = "**/api/sync/connections";
+  await page.route(route, r => r.abort());
+  const label = page.locator(`${card(CONN)} [data-field="label"]`);
+  await label.fill("Plane two");
+  await label.press("Enter");
+  const said = () => text(`${card(CONN)} [data-said]`);
+  if (!(await until(async () => (await said()).startsWith("Not saved")))) throw new Error(`the card says ${await said()}`);
+  if ((await said()) !== "Not saved: the host is not answering") throw new Error(`the card says ${await said()}`);
+  await page.unroute(route);
+  await label.fill("Plane");
+  await label.press("Enter");
+  if (!(await until(async () => (await said()) === "Saved."))) throw new Error(`the card says ${await said()}`);
 });
 await check("the URL changed alone keeps the stored token", async () => {
   const before = sent.length;

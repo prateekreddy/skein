@@ -842,8 +842,10 @@ await check("the second press of a double press on an answer does not answer the
   const before = answers.length;
   // The mouse's own presses, the second counted as the end of a double one, as soon as the page moved.
   const press = async n => {
-    const b = await detail.locator('[data-choice="0"]').boundingBox();
-    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    // Measured in one step in the page: a redraw between finding the button and measuring it leaves
+    // Playwright holding one that is gone.
+    const at = await page.evaluate(() => { const b = document.querySelector('#inboxdetail [data-choice="0"]').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
+    await page.mouse.move(at.x, at.y);
     await page.mouse.down({ clickCount: n });
     await page.mouse.up({ clickCount: n });
   };

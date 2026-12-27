@@ -160,6 +160,14 @@ await check("with no repo the rail offers no Memory", async () => {
   if (await visible("#nav-memories")) throw new Error("Memory is offered");
 });
 
+// SKEIN-2149. What would make this fail: "Or" as the palette's first heading, after nothing.
+await check("with no repo, a new box's palette offers adding one under no heading", async () => {
+  await page.evaluate(() => openPalette("new-box"));
+  const said = await page.locator("#pal-list").innerText();
+  await page.evaluate(() => closePalette());
+  if (said.trim() !== "Add a repo…") throw new Error(`it lists ${JSON.stringify(said)}`);
+});
+
 const machineFile = path.join(fleet, ".skein", "machine-name");
 const ownerMachine = () => { try { return JSON.parse(fs.readFileSync(path.join(home, "fleet-owner"), "utf8")).machine; } catch { return null; } };
 

@@ -158,6 +158,13 @@ test("the page's Inbox rows are the keys inboxKeyFor answers", () => {
   assert.ok(nextKeySheet(true, []).some(s => s.sec === "Inbox"), "the Inbox section is missing");
 });
 
+// SKEIN-2149. Fails on: a key named in a row's words in another keyboard's spelling than its keys.
+test("the words beside the keys name them as that keyboard does", () => {
+  const says = mac => nextKeySheet(mac, ["tab-1"]).find(s => s.sec.startsWith("Tabs")).items[0][1];
+  assert.equal(says(true), "switch to the nth open tab (⌥9 is always the last)");
+  assert.equal(says(false), "switch to the nth open tab (Alt+9 is always the last)");
+});
+
 // Fails on: the paste row printed as ⌘V off a Mac, or any row dropped from the terminal section.
 test("the page's terminal rows name each keyboard's own chord", () => {
   const rows = mac => nextKeySheet(mac, []).find(s => s.sec === "In a box's terminal").items.map(([k]) => k.map(x => platformKeys(x, mac)).join(" "));

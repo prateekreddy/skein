@@ -760,6 +760,10 @@ function destroyLoss(name, u) {
       button: `Delete ${name} anyway`,
     };
   }
+  if (u.from === "nothing") {
+    return { tone: "none", push: false, from: "",
+      says: `${name} never started, so it holds nothing: deleting it loses no work.`, button: `Delete ${name}` };
+  }
   const lost = [
     u.commits ? boxCount(u.commits, "commit no remote has", "commits no remote has") : "",
     u.changes ? boxCount(u.changes, "uncommitted change", "uncommitted changes") : "",
@@ -1464,7 +1468,7 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, stamp, no
       repo: b.repo || "",
       where: [b.repo, b.branch].filter(Boolean).join(" · "),
       group: g,
-      label: e ? e.word : g === "stale" ? "stopped" : labelOf(b.state),
+      label: e ? e.word : labelOf(b.state),
       tone: e ? ({ dim: "stop" }[e.tone] || e.tone) : FLEET_TONES[g] || "",
       // A stopped box says who stopped it (SKEIN-2008), ahead of the task it was on before.
       doing: (e && e.doing) || (stopped && b.stopped) || b.task || b.headline || "",
@@ -2353,11 +2357,12 @@ const GROUPS = [
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting", "agent-starting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
-  { key: "stale", label: "stale", match: s => s === "stale" },
+  { key: "stale", label: "stopped", match: s => s === "stale" },
   { key: "unknown", label: "unknown", match: s => s === "unknown" },
 ];
 
-// `stale` is a box known to be stopped, and nothing else is (SKEIN-2095). An unrecognised state falls
+// `stale` is a box known to be stopped, and nothing else is (SKEIN-2095), and "stopped" is its word
+// wherever it is read (SKEIN-2149). An unrecognised state falls
 // to the last group rather than to nothing: a box whose state this page has never heard of is one it
 // cannot tell about.
 const groupOf = s => (GROUPS.find(g => g.match(s)) || GROUPS[GROUPS.length - 1]).key;
@@ -2370,7 +2375,7 @@ const groupOf = s => (GROUPS.find(g => g.match(s)) || GROUPS[GROUPS.length - 1])
 // working box that will not answer for a while, which is worth knowing.
 const labelOf = s =>
   ["needs-input", "needs-decision", "blocked"].includes(s) ? "needs you"
-    : s === "live" || s === "running" ? "working" : s;
+    : s === "live" || s === "running" ? "working" : s === "stale" ? "stopped" : s;
 
 // ── held.mjs ──
 // The note beside a Settings control that an environment variable is holding right now.
@@ -2561,8 +2566,8 @@ function idnCredential(c, detail, now, login) {
   }
   if (c.reads_only) {
     return {
-      id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
+      id: c.id, title: "Read-only token", state: "Reading only, not checked", tone: "dim", token: false, ticks: false, unchecked: true,
+      says: "Boxes of this identity read with it and cannot push with it. skein has not asked GitHub about it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
   const named = idnTokenName(c, d);
@@ -2632,8 +2637,9 @@ function idnRows(grants, repos, filter, now) {
       who,
       holds: holds.length ? holds.join(" · ") : "nothing yet",
       used: used ? `${idnPlural(used, "repo")} use${used === 1 ? "s" : ""} it` : "No repo uses it yet",
-      state: !creds.length ? "Nothing stored" : worst.tone === "ok" || worst.tone === "dim" ? "Working" : worst.state,
-      tone: !creds.length ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
+      // Only a token skein never asks GitHub about is not known to work.
+      state: !creds.length ? "Nothing stored" : creds.every(c => c.unchecked) ? "Not checked" : worst.tone === "ok" || worst.tone === "dim" ? "Working" : worst.state,
+      tone: !creds.length || creds.every(c => c.unchecked) ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
       creds,
       // What else the filter reads: each token's names, and each repo using it.
       also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.reads_only || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
@@ -2813,8 +2819,8 @@ function idnReadToken(grants) {
   }
   const whose = name ? `${name}'s boxes` : "Boxes";
   return {
-    set: true, state: "Stored", tone: "ok", offer: "Replace token",
-    says: `${whose} read with it, and nothing pushes with it. Replacing it changes nothing else.`,
+    set: true, state: "Stored, not checked", tone: "dim", offer: "Replace token",
+    says: `${whose} read with it, and nothing pushes with it. skein has not asked GitHub about it, so a wrong one shows only when a box cannot read a private repo. Replacing it changes nothing else.`,
     forget: `Forget the read-only token? Private repos that no GitHub App or write token covers stop being readable to ${name ? whose : "the boxes"}. It is taken back from every box before this answers.`,
   };
 }
@@ -4316,7 +4322,7 @@ function nextKeySheet(mac = true, acts = []) {
   ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
   // The tab keys from TABS itself, a row per form of words.
   const tabs = [];
-  if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);
+  if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], platformKeys("switch to the nth open tab (⌥9 is always the last)", mac)]);
   const tabRows = new Map();
   for (const [key, action] of Object.entries(TABS)) {
     if (!has.has(action) || !NEXT_SAYS[action]) continue;
@@ -5665,9 +5671,10 @@ function termOriginSays(page) {
       + "the boxes themselves go on working.", offer: true };
 }
 
-// Whether an automatic try may go now: the floor above, per terminal.
-function termMayTry(lastTriedAt, now) {
-  return !lastTriedAt || now - lastTriedAt >= TERM_RETRY_FLOOR_MS;
+// How long until an automatic try may go, in ms, 0 for now: the floor above, per terminal. What woke
+// the terminal is not said twice, so a try held back by the floor is made once it is over.
+function termTryIn(lastTriedAt, now) {
+  return lastTriedAt ? Math.max(0, lastTriedAt + TERM_RETRY_FLOOR_MS - now) : 0;
 }
 
 // ── repopage.mjs ──
@@ -5816,6 +5823,7 @@ function repoBoxLoss(u) {
     const why = String((u && u.why) || "").trim().replace(/\.$/, "") || "it did not answer";
     return { tone: "unknown", says: `Could not tell what it would lose: ${why}. Anything in it no remote has goes with it.`, loses: true };
   }
+  if (u.from === "nothing") return { tone: "none", says: "It never started, so it holds nothing.", loses: false };
   const lost = [
     u.commits ? `${repoCount(u.commits, "commit", "commits")} not pushed` : "",
     u.changes ? `${repoCount(u.changes, "change", "changes")} not committed` : "",
@@ -6493,8 +6501,9 @@ function tabDropSlot(shown, x, y) {
 //
 // A connection is one backlog: a `sync` gateway URL and the Plane token skein mints each box its
 // own token with, on this machine. `GET /api/sync` lists them (`tracking::sync_status`): `id`,
-// `label`, `gateway_url`, `token_set`, `ready` (both a URL and a token) and `repos`, the repos that
-// choose it. No route reads a token back.
+// `label`, `gateway_url`, `token_set`, `ready` (both a URL and a token), `checked` (a box was given a
+// token at it since they were saved, which is the only time skein tries them) and `repos`, the repos
+// that choose it. No route reads a token back.
 
 const trkList = names => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
@@ -6508,6 +6517,13 @@ function trkNote(status) {
     };
   }
   const half = conns.filter(c => !c.ready).map(c => c.label || c.id);
+  const untried = conns.filter(c => !c.checked).map(trkName);
+  if (!half.length && untried.length) {
+    return {
+      tone: "",
+      says: `${trkList(untried)} ${untried.length === 1 ? "is" : "are"} saved and not checked: skein first tries a gateway and its token when a box is wired up, from Wire up in the box's settings. Each box gets its own token, so two boxes never hold the same item. Deleting a box revokes its token.`,
+    };
+  }
   if (!half.length) {
     return {
       tone: "ok",
@@ -6540,8 +6556,8 @@ function trkCard(c) {
   const repos = (c && c.repos) || [];
   const label = trkName(c);
   return {
-    state: c.ready ? "ready" : c.token_set ? "no gateway URL" : "no token",
-    tone: c.ready ? "ok" : "wait",
+    state: c.ready ? c.checked ? "ready" : "not checked" : c.token_set ? "no gateway URL" : "no token",
+    tone: c.ready ? c.checked ? "ok" : "dim" : "wait",
     used: repos.length ? `Used by ${trkList(repos)}.` : "No repo uses it yet.",
     canRemove: !repos.length,
     removeSays: repos.length

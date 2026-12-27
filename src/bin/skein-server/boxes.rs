@@ -287,7 +287,8 @@ pub(super) async fn api_transcript_search(
 /// What a destroy would take with it (SKEIN-1313, SKEIN-1596): commits no remote has, uncommitted
 /// paths and stashes, asked of a running box and read from a stopped one's checkout
 /// (`sandbox::destroy_loss`). `{"known": false, "why"}` when it cannot be read, so the page says
-/// that rather than guessing in either direction; `from` says which of the two answered.
+/// that rather than guessing in either direction; `from` says which of the two answered, or `nothing`
+/// for a box that was never made and so holds nothing.
 pub(super) async fn api_unpushed(BoxName(name): BoxName) -> Answer<serde_json::Value> {
     let loss = blocking(move || skein::sandbox::destroy_loss(&name)).await?;
     Ok(Json(match loss {

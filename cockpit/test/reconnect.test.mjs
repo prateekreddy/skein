@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  TERM_RETRY_MS, termAfterClose, termMayTry, termNext, termSays,
+  TERM_RETRY_MS, termAfterClose, termNext, termSays, termTryIn,
 } from "../src/reconnect.mjs";
 
 // The server's words, spelled as terminal.rs spells them (`AFTER_*`), not read from the module.
@@ -62,9 +62,9 @@ test("what a closed terminal says: when it tries next, or why it does not, never
 });
 
 test("an automatic try waits at least 3s after the last one, whatever woke it", () => {
-  assert.equal(termMayTry(0, 5000), true);
-  assert.equal(termMayTry(5000, 7999), false);
-  assert.equal(termMayTry(5000, 8000), true);
+  assert.equal(termTryIn(0, 5000), 0);
+  assert.equal(termTryIn(5000, 7999), 1);
+  assert.equal(termTryIn(5000, 8000), 0);
 });
 
 // SKEIN-1821. The box's session could not be brought back and the attach that followed failed: it

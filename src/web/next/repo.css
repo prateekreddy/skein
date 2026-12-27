@@ -48,6 +48,8 @@
   .rpcard { flex:0 1 760px; min-width:0; background:var(--panel); border:1px solid var(--border-3); border-radius:10px;
     box-shadow:0 24px 70px rgba(0,0,0,.6); display:flex; flex-direction:column; }
   .rpcard.arcard { flex-basis:900px; }
+  /* Too narrow for one row, the choice of where the repo comes from goes under the title and ×. */
+  @media (max-width:760px) { #arseg { order:1; } }
   .rpchead, .rpcfoot { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 16px; }
   .rpchead { border-bottom:1px solid var(--line); }
   .rpcfoot { border-top:1px solid var(--line); }

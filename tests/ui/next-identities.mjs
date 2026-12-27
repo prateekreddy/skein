@@ -890,7 +890,7 @@ await check("the read-only token is stored from its own field through the real r
   if (!fs.existsSync(READ_FILE) || fs.readFileSync(READ_FILE, "utf8").trim() !== READ_TYPED) throw new Error("the real route did not keep the token typed");
   if (!realIdentities().some(i => i.id === "personal" && (i.credentials || []).some(c => c.id === "read" && c.reads_only))) throw new Error("the real identities do not list it");
   if (!(await until(async () => (await said(":read")).startsWith("Stored.")))) throw new Error(`it says ${await said(":read")}`);
-  if (!(await until(async () => (await text("#idsreadstate")) === "Stored"))) throw new Error(`it reads ${await text("#idsreadstate")}`);
+  if (!(await until(async () => (await text("#idsreadstate")) === "Stored, not checked"))) throw new Error(`it reads ${await text("#idsreadstate")}`);
   if (!(await text("#idsreadline")).startsWith("personal's boxes read with it")) throw new Error(`the line says ${await text("#idsreadline")}`);
   if (await visible("#idsreadtoken")) throw new Error("the field is still open");
   if ((await page.content()).includes(READ_TYPED)) throw new Error("the token is on the page after it was stored");

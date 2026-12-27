@@ -157,7 +157,7 @@ export function nextKeySheet(mac = true, acts = []) {
   ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
   // The tab keys from TABS itself, a row per form of words.
   const tabs = [];
-  if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);
+  if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], platformKeys("switch to the nth open tab (⌥9 is always the last)", mac)]);
   const tabRows = new Map();
   for (const [key, action] of Object.entries(TABS)) {
     if (!has.has(action) || !NEXT_SAYS[action]) continue;

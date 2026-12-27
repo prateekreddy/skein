@@ -319,6 +319,10 @@ export function destroyLoss(name, u) {
       button: `Delete ${name} anyway`,
     };
   }
+  if (u.from === "nothing") {
+    return { tone: "none", push: false, from: "",
+      says: `${name} never started, so it holds nothing: deleting it loses no work.`, button: `Delete ${name}` };
+  }
   const lost = [
     u.commits ? boxCount(u.commits, "commit no remote has", "commits no remote has") : "",
     u.changes ? boxCount(u.changes, "uncommitted change", "uncommitted changes") : "",

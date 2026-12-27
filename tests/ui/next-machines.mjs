@@ -114,6 +114,13 @@ await check("it is off on a fresh install, with no line and nothing to press but
   if (await page.locator("#omnew").count()) throw new Error("a line is offered while it is off");
   want(await text("#fspeers"), "None yet.", "Paired machines");
 });
+// SKEIN-2149. What would make it fail: the browser's own words for a request nothing answered.
+await check("turning it on while nothing answers says the host is not answering", async () => {
+  await page.route("**/api/machine/let-in", r => r.abort());
+  await page.locator("#omswitch").click();
+  if (!(await until(async () => (await text("#othermachines")).includes("Not changed: the host is not answering")))) throw new Error(`it says ${await text("#othermachines")}`);
+  await page.unroute("**/api/machine/let-in");
+});
 await check("turning it on opens the port and shows a line", async () => {
   await page.locator("#omswitch").click();
   if (!(await until(async () => (await page.locator('[data-omtext="line"]').count()) === 1))) throw new Error(`no line: ${await text("#othermachines")}`);

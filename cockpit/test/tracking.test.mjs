@@ -7,9 +7,13 @@ import { trkArmed, trkBoxWire, trkCard, trkName, trkNote, trkSaveBody } from "..
 test("the page says whether there are connections, and which are not usable yet", () => {
   assert.match(trkNote({ connections: [] }).says, /^No connections yet\. A connection is one backlog/);
   assert.equal(trkNote(null).tone, "");
-  const ready = trkNote({ connections: [{ id: "a", label: "A", ready: true }] });
+  const ready = trkNote({ connections: [{ id: "a", label: "A", ready: true, checked: true }] });
   assert.equal(ready.tone, "ok");
   assert.match(ready.says, /^Ready\. Each box is wired up on its own, from Wire up in its settings/);
+  // SKEIN-2149: a gateway and token skein never tried are not said to be ready.
+  const untried = trkNote({ connections: [{ id: "a", label: "A", ready: true, checked: true }, { id: "b", label: "B", ready: true, checked: false }] });
+  assert.equal(untried.tone, "");
+  assert.match(untried.says, /^B is saved and not checked: skein first tries a gateway and its token when a box is wired up/);
   const half = trkNote({ connections: [{ id: "a", label: "A", ready: true }, { id: "b", label: "B", ready: false }, { id: "c", label: "", ready: false }] });
   assert.equal(half.tone, "wait");
   assert.match(half.says, /^B and c are not usable yet: a connection needs both a gateway URL and a token/);
@@ -19,8 +23,10 @@ test("the page says whether there are connections, and which are not usable yet"
 // Broken by: the state read from `token_set` alone; Remove offered while a repo chooses it (the
 // server refuses it, `tracking::remove_connection`); the repos not named.
 test("a connection's card says its state, who uses it, and refuses Remove while a repo chooses it", () => {
-  const used = trkCard({ id: "p", label: "Plane", ready: true, token_set: true, repos: ["acme", "beta"] });
+  const used = trkCard({ id: "p", label: "Plane", ready: true, checked: true, token_set: true, repos: ["acme", "beta"] });
   assert.deepEqual([used.state, used.tone], ["ready", "ok"]);
+  const untried = trkCard({ id: "p", label: "Plane", ready: true, checked: false, token_set: true, repos: [] });
+  assert.deepEqual([untried.state, untried.tone], ["not checked", "dim"]);
   assert.equal(used.used, "Used by acme and beta.");
   assert.equal(used.canRemove, false);
   assert.match(used.removeSays, /^acme and beta use it: choose another connection on those repos' pages first/);

@@ -7,8 +7,12 @@
 // Every request that says why it was refused goes through `ask`: the JSON a route answered (null for
 // none), or an Error whose message is the reason, with its `status` and the whole `answer`
 // (`refusalOf`, cockpit/src/answer.mjs). `init` is fetch's own, with `json` for a body sent as JSON,
-// `line` to say only the reason's first line, and `away` for the words when nothing answered. The
-// method is written at each call, where the route check (`tools/route-check.py`) reads it.
+// `line` to say only the reason's first line, and `away` for the words when nothing answered, which
+// are otherwise `NX_AWAY` and never the browser's own ("Failed to fetch", in Chrome). The method is
+// written at each call, where the route check (`tools/route-check.py`) reads it.
+const NX_AWAY = "the host is not answering";
+// For a request that goes without `ask`: `fetch(…).catch(unanswered)`.
+const unanswered = () => { throw new Error(NX_AWAY); };
 async function ask(url, init) {
   const text = await (await askFor(url, init)).text();
   return text ? JSON.parse(text) : null;
@@ -17,7 +21,7 @@ async function ask(url, init) {
 async function askFor(url, { json, line, away, ...init } = {}) {
   if (json != null) Object.assign(init, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) });
   let r;
-  try { r = await fetch(url, init); } catch (e) { throw away ? new Error(away) : e; }
+  try { r = await fetch(url, init); } catch { throw new Error(away || NX_AWAY); }
   if (r.ok) return r;
   throw Object.assign(new Error(), refusalOf(r.status, r.statusText, await r.text(), line));
 }
@@ -266,10 +270,11 @@ function follow() {
     loadQueue();
     loadMachine();
     loadReconcilers();
+    ptyFreed();
     for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
-  events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
+  events.addEventListener("pty-freed", ptyFreed);
   events.onopen = () => {
     nxFollowTries = 0;
     for (const wake of nxEveryWait()) wake();
@@ -279,6 +284,7 @@ function follow() {
       nxStarting = null;
       sayLost();
       termsWaiting("skein");
+      ptyFreed();
       for (const ask of Object.values(NX_STALE)) ask();
       if (NX.place === "box") renderBoxHead();
       if (NX.place === "repo" && RP.unread) loadRepoPage(RP.id);
