@@ -197,7 +197,7 @@ await check("paired machines skein cannot read are said in the To list, never as
     await page.route("**/api/machine/peers", none);
     try {
       await reopen();
-      if (!(await until(async () => (await text("#rpmovebox")).includes("No machine is paired.")))) throw new Error("it does not say that none is paired");
+      if (!(await until(async () => (await text("#rpmovebox")).includes("No machine is paired")))) throw new Error("it does not say that none is paired");
       const named = /Pair one under Settings, (.+?)\./.exec(await text("#rpmovebox"))?.[1];
       if (named !== (await page.evaluate(() => document.querySelector('.setnav [data-setting="machines"]').textContent.trim()))) throw new Error(`it sends the person to ${JSON.stringify(named)}`);
     } finally { await page.unroute("**/api/machine/peers", none); }
