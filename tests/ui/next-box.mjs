@@ -148,7 +148,7 @@ await page.route(`**/api/boxes/${BOX}/files?*`, route => {
   const u = seen(route);
   const at = u.searchParams.get("path") || "";
   if (LIST[at]) route.fulfill(json(LIST[at]));
-  else route.fulfill({ status: 404, contentType: "text/plain", body: "not a directory" });
+  else route.fulfill({ ...json({ error: "not a directory" }), status: 404 });
 });
 await page.route(`**/api/boxes/${BOX}/file?*`, route => {
   const u = seen(route);
@@ -200,7 +200,7 @@ await page.route(`**/api/boxes/${BOX}/rules`, route => {
   if (route.request().method() !== "POST") { route.fulfill(json(rules)); return; }
   const c = route.request().postDataJSON();
   ruleSent.push(c);
-  if (ruleRefuse) { route.fulfill({ status: 409, contentType: "text/plain", body: ruleRefuse }); return; }
+  if (ruleRefuse) { route.fulfill({ ...json({ error: ruleRefuse }), status: 409 }); return; }
   ruleApply(c);
   route.fulfill(json(rules));
 });
@@ -521,7 +521,7 @@ await check("the owner edits, retracts, merges and adds rules, and answers the b
 // SKEIN-2044. What would make them fail: `showRules` or `showTranscript` writing the failure over the
 // whole pane, which takes the field being typed in.
 const failOnce = async (url, shown, again) => {
-  const refuse = route => route.fulfill({ status: 502, contentType: "text/plain", body: "the box is not answering" });
+  const refuse = route => route.fulfill({ ...json({ error: "the box is not answering" }), status: 502 });
   await page.route(url, refuse);
   try {
     await page.evaluate(again, BOX);
@@ -952,10 +952,11 @@ await page.route(`**/api/boxes/${BOX}/stop`, async route => {
   if (stopHeld) await stopHeld.promise;
   route.fulfill(json({}));
 });
-// Stop, through its question when the box's agent is at work (tests/ui/next-inboxgroups.mjs).
+// Stop on a box whose agent is not at work, which asks nothing first. The one that is asked about is
+// `next-inboxgroups.mjs` and `feedback.mjs`.
 const pressStop = async () => {
   await page.locator("#bsstop").click();
-  if (await page.locator("#bsstopyes").count()) await page.locator("#bsstopyes").click();
+  if (await page.locator("#bsstopyes").count()) throw new Error("Stop asks about a box that is doing nothing");
 };
 const openDelete = async () => {
   if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();

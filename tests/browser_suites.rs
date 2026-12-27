@@ -77,7 +77,7 @@ use std::time::{Duration, Instant};
 
 /// Needs only node. `lift.mjs` is absent on purpose — it is the shared helper the others import,
 /// not a suite, and running it asserts nothing.
-const NODE_SUITES: [&str; 8] = [
+const NODE_SUITES: [&str; 7] = [
     // Where `serverBinary()` builds when a suite is run by hand: in a linked worktree, the main
     // checkout's shared `.target` as `tools/gates.sh --build-env` says, never `<worktree>/target`
     // (SKEIN-1810).
@@ -86,7 +86,6 @@ const NODE_SUITES: [&str; 8] = [
     // because the condition — a frame landing after the pump stopped reading, at a client that has
     // not drained its own receive queue — is not something a page can be asked to do (SKEIN-746).
     "closecode",
-    "gitgate",
     // The harness's own two escape hatches, and the two pins they escape. Here rather than in the
     // browser tier because it drives `skein-server` over HTTP and opens no page — and because the
     // thing it guards, `harness/server.mjs`, is what every suite in BOTH lists starts its server

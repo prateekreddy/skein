@@ -436,8 +436,50 @@ await page.click('.setnav [data-setting="update"]');
     // SKEIN-2097. A roll back is another build's page as much as an update is. What would make this
     // fail: the page saying which build runs and staying the other one's.
     const passed = change => async r => { const res = await r.fetch(); await r.fulfill({ response: res, json: change(await res.json()) }); };
-    let rolled = false;
-    await page.route("**/api/update", passed(u => ({ ...u, skein: { ...u.skein, previous: { name: "r-1", build: "1234567" }, release: null } })));
+    let rolled = false, sealed = null, sealSent = null, rollAnswer = null;
+    await page.route("**/api/update", passed(u => ({ ...u, seal: sealed ? null : { to: 7, changes: ["one file each"] },
+      skein: { ...u.skein, previous: { name: "r-1", build: "1234567" }, release: null } })));
+    // Seal update. What would make this fail: the press not asked about first, not sent, sent for
+    // another schema than the one shown, or its answer or its refusal not said.
+    let refuseSeal = true;
+    await page.route("**/api/update/seal", r => {
+      sealSent = r.request().postDataJSON();
+      if (refuseSeal) return r.fulfill({ status: 409, json: { error: "the disk is full" } });
+      sealed = true;
+      return r.fulfill({ json: { sealed: 7 } });
+    });
+    await page.evaluate(() => { window.__stayed = true; go("settings"); showSetting("update"); });
+    await page.click("#updsealbtn");
+    check("Seal update asks before it sends anything", [await page.locator("#updsealask").isVisible(), sealSent], [true, null]);
+    await page.click("#updsealgo");
+    await page.locator("#updsealsaid").waitFor();
+    check("a refused seal says why, and what it would seal is still offered",
+      [sealSent, await textOf("#updsealsaid"), await page.locator("#updsealbtn").count()], [{ to: 7 }, "Could not seal: the disk is full", 1]);
+    refuseSeal = false;
+    await page.click("#updsealbtn");
+    await page.click("#updsealgo");
+    await page.waitForFunction(() => /^Sealed\./.test(document.querySelector("#updsealsaid")?.textContent || "")).catch(() => {});
+    await page.locator("#updseal").waitFor({ state: "detached" }).catch(() => {});
+    check("a seal says it is done, and there is nothing left to seal",
+      [await textOf("#updsealsaid"), await page.locator("#updsealbtn").count()], ["Sealed. The build before can no longer open your data.", 0]);
+    // Roll back refused, and one that nothing came of within its minute. What would make these fail:
+    // a refusal watched for as if it were a roll, or the wait ending with nothing said.
+    await page.route("**/api/update/rollback", r => r.fulfill(rollAnswer));
+    const roll = async () => { await page.click("#updroll"); await page.click("#updrollgo"); };
+    rollAnswer = { status: 500, json: { error: "the link would not move" } };
+    await roll();
+    await page.locator("#updrollsaid").waitFor();
+    check("a refused roll back says why, and stays on this build",
+      [await textOf("#updrollsaid"), await stayed()], ["Could not roll: the link would not move", true]);
+    rollAnswer = { json: { rolled: "back" } };
+    const sent = page.waitForResponse(r => new URL(r.url()).pathname === "/api/update/rollback");
+    await roll();
+    await sent;
+    await page.evaluate(() => { const real = Date.now.bind(Date); window.__now = Date.now; Date.now = () => real() + 61_000; });
+    await page.waitForFunction(() => /did not take/.test(document.querySelector("#updrollsaid")?.textContent || ""), null, { timeout: 15_000 }).catch(() => {});
+    await page.evaluate(() => { Date.now = window.__now; });
+    check("a roll back no other build answers for says it did not take", [/^The restart did not take: after 60 seconds/.test(await textOf("#updrollsaid")), await stayed()], [true, true]);
+    await page.unroute("**/api/update/rollback");
     await page.route("**/api/health", passed(h => (rolled ? { ...h, build: "1234567" } : h)));
     await page.route("**/api/update/rollback", r => { rolled = true; return r.fulfill({ json: { rolled: "back" } }); });
     await page.evaluate(() => { window.__stayed = true; go("settings"); showSetting("update"); });
@@ -502,7 +544,7 @@ await page.click('.setnav [data-setting="update"]');
     check("with an option picked and not sent, a finished update offers the reload and does not do it",
       [held, await stayed(), await pick.getAttribute("aria-pressed").catch(() => null)], [true, true, "true"]);
   } finally {
-    for (const at of ["**/api/update/log?*", "**/api/queue", "**/api/events*", "**/api/update", "**/api/health", "**/api/update/rollback"]) await page.unroute(at);
+    for (const at of ["**/api/update/log?*", "**/api/queue", "**/api/events*", "**/api/update", "**/api/health", "**/api/update/rollback", "**/api/update/seal"]) await page.unroute(at);
   }
 }
 

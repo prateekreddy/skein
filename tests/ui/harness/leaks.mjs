@@ -387,6 +387,24 @@ function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** What Playwright says of a route handler's reply when the request has gone: its page or browser
+ * closed, or its handler was taken away, while the handler waited for something. It says nothing about
+ * the page, whose checks judge it, so it ends no suite (SKEIN-2133). Matched on the calls a handler
+ * makes, so a page or a locator that closed too soon is still a failure; Playwright quotes the call when
+ * the handler waited for it. Here because a handler that does not wait for its own reply
+ * (`route.fulfill(…)` with no `await`) leaves the failure to nobody else. */
+const REPLY_TOO_LATE = /^"?(route|apiResponse|apiRequestContext)\.[\w]+: (Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
+
+/** The same, once the suite is over: a request whose handler was taken away has been answered by
+ * Playwright. Before that it is a fake that answers one request twice, and a fault of the suite. */
+const REPLIED_ALREADY = /^"?route\.[\w]+: Route is already handled!/;
+let suiteOver = false;
+export function suiteIsOver() {
+  suiteOver = true;
+}
+
+const runScopes = new Set();
+const callbacks = [];
 /** Run `stopRun(scopes)` on **every** way out of this process, and `also()` first.
  *
  * The ways out, and why each one is named rather than trusting `exit` to cover them:
@@ -413,16 +431,6 @@ function pause(ms) {
  * server per hatch it closes; a listener per call would earn a MaxListenersExceededWarning in the
  * middle of a suite's output, and a `once("SIGINT")` per call would each re-raise the signal. So
  * scopes and callbacks accumulate into the module and the handlers go on at the first call. */
-/** What Playwright says of a route handler's reply when the request has gone: its page or browser
- * closed, or its handler was taken away, while the handler waited for something. It says nothing about
- * the page, whose checks judge it, so it ends no suite (SKEIN-2133). Matched on the calls a handler
- * makes, so a page or a locator that closed too soon is still a failure; Playwright quotes the call when
- * the handler waited for it. Here because a handler that does not wait for its own reply
- * (`route.fulfill(…)` with no `await`) leaves the failure to nobody else. */
-const REPLY_TOO_LATE = /^"?(route|apiResponse|apiRequestContext)\.[\w]+: (Route is already handled!|Response has been disposed|Target page, context or browser has been closed|Request context disposed)/;
-
-const runScopes = new Set();
-const callbacks = [];
 let installed = false;
 let quiesced = false;
 
@@ -442,8 +450,9 @@ export function quiesceOnExit(theirs, also = () => {}) {
   }
   for (const event of ["uncaughtException", "unhandledRejection"]) {
     process.on(event, err => {
-      if (REPLY_TOO_LATE.test(String((err && err.message) || err))) {
-        console.log(`        a fake reply had nowhere to go, which is not the page's doing: ${String(err.message).split("\n")[0]}`);
+      const why = String((err && err.message) || err);
+      if (REPLY_TOO_LATE.test(why) || (suiteOver && REPLIED_ALREADY.test(why))) {
+        console.log(`        a fake reply had nowhere to go, which is not the page's doing: ${why.split("\n")[0]}`);
         return;
       }
       console.error(err instanceof Error ? err.stack : String(err));
@@ -1868,13 +1877,27 @@ export function fixtureNamed(all, patterns, repo = REPO, shared = sharedFixtureR
 }
 
 /** This pid's parent, or `null` when it cannot be read. Field 4 of `/proc/<pid>/stat`, taken after
- * the last `)` for [`ageOf`]'s reason. */
+ * the last `)` for [`ageOf`]'s reason.
+ *
+ * **A person's `systemd --user` answers as init does, 1.** In a desktop session it is the one that
+ * adopts what a dead run left behind, so read as an ordinary parent it makes every leak there a run
+ * in flight. `parent_of` in `tests/common/mod.rs` is the same rule for the Rust suite. */
 function parentOf(pid) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return Number(stat.slice(stat.lastIndexOf(") ") + 2).trim().split(/\s+/)[1]);
+    const parent = Number(stat.slice(stat.lastIndexOf(") ") + 2).trim().split(/\s+/)[1]);
+    return isUserManager(parent) ? 1 : parent;
   } catch {
     return null;
+  }
+}
+
+function isUserManager(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "systemd"
+      && readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes("--user");
+  } catch {
+    return false;
   }
 }
 
@@ -2158,5 +2181,11 @@ export function reportLines(shown, headline = "processes are still running from 
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2);
+  // A misspelt `--fixture-root` would run the other check and pass for this one.
+  const unknown = argv.filter(a => a !== "--fixture-root" && !/^--min-age=\d+$/.test(a));
+  if (unknown.length) {
+    console.error(`leaks.mjs: no such option: ${unknown.join(" ")}. It takes --fixture-root, or --min-age=<seconds>`);
+    process.exit(2);
+  }
   process.exit(argv.includes("--fixture-root") ? fixtureRootMain() : main(argv));
 }
