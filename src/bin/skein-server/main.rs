@@ -333,6 +333,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the look for departed boxes' tracker tokens stopped: {e}"),
     }
+    // A repo's master copy that was being made when the machine or skein stopped (SKEIN-2142).
+    match tokio::task::spawn_blocking(skein::repos::sweep_part_made).await {
+        Ok(said) => said.iter().for_each(|line| eprintln!("skein: {line}")),
+        Err(e) => eprintln!("skein: the removal of part-made repos stopped: {e}"),
+    }
     starting::step("putting old credentials where they belong");
     // Credential files an older skein left at the top of the home, moved under `private/` before
     // any box starts (SKEIN-2002). A no-op once none is left.
