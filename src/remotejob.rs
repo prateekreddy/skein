@@ -1456,12 +1456,15 @@ pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Opti
     let mut stop_asked: Option<std::time::Instant> = None;
     let mut stop_told = false;
     loop {
-        if (watch.stopped)() {
+        let stopping = (watch.stopped)();
+        if stopping {
             let at = *stop_asked.get_or_insert_with(std::time::Instant::now);
+            // A machine that already said nothing of the job for as long is not waited for again.
+            let waited = at.elapsed().max(heard.elapsed());
             if !stop_told {
                 match far.stop() {
                     Ok(()) => stop_told = true,
-                    Err(why) if at.elapsed() >= watch.lost_after => {
+                    Err(why) if waited >= watch.lost_after => {
                         return finish(
                             STOPPED,
                             Some(format!(
@@ -1473,7 +1476,7 @@ pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Opti
                     }
                     Err(_) => {}
                 }
-            } else if at.elapsed() >= watch.lost_after {
+            } else if waited >= watch.lost_after {
                 return finish(
                     STOPPED,
                     Some(format!(
@@ -1536,7 +1539,8 @@ pub fn follow(dir: &Path, id: &str, far: &mut dyn Runner, watch: &Watch) -> Opti
                     return finish(exit, Some(said), offset);
                 }
             }
-            Err(unheard) if heard.elapsed() >= watch.lost_after => {
+            // Of a job being stopped, how the Stop went is what is said, above.
+            Err(unheard) if !stopping && heard.elapsed() >= watch.lost_after => {
                 let said = match unheard {
                     Unheard::Silent(_) => {
                         format!("lost touch with {machine}; the job may still be running there")
@@ -2851,7 +2855,10 @@ mod tests {
     /// other machine too, and stopping the job there. No older protocol is spoken, so the refusal
     /// itself is meant (docs/designs/jobs-on-another-machine.md, "As built").
     ///
-    /// What would make it fail: the end not giving the refusal, or either way on left out of it.
+    /// The machine had refused to say how the job is before the Stop, as it does then.
+    ///
+    /// What would make it fail: the job ended for that first refusal, as one nobody stopped; or the
+    /// refusal, or either way on, left out of the end.
     #[test]
     fn a_stop_the_other_machine_refuses_says_what_to_do() {
         let (_g, _env, home) = pinned();
@@ -2864,10 +2871,11 @@ mod tests {
             Some(spoken - 1),
             Box::new(move |_, _| Some((426, said.clone()))),
         );
-        let yes = || true;
+        let began = std::time::Instant::now();
+        let (yes, stopped) = (|| true, || began.elapsed() > Duration::from_millis(500));
         let watch = Watch {
-            lost_after: Duration::from_millis(300),
-            ..watch(&yes, &yes)
+            lost_after: Duration::from_secs(1),
+            ..watch(&yes, &stopped)
         };
         let dir = remote_dir(&places, "demo-one");
         let ended = follow(&dir, &job.id, &mut Paired::new(&home, &peer, &job), &watch).unwrap();
