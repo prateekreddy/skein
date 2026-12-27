@@ -485,7 +485,7 @@ jobs:
   # "inside" it as sbx would, with this commit's skein, and publishes a cockpit on 127.0.0.1:7878
   # while its sandbox runs (krunboot/ci/sbx-stub). Then the curl line, which must not start a VM
   # beside it nor take that cockpit for the VM's (SKEIN-2079); `skein-fleet migrate`, which stops
-  # the sandbox, and whose VM builds skein on that first boot; and the checks: every class of thing arrived (the box on the VM's skein-boxes volume, read off
+  # the sandbox, killed once and run again, and whose VM builds skein on that first boot; and the checks: every class of thing arrived (the box on the VM's skein-boxes volume, read off
   # the disk image, in a project quota of its own; the rest where it was on the shared volume),
   # no credential travelled or is readable by anyone else, and the sbx fleet's root is byte for
   # byte as it was. Then the way back: work done on the VM, `skein-fleet migrate --back` killed
@@ -553,11 +553,26 @@ jobs:
           grep -q 'skein-fleet migrate --sandbox skein-fleet' "$RUNNER_TEMP/install.log"
           ! systemctl --user is-active skein-fleet.service
           curl -fsS http://127.0.0.1:7878/ | grep "the sandbox's cockpit"
-      - name: skein-fleet migrate
+      # Killed once the sandbox is stopped and the VM has the backup to receive: the sbx fleet must
+      # still own the volume, and the rerun must go on from that backup without asking for another.
+      - name: skein-fleet migrate, killed half way
+        run: |
+          setsid ~/.local/bin/skein-fleet migrate > "$RUNNER_TEMP/move-killed.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 3000); do systemctl --user is-active --quiet skein-fleet.service && break; sleep 0.2; done
+          kill -9 -- "-$pid" 2>/dev/null || kill -9 "$pid" || true
+          cat "$RUNNER_TEMP/move-killed.log"
+          test -f ~/.skein/.skein-move/move.bundle
+          test ! -e ~/.skein/.skein-move/status
+          sbx ls --json | grep '"status": "stopped"'
+          sha256sum ~/.skein/moving-out.json > "$RUNNER_TEMP/backup-named"
+      - name: skein-fleet migrate, run again
         run: |
           PATH="$HOME/.local/bin:$PATH" python3 krunboot/ci/docs.py run move
           sbx ls --json | grep '"status": "stopped"'
           systemctl --user is-active skein-fleet.service
+          sha256sum -c "$RUNNER_TEMP/backup-named"
+          test ! -e ~/.skein/.skein-move/move.bundle
       - name: the box is on the VM's volume, in a project quota of its own
         run: |
           ~/.local/bin/skein-fleet stop
