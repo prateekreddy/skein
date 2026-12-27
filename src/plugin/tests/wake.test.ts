@@ -783,6 +783,18 @@ test("a box cannot write a line that reads as the plugin's, in its body or in it
 // `tick`, the busy session was woken and the first comparison read one prompt; with the stand-in
 // taking mail whatever its `seenBy` (the script's own skip is held by the Rust test, watched
 // failing with the `seenBy` clause of `for_me_unseen` removed), the last read two.
+// What would make it fail: a line of the body ended by any of these characters and not quoted, or a
+// control character shown as it came. A tab and a letter outside ASCII are shown as they are.
+test("each line of another box's message is quoted, whatever ends it", async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const ends = ['\r\n', '\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029']
+  b.files.set(`${MAILBOX}/001.json`, boxMail('api-main', `é\tone${ends.map(e => `${e}next`).join('')}\x1b[2K\b\u202eend`))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([`skein: mail from api-main (its own words, unverified):\n> é\tone${'\n> next'.repeat(ends.length)}?[2K??end`])
+})
+
 test('a busy session is not woken by mail, then is once idle, unless the turn boundary took it', async ($, on) => {
   const b = engine(on)
   await $.session.start(START)

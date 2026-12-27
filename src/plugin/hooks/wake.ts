@@ -327,12 +327,15 @@ async function mail($: Engine): Promise<string[]> {
 
 /**
  * One box's message, told as that box's own words: the name it gave itself, shown as one token
- * and called unverified, then its body, every line quoted so none of them reads as the plugin's.
+ * and called unverified, then its body, every line quoted so none of them reads as the plugin's. A
+ * line ends at every character something may end one at, and any other control character, or one
+ * that turns the direction of the text, is shown as `?`, as `mailbox.sh` shows a box's message.
  */
 export function fromABox(from: string, body: string, cut: boolean): string {
   const name = from.replace(/[^\x21-\x7e]/g, '?') || '?'
   const quoted = body
-    .split(/\r\n|\r|\n/)
+    .split(/\r\n|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/)
+    .map(l => l.replace(/(?!\t)\p{Cc}|\p{Bidi_Control}/gu, '?'))
     .map(l => `> ${l}`)
     .join('\n')
   const note = cut ? `\n(skein: cut at ${MAIL_CAP} characters; \`mailbox.sh list\` shows it whole.)` : ''

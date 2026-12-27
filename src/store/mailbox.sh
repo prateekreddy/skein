@@ -206,13 +206,29 @@ prune_seen() { # $1 = age in days, $2 = noisy (0/1)
     " "$f" >/dev/null 2>&1 && rm -f "$f" ) 9<"$lock"; then
       # `$f.lock` is the per-message lock this script used before SKEIN-1284; gone with its message.
       rm -f "$f.lock" 2>/dev/null || true
-      [ "$noisy" = "1" ] && echo "pruned $(basename "$f")"
+      [ "$noisy" = "1" ] && echo "pruned $(printf '%s' "${f##*/}" | LC_ALL=C tr -c '!-~' '?')"
     fi
   done
   if [ "$noisy" = "1" ] && [ "$gone" -gt 0 ]; then
     echo "kept $gone message(s) addressed to a box that no longer exists; \`mailbox.sh list\` marks them"
   fi
 }
+
+# How another box's message is shown, for the filters that print one: every field a box wrote is part
+# of that box's message and reads as nothing else. `token` is a field in the heading, one word of
+# printable ASCII; `quoted` is the body, each line of it on a line of its own after `> `. A line ends
+# at every character something may end one at, and any other control character, or one that turns the
+# direction of the text, is shown as `?`. The plugin's `fromABox` (wake.ts) is the same rule.
+as_a_boxs='
+  def token: tostring | explode | map(if . > 32 and . < 127 then . else 63 end) | implode
+    | if . == "" then "?" else . end;
+  def quoted: tostring | split("\r\n") | join("\n") | explode
+    | map(if (. >= 10 and . <= 13) or (. >= 28 and . <= 30) or . == 133 or . == 8232 or . == 8233 then 10
+        elif (. < 32 and . != 9) or (. >= 127 and . < 160) or . == 1564 or . == 8206 or . == 8207
+          or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297) then 63
+        else . end)
+    | implode | split("\n") | map("\n    > " + .) | add // "";
+'
 
 # The path of a copy of one shared message with this box in its `seenBy`; moved over the message, it
 # is the mark. Fails, leaving nothing, when the message is not this box's unread mail or the copy
@@ -230,7 +246,7 @@ marked_copy() { # $1 = message file
 }
 
 # Takes this box's unread shared mail, at most `$2` messages: each is added to `out` as the jq filter
-# `$1` renders it, a line each, and none is marked. `mark_taken`, called once `out` is printed, marks
+# `$1` renders it, and none is marked. `mark_taken`, called once `out` is printed, marks
 # them. In that order because the session a hook runs for can end while this script does, and mail
 # marked but not printed would be told by nobody (SKEIN-2092). So a print that finds nobody reading
 # ends the script there, with nothing marked. The mailbox lock is held from here to `mark_taken`.
@@ -319,7 +335,7 @@ case "$cmd" in
     fi
     # **The name is shown with the fact that nobody checked it.** A name rendered as a name is
     # how one box speaks as another — or as the owner.
-    take_shared '"  • [\(.kind // "note")] from \(.from // "?") (a box; this name is not checked) on \(.branch // "?"): \(.body // "")"' 1000000
+    take_shared "$as_a_boxs"'"  • [\(.kind // "note" | token)] from \(.from // "?" | token) (a box; this name is not checked) on \(.branch // "?" | token):\(.body // "" | quoted)"' 1000000
     found="${#files[@]}"
     # And the owner's, from the directory no box can write. Read after the shared ones so that a
     # flood of box mail cannot push them off a screen — they are last, which is where the eye ends.
@@ -397,7 +413,7 @@ case "$cmd" in
       gone=""
       recipient_gone "$f" "$boxes" && gone="  (that box no longer exists; this is never delivered or pruned)"
       jq -e "$retired_address" "$f" >/dev/null 2>&1 && gone="  (not an address any more; this is delivered to nobody and pruned with age)"
-      jq -r --arg gone "$gone" '"[\(.ts)] \(.from)→\(.to) [\(.kind)] \(.branch): \(.body)  seenBy=\(.seenBy // [])\($gone)"' "$f" 2>/dev/null || true
+      jq -r --arg gone "$gone" "$as_a_boxs"'"[\(.ts | token)] \(.from | token)→\(.to | token) [\(.kind | token)] \(.branch | token)  seenBy=\(.seenBy // [] | token)\($gone):\(.body // "" | quoted)"' "$f" 2>/dev/null || true
     done
     ;;
 
