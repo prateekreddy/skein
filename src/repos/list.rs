@@ -49,6 +49,18 @@ pub fn reread_repos() -> Vec<Repo> {
     load_repos()
 }
 
+/// What the repo list says now, as one number that moves when it does: a repo added, archived or
+/// changed by anybody, another process included. Read from disk, and into the micro-cache, so a page
+/// told that it moved (`stream::stale_when_moved`) is not answered with the list from before.
+pub fn list_mark() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut mark = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&reread_repos())
+        .unwrap_or_default()
+        .hash(&mut mark);
+    mark.finish()
+}
+
 /// The repo list straight off disk. For the writers, which must see what another writer just put
 /// down rather than what this process read a moment ago.
 ///

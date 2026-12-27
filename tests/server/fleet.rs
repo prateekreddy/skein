@@ -750,3 +750,50 @@ fn a_page_opened_later_is_not_shown_the_last_pages_board() {
     drop(up);
     assert_eq!(opening(), "stale");
 }
+
+/// **A repo changed by anybody is read again by an open page** (SKEIN-2158): from another tab, or by a
+/// command, which here writes the list itself.
+///
+/// **What makes it fail**: the producer's turn not asking whether the list moved
+/// (`repos::list_mark`).
+#[test]
+fn a_repo_list_changed_elsewhere_is_named_to_an_open_page() {
+    let home = token_home("repos-moved");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let mut page = TcpStream::connect(&addr).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    write!(
+        page,
+        "GET /api/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\r\n"
+    )
+    .unwrap();
+    let mut said = String::new();
+    let mut hear = |words: &str| {
+        let (until, mut buf) = (Instant::now() + Duration::from_secs(30), [0u8; 4096]);
+        while !said.contains(words) {
+            assert!(Instant::now() < until, "no {words} on the stream: {said}");
+            let n = page.read(&mut buf).expect("the stream within the wait");
+            assert!(n > 0, "the stream ended with no {words}: {said}");
+            said.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        std::mem::take(&mut said)
+    };
+    let opening = hear("event: snapshot");
+    assert!(!opening.contains("/api/repos"), "named before it moved");
+    let store = home.join("repos/late/store/data");
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{ "id": "late", "source": "https://example.invalid/acme/late.git", "store": store }]).to_string(),
+    )
+    .unwrap();
+    hear("\"route\":\"/api/repos\"");
+}

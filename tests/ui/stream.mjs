@@ -59,6 +59,17 @@
 // - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them, and
 //   a second failure in a row waits longer".
 //
+// - `tabDotOf` or `renderBoxHead` drawing "stop" for a box in no list, `fleetSummary` counting an
+//   unread list, or `renderFleet` listing jobs of boxes it has not read: "before the boxes are read,
+//   none is called stopped, missing or absent".
+// - `/api/repos` gone from `NX_STALE`: "a repo list that moved is read again" and "a repo added
+//   elsewhere is listed, and New box offers it, with no reload"; `readJson` not
+//   calling `missedWhileStarting`: "what a starting skein refused is asked again, with no reload".
+// - `takeBoxes` not calling `askRepoLosses` on the first list, or `renderRepo` counting an unread one:
+//   "a repo's page opened before the boxes are read asks what they would lose once they are".
+// - `FL.machineAsked` left set after a refusal: "a machine's name that could not be read is asked for
+//   again when Fleet is next opened".
+//
 //   node tests/ui/stream.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -150,6 +161,26 @@ console.log("\nthe board, from the stream");
 const page = await opened();
 const board = () => page.evaluate(() => NX.boxes.map(b => `${b.name}:${b.state}`));   // state.js
 let mark = page.reads.length;
+await check("before the boxes are read, none is called stopped, missing or absent", async () => {
+  const said = await page.evaluate(() => {
+    NX.tabs.push("a");
+    NX.jobs = { jobs: [{ box: "a", id: "1", repo: "", state: "granted", cores: 1, short: "make" }] };
+    go("fleet");
+    renderAll();
+    const seen = { fleet: document.getElementById("place-fleet").innerText, sub: document.getElementById("fleetsub").textContent,
+      tab: document.querySelector('[data-tab="a"] .dot').className };
+    go("box", "a");
+    seen.head = document.querySelector("#boxhead .dot").className;
+    closeBox("a");
+    NX.jobs = null;
+    go("inbox");
+    return seen;
+  });
+  if (!said.fleet.includes("Reading the fleet…")) throw new Error(`Fleet says ${said.fleet}`);
+  if (/not one of this machine|No boxes/.test(said.fleet) || /\bbox/.test(said.sub)) throw new Error(`Fleet says ${JSON.stringify(said)}`);
+  if (said.tab !== "dot quiet" || said.head !== "dot quiet") throw new Error(`the dots: ${JSON.stringify(said)}`);
+});
+mark = page.reads.length;
 await check("a snapshot is drawn from what it carries, without the visiting box, with no read", async () => {
   send("snapshot", { event: "snapshot", boxes: [box("a", "live", 5), box("b", "live", 50), box("visiting-v", "live", 1)] });
   if (!(await until(page, async () => JSON.stringify(await board()) === JSON.stringify(["a:live", "b:live"])))) throw new Error(`board: ${JSON.stringify(await board())}`);
@@ -285,6 +316,52 @@ await check("a stale route is asked again, and only a route the page shows", asy
   const rest = readsSince(page, mark).filter(r => r !== "GET /api/fleet/jobs");
   if (rest.length) throw new Error(`it also read ${rest}`);
 });
+await check("a repo list that moved is read again", async () => {
+  mark = page.reads.length;
+  send("stale", { event: "stale", route: "/api/repos" });
+  if (!(await until(page, async () => counted(page, mark, "/api/repos") === 1))) throw new Error("the repos were not read");
+});
+await check("a repo added elsewhere is listed, and New box offers it, with no reload", async () => {
+  await page.route("**/api/repos", route => route.fulfill(json([{ id: "notes" }, { id: "papers" }])));
+  try {
+    send("stale", { event: "stale", route: "/api/repos" });
+    if (!(await until(page, async () => (await page.locator("#railbody").innerText()).includes("notes")))) throw new Error("the rail does not list it");
+    await page.evaluate(() => openPalette("new-box"));   // palette.js
+    if (!(await until(page, async () => /notes/.test(await page.locator("#pal").innerText())))) throw new Error("New box does not offer it");
+    await page.keyboard.press("Escape");
+  } finally { await page.unroute("**/api/repos"); }
+});
+const conns = stream.conns.length;
+const early = await browser.newPage();
+await check("what a starting skein refused is asked again, with no reload", async () => {
+  let refused = 0;
+  await early.route("**/api/repos", route => (refused++ ? route.fulfill(json([{ id: "late-repo" }]))
+    : route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "skein is starting.", starting: true }) })));
+  await early.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  const listed = await until(early, async () => (await early.locator("#railbody").innerText()).includes("late-repo"));
+  if (!listed) throw new Error(`the repos were asked for ${refused} time(s) and are not listed`);
+});
+await check("a repo's page opened before the boxes are read asks what they would lose once they are", async () => {
+  const asked = [];
+  await early.route("**/api/boxes/*/unpushed", route => { asked.push(new URL(route.request().url()).pathname); route.fulfill(json({ known: true, commits: 0 })); });
+  await early.evaluate(async () => { openRepo("late-repo"); await loadRepoPage("late-repo"); });   // repo.js, opened and read
+  if (!(await until(early, () => early.evaluate(() => !!RP.rec && !NX.boxesAt)))) throw new Error("the repo's page is not open before the list");
+  const says = await early.locator("#place-repo").innerText();
+  if (/\b0 boxes/.test(says)) throw new Error(`it says ${says}`);
+  send("snapshot", { event: "snapshot", boxes: [{ ...box("late", "live", 1), repo: "late-repo" }] });
+  if (!(await until(early, async () => asked.length > 0))) throw new Error("no box was asked what it would lose");
+});
+await check("a machine's name that could not be read is asked for again when Fleet is next opened", async () => {
+  let asks = 0;
+  await early.route("**/api/fleet/machine", route => { asks++; route.fulfill({ status: 503, contentType: "application/json", body: "{}" }); });
+  for (const want of [1, 2]) {
+    await early.evaluate(() => { go("inbox"); go("fleet"); });
+    if (!(await until(early, async () => asks >= want))) throw new Error(`asked ${asks} time(s), opened ${want}`);
+    await early.waitForTimeout(200);
+  }
+});
+await early.close();
+stream.conns.length = conns;   // `send` writes to the newest, which is the first page's again
 await check("the heartbeat asks for nothing, nor does a minute of the clock", async () => {
   await page.waitForLoadState("networkidle").catch(() => {});
   mark = page.reads.length;

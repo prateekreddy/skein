@@ -114,12 +114,14 @@ test("sizes and spans read as a person would say them", () => {
   assert.deepEqual([40, 125, 3600, 3725].map(fleetSpan), ["40s", "2 min", "1 h", "1 h 2 min"]);
 });
 
-// What would make it fail: repos counted per box rather than once, or the sandbox's figures left out.
+// What would make it fail: repos counted per box rather than once, boxes counted before their list was read, or the sandbox's figures left out.
 test("the subtitle counts boxes and repos and says what the sandbox has", () => {
   const boxes = [{ repo: "web" }, { repo: "web" }, { repo: "api" }];
-  assert.equal(fleetSummary(boxes, { cpus: 11, mem_total: 32768, disk_total: 204800 }),
+  assert.equal(fleetSummary(boxes, { cpus: 11, mem_total: 32768, disk_total: 204800 }, true),
     "3 boxes · 2 repos · sandbox of 11 cores, 32 GB, 200 GB disk");
-  assert.equal(fleetSummary([{ repo: "" }], null), "1 box · 0 repos");
+  assert.equal(fleetSummary([{ repo: "" }], null, true), "1 box · 0 repos");
+  // Not "0 boxes" of a list that has not been read (SKEIN-2158).
+  assert.equal(fleetSummary([], { cpus: 11 }, false), "sandbox of 11 cores");
 });
 
 const boxes = [

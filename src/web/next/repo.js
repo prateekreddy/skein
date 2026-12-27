@@ -216,7 +216,7 @@ function renderRepo() {
   const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  const sub = [NX.boxesAt ? `${rows.length} box${rows.length === 1 ? "" : "es"}` : "", local ? "only on this machine" : repoGone(rec) ? "its GitHub identity is gone" : rec && rec.identity ? `acts as ${rec.identity}` : rec && rec.no_identity ? "no GitHub identity" : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
@@ -342,7 +342,7 @@ function renderRepoRemove() {
   }
   const id = RP.id;
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
-  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only) });
+  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only), boxesRead: !!NX.boxesAt });
   const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
   redraw(el, `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`

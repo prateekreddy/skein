@@ -505,20 +505,20 @@ pub fn fleet_asks() -> Vec<Ask> {
 }
 
 /// Each ask with the two figures its inbox row prints: the allowance its box has now, `None` for
-/// the whole disk, and what it holds, `None` when the disk walk has no figure for it. The walk is
-/// the board's own five-minute figure (`fleet::fleet_disk_usage`), and is asked only when there is
-/// an ask.
+/// the whole disk, and what it holds, `None` while it has not been measured, which its row leaves
+/// out ([`headline`]). It is the board's own figure (`fleet::fleet_disk_shown`), so the Inbox waits
+/// for no walk (SKEIN-2158); it is asked only when there is an ask.
 pub fn with_figures(asks: Vec<Ask>) -> Vec<(Ask, Option<u64>, Option<u64>)> {
     if asks.is_empty() {
         return Vec::new();
     }
-    let usage = crate::fleet::fleet_disk_usage();
+    let usage = crate::fleet::fleet_disk_shown().unwrap_or_default();
     asks.into_iter()
         .map(|a| {
             // Each ask came through `for_box`, which minted its name; one that did not would have no
             // allowance to read.
             let now = Name::new(&a.box_name).and_then(|name| crate::fleet::box_disk_limit(&name));
-            let using = usage.get(&a.box_name).copied();
+            let using = usage.get(&a.box_name).map(|(_, mb)| *mb);
             (a, now, using)
         })
         .collect()

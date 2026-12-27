@@ -6,8 +6,7 @@
 const tabsEl = document.getElementById("tabs");
 function renderTabs() {
   const strip = NX.tabs.map((name, i) => {
-    const b = boxNamed(name);
-    const dot = b ? railDot(b.state, groupOf) : "stop";
+    const dot = tabDotOf(boxNamed(name));
     const on = NX.place === "box" && NX.box === name;
     const drag = tabDrag && tabDrag.moving && tabDrag.name === name ? " dragging" : "";
     return `<button type="button" class="tab${on ? " on" : ""}${drag}" role="tab" aria-selected="${on}" data-tab="${esc(name)}" title="${esc(name)}${i < 9 ? ` (${glyph(`⌥${i + 1}`)})` : ""}">`

@@ -165,11 +165,11 @@ document.getElementById("fleetmachine").addEventListener("keydown", e => {
 function renderFleet() {
   if (NX.place === "fleet" && NX.machine === undefined && !FL.machineAsked) {
     FL.machineAsked = true;
-    loadMachineName().then(drawFleetMachine);
+    loadMachineName().then(m => { FL.machineAsked = !!m; drawFleetMachine(); });
   }
   drawFleetMachine();
   const list = document.getElementById("fleetlist");
-  document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res);
+  document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res, !!NX.boxesAt);
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
   if (NX.place === "fleet" && FL.loads === null) loadFleet();
 
@@ -215,7 +215,7 @@ function renderFleet() {
     : NX.unread.boxes && !NX.boxesAt ? unreadNote("the boxes", NX.unread.boxes)
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   const listed = new Set(rows.map(r => r.name));
-  const strays = Object.keys(own).filter(b => !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
+  const strays = Object.keys(own).filter(b => NX.boxesAt && !listed.has(b)).sort().map(b => `<div class="frow fstray" data-row="${esc(b)}">`
     + `<div class="fcell"><span class="fn">${esc(b)}</span><span class="fw">not one of this machine's boxes</span></div>`
     + `${flBoxJobs(own[b])}</div>`).join("");
   const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";

@@ -127,6 +127,9 @@ fn start_producing() {
             // was the "typing lags only when the box is idle" freeze.
             let Ok(board) = tokio::task::spawn_blocking(|| {
                 let _name = skein::util::thread_named("board");
+                // The repos, which another tab or the command line may have changed: a page is told to
+                // ask for them again.
+                skein::stream::stale_when_moved("/api/repos", skein::repos::list_mark());
                 skein::board::read()
             })
             .await

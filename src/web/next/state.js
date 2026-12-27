@@ -34,6 +34,8 @@ const NX = {
 };
 const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
 const glyph = k => platformKeys(k, MAC);
+// The boxes, or null until their list has been read: none is said only of a list that was.
+const boxesRead = () => (NX.boxesAt ? NX.boxes : null);
 const boxNamed = name => NX.boxes.find(b => b.name === name) || null;
 
 // What survives a reload: the tabs, where you were, and what you folded. A convenience only — a

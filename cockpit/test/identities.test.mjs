@@ -214,6 +214,16 @@ test("removing a token lists the boxes of the repos ticked on it alone", () => {
   assert.ok(idle.notes.some(n => n.includes("GitHub App")));
 });
 
+// SKEIN-2158. Broken by: a list not read yet (null) taken for one with no boxes in it.
+test("before the boxes are read, no token is said to have none", () => {
+  const gone = { id: "x", repos: ["acme/synapse"] };
+  const r = idnRemoval(gone, { credentials: [gone] }, REPOS, null);
+  assert.equal(r.says, "skein is still reading which boxes push with this token.");
+  assert.ok(!r.notes.some(n => n.includes("has no box here")), r.notes.join(" "));
+  const t = idnTicks({ id: "c", kind: "classic", repos: ["acme/synapse"] }, null, { repos: [{ slug: "acme/synapse", push: true, credential: "c" }] }, REPOS, null, "", 0);
+  assert.equal(t.rows[0].note, "");
+});
+
 // Broken by: the time left read from the wrong clock; a grant with no expiry given one.
 test("access given for a while says how long is left, and a probe says what it found", () => {
   const now = Date.parse("2026-12-10T12:12:00Z");

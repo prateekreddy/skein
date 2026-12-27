@@ -12,15 +12,15 @@ export const GAUGE_HIGH = 80;
 
 // The strip, top to bottom: the Inbox's count, Fleet, Memory (which rail.js draws), one dot per open
 // box in the tabs' order, the machine's three gauges as whole percentages, and Settings. `state` is
-// `{ count, finished, tabs, boxes, res, cpu, mem, dotOf }`: `count` is what needs you, `finished` the
+// `{ count, finished, tabs, boxes, res, cpu, mem, tabDotOf }`: `count` is what needs you, `finished` the
 // boxes finished and waiting for their next word, `tabs` the open boxes' names, `res` `/api/fleet/resources`, `cpu` `fleetCpuGauge(res)` and `mem`
-// `fleetMemGauge(res)`. A gauge with no reading says "–" rather than 0%, which would be a reading.
+// `fleetMemGauge(res)`, and `tabDotOf` rail.mjs's `tabDot` of a box, or of none. A gauge with no reading says "–" rather than 0%, which would be a reading.
 export function railStrip(state) {
   const s = state || {};
   const boxes = Array.isArray(s.boxes) ? s.boxes : [];
   const dots = (Array.isArray(s.tabs) ? s.tabs : []).map(name => {
     const b = boxes.find(x => x && x.name === name);
-    return { name, dot: b ? s.dotOf(b.state) : "stop" };
+    return { name, dot: s.tabDotOf(b) };
   });
   const r = s.res || {};
   const pct = (used, total) => (total > 0 ? Math.max(0, Math.min(100, (used * 100) / total)) : null);

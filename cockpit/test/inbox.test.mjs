@@ -971,6 +971,9 @@ test("the sent line says where it went, what went, and when a message is read", 
   assert.match(when({ state: "waiting" }, { limited: true }), /limit resets/);
   assert.equal(when({ state: "working" }), "It reads this when its turn ends.");
   assert.match(when({ state: "stale" }), /not running/);
+  // A box in no list read so far, or one skein cannot tell about, is not said to be stopped.
+  for (const box of [null, { state: "unknown" }]) assert.equal(when(box), "");
+  assert.match(when({ state: "stale" }), /^It is not running/);
   assert.equal(inboxSentSays("w", "x".repeat(200)).what.length, 140);
 });
 

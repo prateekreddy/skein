@@ -85,6 +85,8 @@ test("Remove says what it deletes, counts the boxes that would lose work, and of
   const asking = repoRemoval("acme", rows, {});
   assert.match(asking.foot, /^Asking/);
   const none = repoRemoval("acme", [], {}, { github: false });
+  // Before the boxes have been read it is not said to have none (SKEIN-2158).
+  assert.match(repoRemoval("acme", [], {}, { boxesRead: false }).says, /^This deletes every box of acme .* still reading which boxes it has\./);
   assert.equal(none.button, "Remove acme");
   assert.match(none.says, /no boxes.*Its remote is not touched/);
 });

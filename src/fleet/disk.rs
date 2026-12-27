@@ -65,18 +65,35 @@ pub fn fleet_disk_measured(
     Some(with_boxes_walked_alone(walk, afresh))
 }
 
-/// [`fleet_disk_measured`] for the board and the Inbox, **which never wait for a walk of the fleet
-/// that is owed because a box was started or deleted** (SKEIN-2059): they get the last walk's
-/// figures, each with its moment, less any box whose directory is gone, and the walk runs behind
-/// them. A walk takes seconds on a warm fleet and minutes on a cold one, and every start owes one:
-/// waited for here, each board read after one took as long as the walk, and the page went on showing
-/// what its boxes were before. A box made since the last walk has no figure until the next.
+/// [`fleet_disk_measured`] for the board, the Inbox and the Fleet page, **which never wait for a walk
+/// of the fleet**: they get the last walk's figures, each with its moment, less any box whose
+/// directory is gone, and the walk that is owed runs behind them. A walk takes seconds on a warm
+/// fleet and minutes on a cold one. Every start and delete of a box owes one (SKEIN-2059), and so
+/// does a server that has just started, whose first board would otherwise come only when the walk
+/// ended, with every box unlisted until then (SKEIN-2158).
+///
+/// `None` is **not measured yet**: no walk has ended in this process. That is neither zero nor a box
+/// that is gone, and a box made since the last walk, which is missing from the map, is the same.
 pub fn fleet_disk_shown() -> Option<DiskMeasured> {
-    let walk = DISK_GATE.get_last(walk_fresh(), walk_the_fleet)?;
+    DISK_GATE
+        .get_known(walk_fresh(), walk_the_fleet)
+        .map(shown_of)
+}
+
+/// [`fleet_disk_shown`], for a caller that says something of the fleet from the figures and so has to
+/// have some: the disk's health check. It waits for the first walk of all, and for no later one.
+pub fn fleet_disk_last() -> Option<DiskMeasured> {
+    DISK_GATE
+        .get_last(walk_fresh(), walk_the_fleet)
+        .map(shown_of)
+}
+
+/// A walk's figures with the boxes walked alone since over them, less what is no longer there.
+fn shown_of(walk: FleetWalk) -> DiskMeasured {
     let mut shown = with_boxes_walked_alone(walk, &[]);
     let root = fleet_root();
     shown.retain(|name, _| std::path::Path::new(&root).join(name).is_dir());
-    Some(shown)
+    shown
 }
 
 /// How long one walk of the fleet stands.

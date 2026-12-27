@@ -41,7 +41,7 @@ function renderBoxHead() {
   const name = NX.box;
   const b = boxNamed(name);
   if (!b) {
-    redraw(head, `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
+    redraw(head, `<span class="dot ${tabDotOf(null)}"></span><span class="bname">${esc(name || "")}</span>`
       + `<span class="bstate">${nxLostAt ? nxStarting ? "skein is starting" : "skein is not answering" : NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine());
     renderBoxTabs();
     return;
