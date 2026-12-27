@@ -299,9 +299,13 @@ export function inboxPlan(item) {
   const p = item && item.permission;
   if (!p || p.tool !== INBOX_PLAN_TOOL) return null;
   const input = p.input && typeof p.input === "object" ? p.input : {};
+  const plan = typeof input.plan === "string" ? input.plan : "";
+  const file = typeof input.planFilePath === "string" ? input.planFilePath : "";
   return {
-    plan: typeof input.plan === "string" ? input.plan : "",
-    file: typeof input.planFilePath === "string" ? input.planFilePath : "",
+    plan,
+    file,
+    // Whatever else approving it approves, such as the commands it asks to run without a prompt.
+    fields: inboxFields(input, [plan && "plan", file && "planFilePath"]),
   };
 }
 
@@ -326,7 +330,12 @@ export function inboxDialog(item) {
       multi: q.multiSelect === true,
     }));
   if (!questions.length) return null;
-  return { questions, form: questions.length > 1 || questions.some(q => q.multi || !q.options.length) };
+  const previews = qs.some(q => q && Array.isArray(q.options) && q.options.some(o => o && o.preview));
+  return {
+    questions,
+    form: questions.length > 1 || questions.some(q => q.multi || !q.options.length),
+    ...(previews ? { unshown: "Its options come with previews, which only its terminal shows." } : {}),
+  };
 }
 
 // What a dialog's form answers, from what the owner picked and typed, or null when it answers
@@ -346,10 +355,6 @@ export function inboxDialogAnswers(dialog, picks, typed) {
   return Object.keys(answers).length ? answers : null;
 }
 
-// What a permission prompt asks, for its panel: the tool, what it would run or touch (the command,
-// or the input as the box wrote it), the subagent whose call it is, and what "Always allow" would
-// save. Every one of these is the box's words, escaped by the page. A question dialog is
-// `inboxDialog`'s, and none of this.
 // What a box the Inbox cannot answer for is stuck on (SKEIN-2028): a box row is listed only while
 // the box waits on you and no question, prompt or plan row of its own can take the answer (a
 // dialog its mod did not carry out, or a stop with no dialog at all), so each line says its
@@ -367,18 +372,59 @@ export function inboxStuck(item) {
   return { says, last: String(item.last || "") };
 }
 
+// How much of one field of an ask's input is shown before the person asks for the rest.
+const INBOX_FIELD_LINES = 12;
+const INBOX_FIELD_CHARS = 700;
+// Characters that draw as nothing, or that change how the text around them is drawn. Not the two an
+// emoji is spelled with, where they follow one.
+const INBOX_UNSEEN = /(?<!\p{Extended_Pictographic})[\u200d\ufe0f]|(?!\r\n)[\0-\x08\x0b-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu;
+const inboxSeen = text => text.replace(INBOX_UNSEEN, c => `\\u{${c.codePointAt(0).toString(16)}}`);
+
+// The fields of an ask's input but those in `shown`, each as the page draws it: its name; its text,
+// which is the value itself or, for one that is no text, its JSON; what is said of characters in it
+// that do not show; and, for a long one, the part drawn first and what is said of the rest.
+function inboxFields(input, shown = []) {
+  return Object.entries(input).filter(([name]) => !shown.includes(name)).map(([name, value]) => {
+    const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    const text = inboxSeen(raw);
+    const lines = text.split("\n");
+    const start = lines.slice(0, INBOX_FIELD_LINES).join("\n");
+    const chars = [...start];
+    const first = chars.length > INBOX_FIELD_CHARS ? chars.slice(0, INBOX_FIELD_CHARS).join("") : start;
+    const n = v => v.toLocaleString("en-US");
+    return {
+      name: inboxSeen(name),
+      text: text || "(empty)",
+      note: text === raw ? "" : "It holds characters that do not show. Each is written here as its code, like \\u{200b}.",
+      cut: first === text ? null : {
+        text: first,
+        says: `This is only its start. All of it is ${n([...text].length)} characters${lines.length > 1 ? ` in ${n(lines.length)} lines` : ""}.`,
+      },
+    };
+  });
+}
+
+// What a permission prompt asks, for its panel: the tool, every field of its input, the one that says
+// most first (the command, or the file), the subagent whose call it is, and what "Always allow" would
+// save. Every one of these is the box's words, escaped by the page. A question dialog is
+// `inboxDialog`'s and a plan `inboxPlan`'s, and none of this.
 export function inboxPermission(item) {
   const p = item && item.permission;
   if (!p || p.tool === INBOX_QUESTION_TOOL || p.tool === INBOX_PLAN_TOOL) return null;
-  const input = p.input && typeof p.input === "object" ? p.input : {};
+  const none = p.input === null || p.input === undefined;
+  const input = none ? {} : typeof p.input === "object" && !Array.isArray(p.input) ? p.input : { input: p.input };
   const one = ["command", "file_path", "url", "path", "pattern"].find(k => typeof input[k] === "string");
-  let what = one ? input[one] : "";
-  if (!one && Object.keys(input).length) what = JSON.stringify(input, null, 2);
+  // The agent's own words for it, which the engine sends with a command, and which are said as such.
+  const says = one && typeof input.description === "string" ? inboxSeen(input.description.trim()) : "";
+  const fields = inboxFields(one ? { [one]: input[one], ...input } : input, [says && "description"]);
   return {
-    tool: String(p.tool || ""),
-    what,
-    // The agent's own words for it, which the engine sends with a command. Input shown whole has them.
-    says: one && typeof input.description === "string" ? input.description.trim() : "",
+    tool: inboxSeen(String(p.tool || "")),
+    fields,
+    // A command alone needs no name over it.
+    named: fields.length > 1 || !one,
+    unshown: none ? "What it would do did not come with the ask, so it cannot be shown here: read it in its terminal before you allow it."
+      : fields.length ? "" : "It gives the tool nothing to work on.",
+    says,
     agent: String(p.agent || ""),
     saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
   };

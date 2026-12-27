@@ -239,6 +239,8 @@
   .idwhy, .idlead, .idans { display:flex; flex-direction:column; gap:6px; max-width:720px; }
   .idwhy > span:last-child { color:var(--text-2); overflow-wrap:anywhere; }
   .idinput { margin:0; padding:8px 10px; border-radius:6px; background:var(--inset); font:12px/1.45 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto; }
+  .idfield { display:flex; flex-direction:column; align-items:flex-start; gap:4px; min-width:0; }
+  .idfield .idinput { align-self:stretch; max-height:none; }
   .idsaves code { font-size:12px; color:var(--text-2); overflow-wrap:anywhere; }
   .idsteps { display:flex; flex-direction:column; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
   .idstep { display:flex; align-items:baseline; gap:10px; padding:6px 12px; border-bottom:1px solid var(--line); font-size:12px; }
@@ -2417,6 +2419,7 @@ const IB = {
   said: "",             // what the last answer's refusal said, shown on its item
   typed: new Map(),     // item key -> the reply being written, kept across redraws
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
+  whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
   sent: null,           // what was sent last, `inboxSentSays`'s answer, until it is closed
   onScreen: false,      // whether this page has told the server the Inbox is on screen (`ibVisit`)
@@ -2724,6 +2727,7 @@ function renderInboxDetail(item, groups) {
   }
   const dialog = inboxDialog(item);
   if (dialog) {
+    if (dialog.unshown) body += `<div class="dim">${esc(dialog.unshown)}</div>`;
     // The agent's own question dialog (SKEIN-1369). One question is the headline already; several
     // are each said in the form below.
     if (dialog.questions[0].header && !dialog.form) body += `<div class="idwhy idperm"><span class="lab">${esc(dialog.questions[0].header)}</span></div>`;
@@ -2735,6 +2739,7 @@ function renderInboxDetail(item, groups) {
     body += plan.plan
       ? `<div class="idwhy idplan"><span class="lab">The plan${plan.file ? ` · <span class="mono">${esc(plan.file)}</span>` : ""}</span>${ibMd(plan.plan)}</div>`
       : `<div class="idwhy idplan"><span class="lab">The plan</span><span>The engine sent no plan with it: read it in its terminal before you approve it.</span></div>`;
+    if (plan.fields.length) body += `<div class="idwhy idperm"><span class="lab">Approving it also approves</span>${ibFields(item, plan.fields, true)}</div>`;
     body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
   }
   const stuck = inboxStuck(item);
@@ -2746,7 +2751,7 @@ function renderInboxDetail(item, groups) {
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
       + (perm.says ? `<span class="idpsays"><span class="dim">The agent describes it as:</span> ${esc(perm.says)}</span>` : "")
-      + (perm.what ? `<pre class="idinput">${esc(perm.what)}</pre>` : "") + `</div>`;
+      + ibFields(item, perm.fields, perm.named) + (perm.unshown ? `<span>${esc(perm.unshown)}</span>` : "") + `</div>`;
     if (perm.saves.length) {
       body += `<div class="idwhy idsaves"><span class="lab">Always allow would save</span>`
         + perm.saves.map(l => `<code>${esc(l)}</code>`).join("") + `</div>`;
@@ -2801,6 +2806,17 @@ function renderInboxDetail(item, groups) {
   const pane = ibDetail.querySelector(".idbody");
   if (phOn() && ibDetail.dataset.item !== item.key) pane.scrollTop = 0;
   ibDetail.dataset.item = item.key;
+}
+// The fields of an ask's input (`inboxFields`, cockpit/src/inbox.mjs): a long one's start, and all of
+// it once asked for, which is kept here since a redraw would shut an open `<details>`.
+function ibFields(item, fields, named) {
+  return fields.map((f, i) => {
+    const key = `${item.key}/${i}`, whole = IB.whole.has(key);
+    return `<div class="idfield">${named ? `<span class="mono dim">${esc(f.name)}</span>` : ""}`
+      + `<pre class="idinput">${esc(f.cut && !whole ? f.cut.text : f.text)}</pre>`
+      + (f.note ? `<span class="dim">${esc(f.note)}</span>` : "")
+      + (f.cut ? `<span class="dim">${whole ? "" : `${esc(f.cut.says)} `}<button type="button" class="btn" data-whole="${esc(key)}" aria-expanded="${whole}">${whole ? "Show less" : "Show all of it"}</button></span>` : "") + `</div>`;
+  }).join("");
 }
 // Where an item is in its group, as a phone says over it: "Inbox, 1 of 4".
 function ibPosition(item, groups) {
@@ -3116,6 +3132,8 @@ ibDetail.addEventListener("click", e => {
   if (setting) { go("settings", setting.dataset.settingOpen); return; }
   const box = t.closest("[data-open]");
   if (box) { openBox(box.dataset.open); return; }
+  const whole = t.closest("[data-whole]");
+  if (whole) { const k = whole.dataset.whole; if (!IB.whole.delete(k)) IB.whole.add(k); renderInbox(); return; }
   const c = t.closest("[data-choice]");
   if (c) { ibAct(item, Number(c.dataset.choice)); return; }
   if (t.closest("[data-reply]")) { ibAct(item, "reply"); return; }

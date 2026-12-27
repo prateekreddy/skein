@@ -505,10 +505,11 @@ test("a permission prompt is answered with what it showed, and always only when 
   }
   const none = inboxItems([prompt({ permission: { tool: "Read", input: { file_path: "/etc/hosts" }, rules: [], rule_lines: [], agent: "explore" } })])[0];
   assert.deepEqual(inboxAnswers(none, null).choices.map(c => c.label), ["Allow", "Deny"]);
-  assert.deepEqual(inboxPermission(none), { tool: "Read", what: "/etc/hosts", says: "", agent: "explore", saves: [] });
+  assert.deepEqual(inboxPermission(none), { tool: "Read",
+    fields: [{ name: "file_path", text: "/etc/hosts", note: "", cut: null }], named: false, unshown: "", says: "", agent: "explore", saves: [] });
   assert.deepEqual(inboxPermission(item).saves, ["allow Bash(git push:*)"]);
   const odd = inboxItems([prompt({ permission: { tool: "mcp__x", input: { a: 1 }, rules: [], rule_lines: [], agent: "" } })])[0];
-  assert.equal(inboxPermission(odd).what, '{\n  "a": 1\n}');
+  assert.deepEqual([inboxPermission(odd).named, ...shownFields(inboxPermission(odd))], [true, ["a", "1"]]);
 });
 
 // SKEIN-2127. What would make it fail: the agent's words for a command left out, or said a second
@@ -517,8 +518,57 @@ test("a permission prompt carries the agent's own description of the command, on
   assert.equal(inboxPermission(inboxItems([prompt()])[0]).says, "push");
   const whole = inboxPermission(inboxItems([prompt({ permission: { tool: "Task", input: { description: "look at it", prompt: "x" }, rules: [], rule_lines: [], agent: "" } })])[0]);
   assert.equal(whole.says, "");
-  assert.match(whole.what, /look at it/);
+  assert.deepEqual(shownFields(whole), [["description", "look at it"], ["prompt", "x"]]);
 });
+
+const asks = (tool, input) => inboxPermission(inboxItems([prompt({ permission: { tool, input, rules: [], rule_lines: [], agent: "" } })])[0]);
+
+// SKEIN-2166. What would make it fail: any field of the input left out of what the panel draws, for
+// a tool with a field that leads or one with none; a value that is no text drawn as nothing.
+test("a permission prompt shows every field of what Allow approves", () => {
+  for (const [tool, input, want] of [
+    ["Edit", { file_path: "/w/a.rs", old_string: "one", new_string: "", replace_all: false },
+      [["file_path", "/w/a.rs"], ["old_string", "one"], ["new_string", "(empty)"], ["replace_all", "false"]]],
+    ["Write", { content: "a\nb", file_path: "/w/a.rs" }, [["file_path", "/w/a.rs"], ["content", "a\nb"]]],
+    ["Bash", { command: "make", description: "build", timeout: 5, dangerouslyDisableSandbox: true },
+      [["command", "make"], ["timeout", "5"], ["dangerouslyDisableSandbox", "true"]]],
+    ["Grep", { pattern: "x", path: "/etc" }, [["path", "/etc"], ["pattern", "x"]]],
+    ["WebFetch", { url: "https://example.test", prompt: "sum it up" }, [["url", "https://example.test"], ["prompt", "sum it up"]]],
+    ["mcp__board__post", { url: "https://example.test", body: { to: ["a"] }, note: null },
+      [["url", "https://example.test"], ["body", '{\n  "to": [\n    "a"\n  ]\n}'], ["note", "null"]]],
+    ["Bash", { command: "make", description: { a: 1 } }, [["command", "make"], ["description", '{\n  "a": 1\n}']]],
+    ["mcp__x", ["a"], [["input", '[\n  "a"\n]']]],
+  ]) {
+    const shown = asks(tool, input);
+    assert.deepEqual(shownFields(shown), want, tool);
+    assert.equal(shown.named, true, tool);
+  }
+});
+
+// SKEIN-2166. What would make it fail: a long field cut with nothing said, or its whole not kept.
+test("a long field of a prompt is cut with a note that says how long it is, and kept whole", () => {
+  const tall = Array.from({ length: 84 }, (_, i) => `line ${i}`).join("\n");
+  const [, content, wide] = asks("Write", { file_path: "/w/a", content: tall, wide: "w".repeat(1200) }).fields;
+  assert.equal(content.text, tall);
+  assert.equal(content.cut.text, tall.split("\n").slice(0, 12).join("\n"));
+  assert.match(content.cut.says, /only its start.* in 84 lines/);
+  assert.equal(wide.cut.text.length, 700);
+  assert.match(wide.cut.says, /1,200 characters\./);
+});
+
+// SKEIN-2166. What would make it fail: a character that draws as nothing or reorders the text passed
+// on as it is, an emoji taken for one, or an ask that came without its input shown as if that were all.
+test("what a prompt cannot show, it says", () => {
+  const [hidden, emoji] = asks("Write", { file_path: "a\u202egpj.sh", content: "done \u26a0\ufe0f\r\n" }).fields;
+  assert.equal(hidden.text, "a\\u{202e}gpj.sh");
+  assert.match(hidden.note, /do not show/);
+  assert.deepEqual([emoji.text, emoji.note], ["done \u26a0\ufe0f\r\n", ""]);
+  assert.match(asks("mcp__x", null).unshown, /cannot be shown here/);
+  assert.match(asks("mcp__x", {}).unshown, /nothing to work on/);
+});
+
+// What a prompt draws of its input: each field's name and its text.
+function shownFields(perm) { return perm.fields.map(f => [f.name, f.text]); }
 
 // The agent's own question dialog, carried out as a permission row whose tool is AskUserQuestion
 // (SKEIN-1369).
@@ -583,6 +633,10 @@ test("several questions, or several picks, answer through one form", () => {
   assert.deepEqual(a.formSend(said).body, { tool: "AskUserQuestion", input: { questions: two }, rules: [], decision: "answer", answers: said });
   const empty = inboxItems([dialogRow([{ question: "  " }])])[0];
   assert.equal(inboxDialog(empty), null);
+  // SKEIN-2166: a preview is said to be on its terminal alone. Fails with it dropped without a word.
+  assert.equal(inboxDialog(inboxItems([dialogRow()])[0]).unshown, undefined);
+  const drawn = [{ ...QS[0], options: [{ label: "Grid", preview: "| a | b |" }, { label: "List" }] }];
+  assert.match(inboxDialog(inboxItems([dialogRow(drawn)])[0]).unshown, /only its terminal shows/);
   assert.deepEqual(inboxAnswers(empty, null).choices, [], "a dialog with no question offered Allow");
 });
 
@@ -943,7 +997,12 @@ test("a plan is a Plan item, approved once or sent back with the owner's words",
   const item = inboxItems([planRow()])[0];
   assert.equal(item.tag, "Plan");
   assert.equal(inboxPermission(item), null);
-  assert.deepEqual(inboxPlan(item), { plan: PLAN_INPUT.plan, file: PLAN_INPUT.planFilePath });
+  assert.deepEqual(inboxPlan(item), { plan: PLAN_INPUT.plan, file: PLAN_INPUT.planFilePath, fields: [] });
+  // SKEIN-2166: what else approving it approves. Fails with the plan's other fields left out.
+  const more = planRow();
+  more.permission.input = { ...PLAN_INPUT, allowedPrompts: [{ tool: "Bash", prompt: "run the tests" }] };
+  assert.deepEqual(shownFields(inboxPlan(inboxItems([more])[0])),
+    [["allowedPrompts", JSON.stringify(more.permission.input.allowedPrompts, null, 2)]]);
   const a = inboxAnswers(item, null);
   const echo = { tool: "ExitPlanMode", input: PLAN_INPUT, rules: planRow().permission.rules };
   assert.deepEqual(a.choices.map(c => [c.label, c.send.body]), [["Approve", { ...echo, decision: "allow" }]]);

@@ -577,6 +577,33 @@ await check("a prompt shows what it would run and what Always allow would save",
   const asker = (await detail.locator(".idperm .lab").innerText()).toLowerCase();
   if (asker !== "read · asked by its subagent explore") throw new Error(`the prompt is labelled ${JSON.stringify(asker)}`);
 });
+// SKEIN-2166. What would make this fail: the panel drawing one field of an edit; a long field cut with
+// no way to the rest of it; or the whole of it shut again by the next redraw.
+await check("a prompt shows every field, and a long one whole once asked", async () => {
+  const text = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n");
+  const EDIT = { ...READ, id: "toolu_03edit", ref: "e4dit", headline: "/w/a.rs", waiting_secs: 10,
+    permission: { ...READ.permission, tool: "Edit", input: { file_path: "/w/a.rs", old_string: "one", new_string: text } } };
+  const was = fakeQueue;
+  fakeQueue = [...was, EDIT];
+  await page.evaluate(() => loadQueue());
+  await page.locator("#inboxlist .qrow", { hasText: "/w/a.rs" }).click();
+  const names = detail.locator(".idfield > .mono");
+  if (!(await until(async () => (await names.count()) === 3))) throw new Error(`${await names.count()} fields shown`);
+  const said = JSON.stringify(await names.allInnerTexts());
+  if (said !== JSON.stringify(["file_path", "old_string", "new_string"])) throw new Error(`fields: ${said}`);
+  const long = detail.locator(".idfield").nth(2);
+  if ((await long.locator("pre").innerText()).includes("line 59")) throw new Error("the long field is not cut");
+  if (!(await long.innerText()).includes("60 lines")) throw new Error(`the cut says ${JSON.stringify(await long.innerText())}`);
+  await long.locator("[data-whole]").click();
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => (await long.locator("pre").innerText()) === text))) throw new Error("the whole field is not shown");
+  await page.evaluate(() => renderInbox());
+  if ((await long.locator("pre").innerText()) !== text) throw new Error("a redraw cut the field again");
+  fakeQueue = was;
+  await page.evaluate(() => loadQueue());
+  await page.locator("#inboxlist .qrow", { hasText: "/etc/shadow" }).click();
+  if (!(await until(async () => (await detail.locator(".opt").count()) === 2))) throw new Error("the prompt before is not back");
+});
 // What would make this fail: the route's 400 swallowed, or shown as a bare status rather than the
 // server's reason.
 await check("a refused answer says the server's reason on the item", async () => {
