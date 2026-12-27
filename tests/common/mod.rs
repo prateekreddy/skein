@@ -1707,3 +1707,67 @@ pub fn refusing() -> Refusing {
         }
     }
 }
+
+/// Every program skein spawns anywhere:
+///     grep -rho 'Command::new("[^"]*")' --include=*.rs src/ | sort -u
+/// Wrapped whether or not a board tick could reach it — the point of the count is to notice a fork
+/// nobody predicted, so predicting which ones to watch would defeat it.
+const WRAPPED: &[&str] = &[
+    "bash",
+    "cp",
+    "curl",
+    "df",
+    "du",
+    "gh",
+    "git",
+    "grep",
+    "nsenter",
+    "openssl",
+    "osascript",
+    "python3",
+    "sbx",
+    "sh",
+    "sha256sum",
+    "sleep",
+    "ssh-add",
+    "sysctl",
+    "tar",
+    "tmux",
+];
+
+fn which(tool: &str, path: &str) -> String {
+    let out = Command::new("/usr/bin/env")
+        .args(["sh", "-c", &format!("command -v {tool} || true")])
+        .env("PATH", path)
+        .output()
+        .expect("look a tool up");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A `PATH` in which every program skein can spawn writes a line to `$SKEIN_SPAWN_LOG` before it
+/// runs. The wrapper puts `$SKEIN_REAL_PATH` back first, so what the program goes on to fork itself
+/// is not counted.
+pub fn counting_path(dir: &Path, real_path: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    // Absolute, so the wrapper's own interpreter is not looked up through the PATH it is part of.
+    let bash = which("bash", real_path);
+    for tool in WRAPPED {
+        let found = which(tool, real_path);
+        let body = match *tool {
+            // Counted and never run, even where a real `sbx` is installed: only the warden runs
+            // it. It used to answer `ls` with this fleet, and nothing has asked since the listing
+            // lost its `sbx` arm (d7b2d9f8) — a tick that forks one is the regression to count.
+            "sbx" => "exit 0".to_string(),
+            _ if found.is_empty() => "exit 0".to_string(),
+            _ => format!("exec {found} \"$@\""),
+        };
+        let p = dir.join(tool);
+        write_executable(
+            &p,
+            format!(
+                "#!{bash}\nprintf '%s\\n' \"$(basename \"$0\")\" >> \"$SKEIN_SPAWN_LOG\"\n\
+                 export PATH=\"$SKEIN_REAL_PATH\"\n{body}\n"
+            ),
+        );
+    }
+}
