@@ -229,7 +229,7 @@ mod tests {
                 projects(&home, name).join("t"),
             ]
         };
-        let old = |name: &str| old_spend_in(&of_box(&home, name));
+        let old = |name: &str| home.join("boxes").join(name).join("signals/usage.json");
         for name in ["web-a", "web-b"] {
             for at in kept(name).into_iter().chain([old(name)]) {
                 std::fs::create_dir_all(at.parent().unwrap()).unwrap();
