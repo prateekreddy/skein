@@ -253,9 +253,11 @@ fn a_stopped_sandbox_is_started_only_once_the_vm_has_stopped() {
 }
 
 /// **A move the VM does not receive says that the sandbox is stopped and how to go back to it**, and
-/// one the sandbox refuses to begin leaves it running.
+/// one the sandbox refuses to begin leaves it running. Once what stood in the way is mended, the same
+/// line moves it.
 ///
-/// What would make it fail: the sandbox stopped before the backup is whole; no word of it.
+/// What would make it fail: the sandbox stopped before the backup is whole; no word of it; the VM's
+/// refusal left there, by which its next boot receives nothing.
 #[test]
 fn a_move_that_fails_says_how_the_sandbox_is_and_how_to_go_back() {
     let r = Rig::new("notreceived");
@@ -282,6 +284,13 @@ fn a_move_that_fails_says_how_the_sandbox_is_and_how_to_go_back() {
         said.contains("sbx run -d --name skein-fleet --kit "),
         "{said}"
     );
+    r.nothing_leaked(&said);
+
+    // As the image's skein-cockpit: a boot receives a move that no boot has answered.
+    r.vm("[ -f status ] || { echo received > result; echo 0 > status; }");
+    let (out, said) = r.run(&["migrate"]);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("moved. The cockpit is at"), "{said}");
     r.nothing_leaked(&said);
 }
 
