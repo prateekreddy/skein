@@ -2348,7 +2348,7 @@ fn an_install_cut_off_part_way_stops_no_later_one() {
              touch \"$AT/installed\"",
         ),
     ] {
-        crate::common::write_executable(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
+        crate::common::write_executable(bin.join(name), format!("#!/bin/sh\n{body}\n"));
     }
     let shared = std::fs::read_to_string(root.join("src/package-install.sh")).unwrap();
     let again = std::fs::read_to_string(root.join("image/mkosi.extra/usr/lib/skein/reapply"))
