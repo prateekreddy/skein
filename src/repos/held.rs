@@ -17,7 +17,8 @@ enum Whose {
 /// Who has repo id `id`, and whether they are registered now; `None` when it is free.
 ///
 /// Removing a repo leaves its files (`state::belongs`), so that adding it again finds them. Its
-/// mirror's `origin` says whose they are: skein writes it at each add, and no box can.
+/// mirror's `origin` says whose they are: skein writes it at each add, and no box can. Once the copy
+/// a move left is deleted, only conversations are, with whose they are beside them ([`said_beside`]).
 ///
 /// A registered entry whose address cannot be read, such as a path from before skein took only
 /// remotes, holds its id against nobody: adding it again by URL is the way forward (SKEIN-812).
@@ -44,7 +45,10 @@ fn holder(repos: &[Repo], id: &str) -> Option<(Whose, bool)> {
     } else {
         match kept(id) {
             files if files.is_empty() => return None,
-            files => Whose::Unsaid(files),
+            files => match said_beside(id, &files) {
+                Some(url) => Whose::Of(url),
+                None => Whose::Unsaid(files),
+            },
         }
     };
     Some((whose, false))
@@ -80,17 +84,60 @@ fn kept(id: &str) -> Vec<PathBuf> {
         }
     }
     // The conversations of its boxes, which a box of the same name opens again.
-    let boxes = fs::read_dir(crate::state::boxes::root(&skein_home()));
-    for entry in boxes.into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let of = fs::read_to_string(crate::state::boxes::repo_id(&skein_home(), &name));
-        let talked = crate::state::boxes::projects(&skein_home(), &name);
-        if of.is_ok_and(|of| of.trim() == id) && talked.is_dir() {
-            found.push(talked);
-        }
-    }
+    let talked = boxes_with_conversations(id).into_iter();
+    found.extend(talked.map(|name| crate::state::boxes::projects(&skein_home(), &name)));
     found.sort();
     found
+}
+
+/// The boxes of repo `id`, live or deleted, whose conversations are kept here, by name.
+pub(crate) fn boxes_with_conversations(id: &str) -> Vec<String> {
+    let boxes = fs::read_dir(crate::state::boxes::root(&skein_home()));
+    let mut names: Vec<String> = (boxes.into_iter().flatten().flatten())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            let of = fs::read_to_string(crate::state::boxes::repo_id(&skein_home(), name));
+            of.is_ok_and(|of| of.trim() == id)
+                && crate::state::boxes::projects(&skein_home(), name).is_dir()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Write beside each conversation kept of `repo`, but those of `boxes`, which repository it was of
+/// ([`crate::state::boxes::repo_url`]): its files are about to go, its mirror with them, and nothing
+/// else would say it when the repo is added here again. None for a repo that lived only here.
+pub(super) fn say_whose_conversations(repo: &Repo, boxes: &[String]) -> Result<(), String> {
+    let Some(url) = repo_origin_url(repo).filter(|url| is_remote(url)) else {
+        return Ok(());
+    };
+    let url = url_without_userinfo(&url);
+    for name in boxes_with_conversations(&repo.id) {
+        if boxes.contains(&name) {
+            continue;
+        }
+        let dir = crate::state::boxes::of_box(&skein_home(), &name);
+        let at = crate::state::boxes::repo_url(&skein_home(), &name);
+        write_atomic(&at, &dir, url.as_bytes()).map_err(|why| {
+            format!("which repository {name}'s conversations are of could not be written: {why}")
+        })?;
+    }
+    Ok(())
+}
+
+/// Whose `files`, all that is kept of repo `id`, are, by what [`say_whose_conversations`] wrote:
+/// `None` when any is not a conversation it was written beside, or they do not agree.
+fn said_beside(id: &str, files: &[PathBuf]) -> Option<String> {
+    let names = boxes_with_conversations(id);
+    let said: Vec<String> = (names.iter())
+        .map(|name| crate::state::boxes::repo_url(&skein_home(), name))
+        .map_while(|at| fs::read_to_string(at).ok())
+        .map(|url| url.trim().to_string())
+        .collect();
+    let first = said.first().filter(|url| is_remote(url))?;
+    let all = said.len() == files.len() && said.iter().all(|url| same_remote(url, first));
+    all.then(|| first.clone())
 }
 
 /// Why the repository at `source` cannot be added under `id`: the id is another's, registered now

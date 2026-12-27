@@ -83,6 +83,7 @@ home/starts/web-one.step - - gone gone
 home/starts/web-one.err - - gone gone
 home/boxes/web-one/claude-projects/p/s.jsonl goes goes - gone
 home/boxes/web-one/repo-id goes goes - gone
+home/boxes/web-one/repo-url goes named - gone
 home/boxes/web-one/tracking-minted - named - gone
 home/boxes/web-one/signals/resources.json - - - gone
 home/boxes/web-one/signals.state - - - gone

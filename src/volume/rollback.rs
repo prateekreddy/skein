@@ -197,8 +197,10 @@ fn uncommitted_text(stock: &Stock) -> Vec<String> {
 
 /// What a rollback says when it sets nothing aside.
 const NOTHING_CHANGED: &str = "No box's refs, stashes or uncommitted files and no repo's store \
-                               changed here since the move, so nothing was set aside. Files that \
-                               git ignores were not looked at.";
+                               changed here since the move, so nothing was set aside. Not looked \
+                               at, and still on this fleet: files that git ignores, what is \
+                               outside a box's checkouts, such as its home, and boxes with no git \
+                               checkout.";
 
 /// Record what a restore holds, in its fleet's `.skein`, for a rollback to compare against.
 ///
@@ -508,7 +510,9 @@ fn set_aside_changes(
         format!(
             "Set aside what changed on this fleet since the move arrived, in {}, as {}. It is on \
              the volume, where fleet {back_to} can read it. Credentials were left out, as in any \
-             backup.{stays}",
+             backup.{stays} Of the other boxes, these were not looked at, and are still on this \
+             fleet: files that git ignores, what is outside a box's checkouts, such as its home, \
+             and boxes with no git checkout.",
             what_of(&boxes, &stores),
             bundle.display()
         ),

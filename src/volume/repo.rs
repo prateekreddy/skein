@@ -33,13 +33,14 @@ use super::send::{
     box_build_output, box_caches, box_reports, check_destination, is_git_dir, left_out_text,
     of_the_work, real_dir, sorted_names, tar_path, write_bundle, Root, Unit, Written, GIT_NAMED,
 };
-use super::{available_kb, below, human, moved_to, schema_of, SCHEMA};
+use super::{available_kb, below, human, moved_to, room_asked, schema_of, SCHEMA};
 use crate::boxgit::{rewrite_config, CHECKOUT_CONFIG};
 use crate::config::skein_home;
 use crate::repos::{
     arrival_code, cut_short, load_repos, repo_for_box, update_repos, Arrival, Repo,
 };
 use crate::state::belongs::{self, Moves, Part, Whose};
+use crate::state::locks;
 use crate::util::{fleet_root, output_while_heard, resolved, valid_name, write_atomic};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -261,6 +262,12 @@ fn plan_repo_units(
             super::send::listed(&here.grants)
         ));
     }
+    if !here.talks.is_empty() {
+        left.on_purpose.push(format!(
+            "the conversations of its deleted boxes: {} (they stay on this machine)",
+            super::send::listed(&here.talks)
+        ));
+    }
     if !here.copies.is_empty() {
         left.on_purpose.push(format!(
             "{} (copies saved when this fleet was rebuilt)",
@@ -279,6 +286,8 @@ pub(super) struct StaysHere {
     /// The copies of its boxes a fleet's rebuild saved ([`crate::state::boxes::archive`]), as a
     /// bundle would name them.
     pub copies: Vec<String>,
+    /// Its boxes that were deleted and whose conversations are kept here, by name.
+    pub talks: Vec<String>,
 }
 
 pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
@@ -315,7 +324,14 @@ pub(super) fn stays_here(repo: &Repo, boxes: &[String]) -> StaysHere {
             }
         }
     }
-    StaysHere { grants, copies }
+    let mut talks = crate::repos::boxes_with_conversations(&repo.id);
+    talks.retain(|name| !boxes.contains(name));
+    let talks = talks.iter().map(|name| plain(name)).collect();
+    StaysHere {
+        grants,
+        copies,
+        talks,
+    }
 }
 
 /// What the manifest says of box `key` ([`BoxNote`]), for the import to write in that machine's
@@ -811,6 +827,12 @@ pub fn import_refusal(
     // failure takes back what it placed ([`discard`]), and so does [`take_back_import`] for one that
     // was cut off with skein. A finished one says nothing of the next.
     if import.unfinished() {
+        if matches!(importing_alone(&import), Ok(None)) {
+            return Some(format!(
+                "{machine} is importing {id} now, so it was not moved. Wait until that import has \
+                 ended."
+            ));
+        }
         return Some(format!(
             "{machine} holds part of an earlier import of {id}, kept so that importing the \
              same file there again finishes it, so it was not moved. Finish \
@@ -827,7 +849,7 @@ pub fn import_refusal(
             crate::repos::whose_files(id)
         ));
     }
-    for (dir, bytes) in [(&import.home, home_bytes), (&import.fleet, fleet_bytes)] {
+    for (dir, bytes) in room_asked(&import.home, home_bytes, &import.fleet, fleet_bytes) {
         let need = bytes.div_ceil(1024);
         match available_kb(dir) {
             Some(free) if free >= need => {}
@@ -1040,6 +1062,7 @@ pub fn take_back_import(file: &Path) -> Option<String> {
         return None;
     }
     let import = Import::here(id, &note.boxes);
+    let _alone = importing_alone(&import).ok()??;
     let receipt: Receipt = serde_json::from_slice(&fs::read(import.receipt()).ok()?).ok()?;
     if receipt.bundle != digest || receipt.complete {
         return None;
@@ -1048,6 +1071,15 @@ pub fn take_back_import(file: &Path) -> Option<String> {
         "an import of {id} was cut off when skein stopped here.{}",
         discard(&import, &manifest, &receipt)
     ))
+}
+
+/// The lock one import of `import`'s repo holds from its first look at what is here to its end;
+/// `None` while another holds it.
+fn importing_alone(import: &Import) -> Result<Option<locks::Held>, String> {
+    locks::take_within(
+        &locks::repo_import(&import.home, &import.id),
+        Duration::ZERO,
+    )
 }
 
 /// Whether the file an import reads can be imported again to finish it.
@@ -1131,6 +1163,14 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
         return Err(format!("{file}: {why} Nothing was imported."));
     }
     let import = Import::here(&id, &note.boxes);
+    // Until this returns: two imports would share the receipt and the stage, and one that fails
+    // takes back what the other placed.
+    let Some(_alone) = importing_alone(&import)? else {
+        return Err(format!(
+            "{id} is being imported here already, so nothing more was imported. Wait until that \
+             import has ended."
+        ));
+    };
     let bundle_id = hex(&digest);
     let registered = load_repos().iter().any(|r| r.id == id);
 
@@ -1196,7 +1236,7 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
                     home_kb += kb;
                 }
             }
-            for (dir, need) in [(&import.home, home_kb), (&import.fleet, fleet_kb)] {
+            for (dir, need) in room_asked(&import.home, home_kb, &import.fleet, fleet_kb) {
                 match available_kb(dir) {
                     Some(free) if free >= need => {}
                     Some(free) => {
@@ -1680,6 +1720,27 @@ mod tests {
         let why =
             import_refusal("web", &import.boxes, "", 0, 0).expect("part of an import is here");
         assert!(why.contains("holds part of an earlier import"), "{why}");
+        // While it still runs, nothing of it is to be removed.
+        let _runs = locks::take(&locks::repo_import(&import.home, "web")).unwrap();
+        let why = import_refusal("web", &import.boxes, "", 0, 0).expect("an import runs here");
+        assert!(why.contains("is importing web now"), "{why}");
+    }
+
+    /// **A machine whose home and boxes share a disk is asked for room for both halves at once.**
+    ///
+    /// What fails it: [`room_asked`] asking each half of the disk as if the other did not land there.
+    #[test]
+    fn two_halves_on_one_disk_need_room_together() {
+        let _g = crate::testutil::env_lock();
+        let dir = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", dir.join("home"));
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        env.set("SKEIN_TEST_DISK", "100 90 10");
+        let ask = |mib: u64| import_refusal("web", &[], "", mib << 20, mib << 20);
+        assert_eq!(ask(5), None);
+        let why = ask(6).expect("12 MiB were let onto a disk with 10");
+        assert!(why.contains("needs about"), "{why}");
     }
 
     /// **Boxes that can never land here are refused before anything is sent** (SKEIN-2159), by the

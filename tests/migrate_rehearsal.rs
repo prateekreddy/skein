@@ -1731,8 +1731,15 @@ mod linux {
         let bundle = aside();
         let roll_back = ["migrate".to_string(), "rollback".into(), old_id.clone()];
 
-        // Untouched since it arrived, so what came uncommitted is no change made here.
+        // Untouched since it arrived, so what came uncommitted is no change made here. What changed
+        // where a rollback does not look is not passed over in silence.
+        write(&rig.new.join("box-one/home/notes.txt"), "from here\n");
         let calm = rig.must(NEW, &roll_back);
+        assert!(
+            calm.contains("Not looked at, and still on this fleet:")
+                && calm.contains("such as its home"),
+            "{calm}"
+        );
         assert!(calm.contains("nothing was set aside"), "{calm}");
         assert!(!calm.contains("not committed:"), "{calm}");
         assert!(!bundle.exists());
@@ -1768,6 +1775,10 @@ mod linux {
         );
         assert!(
             out.contains("only on this fleet: fleet/box-one/tree/server.pem"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Of the other boxes, these were not looked at"),
             "{out}"
         );
         let back = rig.base.join("brought-back");

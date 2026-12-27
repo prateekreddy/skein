@@ -6,7 +6,7 @@
 
 use super::bundle::{
     extract, hex, set_mtime, BundleReader, Closing, DirMeta, Manifest, Stop, Trailer, UnitHead,
-    FORMAT, KIND_END, KIND_MANIFEST, KIND_UNIT,
+    UnitLine, FORMAT, KIND_END, KIND_MANIFEST, KIND_UNIT,
 };
 use super::plan::plain;
 use super::send::{docker_text, left_out_text};
@@ -597,6 +597,19 @@ impl Here {
     fn lands_in_home(name: &str) -> bool {
         !(name.starts_with("box:") || name == "fleet-state" || name == "fleet-files")
     }
+    /// What `units` need of which disk. skein's half is not placed on a volume both fleets share, but
+    /// each unit of it is staged beside the fleet to be checked, one at a time.
+    fn room(&self, units: &[UnitLine]) -> Vec<(&Path, u64)> {
+        let half = |home: bool| {
+            let of = move |unit: &&UnitLine| Here::lands_in_home(&unit.name) == home;
+            units.iter().filter(of).map(|unit| unit.bytes)
+        };
+        let fleet: u64 = half(false).sum();
+        match self.shared {
+            true => vec![(self.fleet.as_path(), fleet + half(true).max().unwrap_or(0))],
+            false => super::room_asked(&self.home, half(true).sum(), &self.fleet, fleet),
+        }
+    }
 }
 
 impl Landing for Here {
@@ -763,7 +776,7 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
         mut reader,
         manifest,
         id,
-        size,
+        ..
     } = open_bundle(file)?;
     let shared = written_from_here(&home, &manifest.created);
     let landing = Here {
@@ -831,7 +844,9 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
                     ));
                 }
             }
-            check_room(&fleet, size)?;
+            for (disk, need) in landing.room(&manifest.units) {
+                check_room(disk, need)?;
+            }
             fs::create_dir_all(landing.work())
                 .map_err(|e| format!("creating {}: {e}", landing.work().display()))?;
             let receipt = Receipt {
@@ -916,5 +931,43 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
             "refused: {why}. {finished} of {total} unit(s) before it are verified and in place. \
              The damaged unit was discarded."
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A move onto this fleet asks each disk for what lands on it**: on a volume both fleets
+    /// share, room for the fleet's half and the one unit of skein's half being checked; else for
+    /// both halves, of the one disk they share.
+    ///
+    /// What fails it: [`Here::room`] asking the fleet's disk for the whole bundle on a shared volume,
+    /// or leaving skein's half out where it is placed.
+    #[test]
+    fn each_disk_is_asked_for_what_lands_on_it() {
+        let dir = crate::testutil::tempdir();
+        let units: Vec<UnitLine> = [
+            ("settings", 1),
+            ("repo:web", 40),
+            ("transcripts", 30),
+            ("fleet-state", 2),
+            ("box:web-one", 100),
+        ]
+        .map(|(name, bytes)| UnitLine {
+            name: name.into(),
+            files: 1,
+            bytes,
+            sha256: String::new(),
+        })
+        .to_vec();
+        let mut here = Here {
+            fleet: dir.join("fleet"),
+            home: dir.join("home"),
+            shared: true,
+        };
+        assert_eq!(here.room(&units), [(here.fleet.as_path(), 142)]);
+        here.shared = false;
+        assert_eq!(here.room(&units), [(here.fleet.as_path(), 173)]);
     }
 }

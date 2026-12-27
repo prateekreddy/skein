@@ -208,6 +208,12 @@ pub const PARTS: &[Part] = &[
         Kept("which repo the conversations kept beside it were for"),
     ),
     of_box(
+        "home/boxes/{}/repo-url",
+        Stays("skein writes it when the copy a move left is deleted"),
+        Goes,
+        Kept("the address of the repo the conversations kept beside it were for"),
+    ),
+    of_box(
         "home/boxes/{}/tracking-minted",
         TOKENS,
         TOKENS,
@@ -381,6 +387,7 @@ mod tests {
             boxes::tracking("n"),
             boxes::tracking_minted("n"),
             boxes::repo_id("n"),
+            boxes::repo_url("n"),
             boxes::git_tokens("n"),
             boxes::signals_state("n"),
             boxes::gh_broker_route("n"),

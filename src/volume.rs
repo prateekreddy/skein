@@ -404,6 +404,26 @@ pub fn available_kb(dir: &Path) -> Option<u64> {
     text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()
 }
 
+/// What to ask of which disk for `home_need` under `home` and `fleet_need` under `fleet`: each its
+/// own, or both of the one they share.
+pub(crate) fn room_asked<'a>(
+    home: &'a Path,
+    home_need: u64,
+    fleet: &'a Path,
+    fleet_need: u64,
+) -> Vec<(&'a Path, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let disk = |at: &Path| {
+        std::fs::metadata(nearest_existing(at))
+            .map(|m| m.dev())
+            .ok()
+    };
+    match disk(home) == disk(fleet) {
+        true => vec![(fleet, home_need + fleet_need)],
+        false => vec![(home, home_need), (fleet, fleet_need)],
+    }
+}
+
 /// The deepest ancestor of `path` that exists — the filesystem that will hold it.
 pub(crate) fn nearest_existing(path: &Path) -> PathBuf {
     let mut walk = path.to_path_buf();

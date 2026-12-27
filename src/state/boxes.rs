@@ -83,6 +83,12 @@ pub fn repo_id(home: &Path, name: &str) -> PathBuf {
     of_box(home, name).join("repo-id")
 }
 
+/// The address of that repository, for conversations that outlived their box and the copy of the
+/// repo that was deleted here: `boxes/<name>/repo-url`.
+pub fn repo_url(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("repo-url")
+}
+
 /// The box's git tokens, one file per repository (`state::access` names the files):
 /// `boxes/<name>/git-tokens/`.
 pub fn git_tokens(home: &Path, name: &str) -> PathBuf {
@@ -266,6 +272,7 @@ mod tests {
             Path::new("tracking-minted")
         );
         assert_eq!(at(repo_id(home, "web-main")), Path::new("repo-id"));
+        assert_eq!(at(repo_url(home, "web-main")), Path::new("repo-url"));
         assert_eq!(at(git_tokens(home, "web-main")), Path::new("git-tokens"));
         assert_eq!(
             at(signals_state(home, "web-main")),

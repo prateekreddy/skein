@@ -131,6 +131,12 @@ pub fn repo_master(home: &Path, id: &str) -> Lock {
     Lock(super::home::repo(home, id).join(".master.lock"))
 }
 
+/// The lock an import of repo `id` holds while it runs: `locks/import/<id>.lock`. Not in the
+/// import's own directory, which goes when it ends.
+pub fn repo_import(home: &Path, id: &str) -> Lock {
+    Lock(per_box(home).join("import").join(format!("{id}.lock")))
+}
+
 /// The lock this machine's pairing records are changed under: `private/machine/.lock`.
 pub fn machine(home: &Path) -> Lock {
     Lock(super::home::machine(home).join(".lock"))
@@ -479,6 +485,7 @@ mod tests {
                 "repos/web/.mirror-fetch.lock",
             ),
             (at(repo_master(home, "web")), "repos/web/.master.lock"),
+            (at(repo_import(home, "web")), "locks/import/web.lock"),
             (at(machine(home)), "private/machine/.lock"),
             (
                 at(memory_history(&super::super::home::repo_memory_history(

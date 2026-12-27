@@ -421,7 +421,8 @@ pub struct DeletedCopy {
 /// with nothing else removed. `only_here` is what the move did not carry
 /// ([`crate::volume::only_here`]), named in the list. Then the files of [`copy_left_behind`], and the repo's row last, so
 /// a deletion that stops partway is listed again and finished by asking again. The copy on the
-/// machine it went to is not touched.
+/// machine it went to is not touched, and the conversations of boxes deleted before stay here, with
+/// whose they are written beside them ([`say_whose_conversations`]).
 pub fn delete_copy(
     id: &str,
     boxes: &[String],
@@ -429,7 +430,7 @@ pub fn delete_copy(
     typed: Option<&str>,
     mut destroy: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<DeletedCopy, String> {
-    let (_, gone) = arrived_move(id)?;
+    let (of, gone) = arrived_move(id)?;
     let listed = copy_left_behind(id, boxes)?;
     if typed.map(str::trim) != Some(id) {
         let total: u64 = listed.iter().map(|(_, size)| size).sum();
@@ -467,13 +468,12 @@ pub fn delete_copy(
             }
         }
     }
+    // Before the mirror goes, which is what else says it.
+    if let Err(why) = say_whose_conversations(&of, boxes) {
+        warnings.push(why);
+    }
     for (path, _) in &listed {
-        let removed = match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-            Ok(_) => fs::remove_file(path),
-            Err(_) => Ok(()),
-        };
-        if let Err(e) = removed {
+        if let Err(e) = crate::fleet::depot::remove_tree(path) {
             return Err(format!(
                 "{} could not be removed ({e}), so {id} stays listed here. Ask again to finish.",
                 path.display()
@@ -918,5 +918,85 @@ mod tests {
             .join("HEAD")
             .exists());
         assert!(load_repos().is_empty());
+    }
+
+    /// Repo `acme` at `home`, moved from here and arrived.
+    fn arrived_at(home: &Path) {
+        one(Repo {
+            archived: true,
+            moving: Some(moving(true)),
+            ..Default::default()
+        });
+        let head = crate::state::home::repo_mirror(home, "acme").join("HEAD");
+        fs::create_dir_all(head.parent().unwrap()).unwrap();
+        fs::write(head, "ref: refs/heads/main\n").unwrap();
+    }
+
+    /// **A folder nothing may write in, such as a Go module cache makes, does not stop the copy
+    /// being deleted, and what a link in the copy names is left as it was.**
+    ///
+    /// What fails it: [`delete_copy`] removing with `fs::remove_dir_all` alone ("could not be
+    /// removed", each time it is asked); or following the link (what it names gone, or writable).
+    #[test]
+    fn the_copy_goes_over_a_folder_nothing_may_write_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let (home, fleet, outside) = (tempdir(), tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        arrived_at(&home);
+        let mode = |at: &Path, to: u32| {
+            fs::set_permissions(at, fs::Permissions::from_mode(to)).unwrap();
+        };
+        let theirs = outside.join("theirs");
+        let shut = crate::state::home::repo_store(&home, "acme").join("shared-home/mod");
+        for dir in [&theirs, &shut] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("f"), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(&theirs, shut.join("link")).unwrap();
+        mode(&theirs, 0o555);
+        mode(&shut, 0o555);
+
+        let done = delete_copy("acme", &[], &[], Some("acme"), |_| Ok(None));
+        let kept = theirs.join("f").exists();
+        let left = fs::metadata(&theirs).unwrap().permissions().mode() & 0o777;
+        mode(&theirs, 0o755);
+        if shut.exists() {
+            mode(&shut, 0o755);
+        }
+        done.expect("deleted");
+        assert!(!crate::state::home::repo(&home, "acme").exists());
+        assert!(kept && left == 0o555, "the link was followed: {left:o}");
+    }
+
+    /// **A repo whose copy here was deleted is added here again though a box of it was deleted long
+    /// ago**, whose conversations are kept, and another repository is still not added over them.
+    ///
+    /// What fails it: [`delete_copy`] not writing whose they are (the repo itself is refused: nothing
+    /// says which repository it was); taking them, which its list did not name; or `holder` not
+    /// reading what was written, or taking it for any repository.
+    #[test]
+    fn a_repo_whose_copy_was_deleted_is_added_again_over_its_old_conversations() {
+        let _g = env_lock();
+        let (home, fleet) = (tempdir(), tempdir());
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        arrived_at(&home);
+        let talk = crate::state::boxes::projects(&home, "acme-old").join("p/s.jsonl");
+        fs::create_dir_all(talk.parent().unwrap()).unwrap();
+        fs::write(&talk, "{}").unwrap();
+        fs::write(crate::state::boxes::repo_id(&home, "acme-old"), "acme").unwrap();
+
+        let done = delete_copy("acme", &[], &[], Some("acme"), |_| Ok(None)).unwrap();
+        assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+        assert!(talk.exists(), "a conversation the list did not name went");
+        let same = id_collision(&[], "acme", "https://example.com/acme");
+        assert_eq!(same, None);
+        let other = id_collision(&[], "acme", "https://example.com/other/acme.git");
+        let other = other.expect("another repository was let in over them");
+        assert!(other.contains("https://example.com/acme.git"), "{other}");
     }
 }
