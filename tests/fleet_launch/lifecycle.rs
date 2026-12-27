@@ -360,66 +360,26 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         "the refused second launch ended the running box"
     );
 
-    // ---- the ceiling that keeps one box from taking the fleet down ----
-    // The limit is applied to the LAUNCHER before it execs bwrap, so the tmux server and everything
-    // the agent forks inherit it. Moving the anchor pid afterwards would move one process and leave
-    // its children outside — a limit that looks applied and holds nothing. Checked on the anchor
-    // precisely because it is a process the launcher spawned, not the launcher itself.
-    //
-    // Skipped where the substrate can't do it: box-session.sh warns and runs the box uncapped rather
-    // than refusing to start it, so the absence of cgroup delegation is not a test failure.
-    // Which case this machine is in is read from the record the LAUNCH wrote, and not from a `sudo`
-    // of the test's own. The probe here was `sudo mkdir -p /sys/fs/cgroup/skein` — with no `-n`, so
-    // on a machine whose sudo wants a password it blocked on a prompt with `cargo test`'s output
-    // captured and nothing on screen to answer, and on a machine with passwordless sudo it made a
-    // root-owned cgroup on the developer's host to re-ask a question the launch had already
-    // answered. `box-session.sh` writes `limits.state` as `capped <…>` or
-    // `uncapped no-cgroup-delegation` on every start.
-    //
-    // Both branches assert, from opposite sides of the same agreement: whichever the launch says,
-    // the anchor's own cgroup line has to say the same. Recording "uncapped" while the box IS in
-    // its cgroup, or "capped" while it is not, is the failure either way — and the second is what
-    // "nothing caps them" looked like before this existed.
+    // ---- a box with no ceiling is recorded as one ----
+    // The launch here is given no cgroup root to make one in, so it says so: skein keeps a
+    // command's stdout and drops its stderr on success, and "this box has no ceiling" would vanish
+    // precisely when the box started fine. The anchor's own cgroup line has to say the same. A box
+    // that does get its ceiling, on a real cgroup tree, is `crosscg.rs` and `oneceiling.rs`.
     let cgroup_of_anchor = sh(&format!("cat /proc/{anchor}/cgroup 2>/dev/null"));
     let state = fs::read_to_string(format!(
         "{}/limits.state",
         box_state(&skein::util::Name::new(BOX).unwrap())
     ))
     .unwrap_or_default();
-    let in_its_cgroup = cgroup_of_anchor.contains(&format!("/skein/{BOX}"));
-    if state.starts_with("capped ") {
-        assert!(
-            in_its_cgroup,
-            "the launch recorded {state:?}, but the box's processes are outside its cgroup, so \
-             nothing caps them: {cgroup_of_anchor}"
-        );
-        let limit = fs::read_to_string(format!("/sys/fs/cgroup/skein/{BOX}/memory.max"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        assert!(
-            limit.parse::<u64>().map(|b| b > 0).unwrap_or(false),
-            "the cgroup exists but holds no memory ceiling: {limit:?}"
-        );
-    } else {
-        // Recorded, not merely logged: skein keeps a command's stdout and drops its stderr on
-        // success, so "this box has no ceiling" would vanish precisely when the box started fine.
-        // The file is how anything later can still ask — which is why its absence is a failure
-        // rather than a second way of skipping.
-        assert!(
-            state.starts_with("uncapped "),
-            "the launch left no readable answer to whether this box got a ceiling: {state:?}"
-        );
-        assert!(
-            !in_its_cgroup,
-            "the launch recorded {state:?} while the box sits in its own cgroup — the one record \
-             anything later can read is wrong: {cgroup_of_anchor}"
-        );
-        eprintln!(
-            "SKIPPED the cgroup ceiling assertions: this machine gave the launch no cgroup \
-             delegation ({state})"
-        );
-    }
+    assert!(
+        state.starts_with("uncapped "),
+        "the launch left no readable answer to whether this box got a ceiling: {state:?}"
+    );
+    assert!(
+        !cgroup_of_anchor.contains(&format!("/skein/{BOX}")),
+        "the launch recorded {state:?} while the box sits in its own cgroup — the one record \
+         anything later can read is wrong: {cgroup_of_anchor}"
+    );
 
     // The stamp that makes the anchor an identity rather than a number, read the way skein reads
     // it — from this machine, which is the sandbox for this test.
@@ -783,24 +743,6 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         "a forgotten box must resolve to nothing, not to a dead namespace — and not to a sandbox \
          named after it, which was the per-VM model and is gone"
     );
-
-    // The cgroup outlives the box's filesystem — rmdir only succeeds once the server is gone, which
-    // the wait above has already established. destroy_box does this for a real box; stop_box (used
-    // here) deliberately does not, because a stopped box is meant to be startable again.
-    //
-    // `-n`, and only where the launch actually made a cgroup: a `sudo` that wants a password has
-    // nothing to prompt on under `cargo test`, and there is nothing here worth blocking a suite to
-    // tidy up.
-    if state.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{BOX}/box"),
-                &format!("/sys/fs/cgroup/skein/{BOX}"),
-            ])
-            .status();
-    }
 }
 
 /// Two boxes with no cgroup to kill, `web-main`'s record from an earlier boot of the sandbox, so

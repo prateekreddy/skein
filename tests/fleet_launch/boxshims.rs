@@ -110,8 +110,6 @@ pub(super) fn start_and_end(name: &str, script: String, done: &str) -> PathBuf {
     while !marker.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let limits =
-        fs::read_to_string(format!("{}/limits.state", box_state(&box_name))).unwrap_or_default();
     // Ended before asserting, so a failure leaves no box running.
     let _ = Command::new("tmux")
         .args(["-S", &box_sock(&box_name), "kill-server"])
@@ -119,16 +117,6 @@ pub(super) fn start_and_end(name: &str, script: String, done: &str) -> PathBuf {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
     assert!(
         marker.exists(),
         "{name}'s agent never finished, so nothing below would be about a box"

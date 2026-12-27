@@ -119,11 +119,6 @@ fn a_box_session_inherits_only_its_allow_list() {
                 .collect()
         })
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     // Ended before asserting, so a failure leaves no box running; `Scratch` would stop it too.
     let _ = Command::new("tmux")
         .args([
@@ -135,16 +130,6 @@ fn a_box_session_inherits_only_its_allow_list() {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 
     assert!(
         !report.is_empty(),
@@ -349,21 +334,6 @@ fn a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box() {
             .stderr(std::process::Stdio::null())
             .status();
         anchor_gone(*anchor);
-        let limits = fs::read_to_string(format!(
-            "{}/limits.state",
-            box_state(&skein::util::Name::new(name).unwrap())
-        ))
-        .unwrap_or_default();
-        if limits.starts_with("capped ") {
-            let _ = Command::new("sudo")
-                .args([
-                    "-n",
-                    "rmdir",
-                    &format!("/sys/fs/cgroup/skein/{name}/box"),
-                    &format!("/sys/fs/cgroup/skein/{name}"),
-                ])
-                .status();
-        }
     }
 
     assert_eq!(
@@ -506,11 +476,6 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
     let anchor_mnt = fs::read_link(format!("/proc/{anchor}/ns/mnt"))
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
         .args([
@@ -522,16 +487,6 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 
     let report = crossed.expect("the crossing into the box did not run");
     let field = |key: &str| {
@@ -768,11 +723,6 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let session = fs::read_to_string(&session_path).unwrap_or_default();
-        let limits = fs::read_to_string(format!(
-            "{}/limits.state",
-            box_state(&skein::util::Name::new(name).unwrap())
-        ))
-        .unwrap_or_default();
         forget_place(name);
         let _ = Command::new("tmux")
             .args([
@@ -784,16 +734,6 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             .stderr(std::process::Stdio::null())
             .status();
         anchor_gone(anchor);
-        if limits.starts_with("capped ") {
-            let _ = Command::new("sudo")
-                .args([
-                    "-n",
-                    "rmdir",
-                    &format!("/sys/fs/cgroup/skein/{name}/box"),
-                    &format!("/sys/fs/cgroup/skein/{name}"),
-                ])
-                .status();
-        }
         seen.push((case, session, crossed.map_err(|e| e.to_string())));
     }
 
@@ -997,11 +937,6 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     fs::remove_file(&placed).unwrap();
     let removed = place.exec(report, Duration::from_secs(30));
 
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
         .args([
@@ -1013,16 +948,6 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 
     let field = |text: &str, key: &str| {
         text.lines()
@@ -1185,11 +1110,6 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         .expect("placed")
         .exec(report, Duration::from_secs(30));
 
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
         .args([
@@ -1201,16 +1121,6 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
 
     let field = |text: &str, key: &str| {
         text.lines()
@@ -1342,11 +1252,6 @@ fn session_and_crossing_report_state_and_scratch(
         .expect("placed")
         .exec(report, Duration::from_secs(30));
 
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
         .args([
@@ -1358,16 +1263,6 @@ fn session_and_crossing_report_state_and_scratch(
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
     Some(StateAndScratch {
         session,
         crossed: crossed.unwrap_or_else(|e| panic!("the crossing into the box did not run: {e}")),
@@ -1943,11 +1838,6 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let report = fs::read_to_string(&report_path).unwrap_or_default();
-        let limits = fs::read_to_string(format!(
-            "{}/limits.state",
-            box_state(&skein::util::Name::new(name).unwrap())
-        ))
-        .unwrap_or_default();
         let _ = Command::new("tmux")
             .args([
                 "-S",
@@ -1958,16 +1848,6 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
             .stderr(std::process::Stdio::null())
             .status();
         anchor_gone(anchor);
-        if limits.starts_with("capped ") {
-            let _ = Command::new("sudo")
-                .args([
-                    "-n",
-                    "rmdir",
-                    &format!("/sys/fs/cgroup/skein/{name}/box"),
-                    &format!("/sys/fs/cgroup/skein/{name}"),
-                ])
-                .status();
-        }
 
         let field = |key: &str| {
             report
@@ -2118,11 +1998,6 @@ fn cargo_install_in_a_box_lands_on_its_path() {
             std::thread::sleep(Duration::from_millis(100));
         }
         let report = fs::read_to_string(&report_path).unwrap_or_default();
-        let limits = fs::read_to_string(format!(
-            "{}/limits.state",
-            box_state(&skein::util::Name::new(name).unwrap())
-        ))
-        .unwrap_or_default();
         let _ = Command::new("tmux")
             .args([
                 "-S",
@@ -2133,16 +2008,6 @@ fn cargo_install_in_a_box_lands_on_its_path() {
             .stderr(std::process::Stdio::null())
             .status();
         anchor_gone(anchor);
-        if limits.starts_with("capped ") {
-            let _ = Command::new("sudo")
-                .args([
-                    "-n",
-                    "rmdir",
-                    &format!("/sys/fs/cgroup/skein/{name}/box"),
-                    &format!("/sys/fs/cgroup/skein/{name}"),
-                ])
-                .status();
-        }
 
         let field = |key: &str| {
             report
@@ -2321,11 +2186,6 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         std::thread::sleep(Duration::from_millis(50));
     }
     let session = fs::read_to_string(&session_path).unwrap_or_default();
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(&name).unwrap())
-    ))
-    .unwrap_or_default();
     forget_place(&name);
     let _ = Command::new("tmux")
         .args([
@@ -2337,16 +2197,6 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
     CacheCrossing {
         session,
         crossed: crossed.unwrap_or_else(|e| panic!("the crossing into the box did not run: {e}")),
@@ -2661,11 +2511,6 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
                 .map(|v| String::from_utf8_lossy(v).into_owned())
         })
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!(
-        "{}/limits.state",
-        box_state(&skein::util::Name::new(name).unwrap())
-    ))
-    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
         .args([
@@ -2677,16 +2522,6 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         .stderr(std::process::Stdio::null())
         .status();
     anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
-            .status();
-    }
     let crossed = crossed.unwrap_or_else(|e| panic!("the crossing into the box did not run: {e}"));
 
     assert_eq!(
@@ -2911,11 +2746,6 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
             Duration::from_secs(30),
         );
 
-        let limits = fs::read_to_string(format!(
-            "{}/limits.state",
-            box_state(&skein::util::Name::new(name).unwrap())
-        ))
-        .unwrap_or_default();
         forget_place(name);
         let _ = Command::new("tmux")
             .args([
@@ -2927,16 +2757,6 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
             .stderr(std::process::Stdio::null())
             .status();
         anchor_gone(anchor);
-        if limits.starts_with("capped ") {
-            let _ = Command::new("sudo")
-                .args([
-                    "-n",
-                    "rmdir",
-                    &format!("/sys/fs/cgroup/skein/{name}/box"),
-                    &format!("/sys/fs/cgroup/skein/{name}"),
-                ])
-                .status();
-        }
         windowed.unwrap_or_else(|e| panic!("the {case} box's window was not opened: {e}"));
         made.unwrap_or_else(|e| panic!("the {case} box's agent session was not made: {e}"));
         let crossed =

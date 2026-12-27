@@ -14,7 +14,7 @@ use super::*;
 
 /// Run `skein box-start`'s trust step against one fixture home and tree, as a box start runs it.
 /// It is not behind the login: the no-login cases below say so if it ever is.
-fn run_trust_block(home: &Path, tree: &Path) -> std::process::Output {
+fn run_trust_block(home: &Path, tree: &Path) -> String {
     let home_at = super::onboarding::held(home);
     super::onboarding::said_by(|tell| {
         skein::fleet::boxstart::say_trust("skein-test", &home_at, &tree.to_string_lossy(), tell)
@@ -141,13 +141,7 @@ fn the_tree_skein_cloned_is_trusted_and_no_other_path_is() {
             fs::write(home.join(".claude.json"), body).unwrap();
         }
 
-        let out = run_trust_block(&home, &tree_dir);
-        assert!(
-            out.status.success(),
-            "the launcher's trust block failed for `{case}`: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let said = run_trust_block(&home, &tree_dir);
         let after = fs::read_to_string(home.join(".claude.json")).ok();
         let was: Option<serde_json::Value> = before
             .as_deref()
@@ -295,13 +289,7 @@ fn a_trusted_root_is_turned_off_at_the_start_and_said_once() {
         )
         .unwrap();
 
-        let first = run_trust_block(&home, &tree_dir);
-        assert!(
-            first.status.success(),
-            "{}",
-            String::from_utf8_lossy(&first.stderr)
-        );
-        let said = String::from_utf8_lossy(&first.stderr).to_string();
+        let said = run_trust_block(&home, &tree_dir);
         assert!(
             said.contains("trusted the whole filesystem (/)"),
             "tree trusted {tree_trusted}: turning off `/` was not said: {said:?}"
@@ -321,10 +309,8 @@ fn a_trusted_root_is_turned_off_at_the_start_and_said_once() {
         );
         assert_eq!(parsed["userID"], "u");
 
-        let again = run_trust_block(&home, &tree_dir);
-        assert!(again.status.success());
         assert_eq!(
-            String::from_utf8_lossy(&again.stderr),
+            run_trust_block(&home, &tree_dir),
             "",
             "tree trusted {tree_trusted}: a second start said something again"
         );
@@ -341,10 +327,8 @@ fn a_trusted_root_is_turned_off_at_the_start_and_said_once() {
         r#"{"projects":{"/":{"allowedTools":[]}}}"#,
     )
     .unwrap();
-    let out = run_trust_block(&home, &tree_dir);
-    assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
+        run_trust_block(&home, &tree_dir),
         "",
         "a box whose `/` was never trusted was told it was"
     );
