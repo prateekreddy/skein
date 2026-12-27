@@ -20,6 +20,8 @@
 #   skein-fleet service                       write the service that runs the fleet, and no more
 #   skein-fleet sign FILE                     macOS: sign FILE ad hoc with the hypervisor entitlement
 #
+# Any of them that was cut short is run again to finish it.
+#
 # Every command prints each command it runs, prefixed with `+`, before running it, so what it does
 # is what it prints, and a person can run the same lines by hand instead. Ordinary POSIX shell,
 # meant to be read; docs/decisions/the-host-runs-skein-fleet.md says why there is a host program.
@@ -27,7 +29,8 @@
 # Where things go (Linux; macOS differs only where it says so):
 #
 #   ~/.local/share/skein-fleet/releases/V/   each release fetched: skein-krun, skein-vmmjail, the
-#                                            image (skein-fleet.{vmlinuz,initrd,raw,cmdline}), this
+#                                            image (skein-fleet.{vmlinuz,initrd,raw,cmdline}), this;
+#                                            `V+` where V was in use and damaged
 #   ~/.local/share/skein-fleet/current       link to the release in use; `previous` to the one before
 #   ~/.local/share/skein-fleet/state/        the VM's data volumes, jail image and sockets
 #   ~/.local/share/skein-fleet/installed     what the install did as root, one line each
@@ -85,8 +88,8 @@ libexec=/usr/local/libexec
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/skein-fleet.service"
 plist="$HOME/Library/LaunchAgents/dev.skein.fleet.plist"
 label=dev.skein.fleet
-# There from an update's stop of the VM until it has started it again: an update that finds one was cut
-# short, and is done again whatever `current` says.
+# There from an update's or a rollback's first change until the VM runs again: which of the two it is,
+# and the releases `current` and `previous` named before it (`begin`, `undo_cut`).
 updating="$data/updating"
 maclog="$HOME/Library/Logs/skein-fleet.log"
 lingering=/var/lib/systemd/linger
@@ -140,10 +143,15 @@ sha256() {
 
 # What the install made outside its own directories, one line each (`file PATH`, `dir PATH`,
 # `apparmor PROFILE`, `package NAME`, `linger USER`, `userdir PATH`), so uninstall takes away
-# exactly those and nothing that was there before.
+# exactly those and nothing that was there before. What the next install would find and take for the
+# person's own is written down before it is made.
 record() {
     touch "$manifest"
     grep -qxF "$*" "$manifest" || printf '%s\n' "$*" >> "$manifest"
+}
+forget() {
+    grep -vxF "$*" "$manifest" > "$manifest.new" || true
+    mv "$manifest.new" "$manifest"
 }
 
 # mkdir -p, recording each directory it makes (as KIND: `userdir`, or `dir` with sudo), so a
@@ -153,6 +161,7 @@ mkdirs() {
     while [ ! -d "$d" ]; do made="$d $made"; d=$(dirname "$d"); done
     [ -n "$made" ] || return 0
     for d in $made; do
+        [ ! -d "$data" ] || record "$kind $d"
         if [ "$kind" = dir ]; then run sudo mkdir "$d"; else run mkdir "$d"; fi
     done
     [ -d "$data" ] || return 0
@@ -218,8 +227,8 @@ host_setup() {
     if passt_ours; then
         if ! dpkg-query -W -f='${Status}' passt 2>/dev/null | grep -q 'install ok installed'; then
             say "passt is the VM's network, and it is not installed"
-            run sudo apt-get install -y passt
             record "package passt"
+            run sudo apt-get install -y passt || { forget "package passt"; exit 1; }
         fi
         run sudo install -m 0755 "$(passt_system)" "$libexec/skein-passt"
         record "file $libexec/skein-passt"
@@ -235,18 +244,19 @@ host_setup() {
 # Give the person's user manager, which runs the fleet's service, the time the service's stop takes.
 # Debian's and Ubuntu's systemd kill a user manager 5 s after a logout or a shutdown has told it to
 # stop, with everything it runs (user@.service.d/timeout.conf), and a guest needs longer than that to
-# power off. For this person's manager alone, and named to be read after that file.
+# power off. For this person's manager alone, and named to be read after that file. $data/stop-time
+# is there until root's manager has read it.
 stop_time() {
     dir="$managers/user@$(id -u).service.d"
-    [ ! -f "$dir/zz-skein-fleet.conf" ] || return 0
+    if [ -f "$dir/zz-skein-fleet.conf" ] && [ ! -f "$data/stop-time" ]; then return 0; fi
     say "a logout or a shutdown waits up to 2 minutes for the VM to power off"
     mkdirs dir "$dir"
     printf '%s\n' '# Written by skein-fleet: time for the fleet VM to power off (skein-fleet, stop_time).' \
         '[Service]' 'TimeoutStopSec=120' > "$data/stop-time"
     run sudo install -m 0644 "$data/stop-time" "$dir/zz-skein-fleet.conf"
-    rm -f "$data/stop-time"
     record "file $dir/zz-skein-fleet.conf"
     run sudo systemctl daemon-reload
+    rm -f "$data/stop-time"
 }
 
 # Have the person's user manager, and the fleet with it, start when this computer does and go on
@@ -256,10 +266,11 @@ linger() {
     [ "$os" = Linux ] || return 0
     me=$(id -un)
     [ ! -e "$lingering/$me" ] || return 0
+    record "linger $me"
     if run sudo loginctl enable-linger "$me"; then
-        record "linger $me"
         say "the fleet starts when this computer does, and goes on when you log out"
     else
+        forget "linger $me"
         say "the fleet will stop when you log out, and start when you log in. To have it start with"
         say "this computer and go on when you log out, run: sudo loginctl enable-linger $me"
     fi
@@ -313,8 +324,9 @@ intact() { [ -f "$2" ] && (cd "$1" && sha256 -c "$2") >/dev/null 2>&1; }
 # is a whole release. Called in a subshell, which the traps are for.
 #
 # Each release keeps the line of SHA256SUMS it came by (.archive) and the hash of each of its files
-# (.files). The one SHA256SUMS names is not downloaded again while its files are as they were; one
-# whose files are not is replaced.
+# (.files). The one SHA256SUMS names is not downloaded again while its files are as they were. One
+# whose files are not is replaced, and while it is in use it stays, as this command is in it: the
+# other is then named `V+`, and `prune` takes the damaged one away once nothing names it.
 fetch() {
     base=$1
     name="skein-fleet-$(echo "$os" | tr '[:upper:]' '[:lower:]')-$arch.tar.gz"
@@ -328,38 +340,50 @@ fetch() {
     trap 'exit 143' TERM
     run curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
     grep "  $name\$" "$tmp/SHA256SUMS" > "$tmp/want" || die "$base/SHA256SUMS has no line for $name"
+    damaged=''
     for d in "$releases"/*; do
         cmp -s "$tmp/want" "$d/.archive" || continue
-        say "release $(basename "$d") is already here; checking its files"
+        say "release $(name_of "$d") is already here; checking its files"
         if intact "$d" "$d/.files"; then echo "$d"; return 0; fi
-        say "its files are not as they were unpacked, so it is fetched again"
+        damaged=yes
     done
+    [ -z "$damaged" ] || say "its files are not as they were unpacked, so it is fetched again"
     run curl -fSL --progress-bar -o "$tmp/$name" "$base/$name"
     (cd "$tmp" && run sha256 -c want) >&2 || die "$name does not match its checksum in $base/SHA256SUMS"
     run mkdir "$tmp/x"
     run tar -xzf "$tmp/$name" -C "$tmp/x"
     v=$(cat "$tmp/x/VERSION")
-    case $v in '' | */* | .*) die "the release names itself '$v'" ;; esac
+    case $v in '' | */* | .* | *+) die "the release names itself '$v'" ;; esac
     if [ "$os" = Darwin ]; then sign "$tmp/x/skein-krun" >&2; fi
     # shellcheck disable=SC2046 # a release's files have no spaces in their names
     (cd "$tmp/x" && sha256 $(find . -type f) > "$tmp/files")
-    if intact "$releases/$v" "$tmp/files"; then
+    for d in "$releases/$v" "$releases/$v+"; do
+        intact "$d" "$tmp/files" || continue
         say "release $v is already here"
-        cp "$tmp/files" "$releases/$v/.files"
-        cp "$tmp/want" "$releases/$v/.archive"
-    else
-        cp "$tmp/files" "$tmp/x/.files"
-        cp "$tmp/want" "$tmp/x/.archive"
-        # Written out before it is named, so that a power cut cannot leave a name with less behind it.
-        run sync
-        [ ! -d "$releases/$v" ] || run mv "$releases/$v" "$tmp/replaced"
-        run mv "$tmp/x" "$releases/$v"
-    fi
-    echo "$releases/$v"
+        cp "$tmp/files" "$d/.files"
+        cp "$tmp/want" "$d/.archive"
+        echo "$d"
+        return 0
+    done
+    cp "$tmp/files" "$tmp/x/.files"
+    cp "$tmp/want" "$tmp/x/.archive"
+    d=$releases/$v
+    [ "$d" != "$(readlink "$current")" ] || d=$d+
+    # Written out before it is named, so that a power cut cannot leave a name with less behind it.
+    run sync
+    [ ! -d "$d" ] || run mv "$d" "$tmp/replaced"
+    run mv "$tmp/x" "$d"
+    echo "$d"
 }
 
-# Point `current` at $1, and the command's link at the skein-fleet in it.
+# The release in the directory $1, which may be there a second time as `V+`.
+name_of() { basename "${1%+}"; }
+
+# Point `current` at $1, and the command's link at the skein-fleet in it. The release it named before
+# becomes `previous`, unless it is the same one, put back whole.
 use_release() {
+    before=$(readlink "$current" || true)
+    if [ -d "$before" ] && [ "${before%+}" != "${1%+}" ]; then run ln -sfn "$before" "$previous"; fi
     run ln -sfn "$1" "$current"
     mkdirs userdir "$(dirname "$link")"
     run ln -sfn "$current/skein-fleet" "$link"
@@ -373,6 +397,35 @@ prune() {
             run rm -rf "$d"
         fi
     done
+}
+
+# An update and a rollback ($1) change two links, and stop the VM meanwhile. So each writes down first
+# where it began, and one that finds this was cut short goes back there before it does anything.
+begin() {
+    printf '%s\n' "$1" "$(readlink "$current")" "$(readlink "$previous" || true)" > "$updating.new"
+    mv "$updating.new" "$updating"
+}
+
+# Put the two links back as they were before the update or the rollback that was cut short, if one
+# was, and leave which it was in $cut.
+undo_cut() {
+    cut='' was='' before=''
+    [ -e "$updating" ] || return 0
+    { read -r cut && read -r was && read -r before; } < "$updating" || true
+    [ -d "$was" ] || return 0
+    say "the $cut before this was cut short, so this starts from where that began: $(name_of "$was")"
+    run ln -sfn "$was" "$current"
+    if [ -d "$before" ]; then run ln -sfn "$before" "$previous"; else run rm -f "$previous"; fi
+}
+
+# Start the VM, which ends an update or a rollback whether or not it can be started now
+# (`port_refused`, which ends the subshell). Only then is what nothing goes back to taken away.
+finish() {
+    started=0
+    (cmd_start) || started=$?
+    rm -f "$updating"
+    prune
+    return "$started"
 }
 
 # ## The service
@@ -431,8 +484,8 @@ cmd_create() {
     load_settings
     [ -e "$current" ] || die "no release is installed; run skein-fleet install"
     if [ ! -d "$share" ]; then
-        run mkdir -p "$share"
         touch "$data/made-share"
+        run mkdir -p "$share"
     fi
     mkdirs userdir "$state"
     write_service
@@ -818,6 +871,8 @@ cmd_install() {
     # Before the release, which is a long download to end in this.
     passt_wanted
     mkdirs userdir "$data"
+    # Its name is skein-fleet's own, so it is the install's however far an earlier one came.
+    record "userdir $data"
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
     host_setup "$rel"
     [ -f "$settings" ] || write_settings
@@ -828,6 +883,8 @@ cmd_install() {
         *) say "$(dirname "$link") is not on your PATH; run $link, or add it" ;;
     esac
     cmd_create
+    rm -f "$updating"
+    prune
     say "installed. The VM has $SKEIN_FLEET_CPUS CPUs and $SKEIN_FLEET_MEMORY_MIB MiB of memory, and its disks grow to $SKEIN_FLEET_DISK_GIB GiB each. To change that:"
     say "    skein-fleet resize --cpus N --memory MIB --disk GIB"
     if [ "$os" = Darwin ]; then
@@ -874,52 +931,67 @@ cmd_update() {
             *) die "unknown argument $1" ;;
         esac
     done
-    old=$(readlink "$current")
-    # The directory itself, by its number: a release that was replaced has its name and is another.
-    stood=$(ls -di "$old" 2>/dev/null) || stood=''
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
-    if [ "$(ls -di "$rel")" = "$stood" ] && [ ! -e "$updating" ]; then
-        say "already on $(basename "$rel")"
+    undo_cut
+    old=$(readlink "$current")
+    if [ "$rel" = "$old" ] && [ ! -e "$updating" ]; then
+        prune
+        say "already on $(name_of "$rel")"
         return 0
     fi
-    touch "$updating"
+    begin update
     cmd_stop
     host_setup "$rel"
-    [ "$rel" = "$old" ] || run ln -sfn "$old" "$previous"
     use_release "$rel"
     # The new release's own skein-fleet writes the service it is run by.
     run sh "$current/skein-fleet" service
-    prune
-    # Last: the update is done whether or not the VM can be started now (`port_refused`).
-    if [ "$(ls -di "$rel")" = "$stood" ]; then
-        say "an update to $(basename "$rel") was cut short, and is now finished"
-    elif [ "$rel" = "$old" ]; then
-        say "release $(basename "$rel") is put back as it was published"
+    if [ "$rel" = "$old" ]; then
+        say "the release is $(name_of "$rel"), as before"
+    elif [ "${rel%+}" = "${old%+}" ]; then
+        say "release $(name_of "$rel") is put back as it was published"
     else
-        say "updated from $(basename "$old") to $(basename "$rel"); skein-fleet rollback goes back"
+        say "updated from $(name_of "$old") to $(name_of "$rel"); skein-fleet rollback goes back"
     fi
-    # In a subshell, which a refused start ends: the update is finished then too.
-    started=0
-    (cmd_start) || started=$?
-    rm -f "$updating"
-    return "$started"
+    finish
 }
 
 cmd_rollback() {
     load_settings
-    [ -L "$previous" ] || die "there is no release before this one to go back to"
+    undo_cut
     old=$(readlink "$current")
-    back=$(readlink "$previous")
+    if [ "$cut" = update ]; then
+        # The release that ran before it, which is what going back means until the new one has run.
+        back=$old
+    else
+        back=$(readlink "$previous" || true)
+        [ -d "$back" ] || die "there is no release before this one to go back to"
+        begin rollback
+    fi
     cmd_stop
     host_setup "$back"
-    run ln -sfn "$old" "$previous"
     use_release "$back"
     run sh "$current/skein-fleet" service
-    say "rolled back from $(basename "$old") to $(basename "$back")"
-    rm -f "$updating"
-    cmd_start
+    if [ "$cut" = update ]; then
+        say "the update that was cut short is undone: the release is $(name_of "$back"), as before it"
+    else
+        say "rolled back from $(name_of "$old") to $(name_of "$back")"
+    fi
+    finish
 }
 
+# The directories the install made ($made, last first) that nothing is in.
+empty_dirs() {
+    printf '%s\n' "$made" | while read -r kind path; do
+        if [ ! -d "$path" ] || [ -n "$(ls -A "$path" 2>/dev/null)" ]; then continue; fi
+        case $kind in
+            dir) run sudo rmdir "$path" </dev/null 2>/dev/null || true ;;
+            userdir) run rmdir "$path" 2>/dev/null || true ;;
+        esac
+    done
+}
+
+# In an order in which it can be run again wherever it stopped: what the install made is written down
+# until it has gone, and this command goes last.
 cmd_uninstall() {
     delete_data=''
     while [ $# -gt 0 ]; do
@@ -933,14 +1005,14 @@ cmd_uninstall() {
         if [ -f "$unit" ]; then
             run systemctl --user disable --now skein-fleet.service || true
             run rm -f "$unit"
-            run systemctl --user daemon-reload
-            run systemctl --user reset-failed skein-fleet.service 2>/dev/null || true
         fi
+        run systemctl --user daemon-reload || true
+        run systemctl --user reset-failed skein-fleet.service 2>/dev/null || true
         if [ -n "$(vm_state)" ]; then cmd_halt; fi
     else
         cmd_halt || true
         run launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-        run rm -f "$plist"
+        run rm -f "$plist" "$maclog"
     fi
     # What the install made, last first: root's part now, the directories once they are empty.
     made=''
@@ -958,10 +1030,10 @@ cmd_uninstall() {
         esac
     done
     # With the data kept, the directories it is in stay the install's to take away one day.
-    dirs=''
-    if [ -z "$delete_data" ] && [ -f "$manifest" ]; then dirs=$(grep -E '^(user)?dir ' "$manifest" || true); fi
-    run rm -f "$link" "$manifest" "$maclog"
-    run rm -rf "$releases" "$current" "$previous" "$updating"
+    if [ -f "$manifest" ]; then
+        grep -E '^(user)?dir ' "$manifest" > "$manifest.new" || true
+        mv "$manifest.new" "$manifest"
+    fi
     if [ -n "$delete_data" ]; then
         run rm -rf "$state" "$config"
         if [ -f "$data/made-share" ]; then
@@ -971,23 +1043,17 @@ cmd_uninstall() {
         fi
         run rm -f "$data/made-share"
     else
-        say "kept the fleet's data: $state (its volumes), $share and $config."
-        say "An install picks it up again. This command has gone with the rest, so to delete the data"
+        say "keeping the fleet's data: $state (its volumes), $share and $config."
+        say "An install picks it up again. This command goes with the rest, so to delete the data"
         say "too, with every box's work:"
         if [ -f "$data/made-share" ]; then ours=" $share"; else ours=''; fi
         say "    rm -rf $data $config$ours"
     fi
-    # A directory that still holds something (the data, when it is kept) stays.
-    printf '%s\n' "$made" | while read -r kind path; do
-        case $kind in
-            dir) run sudo rmdir "$path" </dev/null 2>/dev/null || true ;;
-            userdir) run rmdir "$path" 2>/dev/null || true ;;
-        esac
-    done
-    [ -n "$dirs" ] || return 0
-    printf '%s\n' "$dirs" | while read -r kind path; do
-        if [ -d "$path" ]; then record "$kind $path"; fi
-    done
+    empty_dirs
+    [ -n "$delete_data" ] || manifest=''
+    run rm -rf "$data/stop-time" "$updating" "$previous" ${manifest:+"$manifest"} "$releases" "$current" "$link"
+    # What was not empty while those were there.
+    empty_dirs
 }
 
 # Move a fleet running in an sbx sandbox onto this one (docs/decisions/the-host-runs-skein-fleet.md,

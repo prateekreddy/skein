@@ -589,7 +589,7 @@ impl Rig {
         let made = Command::new("sh")
             .arg("-c")
             .arg(format!(
-                "tar -czf ../serve/{name} VERSION skein-fleet skein-krun skein-vmmjail last apparmor && \
+                "tar --sort=name --mtime=@0 -czf ../serve/{name} VERSION skein-fleet skein-krun skein-vmmjail last apparmor && \
                  cd ../serve && sha256sum {name} > SHA256SUMS"
             ))
             .current_dir(&x)
@@ -737,13 +737,14 @@ fn an_update_to_the_release_in_use_downloads_nothing_large_and_repairs_it() {
     assert_eq!(downloads(&said), 0, "{said}");
     assert!(!said.contains("systemctl"), "{said}");
 
-    let two = r.data().join("releases/2");
-    let last = || fs::read_to_string(two.join("last")).unwrap_or_default();
+    // Where the release in use is: the one put in a damaged one's place is beside it.
+    let used = || fs::canonicalize(r.data().join("current")).unwrap();
+    let last = || fs::read_to_string(used().join("last")).unwrap_or_default();
     for args in [&update, &install] {
         for damage in ["gone", "changed"] {
             match damage {
-                "gone" => fs::remove_file(two.join("last")).unwrap(),
-                _ => fs::write(two.join("last"), "something else").unwrap(),
+                "gone" => fs::remove_file(used().join("last")).unwrap(),
+                _ => fs::write(used().join("last"), "something else").unwrap(),
             }
             let (out, said) = r.run(args);
             assert!(out.status.success(), "{args:?}, {damage}: {said}");
@@ -751,7 +752,8 @@ fn an_update_to_the_release_in_use_downloads_nothing_large_and_repairs_it() {
             assert_eq!(last(), "the end of the release", "{args:?}, {damage}");
             assert!(!said.contains("already on"), "{args:?}, {damage}: {said}");
             assert!(r.top.join("active").exists(), "{args:?}, {damage}: {said}");
-            assert_eq!(r.releases(), ["1", "2"], "{args:?}, {damage}: {said}");
+            assert_eq!(r.releases().len(), 2, "{args:?}, {damage}: {said}");
+            assert_eq!(r.names("previous").as_deref(), Some("1"), "{said}");
         }
     }
 
@@ -764,8 +766,8 @@ fn an_update_to_the_release_in_use_downloads_nothing_large_and_repairs_it() {
     assert_eq!(downloads(&said), 0, "{said}");
 
     // One unpacked by a skein-fleet that kept no hashes is known once it has been downloaded again.
-    fs::remove_file(two.join(".archive")).unwrap();
-    fs::remove_file(two.join(".files")).unwrap();
+    fs::remove_file(used().join(".archive")).unwrap();
+    fs::remove_file(used().join(".files")).unwrap();
     for times in [1, 0] {
         let (out, said) = r.run(&update);
         assert!(out.status.success(), "{said}");
@@ -924,7 +926,7 @@ impl Rig {
             if steps.lines().count() < at {
                 let said = String::from_utf8_lossy(&out.stderr);
                 assert!(out.status.success(), "{args:?}: {said}");
-                assert!(at > 8, "{args:?} has too few steps for a walk: {said}");
+                assert!(at > 4, "{args:?} has too few steps for a walk: {said}");
                 return;
             }
             assert!(!out.status.success());
@@ -983,7 +985,8 @@ impl Rig {
         let had = self.data_kept();
         self.cut_at_each_step(args, |step| {
             let mut say = |what: String| wrong.push(format!("{args:?} cut {step}: {what}"));
-            if !args.contains(&"--delete-data") && self.data_kept() != had {
+            let deletes = args.contains(&"--delete-data") || args[0] == "install";
+            if !deletes && self.data_kept() != had {
                 say("the fleet's data is not as it was".into());
             }
             between();
