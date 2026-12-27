@@ -963,6 +963,12 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
         !placed.to_string().contains("fixture-value"),
         "the token's value reached the answer: {placed}"
     );
+
+    // Fails if the file is looked for only as the request spells the repository: the host names it
+    // as the repo was added.
+    fs::remove_file(b.at("tokens/thing%2Fexample")).unwrap();
+    b.put("tokens/Thing%2FExample", "fixture-value");
+    assert_eq!(row()["state"], "granted");
 }
 
 /// **Only this box's outbox is read.** A neighbour's request is not listed as this box's.
