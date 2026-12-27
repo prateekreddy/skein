@@ -62,6 +62,9 @@ class Answers(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def do_HEAD(self):
+        self.do_GET()
+        open(home + "/asked", "w").close()
     def log_message(self, *args):
         pass
 server = http.server.HTTPServer(("", 0), Answers, bind_and_activate=False)
@@ -186,8 +189,12 @@ impl Door {
         pid
     }
 
-    /// Hold the server up as `how` says, from the next request on.
+    /// Hold the server up as `how` says, from the next request on: once the doorway has seen it
+    /// answer, since one it has not is still starting.
     fn hold(&self, how: &str) {
+        self.until("the doorway's first question", 20, || {
+            self.home.join("asked").exists()
+        });
         fs::write(self.home.join("hold.new"), how).unwrap();
         fs::rename(self.home.join("hold.new"), self.home.join("hold")).unwrap();
     }

@@ -636,7 +636,9 @@ def watch(state: dict, port: int):
     try:
         started, silent, since, said = False, 0, None, False
         while True:
-            if since is None and select.select([gone], [], [], ASK_SECONDS)[0]:
+            # Sooner while it starts, so that one that hangs soon after is not taken for a start.
+            pause = ASK_SECONDS if started else ASK_SECONDS / 10
+            if since is None and select.select([gone], [], [], pause)[0]:
                 break
             began, wall = time.monotonic(), time.time()
             answer, seen = ask(gone, child, port, QUESTION if started else FIRST_QUESTION)
