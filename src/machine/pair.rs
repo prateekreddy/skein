@@ -941,8 +941,9 @@ pub fn answer(
         if name_taken(dir, &asked.fleet_id, &asked.machine) {
             return Ok(Err(Refusal::NameTaken(format!(
                 "{} is already paired with another machine called {}, and could not tell the two \
-                 apart. Nothing was paired. Give this machine another name on its Fleet page, then \
-                 pair again; the same line works until it runs out",
+                 apart. Nothing was paired. Give this machine another name on its Fleet page, or \
+                 forget that one there if it is gone, then pair again; the same line works until \
+                 it runs out",
                 here.machine, asked.machine
             ))));
         }
@@ -1068,8 +1069,9 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
         };
         return Err(format!(
             "This machine is already paired with another machine called {}, and could not tell the \
-             two apart. Nothing was paired. Give that machine another name on its Fleet page, then \
-             make a new line there and paste it here.{left}",
+             two apart. Nothing was paired. Give that machine another name on its Fleet page, or \
+             forget the one paired here if it is gone, then make a new line there and paste it \
+             here.{left}",
             peer.name
         ));
     }
@@ -1866,14 +1868,14 @@ mod tests {
         let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
-        let pair_with = |fleet: &str, at: u64| {
+        let pair_with = |fleet: &str, name: &str, at: u64| {
             let offered = offer(&mini, "127.0.0.1", at)?;
-            let (asked, _) = asked_for(&here(&a, fleet, "m3-max"), &offered.code_for_the_page());
+            let (asked, _) = asked_for(&here(&a, fleet, name), &offered.code_for_the_page());
             Ok::<_, String>((asked, at + 1))
         };
-        let (asked, at) = pair_with("fleet-bbbb", 1_000).unwrap();
+        let (asked, at) = pair_with("fleet-bbbb", "m3-max", 1_000).unwrap();
         answer(&mini, &asked, &seen(), at).unwrap();
-        let (asked, at) = pair_with("fleet-cccc", 1_100).unwrap();
+        let (asked, at) = pair_with("fleet-cccc", "air", 1_100).unwrap();
 
         let file = peers_path(&dir(&a));
         let whole = std::fs::read_to_string(&file).unwrap();

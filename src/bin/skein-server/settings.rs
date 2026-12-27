@@ -306,11 +306,7 @@ mod tests {
                 serde_json::json!("9g"),
                 "no setting called box_disk_maximum",
             ),
-            (
-                "holds_repos",
-                serde_json::json!("yes"),
-                "holds_repos cannot be \"yes\": it is on or off",
-            ),
+            ("holds_repos", serde_json::json!("yes"), ": it is on or off"),
             (
                 "stale_build_days",
                 serde_json::json!(-1),

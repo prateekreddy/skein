@@ -1203,7 +1203,9 @@ mod tests {
             .expect_err("a kept master copy was replaced");
         assert!(why.contains("would replace that history"), "{why}");
         let again = add_machine_only_repo("notes", LocalStart::Empty).unwrap();
-        assert!(again.kept.is_some_and(|k| k.contains("was kept")));
+        assert!(again
+            .kept
+            .is_some_and(|k| k.contains("is used again as it is")));
         assert_eq!(in_bare(&master, &["rev-parse", "main"]), first);
 
         // The mirror of a repo with a remote, left by its removal, is nobody's master copy.
