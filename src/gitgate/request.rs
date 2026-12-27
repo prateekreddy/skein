@@ -63,6 +63,10 @@ pub struct Request {
     /// tells what it did from what the owner did. **The host's**, like `revoked`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revoked_by: String,
+    /// The later request whose grant took the place of this one's, and which the box kept when it
+    /// withdrew this one. Empty for any other. **The host's**, like `revoked`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kept_by: String,
     /// Why a pending request cannot be granted yet: one sentence for the cockpit, empty when there
     /// is nothing to say. **Set by [`list`] from the host's own state and never read from the
     /// box's file**, which may say anything here.

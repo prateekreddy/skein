@@ -633,6 +633,168 @@ fn a_pair_grant_answers_an_ask_for_reading_with_reading_only() {
     );
 }
 
+/// A home where [`BOX`] can be let push to [`LIB`] and read it, by stored tokens, and a made-up GitHub
+/// that never answers.
+fn lib_is_served(home: &std::path::Path, env: &mut crate::testutil::EnvPins) {
+    env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+    let tokens: &[Stored] = &[
+        ("own", &[OWN], false),
+        ("lib-push", &[LIB], false),
+        ("lib-read", &[LIB], true),
+    ];
+    identity_with(home, tokens, false);
+    std::fs::create_dir_all(home.join(format!("boxes/{BOX}/inbox"))).unwrap();
+}
+
+/// How the request `id` is listed: its state, and whether it was given for reading only.
+fn answered(id: &str) -> (String, bool) {
+    let r = shown().into_iter().find(|r| r.id == id).unwrap();
+    let revoked = !r.revoked.is_empty();
+    let state = if revoked { "revoked".into() } else { r.state };
+    (state, r.given_reads_only)
+}
+
+/// **A request to read what the box may push to by now is granted by that**, by itself or by either
+/// "read only" answer, and the grant to push is left as it was. An answer that lets it push for longer
+/// still does.
+///
+/// What would make it fail: the request left for the owner; the answer refused; or the grant with no
+/// end replaced by one of a day, or by one to read.
+#[test]
+fn an_ask_to_read_what_the_box_may_push_to_is_granted_and_shortens_nothing() {
+    let (_lock, home, mut env) = fresh_home();
+    let _warden = crate::testutil::no_warden();
+    lib_is_served(&home, &mut env);
+    let first = ask("20261227-100000-1", true);
+    decide(&ask("20261227-100000-2", false), true, None).unwrap();
+    let pushes = grants();
+    assert_eq!((pushes.len(), pushes[0].expires.as_str()), (1, ""));
+
+    let waiting = shown().into_iter().find(|r| r.id == first.id).unwrap();
+    assert_eq!(
+        (waiting.state.as_str(), waiting.read_blocked.as_str()),
+        ("pending", "")
+    );
+    assert_eq!(
+        answer_from_grants(),
+        [(
+            BOX.to_string(),
+            "a-one-main may push to a/lib: you allowed it already".to_string()
+        )]
+    );
+    assert_eq!(answered(&first.id), ("granted".into(), false));
+    assert!(inbox_text(&home).contains("this box can push to a/lib as well as fetch it"));
+
+    let read = ask("20261227-100000-3", true);
+    decide(&read, true, Some(24)).unwrap();
+    let push = ask("20261227-100000-4", true);
+    decide_giving(&push, true, Some(24), Some(false)).unwrap();
+    assert_eq!(answered(&push.id), ("granted".into(), false));
+    assert_eq!(grants(), pushes, "the access it had was changed");
+
+    revoke(BOX, LIB).unwrap();
+    decide(&ask("20261227-100000-5", false), true, Some(1)).unwrap();
+    let longer = ask("20261227-100000-6", true);
+    decide_giving(&longer, true, None, Some(false)).unwrap();
+    assert_eq!(grants()[0].expires, "", "it was to push with no end");
+}
+
+/// **Withdrawing a request whose grant a later one has replaced ends that request alone**, whether or
+/// not the grant says which request it is of, and the box is told what it keeps. Withdrawing the later
+/// one gives the access back.
+///
+/// What would make it fail: the withdrawal ending whatever grant the box has for the repository.
+#[test]
+fn withdrawing_an_older_ask_leaves_the_access_a_later_one_gave() {
+    for says_whose in [true, false] {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        lib_is_served(&home, &mut env);
+        let (read, push) = (
+            ask("20261227-100000-1", true),
+            ask("20261227-100000-2", false),
+        );
+        decide(&read, true, None).unwrap();
+        decide(&push, true, None).unwrap();
+        if !says_whose {
+            crate::state::access::update_grants(&grants_path(), |all| {
+                all[0].request.clear();
+                Ok(())
+            })
+            .unwrap();
+        }
+        let withdraw = |id: &str, target: &str| {
+            let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(BOX));
+            let envelope = serde_json::json!({
+                "schema": 1, "id": id, "kind": "withdraw", "at": "2026-12-27T10:03:40Z",
+                "withdraws": target,
+            });
+            std::fs::write(dir.join(format!("{id}.json")), envelope.to_string()).unwrap();
+            crate::inbox::copy_box(&Name::new(BOX).unwrap()).unwrap();
+        };
+        withdraw("x-11111111", &read.id);
+        assert_eq!(answered(&read.id).0, "revoked");
+        assert_eq!(answered(&push.id).0, "granted");
+        assert!(
+            matches!(&grants()[..], [g] if !g.reads_only),
+            "{:?}",
+            grants()
+        );
+        let told = inbox_text(&home);
+        assert!(
+            told.contains(
+                "this box keeps the access to a/lib that write request 20261227-100000-2"
+            ),
+            "{told}"
+        );
+        assert!(!told.contains("gave its grant back"), "{told}");
+
+        withdraw("x-22222222", &push.id);
+        assert_eq!(answered(&push.id).0, "revoked");
+        assert_eq!(grants(), Vec::new());
+    }
+}
+
+/// **An approval skein stopped in the middle of is finished or taken back, never half**: with the grant
+/// on record and no answer, the request is granted what the grant gives, or, denied first, the grant
+/// ends with it and its token goes.
+///
+/// What would make it fail: the request left waiting over a grant that is served; a grant for reading
+/// told as one to push; or a denial that leaves the grant.
+#[test]
+fn an_approval_cut_short_before_its_answer_is_finished_or_ended() {
+    let (_lock, home, mut env) = fresh_home();
+    let _warden = crate::testutil::no_warden();
+    lib_is_served(&home, &mut env);
+    let cut_short = |id: &str, reads_only: Option<bool>| {
+        let r = ask(id, false);
+        decide_giving(&r, true, None, reads_only).unwrap();
+        std::fs::remove_file(decision_path(BOX, id).unwrap()).unwrap();
+        assert_eq!(answered(id).0, "pending", "the premise: no answer");
+        assert_eq!(grants().len(), 1, "the premise: a grant");
+        r
+    };
+    for (id, reads_only) in [("20261227-100000-1", false), ("20261227-100000-2", true)] {
+        cut_short(id, Some(reads_only));
+        assert_eq!(answer_from_grants().len(), 1);
+        assert_eq!(answered(id), ("granted".into(), reads_only));
+        assert_eq!(grants().len(), 1);
+        assert_eq!(answer_from_grants(), [], "once");
+        revoke(BOX, LIB).unwrap();
+    }
+
+    let denied = cut_short("20261227-100000-3", None);
+    refresh_tokens(BOX);
+    assert!(
+        has(&home).iter().any(|(f, _)| f == "a%2Flib"),
+        "the premise: its token"
+    );
+    decide(&denied, false, None).unwrap();
+    assert_eq!(answered(&denied.id).0, "denied");
+    assert_eq!(grants(), Vec::new(), "denied, and it may still push");
+    assert!(!has(&home).iter().any(|(f, _)| f == "a%2Flib"));
+}
+
 /// Everything in [`BOX`]'s inbox.
 fn inbox_text(home: &std::path::Path) -> String {
     let mut all = String::new();

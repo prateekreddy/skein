@@ -36,6 +36,9 @@ pub struct Grant {
     /// Which making of the box it was given to ([`super::declared::made`]). A box made later under
     /// the same name is another box, and this grant is not its.
     pub made: String,
+    /// The request it answers, so that a grant whose request has no answer on record yet, since skein
+    /// stopped between the two, is known for that request's. Empty for one from before this was kept.
+    pub request: String,
 }
 
 /// A grant as the file spells it: a grant to push at the top of its entry, and one for reading
@@ -66,6 +69,8 @@ struct GrantFields {
     expires: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     made: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    request: String,
 }
 
 /// The `made` at the top of an entry for reading only. No box is made at a time spelled so.
@@ -82,6 +87,7 @@ impl From<StoredGrant> for Grant {
             granted: f.granted,
             expires: f.expires,
             made: f.made,
+            request: f.request,
         }
     }
 }
@@ -94,6 +100,7 @@ impl From<Grant> for StoredGrant {
             granted: g.granted,
             expires: g.expires,
             made: g.made,
+            request: g.request,
         };
         match g.reads_only {
             false => StoredGrant {
