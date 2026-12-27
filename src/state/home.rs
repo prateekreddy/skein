@@ -202,6 +202,11 @@ pub fn repo(home: &Path, id: &str) -> PathBuf {
     repos_dir(home).join(id)
 }
 
+/// The receipt of the import that brought repo `id` here: `.skein-import/<id>/receipt.json`.
+pub fn import_receipt(home: &Path, id: &str) -> PathBuf {
+    imports(home).join(id).join("receipt.json")
+}
+
 /// Repo `id`'s mirror: `repos/<id>/mirror/`.
 pub fn repo_mirror(home: &Path, id: &str) -> PathBuf {
     repo(home, id).join("mirror")

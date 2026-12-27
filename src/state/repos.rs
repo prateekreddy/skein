@@ -331,6 +331,20 @@ pub fn read(home: &Path) -> Result<Vec<Repo>, String> {
     serde_json::from_str::<Vec<Repo>>(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
 }
 
+/// Whether the import that brought repo `id` here landed whole, by its receipt. Its whole type and its
+/// writer are `volume`'s; this is the one field read outside it, by what must know that nothing more
+/// of the repo is on its way. No receipt, or one that does not read, is no.
+pub fn import_landed(home: &Path, id: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Receipt {
+        complete: bool,
+    }
+    std::fs::read(super::home::import_receipt(home, id))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Receipt>(&text).ok())
+        .is_some_and(|receipt| receipt.complete)
+}
+
 /// Write the list whole, pretty and atomically, making the home if it is not there. Takes no lock:
 /// the caller holds the repo-list lock across its read and this write.
 pub fn write(home: &Path, repos: &[Repo]) -> Result<(), String> {

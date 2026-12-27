@@ -22,10 +22,11 @@ a start under way | deleted: - | made: - | server start: -
 a start under way, directory made | deleted: - | made: - | server start: -
 an empty directory | deleted: all | made: all | server start: -
 a failed first start | deleted: all | made: all | server start: -
-its settings | deleted: all | made: all but home/declared/{} | server start: -
-its launch spec | deleted: all | made: all but home/launch/{}.json | server start: -
+its settings | deleted: all | made: all but home/declared/{} | server start: its tokens
+its launch spec | deleted: all | made: all but home/launch/{}.json | server start: its tokens
 its repo moving away | deleted: all | made: all | server start: -
 its repo landing | deleted: all | made: all | server start: -
+its repo landed and removed since | deleted: all | made: all | server start: all
 the repo list unreadable | deleted: all | made: all | server start: -
 no box to be seen | deleted: all | made: all | server start: -
 no fleet root, a box placed | deleted: all | made: all | server start: -
@@ -36,6 +37,8 @@ the placements unreadable | deleted: - | made: - | server start: -
 /// There from the moment a box is asked for, and after a delete that could not remove them: each is
 /// a state of its own.
 const ASKED_FOR: [&str; 2] = ["home/declared/{}", "home/launch/{}.json"];
+
+const TOKENS: [&str; 2] = ["home/boxes/{}/git-tokens", "home/private/ghbroker/boxes/{}"];
 
 fn put(at: &Path, text: &str) {
     fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -124,8 +127,12 @@ const STATES: &[(&str, Arrange)] = &[
     }),
     ("its repo landing", |home, _| {
         repo_list(home, "[]");
-        let receipt = crate::state::home::imports(home).join("web/receipt.json");
-        put(&receipt, "{}");
+        put(&crate::state::home::import_receipt(home, "web"), "{}");
+    }),
+    ("its repo landed and removed since", |home, _| {
+        repo_list(home, "[]");
+        let receipt = crate::state::home::import_receipt(home, "web");
+        put(&receipt, "{\"complete\": true}");
     }),
     ("the repo list unreadable", |home, _| repo_list(home, "[{")),
     ("no box to be seen", |_, fleet| {
@@ -152,7 +159,8 @@ const WAYS: [(&str, Way); 3] = [
     ("server start", |_| super::sweep_departed_boxes().map(drop)),
 ];
 
-/// What `way` removes of a box in the state `arrange` makes: `all`, `-`, or all but what is named.
+/// What `way` removes of a box in the state `arrange` makes: `all`, `-`, `its tokens`, or all but
+/// what is named.
 fn removed(arrange: Arrange, way: Way) -> String {
     let dir = tempdir();
     let (home, fleet) = (dir.join("home"), dir.join("fleet"));
@@ -192,6 +200,9 @@ fn removed(arrange: Arrange, way: Way) -> String {
     match left.len() {
         0 => "all".into(),
         n if n == before.len() + 1 => "-".into(),
+        _ if (before.iter()).all(|(path, _)| TOKENS.contains(path) != left.contains(path)) => {
+            "its tokens".into()
+        }
         _ => format!("all but {}", left.join(" ")),
     }
 }

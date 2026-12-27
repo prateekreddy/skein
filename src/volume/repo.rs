@@ -568,7 +568,7 @@ impl Import {
         self.fleet.join(IMPORT_DIR).join(&self.id)
     }
     fn receipt(&self) -> PathBuf {
-        self.work_home().join("receipt.json")
+        crate::state::home::import_receipt(&self.home, &self.id)
     }
     /// Whether an earlier import here stopped part-way ([`Import::stands`]). A receipt that cannot
     /// be read counts: it does not say the import finished.

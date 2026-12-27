@@ -409,6 +409,7 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
             .iter()
             .position(|r| r.id == id)
             .ok_or_else(|| no_such_repo(id))?;
+        forget_landed_import(id);
         let removed = repos.remove(pos);
         let still: Vec<String> = repos.iter().filter_map(crate::gitgate::repo_slug).collect();
         Ok((removed, still))
@@ -424,6 +425,17 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
         }
     }
     Ok(removed)
+}
+
+/// Remove the receipt of the import that brought `id` here, which only says that the repo is here from
+/// that file. While `id` is still registered, so no import of it can have begun another. Left when it
+/// cannot go: what reads it once the repo is gone passes over a finished one.
+fn forget_landed_import(id: &str) {
+    let receipt = crate::state::home::import_receipt(&skein_home(), id);
+    if crate::state::repos::import_landed(&skein_home(), id) && fs::remove_file(&receipt).is_ok() {
+        // Empty now, unless a stage could not be cleared.
+        let _ = receipt.parent().map(fs::remove_dir);
+    }
 }
 
 /// How a person confirms removing a repo: by typing its id into the page, or by
@@ -1044,6 +1056,35 @@ mod tests {
         );
         let kept = load_repos().remove(0);
         assert!(kept.archived && kept.moving.is_some_and(|m| m.arrived));
+    }
+
+    /// **Removing a repo removes the receipt of the import that brought it, once that import is whole,
+    /// and no other repo's** (SKEIN-2145).
+    ///
+    /// What would make it fail: the receipt left; or one of an import still to finish, or of a repo
+    /// that stays, removed.
+    #[test]
+    fn a_removed_repo_takes_the_receipt_of_its_finished_import() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let ids = ["whole", "half", "stays"];
+        let row = |id: &str| Repo {
+            id: id.into(),
+            ..Default::default()
+        };
+        save_repos(&ids.map(row)).unwrap();
+        let receipt = |id: &str| crate::state::home::import_receipt(&home, id);
+        for id in ids {
+            fs::create_dir_all(receipt(id).parent().unwrap()).unwrap();
+            let whole = serde_json::json!({ "bundle": "b", "done": [], "complete": id != "half" });
+            fs::write(receipt(id), whole.to_string()).unwrap();
+        }
+        remove_repo("whole").unwrap();
+        remove_repo("half").unwrap();
+        assert!(!receipt("whole").parent().unwrap().exists());
+        assert!(receipt("half").exists() && receipt("stays").exists());
     }
 
     /// **Archiving takes the GitHub tokens out of every box of the repo, stopped, running or

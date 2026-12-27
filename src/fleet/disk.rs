@@ -471,6 +471,10 @@ pub(super) enum Presence {
     Gone,
     /// It is here, or on its way: what says so.
     Here(String),
+    /// Nothing of it is here but what a box is asked for with, its settings or its launch spec, and
+    /// no start of it was ever begun or its delete was cut off: the two look alike. Said to an
+    /// [`Asker::Look`] alone.
+    AskedFor,
     /// Nothing can be said, of this name or of any other: why.
     CannotTell(String),
 }
@@ -560,21 +564,24 @@ impl Registers {
                 "skein can see no boxes at all, so every box would read as gone".into(),
             );
         }
-        let asked_for = [
-            box_declared(name),
-            crate::repos::launch_spec_path(name),
+        let any = |paths: &[std::path::PathBuf]| {
+            !(paths.iter()).all(|at| matches!(at.try_exists(), Ok(false)))
+        };
+        let started = [
             crate::state::starts::starting(&skein_home(), name),
             crate::state::starts::step(&skein_home(), name),
             crate::state::starts::failure(&skein_home(), name),
         ];
-        if dir.is_some() || !(asked_for.iter()).all(|at| matches!(at.try_exists(), Ok(false))) {
-            return here("something of it is left that a box still to be made has too");
+        if dir.is_some() || any(&started) {
+            return here("a start of it was begun");
         }
+        let asked_for = [box_declared(name), crate::repos::launch_spec_path(name)];
         match repos_on_the_move() {
             Err(why) => Presence::CannotTell(why),
             Ok(ids) if ids.iter().any(|id| name.starts_with(&format!("{id}-"))) => {
                 here("its repo is moving")
             }
+            Ok(_) if any(&asked_for) => Presence::AskedFor,
             Ok(_) => Presence::Gone,
         }
     }
@@ -593,21 +600,23 @@ fn repos_on_the_move() -> Result<Vec<String>, String> {
     };
     let landing = (landing.iter())
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|id| !repos.iter().any(|repo| repo.id == *id));
+        .filter(|id| !repos.iter().any(|repo| repo.id == *id))
+        // One that landed whole, whose repo was removed since, brings nothing more.
+        .filter(|id| !crate::state::repos::import_landed(&skein_home(), id));
     let moving = |r: &&Repo| r.moving.is_some() || r.arrival.is_some();
     let moving = repos.iter().filter(moving).map(|repo| repo.id.clone());
     Ok(moving.chain(landing).collect())
 }
 
 /// **Whether box `name` is gone**: the one answer every remover asks, and each removes on
-/// [`Presence::Gone`] alone.
+/// [`Presence::Gone`] alone, but for the tokens of one [`Presence::AskedFor`] ([`forget_gone_box`]).
 ///
 /// A box is here while it has a directory with anything in it, stopped or not, a placement record in
 /// any sandbox, or a start running. **A register that cannot be read is no answer, for every name.**
 ///
-/// The rest is what only an [`Asker::Look`] has to ask. An empty directory, a decision of skein's, a
-/// launch spec or a failed start's record is all there is of a box admitted and not yet started, so
-/// for a look the box is here; so is one of a repo on the move ([`repos_on_the_move`]). And with no
+/// The rest is what only an [`Asker::Look`] has to ask. An empty directory or a failed start's record
+/// is all there may be of a box still being made, so for a look the box is here; so is one of a repo
+/// on the move ([`repos_on_the_move`]). One with settings or a launch spec alone was asked for. And with no
 /// box to be seen at all, or no fleet root, it cannot tell. The delete and the create hold the name,
 /// so to them these are an earlier box's leavings. Read as a box, `privileged` left by a delete would
 /// be a later box's (SKEIN-736), an empty directory would hold its name for good (SKEIN-1242), and a
@@ -697,12 +706,18 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 
 /// The paths that go when box `name` is gone, in the table's order ([`crate::state::belongs`]): what
 /// skein decided about it first, so nothing that will not go can leave `privileged` behind. Before a
-/// create, not what may have been chosen for the box being made ([`Deleted::Chosen`]).
-fn goes_with(name: &Name, asker: Asker) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+/// create, not what may have been chosen for the box being made ([`Deleted::Chosen`]). Its tokens
+/// alone when it is only `asked_for`: a start is given its own.
+fn goes_with(
+    name: &Name,
+    asker: Asker,
+    asked_for: bool,
+) -> impl Iterator<Item = std::path::PathBuf> + '_ {
     let root = std::path::PathBuf::from(fleet_root());
     belongs::of(belongs::Whose::Box)
         .filter(move |part| match part.on_delete {
-            Deleted::Goes => true,
+            Deleted::Goes => !asked_for || part.is_tokens(),
+            _ if asked_for => false,
             Deleted::Chosen(_) => asker != Asker::Create,
             _ => false,
         })
@@ -712,6 +727,8 @@ fn goes_with(name: &Name, asker: Asker) -> impl Iterator<Item = std::path::PathB
 /// What [`forget_gone_box`] did.
 #[derive(Default)]
 struct Forgotten {
+    /// Whether the box was only [`Presence::AskedFor`].
+    asked_for: bool,
     /// Each thing removed.
     gone: Vec<String>,
     /// Each path of the table that could not be, and why.
@@ -724,22 +741,26 @@ struct Forgotten {
 /// the table, its write grants, and that its owner put its finish aside in the Inbox (SKEIN-2103).
 /// Its conversation is kept, as its row says. The one act for every way a box goes: its delete, the
 /// making of another under its name, and the server's start. `Err`, and nothing removed, unless
-/// [`presence`] says it is gone.
+/// [`presence`] says it is gone; of one that is [`Presence::AskedFor`] its tokens go and the rest is
+/// left, since a person may have chosen it for a box still to be made.
 ///
 /// **The caller holds the box's start lock** (`state::locks::box_start`), as every start, delete and
 /// create of the name does, so what is found gone here cannot be on its way before this is done.
 ///
 /// Each is tried though another failed. A link is removed and not followed.
 fn forget_gone_box(name: &Name, asker: Asker) -> Result<Forgotten, String> {
-    let kept = match presence(name, asker) {
-        Presence::Gone => None,
-        Presence::Here(why) | Presence::CannotTell(why) => Some(why),
+    let asked_for = match presence(name, asker) {
+        Presence::Gone => false,
+        Presence::AskedFor => true,
+        Presence::Here(why) | Presence::CannotTell(why) => {
+            return Err(format!("{why}. What skein keeps for {name} is left alone"))
+        }
     };
-    if let Some(why) = kept {
-        return Err(format!("{why}. What skein keeps for {name} is left alone"));
-    }
-    let mut done = Forgotten::default();
-    for at in goes_with(name, asker) {
+    let mut done = Forgotten {
+        asked_for,
+        ..Default::default()
+    };
+    for at in goes_with(name, asker, asked_for) {
         let removed = std::fs::symlink_metadata(&at).and_then(|meta| match meta.is_dir() {
             true => std::fs::remove_dir_all(&at),
             false => std::fs::remove_file(&at),
@@ -749,6 +770,9 @@ fn forget_gone_box(name: &Name, asker: Asker) -> Result<Forgotten, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => (done.stuck).push(format!("{} could not be removed: {e}", at.display())),
         }
+    }
+    if asked_for {
+        return Ok(done);
     }
     let grants = crate::state::access::grants_path(&skein_home());
     match crate::state::access::remove_grants(&grants, |given_to| given_to == name.as_str()) {
@@ -1383,7 +1407,7 @@ pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
     let state = crate::state::boxes::root(&crate::config::skein_home());
     use std::os::unix::fs::MetadataExt;
     let on_disk = std::fs::metadata(&state).map(|m| m.dev()).ok();
-    let mut departed: Vec<DepartedRecord> = departed_record_dirs()?
+    let mut departed: Vec<DepartedRecord> = departed_record_dirs(false)?
         .into_iter()
         .map(|(name, dir)| DepartedRecord {
             bytes: tree_bytes(&dir, on_disk),
@@ -1395,8 +1419,9 @@ pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
     Ok(departed)
 }
 
-/// The record of every box a look finds gone ([`presence`]), by name and directory.
-fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
+/// The record of every box a look finds gone ([`presence`]), by name and directory; with
+/// `asked_for`, of every one that is only [`Presence::AskedFor`] too.
+fn departed_record_dirs(asked_for: bool) -> Result<Vec<(String, std::path::PathBuf)>, String> {
     let state = crate::state::boxes::root(&crate::config::skein_home());
     let entries = match std::fs::read_dir(&state) {
         Ok(entries) => entries,
@@ -1411,17 +1436,21 @@ fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
     for name in names {
         match presence(&name, Asker::Look) {
             Presence::Gone => departed.push((name.to_string(), state.join(name.as_str()))),
-            Presence::Here(_) => {}
+            Presence::AskedFor if asked_for => {
+                departed.push((name.to_string(), state.join(name.as_str())))
+            }
+            Presence::Here(_) | Presence::AskedFor => {}
             Presence::CannotTell(why) => return Err(why),
         }
     }
     Ok(departed)
 }
 
-/// The name of every box that is gone and still has a record, as [`departed_record_dirs`] decides it,
-/// for the server's start to queue the tracker tokens they left (`tracking::queue_departed_tokens`).
+/// The name of every box that is gone, or only asked for, and still has a record, as
+/// [`departed_record_dirs`] decides it, for the server's start to queue the tracker tokens they left
+/// (`tracking::queue_departed_tokens`). A box is given one only while it runs.
 pub fn departed_box_names() -> Result<Vec<String>, String> {
-    let mut names: Vec<String> = departed_record_dirs()?
+    let mut names: Vec<String> = departed_record_dirs(true)?
         .into_iter()
         .map(|(n, _)| n)
         .collect();
@@ -1472,7 +1501,7 @@ pub fn sweep_departed_boxes() -> Result<Vec<String>, String> {
     let (names, mut said) = names_with_something_left();
     for name in names {
         match presence(&name, Asker::Look) {
-            Presence::Gone => {}
+            Presence::Gone | Presence::AskedFor => {}
             Presence::Here(_) => continue,
             Presence::CannotTell(why) => return Err(why),
         }
@@ -1484,9 +1513,15 @@ pub fn sweep_departed_boxes() -> Result<Vec<String>, String> {
         };
         match done {
             Ok(done) => {
-                said.extend((done.gone.iter()).map(|it| format!("{name} is gone: removed {it}")));
+                let what = match done.asked_for {
+                    true => {
+                        "has settings and no box, and they are left in case it is still to be made"
+                    }
+                    false => "is gone",
+                };
+                said.extend((done.gone.iter()).map(|it| format!("{name} {what}: removed {it}")));
                 said.extend((done.stuck.iter().chain(&done.trouble)).map(|why| {
-                    format!("{name} is gone, and {why}; it is tried again at the next start")
+                    format!("{name} {what}, and {why}; it is tried again at the next start")
                 }));
             }
             Err(why) => said.push(why),

@@ -261,6 +261,11 @@ impl Part {
         self
     }
 
+    /// Whether it is the box's tokens.
+    pub fn is_tokens(&self) -> bool {
+        self.with_fleet == TOKENS
+    }
+
     pub fn in_home(&self) -> bool {
         self.path.starts_with("home/")
     }
@@ -422,8 +427,13 @@ mod tests {
             );
         }
         // The directory the rows of `boxes/<box>/` are in; and a copy of a box somebody saved,
-        // whose name is the save's and which nothing but its own restore removes.
-        named.extend(paths![boxes::of_box("n"), boxes::archive("n", "run")]);
+        // whose name is the save's and which nothing but its own restore removes; and what the
+        // home's row of `.skein-import` has in it, which goes as its repo is removed.
+        named.extend(paths![
+            boxes::of_box("n"),
+            boxes::archive("n", "run"),
+            home::import_receipt("n"),
+        ]);
         let mut named: Vec<String> = named.into_iter().map(|(f, _)| f.to_string()).collect();
         named.sort();
         assert_eq!(

@@ -75,6 +75,10 @@ pub fn rules(home: &Path) -> Lock {
 
 /// The locks of the home's per-box writers and of every store's settings, where no box can reach
 /// them: `locks/`.
+///
+/// **A box's lock files stay when it is gone.** They are empty, and removing one that somebody waits on
+/// would give one lock two holders: the waiter gets the removed file's, and the next to ask makes the
+/// file again and gets that one's.
 fn per_box(home: &Path) -> PathBuf {
     home.join("locks")
 }
