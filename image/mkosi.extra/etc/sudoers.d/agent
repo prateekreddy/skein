@@ -29,11 +29,12 @@ Cmnd_Alias SKEIN_CGROUPS = \
     /usr/bin/sh ^-c printf '%s\\n' "\$1" > "\$2" _ ([0-9]+|max)( [0-9]+)? /sys/fs/cgroup/skein(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$
 
 # The package install every caller runs (src/package-install.sh, and its copy in bootstrap.sh):
-# the lock it waits on, the index, and packages by name, which cannot start with `-` (an option)
-# or hold a `/` (a path, or a release).
+# the lock it waits on, the index, what an install that was cut off left to finish, and packages by
+# name, which cannot start with `-` (an option) or hold a `/` (a path, or a release).
 Cmnd_Alias SKEIN_APT = \
     /usr/bin/fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock, \
     /usr/bin/apt-get update -qq, \
+    /usr/bin/dpkg --configure -a, \
     /usr/bin/apt-get ^install -y -qq [A-Za-z0-9_+][A-Za-z0-9_.+-]*( [A-Za-z0-9_+][A-Za-z0-9_.+-]*)*$
 
 agent ALL=(root) CWD=/sys/fs/cgroup NOPASSWD: SKEIN_CGROUPS

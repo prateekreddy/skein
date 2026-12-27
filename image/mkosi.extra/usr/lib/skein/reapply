@@ -19,6 +19,8 @@ done
 
 if [ -n "$missing" ]; then
   echo "skein-reapply: installing again what this fleet had before its image was updated:$missing"
+  # What a re-apply cut off part way left, until which apt refuses every install.
+  dpkg --configure -a || true
   apt-get update -q || echo "skein-reapply: apt-get update failed; trying with the lists the apt volume kept" >&2
   # shellcheck disable=SC2086
   if ! apt-get install -y -q $missing; then

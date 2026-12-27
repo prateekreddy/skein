@@ -290,9 +290,12 @@ skein_apt_install() {
   _skein_rc=$?
   # A timeout is not retried: the same mirror gets the same time again and the caller's own
   # deadline runs out first. Anything else, the lock race above most of all, gets one more install.
-  # The index is already fetched, so it is not fetched again.
+  # The index is already fetched, so it is not fetched again. dpkg is asked first to finish what an
+  # install cut off part way (a power cut) left: apt refuses every install until it has, and it does
+  # nothing where there is nothing to finish.
   [ "$_skein_rc" -eq 124 ] && return 124
   sleep 5
+  _skein_bounded 55 sudo -n dpkg --configure -a >>"$_skein_log" 2>&1
   _skein_bounded 180 sudo -n apt-get install -y -qq "$@" >>"$_skein_log" 2>&1
 }
 
@@ -306,7 +309,7 @@ skein_apt_install() {
 # whole timeout before failing.
 #
 # The numbers are set by the tightest deadline around them, not by the slowest mirror: at worst
-# 120 waiting + 120 + 180 + 5 + 180 = 605s of apt, and the fleet's launch runs npm after it inside
+# 120 waiting + 120 + 180 + 5 + 55 + 180 = 660s of apt, and the fleet's launch runs npm after it inside
 # one 900s `sbx exec`, so npm has 240 of what is left. Longer bounds here are a deadline that fires
 # on the caller's side instead, where it says nothing about apt.
 
