@@ -108,26 +108,36 @@ pub fn memory_plan() -> Option<MemoryPlan> {
 /// half gets skein's own share instead, as if the setting were empty, and [`box_memory_problem`]
 /// says why: the settings refuse to save one, a start says so, and "apply now" applies nothing.
 ///
+/// **`high` is never above `max`**, where it would never act and the box would be killed without
+/// being slowed first: with the cap alone set it keeps the same distance below it as skein's own
+/// shares have, and a throttle set above the cap acts at the cap.
+///
 /// **One that does parse is written as whole `M`, never as it was typed** (SKEIN-2090): `26gi` and
 /// `26 g` are sizes here, and the kernel answers either with "Invalid argument".
 pub fn box_limits() -> String {
     let config = load_config();
     let share = memory_plan().map(|plan| plan.boxes);
-    let pick = |explicit: &str, fraction: u64| -> Option<String> {
-        if let Some(mib) = parse_mib(explicit).filter(|mib| *mib > 0) {
-            return Some(format!("{mib}M"));
-        }
-        share.map(|boxes| format!("{}M", (boxes * fraction / 100).max(512)))
-    };
+    let set = |value: &str| parse_mib(value).filter(|mib| *mib > 0);
+    let of_share = |percent: u64| share.map(|boxes| (boxes * percent / 100).max(512));
+    let cap = set(&config.box_memory_max);
+    let max = cap.or(of_share(70));
+    let high = set(&config.box_memory_high)
+        .or_else(|| Some(of_share(55)?.min(cap.map_or(u64::MAX, |cap| cap * 55 / 70))))
+        .map(|high| high.min(max.unwrap_or(u64::MAX)));
     let mut parts = Vec::new();
-    if let Some(max) = pick(&config.box_memory_max, 70) {
-        parts.push(format!("max={max}"));
+    if let Some(max) = max {
+        parts.push(format!("max={max}M"));
     }
-    if let Some(high) = pick(&config.box_memory_high, 55) {
-        parts.push(format!("high={high}"));
+    if let Some(high) = high {
+        parts.push(format!("high={high}M"));
     }
     parts.push("pids=8192".to_string());
     parts.join(",")
+}
+
+/// Whether the per-box throttle `high` is above the cap `max`, both of them sizes that were set.
+pub fn throttle_is_above(max: &str, high: &str) -> bool {
+    matches!((parse_mib(max), parse_mib(high)), (Some(max), Some(high)) if max > 0 && high > max)
 }
 
 /// Is `value` a size skein can read and the kernel can be handed: a whole number with `g`, `m` or
@@ -387,8 +397,9 @@ pub struct Pressure {
     pub throttled_per_min: f64,
     /// The same for containers alone — which is a runaway container rather than a busy fleet.
     pub containers_throttled_per_min: f64,
-    /// Anything the kernel killed for memory, anywhere in the VM, since the last reading. Not a
-    /// rate: one is already too many, and the number is what says how bad it got.
+    /// Anything the kernel killed for memory, anywhere in the VM, in the last hour that skein saw
+    /// ([`KILL_SAID_FOR`]). Not a rate: one is already too many, and the number is what says how bad
+    /// it got.
     pub killed: u64,
     /// How many times the watchdog has had to restart the Docker daemon.
     pub docker_restarts: u64,
@@ -399,6 +410,27 @@ pub struct Pressure {
 /// The previous reading, so a rate can be worked out from the next one.
 static LAST_PRESSURE: std::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>> =
     std::sync::Mutex::new(None);
+
+/// How long a kill is said for: as long as the note a box is given of its own
+/// ([`crate::resource_signal::OOM_NOTE_FOR`]). Readings are seconds apart, so said until the next one
+/// it would come and go unread.
+const KILL_SAID_FOR: Duration = crate::resource_signal::OOM_NOTE_FOR;
+
+/// The kills each reading found, and when.
+static KILLS: std::sync::Mutex<Vec<(std::time::Instant, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Keep `killed`, found at `now`, and count what was found within [`KILL_SAID_FOR`] of it.
+fn killed_lately(
+    kills: &mut Vec<(std::time::Instant, u64)>,
+    now: std::time::Instant,
+    killed: u64,
+) -> u64 {
+    if killed > 0 {
+        kills.push((now, killed));
+    }
+    kills.retain(|(at, _)| now.duration_since(*at) < KILL_SAID_FOR);
+    kills.iter().map(|(_, n)| n).sum()
+}
 
 /// How hard the fleet is being squeezed.
 ///
@@ -415,12 +447,15 @@ pub fn pressure() -> Pressure {
         &containers_cgroup_rel(),
     );
     let mut held = LAST_PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
-    let out = rate_between(
+    let mut out = rate_between(
         held.as_ref()
             .map(|(when, before)| (when.elapsed(), before.clone())),
         &now,
     );
-    *held = Some((std::time::Instant::now(), now));
+    let at = std::time::Instant::now();
+    *held = Some((at, now));
+    let mut kills = KILLS.lock().unwrap_or_else(|e| e.into_inner());
+    out.killed = killed_lately(&mut kills, at, out.killed);
     out
 }
 
@@ -920,7 +955,17 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
-        assert!(box_limits().contains("max=4096M"), "{}", box_limits());
+        // The throttle goes below it: 55/70 of 4096.
+        assert_eq!(box_limits(), "max=4096M,high=3218M,pids=8192");
+        // A throttle stored above the cap acts at the cap.
+        save_config(&Config {
+            fleet_memory: "26g".into(),
+            box_memory_max: "4g".into(),
+            box_memory_high: "8g".into(),
+            ..Config::default()
+        })
+        .unwrap();
+        assert_eq!(box_limits(), "max=4096M,high=4096M,pids=8192");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -1230,6 +1275,23 @@ mod tests {
             killed.killed, 4,
             "the same kill was counted once per cgroup that contains it"
         );
+    }
+
+    /// **A kill is still said by the readings after the one that found it, for an hour**
+    /// (SKEIN-2170). What makes it fail: `killed_lately` answering only what this reading found.
+    #[test]
+    fn a_kill_is_said_for_an_hour_and_not_for_one_reading() {
+        let start = std::time::Instant::now();
+        let mut kills = Vec::new();
+        let mut at = |secs: u64, killed: u64| {
+            killed_lately(&mut kills, start + Duration::from_secs(secs), killed)
+        };
+        assert_eq!(at(0, 0), 0);
+        assert_eq!(at(2, 1), 1);
+        assert_eq!(at(4, 0), 1, "gone at the next reading");
+        assert_eq!(at(1800, 2), 3);
+        assert_eq!(at(3700, 0), 2, "the first is over an hour old");
+        assert_eq!(at(5500, 0), 0, "never cleared");
     }
 
     /// A runaway container throttles itself instead of every box.
