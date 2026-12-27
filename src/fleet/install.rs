@@ -1384,7 +1384,7 @@ mod tests {
             crate::testutil::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
         };
         let good = good_cargo(&log, &root.join(".skein/src"));
-        crate::testutil::write_executable(&own.join("cargo"), good);
+        crate::testutil::write_executable(own.join("cargo"), good);
         // What rustup's own shim does: answers from its toolchain, and fails with none there.
         write(
             own.join("rustc"),

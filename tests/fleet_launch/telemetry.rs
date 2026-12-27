@@ -119,7 +119,7 @@ fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
         if let Some(body) = before {
             fs::write(home.join(".claude/settings.json"), body).unwrap();
         }
-        let said = run_telemetry_block(&home, *setting);
+        let said = run_telemetry_block(&home, setting);
         let after_text = fs::read_to_string(home.join(".claude/settings.json")).ok();
         let was: Option<serde_json::Value> = before.and_then(|b| serde_json::from_str(b).ok());
         let extendable = match &was {
