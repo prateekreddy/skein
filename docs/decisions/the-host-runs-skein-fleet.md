@@ -89,11 +89,27 @@ answers to the VM's design, which he keeps outside this repository.
   sandbox's skein could not read before it changes anything. The volume has one owner throughout,
   the VM until that claim and the sandbox after it, and the claim checks that the VM stopped its
   boxes for this very backup. A kill at any step leaves `.skein-move/back.request`, and the rerun
-  finishes from where it stopped. The sandbox is then started detached, which is how it stays up
+  finishes from where it stopped. The request goes before the sandbox's last start, and a rerun
+  after that gives the line that starts it. The sandbox is then started detached, which is how it stays up
   and gets its cockpit back. The VM's service is disabled, so it does not boot at the
   next login, and a later `skein-fleet migrate` enables it again. Nothing deletes the set-aside
   copies by itself: the closing lines say how much space they take and that they still hold the
   boxes' own logins, which a move never carries, so a person knows why to delete them.
+
+- *A move that was cut short goes on from its backup, for as long as that is the last word*
+  (SKEIN-2154). The fleet that wrote it names it in `~/.skein/moving-out.json` and starts no box
+  while that is there, so a backup named there holds all the work, and `skein-fleet migrate`, or
+  `--back`, run again uses it. Where the move was called off, which is that file deleted, boxes may
+  have run, and another is written. At every step the fleet the volume names has every box whole:
+  the one it comes from until the claim, the other after it. A receive on the shared volume that
+  finds an earlier move's boxes in its way, half placed or gone back from, sets them aside as the
+  move back does (`src/volume/receive.rs`).
+
+- *A release runs only in its own jail* (SKEIN-2154). An update puts the new release's jail and
+  AppArmor profiles in place before it changes the link, and a computer that restarts between the
+  two would start the old release in them. So a start after an update or a rollback that was cut
+  short compares them, and where they are not the release's it starts nothing and gives the two
+  commands that mend it.
 
 **Rules out.**
 
@@ -120,7 +136,8 @@ answers to the VM's design, which he keeps outside this repository.
 - `.github/workflows/install.yml`, job `documents`: on a fresh runner, the commands README.md and
   docs/operating.md give for the VM, read out of them by `krunboot/ci/docs.py` and run in their order,
   from the install to `uninstall --delete-data`.
-- `krunboot/tests/skein_fleet.rs`: who has the port, in each order of starts, against stand-ins.
+- `krunboot/tests/skein_fleet.rs`, against stand-ins: who has the port, in each order of starts; and
+  every command cut short before and after each of its steps, and run again.
 - `.github/workflows/fleet-macos.yml`, job `macos`: `skein-fleet sign` gives `skein-krun` exactly
   the one entitlement. The macOS install itself is not run anywhere yet: hosted Mac runners have no
   nested virtualisation, so it waits for the Mac trial.

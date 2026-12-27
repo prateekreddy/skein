@@ -716,6 +716,82 @@ fn a_move_back_brings_the_vms_work_and_sets_the_old_copies_aside() {
     );
 }
 
+/// **A move given up half way does not stand in the way of the next** (SKEIN-2154), nor does one the
+/// fleet has gone back from: what the earlier one placed is set aside, and what arrives is the work
+/// done since.
+///
+/// Fails if a receipt of another backup stops the receive on a volume both fleets share (drop the
+/// `filter` in `migrate_receive_here`), or if what it placed is taken for what arrives now.
+#[test]
+fn a_move_after_one_that_was_given_up_or_undone_brings_the_later_work() {
+    if !usable() {
+        return;
+    }
+    let mv = Move::new("again");
+    let notes = "web-main/tree/notes.txt";
+    let asides = || fs::read_dir(mv.new_fleet.join(".skein/set-aside")).map_or(0, |d| d.count());
+    let path = |name: &str| mv.base.join("out").join(name).display().to_string();
+    let seen_by = |now: &Path| {
+        let was = [&mv.old_home, &mv.new_home].into_iter().find(|h| *h != now);
+        fs::create_dir_all(now.parent().unwrap()).unwrap();
+        fs::rename(was.unwrap(), now).unwrap();
+    };
+
+    // Cut off before the backup's end, so every unit is in place and none is known to be all.
+    mv.send();
+    let whole = fs::read(mv.bundle()).unwrap();
+    fs::write(path("cut.bundle"), &whole[..whole.len() - 10]).unwrap();
+    seen_by(&mv.new_home);
+    let cut = mv.new_fleet_runs(&["migrate", "receive", &path("cut.bundle"), "--here"]);
+    assert!(said(&cut).contains("is incomplete"), "{}", said(&cut));
+    assert!(mv.new_fleet.join(notes).exists());
+
+    // Called off, worked on, and moved again.
+    seen_by(&mv.old_home);
+    fs::remove_file(mv.old_home.join("moving-out.json")).unwrap();
+    write(&mv.old_fleet.join(notes), "after the first try\n");
+    Move::must(
+        mv.old(&["migrate", "send", &path("second.bundle"), "--stop"]),
+        "the second send",
+    );
+    seen_by(&mv.new_home);
+    let received = Move::must(
+        mv.new_fleet_runs(&["migrate", "receive", &path("second.bundle"), "--here"]),
+        "the second receive",
+    );
+    assert!(received.contains("set aside in"), "{received}");
+    mv.claim(&mv.old_fleet_id());
+    let has = |fleet: &Path| fs::read_to_string(fleet.join(notes)).unwrap();
+    assert_eq!(has(&mv.new_fleet), "after the first try\n");
+    assert_eq!(asides(), 1);
+
+    // Back, worked on there, and over again.
+    let new_id = fs::read_to_string(mv.new_fleet.join(".skein/fleet-id")).unwrap();
+    Move::must(
+        mv.new_fleet_runs(&["migrate", "send", &path("back.bundle"), "--stop"]),
+        "the send back",
+    );
+    seen_by(&mv.old_home);
+    Move::must(
+        mv.old(&["migrate", "receive", &path("back.bundle"), "--here"]),
+        "the receive back",
+    );
+    mv.claim_on_old(new_id.trim());
+    write(&mv.old_fleet.join(notes), "after coming back\n");
+    Move::must(
+        mv.old(&["migrate", "send", &path("third.bundle"), "--stop"]),
+        "the third send",
+    );
+    seen_by(&mv.new_home);
+    Move::must(
+        mv.new_fleet_runs(&["migrate", "receive", &path("third.bundle"), "--here"]),
+        "the third receive",
+    );
+    mv.claim(&mv.old_fleet_id());
+    assert_eq!(has(&mv.new_fleet), "after coming back\n");
+    assert_eq!(asides(), 2);
+}
+
 impl Move {
     /// The whole move, from the old fleet's stop to the new one's claim. Answers the old one's id.
     fn moves(&self) -> String {
