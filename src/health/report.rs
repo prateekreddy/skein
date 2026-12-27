@@ -869,6 +869,10 @@ mod tests {
     /// order of the rows it was given.
     #[test]
     fn the_same_faults_read_the_same_whatever_the_boards_order() {
+        // The step for a misfiled signal names the folder it is in, under the fleet's root.
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet");
         let said = |names: [&str; 2]| {
             let row = |name: &str, hook_health: &str| crate::board::BoxView {
                 name: name.into(),
@@ -1064,6 +1068,10 @@ mod tests {
     /// the check it belongs to, or if a box with nothing wrong puts anything there.
     #[test]
     fn a_dark_misfiled_or_uncapped_box_is_said_on_its_check_with_the_step_that_clears_it() {
+        // The step for a misfiled signal names the folder it is in, under the fleet's root.
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet");
         let row = |name: &str, hook: &str, ceiling: &str| crate::board::BoxView {
             name: name.into(),
             hook_health: hook.into(),
