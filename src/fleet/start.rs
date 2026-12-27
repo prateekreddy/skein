@@ -227,8 +227,7 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
 ///
 /// The codebase already had the rule and applied it one layer down: the agent client asked for
 /// `timeout + 5s` because "a socket deadline that fired first would turn its answer into silence".
-/// This is the same rule, at the layer above, and `tools/provision-budget-check.py` keeps the two in
-/// step by reading the script.
+/// This is the same rule, at the layer above.
 pub(crate) const PROVISION_BUDGET: Duration = Duration::from_secs(900);
 
 /// How much longer the agent launch waits than provisioning is allowed to take.

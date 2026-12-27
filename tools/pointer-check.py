@@ -31,6 +31,8 @@ import os
 import re
 import sys
 
+from rustcut import split_tests
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -119,10 +121,9 @@ def readable(rel):
         body = re.sub(r"<!--[\s\S]*?-->", "", body)
     hashed = rel.endswith(".sh") or "." not in os.path.basename(rel)
     comment = re.compile(r"^\s*#") if hashed else re.compile(r"^\s*(//|\*|/\*)")
-    lines = body.split("\n")
-    if rel.endswith(".rs") and "#[cfg(test)]" in [l.strip() for l in lines]:
-        lines = lines[: [l.strip() for l in lines].index("#[cfg(test)]")]
-    text = "\n".join(l for l in lines if not comment.match(l))
+    if rel.endswith(".rs"):
+        body = split_tests(body)[0]
+    text = "\n".join(l for l in body.split("\n") if not comment.match(l))
     return re.sub(r"\\\n\s*", "", text) if rel.endswith(".rs") else text
 
 

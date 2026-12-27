@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every command skein tells somebody to run is a command skein has.
 
-A backticked `skein <verb>` anywhere under `src/` is somebody being told what to type: a fault's
+A backticked `skein <verb>` anywhere under `src/`, in `cockpit/src` or in `bootstrap.sh` is somebody being told what to type: a fault's
 fix, a refusal, an error, or a comment a contributor follows. For three faults that line was
 `skein restart <box>` while `skein restart` was not a verb, and the CLI answered
 `unknown command "restart" (try: skein help)`. A line that does not run reads as skein being broken
@@ -62,13 +62,31 @@ def verbs():
 def told():
     for top, _, files in os.walk(os.path.join(ROOT, "src")):
         for name in sorted(files):
-            if not name.endswith(".rs"):
-                continue
-            path = os.path.join(top, name)
-            with open(path, encoding="utf-8") as f:
-                for n, line in enumerate(f, 1):
-                    for verb in TOLD.findall(line):
-                        yield verb, f"{os.path.relpath(path, ROOT)}:{n}"
+            yield from told_in(os.path.join(top, name))
+    for top, _, files in os.walk(os.path.join(ROOT, "cockpit/src")):
+        for name in sorted(files):
+            yield from told_in(os.path.join(top, name))
+    yield from told_in(os.path.join(ROOT, "bootstrap.sh"))
+
+
+# The page's parts, the plugin and the shell scripts, less what is built from them.
+BUILT = ("src/web/vendor/", "src/web/next.html")
+SPEAKS = re.compile(r"(\.(rs|js|mjs|ts|sh|py)|/bin/[^./]+)$")
+COMMENT = re.compile(r"\s*(//|\*|/\*)")
+
+
+def told_in(path):
+    rel = os.path.relpath(path, ROOT)
+    if rel.startswith(BUILT) or not SPEAKS.search(rel):
+        return
+    # In JavaScript a bare backtick opens a string, whose first word may be "skein": only an escaped
+    # one, or one in a comment, is a command's.
+    script = rel.endswith((".js", ".mjs", ".ts"))
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            for m in TOLD.finditer(line):
+                if not script or COMMENT.match(line) or line[: m.start()].endswith("\\"):
+                    yield m.group(1), f"{rel}:{n}"
 
 
 def main():
@@ -91,7 +109,7 @@ def main():
             "dispatch, or say something a person can actually type:\n  " + "\n  ".join(wrong)
         )
         return 1
-    print(f"verb-check: {len(lines)} commands named under src/, every one a verb the CLI has")
+    print(f"verb-check: {len(lines)} commands named, every one a verb the CLI has")
     return 0
 
 
