@@ -92,8 +92,10 @@
 
 use crate::util::{fnv1a_bytes, FNV_OFFSET};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod counterfactual;
@@ -645,7 +647,8 @@ impl UsageReport {
             bytes_read: self.bytes_read,
             read_at: self.read_at.clone(),
         };
-        let mut out = summarise(self.cells.clone(), scan, &period);
+        let cells = self.cells.iter().filter(|c| period.holds(&c.day));
+        let mut out = summarise(cells.cloned().collect(), scan, &period);
         out.fresh = self.fresh;
         out.age_secs = self.age_secs;
         out
@@ -659,9 +662,11 @@ impl UsageReport {
 struct Turn {
     /// `(message.id, requestId)`, hashed. See [`dedup_key`].
     key: u64,
-    model: String,
+    /// Shared, as `day` is: a box's turns are all held at once while they are counted, there are
+    /// hundreds of thousands of them, and they name a handful of models and a few hundred days.
+    model: Rc<str>,
     /// `YYYY-MM-DD`, UTC.
-    day: String,
+    day: Rc<str>,
     tokens: Tokens,
     /// The session this turn was spent in, [`session_key`] of its transcript's path; 0 until the
     /// caller that knows the path sets it.
@@ -812,8 +817,8 @@ fn turn_of(v: &serde_json::Value, notes: &mut Notes) -> Option<Turn> {
     let request_id = v.get("requestId").and_then(|i| i.as_str()).unwrap_or("");
     Some(Turn {
         key: dedup_key(message_id, request_id),
-        model: model.to_string(),
-        day,
+        model: model.into(),
+        day: day.into(),
         tokens,
         session: 0,
     })
@@ -907,7 +912,6 @@ impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
     /// `cap` is the longest line held: [`LINE_CAP`] everywhere but a test, which passes a small
     /// one so that a file several times its size takes kilobytes to write rather than 64 MiB.
     pub(crate) fn open(root: &Path, path: &Path, cap: usize) -> std::io::Result<Self> {
-        use std::io::Read;
         crate::boxfile::between("reading", path);
         let (file, meta) = crate::boxfile::open(path)?;
         let file = crate::boxfile::inside(root, file)?;
@@ -945,7 +949,6 @@ impl<R: std::io::BufRead> Lines<R> {
 
     /// Read lines into `buf` until one is worth returning, and say which bytes of it are.
     fn fill(&mut self, notes: &mut Notes) -> std::io::Result<Option<std::ops::Range<usize>>> {
-        use std::io::{BufRead, Read};
         loop {
             self.buf.clear();
             let read = (&mut self.reader)
@@ -1026,9 +1029,10 @@ fn merge_turn(into: &mut HashMap<u64, Turn>, turn: Turn, notes: &mut Notes) {
 /// The fields, in order: key, model index, day index, input, output, cache_read, cache_write,
 /// cache_write_5m, cache_write_1h.
 ///
-/// A tuple rather than a struct with named fields, and the model and day **interned** across the
-/// whole file rather than spelled per row: there is one of these per distinct request — 182,131 on
-/// this fleet — and field names repeated 182,131 times were most of the file before they went.
+/// A tuple rather than a struct with named fields, and the model and day **interned** in the
+/// transcript's [`FileDigest`] rather than spelled per row: there is one of these per distinct
+/// request — 182,131 on this fleet — and field names repeated 182,131 times were most of the file
+/// before they went.
 type DigestRow = (u64, u32, u32, u64, u64, u64, u64, u64, u64);
 
 /// One transcript's parsed turns, and the fingerprint that says whether they are still current.
@@ -1057,27 +1061,133 @@ type DigestRow = (u64, u32, u32, u64, u64, u64, u64, u64, u64);
 /// A transcript kept for years costs a `stat` at each refresh and is not opened again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FileDigest {
+    /// The box, and the transcript's path: what the lines of the store are sorted by.
+    name: String,
+    path: String,
     len: u64,
     mtime_ns: u128,
+    models: Vec<String>,
+    days: Vec<String>,
     rows: Vec<DigestRow>,
     notes: Notes,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Cache {
+impl FileDigest {
+    /// Read the transcript at `path` and keep its counts.
+    fn read(projects: &Path, path: &Path, name: &str, key: String, len: u64, mtime: u128) -> Self {
+        let mut digest = FileDigest {
+            name: name.to_string(),
+            path: key,
+            len,
+            mtime_ns: mtime,
+            models: Vec::new(),
+            days: Vec::new(),
+            rows: Vec::new(),
+            notes: Notes::default(),
+        };
+        let index = |of: &mut Vec<String>, what: &str| {
+            let at = of.iter().position(|o| o == what).unwrap_or_else(|| {
+                of.push(what.to_string());
+                of.len() - 1
+            });
+            at as u32
+        };
+        for t in scan_file(projects, path, LINE_CAP, &mut digest.notes) {
+            digest.rows.push((
+                t.key,
+                index(&mut digest.models, &t.model),
+                index(&mut digest.days, &t.day),
+                t.tokens.input,
+                t.tokens.output,
+                t.tokens.cache_read,
+                t.tokens.cache_write,
+                t.tokens.cache_write_5m,
+                t.tokens.cache_write_1h,
+            ));
+        }
+        digest
+    }
+}
+
+/// The first line of the digest store.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DigestHeader {
     /// Bumped when the parse changes meaning, which throws every digest away rather than mixing two
     /// readings of the same bytes.
     version: u32,
-    read_at_unix: u64,
-    models: Vec<String>,
-    days: Vec<String>,
-    /// Keyed by box name, then by the transcript's path.
-    files: BTreeMap<String, BTreeMap<String, FileDigest>>,
+}
+
+/// The digest store as the last [`refresh`] left it, read one transcript at a time.
+///
+/// **Never held whole** (SKEIN-2179). It is [`DigestHeader`] and then one [`FileDigest`] a line,
+/// sorted by box and then by path, and a refresh walks the transcripts in that same order, so the
+/// digest it wants next is the next line. Held whole, the store and what was built from it were
+/// about 1 kB of memory for every request the fleet ever made, freed at the end of each refresh and
+/// not given back to the system by the allocator: 240 MB of a server that was using 2 MB.
+#[derive(Default)]
+struct Digests {
+    /// `None` at the end, and from the first line that is not a digest: what follows it is read
+    /// from the transcripts again.
+    lines: Option<std::io::BufReader<std::fs::File>>,
+    /// The line read and not yet asked for, and its text.
+    next: Option<(FileDigest, Vec<u8>)>,
+}
+
+impl Digests {
+    fn open() -> Self {
+        let Ok(file) = std::fs::File::open(digest_path()) else {
+            return Self::default();
+        };
+        let mut lines = std::io::BufReader::new(file);
+        let mut first = Vec::new();
+        // The limit is for a store of version 3 and before, which is one line of many megabytes.
+        let read = (&mut lines).take(256).read_until(b'\n', &mut first);
+        let header = read
+            .ok()
+            .and_then(|_| serde_json::from_slice::<DigestHeader>(&first).ok());
+        Digests {
+            lines: header
+                .is_some_and(|h| h.version == CACHE_VERSION)
+                .then_some(lines),
+            next: None,
+        }
+    }
+
+    /// The digest of box `name`'s transcript `path`, if the store has one, and the line it is.
+    /// Asked for in the store's order: every digest before this one is passed over.
+    fn take(&mut self, name: &str, path: &str) -> Option<(FileDigest, Vec<u8>)> {
+        loop {
+            if self.next.is_none() {
+                self.next = Some(self.read()?);
+            }
+            let (digest, _) = self.next.as_ref()?;
+            match (digest.name.as_str(), digest.path.as_str()).cmp(&(name, path)) {
+                std::cmp::Ordering::Less => self.next = None,
+                std::cmp::Ordering::Equal => return self.next.take(),
+                std::cmp::Ordering::Greater => return None,
+            }
+        }
+    }
+
+    fn read(&mut self) -> Option<(FileDigest, Vec<u8>)> {
+        let mut line = Vec::new();
+        let read = self.lines.as_mut()?.read_until(b'\n', &mut line);
+        let digest = read
+            .ok()
+            .and_then(|_| serde_json::from_slice::<FileDigest>(&line).ok());
+        match digest {
+            Some(digest) => Some((digest, line)),
+            None => {
+                self.lines = None;
+                None
+            }
+        }
+    }
 }
 
 /// The answer, on its own, in its own file.
 ///
-/// **Split from [`Cache`] rather than being a field on it, and the reason is measured.** The digest
+/// **Split from the digests rather than being kept with them, and the reason is measured.** The digest
 /// store is 10.9 MB on this fleet because it holds a row per distinct request; the report is a few
 /// hundred. With the two in one file, [`cached`] — the page-load path, the one call that exists to
 /// be cheap — spent 255 ms parsing every digest to reach a report at the end of them. Apart they are
@@ -1093,7 +1203,9 @@ struct Stored {
 /// counts — a cache half-written by the old rule and half by the new is a number nobody can defend.
 /// 3 is the first that reads a transcript a line at a time (SKEIN-1846): a file a 2 had refused for
 /// its size is cached as empty under its length and mtime, and would stay empty until it changed.
-const CACHE_VERSION: u32 = 3;
+/// 4 is one digest a line ([`Digests`], SKEIN-2179): a stored 3 is replaced by the one full read
+/// that the first refresh makes.
+const CACHE_VERSION: u32 = 4;
 
 /// The shape of `usage.json` alone, apart from [`CACHE_VERSION`] so that a new report shape costs
 /// the 0.11 s re-summing of the digests rather than the 5.2 s re-reading of every transcript.
@@ -1117,33 +1229,35 @@ fn report_path() -> PathBuf {
     crate::state::home::usage(&crate::config::skein_home())
 }
 
-fn load_digests() -> Option<Cache> {
-    let body = std::fs::read_to_string(digest_path()).ok()?;
-    let cache: Cache = serde_json::from_str(&body).ok()?;
-    (cache.version == CACHE_VERSION).then_some(cache)
-}
-
 fn load_stored() -> Option<Stored> {
     let body = std::fs::read_to_string(report_path()).ok()?;
     let stored: Stored = serde_json::from_str(&body).ok()?;
     (stored.version == REPORT_VERSION).then_some(stored)
 }
 
-/// Write via a same-directory temp and a rename.
+/// Write via a same-directory temp and a rename, `body` writing the contents as it has them.
 ///
-/// A reader sees the whole previous tally or the whole new one, never a half-written file, and a
+/// A reader sees the whole previous file or the whole new one, never a half-written one, and a
 /// crash mid-write costs a rescan rather than the cache. The report is written **after** the
 /// digests: the failure that leaves a fresh report beside stale digests would have the page showing
 /// numbers no later refresh could reproduce, while the other order only costs one extra scan.
-fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
+fn write_whole<T>(
+    path: PathBuf,
+    body: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<T>,
+) -> Result<T, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let body =
-        serde_json::to_string(value).map_err(|e| format!("serialise {}: {e}", path.display()))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("rename into {}: {e}", path.display()))
+    let write = || {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        let out = body(&mut file)?;
+        file.flush()?;
+        Ok(out)
+    };
+    let out = write().map_err(|e: std::io::Error| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename into {}: {e}", path.display()))?;
+    Ok(out)
 }
 
 // ─────────────────────────────── the scan ───────────────────────────────
@@ -1167,7 +1281,7 @@ pub fn cells_for(projects: &Path) -> (BTreeMap<(String, String), Tokens>, Notes)
     let mut cells: BTreeMap<(String, String), Tokens> = BTreeMap::new();
     for turn in turns.values() {
         cells
-            .entry((turn.day[..7].to_string(), turn.model.clone()))
+            .entry((turn.day[..7].to_string(), turn.model.to_string()))
             .or_default()
             .add(&turn.tokens);
     }
@@ -1202,181 +1316,182 @@ fn box_roots() -> Vec<(String, PathBuf)> {
 ///
 /// This is the only function that opens a transcript. See the module's cost table before calling it
 /// from anything a person is waiting on.
+///
+/// It holds one transcript's digest and one box's distinct turns at a time, and the cells
+/// (SKEIN-2179): the digests are read and written as it goes.
 pub fn refresh() -> Result<UsageReport, String> {
-    let previous = load_digests().unwrap_or_default();
-    let mut cache = Cache {
-        version: CACHE_VERSION,
-        models: previous.models.clone(),
-        days: previous.days.clone(),
-        ..Default::default()
-    };
-    let mut model_ids: HashMap<String, u32> = cache
-        .models
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.clone(), i as u32))
-        .collect();
-    let mut day_ids: HashMap<String, u32> = cache
-        .days
-        .iter()
-        .enumerate()
-        .map(|(i, d)| (d.clone(), i as u32))
-        .collect();
-
     let mut notes = Notes::default();
+    let mut boxes = 0usize;
     let mut transcripts = 0usize;
     let mut bytes = 0u64;
-    // Box -> the distinct turns it made. Dedup is fleet-global per box rather than per file: 12,100
-    // of the 182,131 keys on this fleet appear in more than one transcript, because resuming a
-    // session copies the records so far into the new file. A per-file tally would count those twice.
-    let mut per_box: BTreeMap<String, HashMap<u64, Turn>> = BTreeMap::new();
-    for (name, projects) in box_roots() {
-        let mut files = Vec::new();
-        walk_jsonl(&projects, &mut files, &mut notes);
-        let empty = BTreeMap::new();
-        let old = previous.files.get(&name).unwrap_or(&empty);
-        let mut digests: BTreeMap<String, FileDigest> = BTreeMap::new();
-
-        for (path, len, mtime_ns) in files {
-            transcripts += 1;
-            bytes += len;
-            let key = path.to_string_lossy().into_owned();
-            let digest = match old.get(&key) {
-                Some(d) if d.len == len && d.mtime_ns == mtime_ns => d.clone(),
-                _ => {
-                    let mut file_notes = Notes::default();
-                    let parsed = scan_file(&projects, &path, LINE_CAP, &mut file_notes);
-                    let rows = parsed
-                        .iter()
-                        .map(|t| {
-                            let next = model_ids.len() as u32;
-                            let mi = *model_ids.entry(t.model.clone()).or_insert_with(|| {
-                                cache.models.push(t.model.clone());
-                                next
-                            });
-                            let next = day_ids.len() as u32;
-                            let di = *day_ids.entry(t.day.clone()).or_insert_with(|| {
-                                cache.days.push(t.day.clone());
-                                next
-                            });
-                            (
-                                t.key,
-                                mi,
-                                di,
-                                t.tokens.input,
-                                t.tokens.output,
-                                t.tokens.cache_read,
-                                t.tokens.cache_write,
-                                t.tokens.cache_write_5m,
-                                t.tokens.cache_write_1h,
-                            )
-                        })
-                        .collect();
-                    FileDigest {
-                        len,
-                        mtime_ns,
-                        rows,
-                        notes: file_notes,
+    let mut cells = Vec::new();
+    let mut previous = Digests::open();
+    write_whole(digest_path(), |store| {
+        serde_json::to_writer(
+            &mut *store,
+            &DigestHeader {
+                version: CACHE_VERSION,
+            },
+        )?;
+        store.write_all(b"\n")?;
+        for (name, projects) in box_roots() {
+            boxes += 1;
+            let mut files = Vec::new();
+            walk_jsonl(&projects, &mut files, &mut notes);
+            // The store's order ([`Digests`]).
+            let mut files: Vec<_> = files
+                .into_iter()
+                .map(|(path, len, mtime)| (path.to_string_lossy().into_owned(), path, len, mtime))
+                .collect();
+            files.sort();
+            // Dedup is per box rather than per file: 12,100 of the 182,131 keys on this fleet
+            // appear in more than one transcript, because resuming a session copies the records so
+            // far into the new file. A per-file tally would count those twice.
+            let mut turns: HashMap<u64, Turn> = HashMap::new();
+            let mut names: BTreeSet<Rc<str>> = BTreeSet::new();
+            for (key, path, len, mtime) in files {
+                transcripts += 1;
+                bytes += len;
+                let digest = match previous.take(&name, &key) {
+                    Some((d, line)) if d.len == len && d.mtime_ns == mtime => {
+                        store.write_all(&line)?;
+                        d
                     }
+                    _ => {
+                        let d = FileDigest::read(&projects, &path, &name, key, len, mtime);
+                        serde_json::to_writer(&mut *store, &d)?;
+                        store.write_all(b"\n")?;
+                        d
+                    }
+                };
+                notes.add(&digest.notes);
+                let models = shared(&mut names, &digest.models);
+                let days = shared(&mut names, &digest.days);
+                let session = session_key(&projects, &path);
+                for row in &digest.rows {
+                    let (Some(model), Some(day)) =
+                        (models.get(row.1 as usize), days.get(row.2 as usize))
+                    else {
+                        continue;
+                    };
+                    let turn = Turn {
+                        key: row.0,
+                        model: model.clone(),
+                        day: day.clone(),
+                        tokens: Tokens {
+                            input: row.3,
+                            output: row.4,
+                            cache_read: row.5,
+                            cache_write: row.6,
+                            cache_write_5m: row.7,
+                            cache_write_1h: row.8,
+                        },
+                        session,
+                    };
+                    merge_turn(&mut turns, turn, &mut Notes::default());
                 }
-            };
-            notes.add(&digest.notes);
-            let session = session_key(&projects, &path);
-            let turns = per_box.entry(name.clone()).or_default();
-            for row in &digest.rows {
-                let Some(model) = cache.models.get(row.1 as usize) else {
-                    continue;
-                };
-                let Some(day) = cache.days.get(row.2 as usize) else {
-                    continue;
-                };
-                let turn = Turn {
-                    key: row.0,
-                    model: model.clone(),
-                    day: day.clone(),
-                    tokens: Tokens {
-                        input: row.3,
-                        output: row.4,
-                        cache_read: row.5,
-                        cache_write: row.6,
-                        cache_write_5m: row.7,
-                        cache_write_1h: row.8,
-                    },
-                    session,
-                };
-                merge_turn(turns, turn, &mut Notes::default());
             }
-            digests.insert(key, digest);
+            add_cells(&mut cells, &name, &turns, repo_of_box);
         }
-        per_box.entry(name.clone()).or_default();
-        cache.files.insert(name, digests);
-    }
+        Ok(())
+    })?;
 
-    let now = SystemTime::now();
-    let read_at_unix = now
+    let read_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let scan = Scan {
         notes,
-        boxes_read: per_box.len(),
+        boxes_read: boxes,
         transcripts_read: transcripts,
         bytes_read: bytes,
         read_at: unix_to_rfc3339(read_at_unix),
     };
-    let report = summarise(cells_of(&per_box, repo_of_box), scan, &Period::default());
-    cache.read_at_unix = read_at_unix;
-    write_json(digest_path(), &cache)?;
-    write_json(
-        report_path(),
-        &Stored {
-            version: REPORT_VERSION,
-            read_at_unix,
-            report: report.clone(),
-        },
-    )?;
-    Ok(report)
+    let stored = Stored {
+        version: REPORT_VERSION,
+        read_at_unix,
+        report: summarise(in_order(cells), scan, &Period::default()),
+    };
+    write_whole(report_path(), |file| {
+        Ok(serde_json::to_writer(file, &stored)?)
+    })?;
+    Ok(stored.report)
 }
 
-/// The deduplicated turns, as cells: day × box × session × model × rate card, with their full
-/// counts. The card is [`long_prompt`], decided per turn here because it is the last place a turn's
-/// own prompt length is known.
+/// Each of `these`, as the one copy of it in `kept`.
+fn shared(kept: &mut BTreeSet<Rc<str>>, these: &[String]) -> Vec<Rc<str>> {
+    these
+        .iter()
+        .map(|s| match kept.get(s.as_str()) {
+            Some(one) => one.clone(),
+            None => {
+                let one: Rc<str> = s.as_str().into();
+                kept.insert(one.clone());
+                one
+            }
+        })
+        .collect()
+}
+
+/// One box's deduplicated turns, added to `cells`: day × session × model × rate card, with their
+/// full counts. The card is [`long_prompt`], decided per turn here because it is the last place a
+/// turn's own prompt length is known.
 ///
-/// `repo_of` names each box's repo once; [`refresh`] passes [`repo_of_box`].
+/// `repo_of` names the box's repo; [`refresh`] passes [`repo_of_box`].
+fn add_cells(
+    cells: &mut Vec<Cell>,
+    name: &str,
+    turns: &HashMap<u64, Turn>,
+    repo_of: impl Fn(&str) -> Option<String>,
+) {
+    if turns.is_empty() {
+        return;
+    }
+    let repo = repo_of(name);
+    let mut mine: BTreeMap<(&str, u64, &str, bool), (Tokens, u64)> = BTreeMap::new();
+    for turn in turns.values() {
+        let long = long_prompt(&turn.model, &turn.tokens);
+        let (tokens, count) = mine
+            .entry((&turn.day, turn.session, &turn.model, long))
+            .or_default();
+        tokens.add(&turn.tokens);
+        *count += 1;
+    }
+    cells.extend(
+        mine.into_iter().map(
+            |((day, session, model, long_prompt), (tokens, turns))| Cell {
+                day: day.to_string(),
+                name: name.to_string(),
+                repo: repo.clone(),
+                session: format!("{session:016x}"),
+                model: model.to_string(),
+                long_prompt,
+                tokens,
+                turns,
+                ..Default::default()
+            },
+        ),
+    );
+}
+
+/// The cells in the order a report has them: by day, and by box within it.
+fn in_order(mut cells: Vec<Cell>) -> Vec<Cell> {
+    // Stable, and each box's own cells are already in order.
+    cells.sort_by(|a, b| (&a.day, &a.name).cmp(&(&b.day, &b.name)));
+    cells
+}
+
+/// The cells of every box in `per_box`, in a report's order.
+#[cfg(test)]
 fn cells_of(
     per_box: &BTreeMap<String, HashMap<u64, Turn>>,
     repo_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<Cell> {
-    let mut cells: BTreeMap<(String, String, String, String, bool), Cell> = BTreeMap::new();
+    let mut cells = Vec::new();
     for (name, turns) in per_box {
-        if turns.is_empty() {
-            continue;
-        }
-        let repo = repo_of(name);
-        for turn in turns.values() {
-            let session = format!("{:016x}", turn.session);
-            let long = long_prompt(&turn.model, &turn.tokens);
-            let key = (
-                turn.day.clone(),
-                name.clone(),
-                session.clone(),
-                turn.model.clone(),
-                long,
-            );
-            let cell = cells.entry(key).or_insert_with(|| Cell {
-                day: turn.day.clone(),
-                name: name.clone(),
-                repo: repo.clone(),
-                session,
-                model: turn.model.clone(),
-                long_prompt: long,
-                ..Default::default()
-            });
-            cell.tokens.add(&turn.tokens);
-            cell.turns += 1;
-        }
+        add_cells(&mut cells, name, turns, &repo_of);
     }
-    cells.into_values().collect()
+    in_order(cells)
 }
 
 /// Turn the deduplicated turns into the shape that leaves, over all time.
@@ -1398,9 +1513,9 @@ fn aggregate(
     summarise(cells_of(per_box, |_| None), scan, &Period::default())
 }
 
-/// Every figure of the report, summed from the cells inside `period` and from nothing else.
-fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
-    let mut cells: Vec<Cell> = cells.into_iter().filter(|c| period.holds(&c.day)).collect();
+/// Every figure of the report, summed from `cells` and from nothing else. The caller passes the
+/// cells inside `period`, which is only written down here.
+fn summarise(mut cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     let mut totals = Totals::default();
     // Model -> (tokens, requests, cost): the cost summed over its cells, since one model's cells
     // can be priced at two cards.

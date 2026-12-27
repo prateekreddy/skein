@@ -440,3 +440,91 @@ fn the_session_distribution_is_each_sessions_own_cost() {
          no figures rather than with zeros"
     );
 }
+
+// ─────────────────────────────── the digests ───────────────────────────────
+
+/// Rewrite a transcript so that its output count changes and its length and mtime do not, which is
+/// what [`usage::refresh`] cannot see: a count that stays put afterwards came from the digest.
+fn change_unseen(path: &Path) {
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    let body = std::fs::read_to_string(path).unwrap();
+    let changed = body.replace(r#""output_tokens":1"#, r#""output_tokens":9"#);
+    assert_ne!(body, changed, "nothing was changed in {}", path.display());
+    std::fs::write(path, changed).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(mtime).unwrap();
+}
+
+/// **An unchanged transcript is answered from its digest, whatever came or went around it**
+/// (SKEIN-2179). The store is read in step with the walk, so a transcript added, removed or changed
+/// before another must not cost the later one its digest, nor give it another's.
+///
+/// Fails if the store and the walk are in different orders or fall out of step (the unseen change
+/// is counted), or if a changed transcript keeps its old digest.
+#[test]
+fn an_unchanged_transcript_is_answered_from_its_digest() {
+    let _env = env_lock();
+    let (home, projects) = fixture_home("skein-usage-digests-it");
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", home.path())
+        .set("SKEIN_FLEET_ROOT", home.path().join("no-fleet-here"));
+    let other = home
+        .path()
+        .join("boxes/spend-fixture-last/claude-projects/a-project");
+    std::fs::create_dir_all(&other).unwrap();
+    for session in ["b", "d", "f", "h"] {
+        write_transcript(&projects, session, 100);
+    }
+    write_transcript(&other, "z", 100);
+    let output = || usage::refresh().unwrap().totals.output;
+    assert_eq!(output(), 500);
+
+    for kept in ["b", "f"] {
+        change_unseen(&projects.join(format!("{kept}.jsonl")));
+    }
+    change_unseen(&other.join("z.jsonl"));
+    write_transcript(&projects, "a", 1000);
+    write_transcript(&projects, "e", 1000);
+    std::fs::remove_file(projects.join("d.jsonl")).unwrap();
+    write_transcript(&projects, "h", 20_000);
+    // `a` and `e` new, `b`, `f` and `z` as they were, `d` gone and `h` read again.
+    assert_eq!(output(), 2000 + 300 + 20_000);
+    assert_eq!(output(), 2000 + 300 + 20_000, "the store kept as it was");
+}
+
+/// A store this version did not write, or one cut short, costs a reading of the transcripts it
+/// does not hold and nothing else. The first is version 3's shape: one line, everything in it.
+///
+/// Fails if a refresh errors or panics on either, or trusts a digest from the old version.
+#[test]
+fn a_store_that_cannot_be_read_is_read_from_the_transcripts_again() {
+    let _env = env_lock();
+    let (home, projects) = fixture_home("skein-usage-oldstore-it");
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", home.path())
+        .set("SKEIN_FLEET_ROOT", home.path().join("no-fleet-here"));
+    write_transcript(&projects, "one", 100);
+    write_transcript(&projects, "two", 100);
+    let store = home.path().join("usage-digests.json");
+    let old = serde_json::json!({"version": 3, "read_at_unix": 1, "models": ["m"], "days": ["2026-09-01"],
+        "files": {FIXTURE_BOX: {projects.join("one.jsonl").to_str().unwrap(): {"len": 1, "mtime_ns": 1,
+            "rows": [[1, 0, 0, 7, 7, 7, 7, 7, 7]], "notes": {}}}}});
+    std::fs::write(&store, old.to_string()).unwrap();
+    let output = || usage::refresh().unwrap().totals.output;
+    assert_eq!(output(), 200);
+
+    let whole = std::fs::read(&store).unwrap();
+    change_unseen(&projects.join("one.jsonl"));
+    change_unseen(&projects.join("two.jsonl"));
+    std::fs::write(&store, &whole[..whole.len() - 20]).unwrap();
+    assert_eq!(
+        output(),
+        100 + 900,
+        "the first digest is whole, the second is cut"
+    );
+    assert_eq!(
+        std::fs::read(&store).unwrap().len(),
+        whole.len(),
+        "and is stored again"
+    );
+}

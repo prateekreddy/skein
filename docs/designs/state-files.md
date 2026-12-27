@@ -156,7 +156,7 @@ which takes the lock beside the file.
 | `inbox-seen.json` | `Seen` | `seen` |
 | `github-app-reads.json` | a map of repo to the paths the App read | `gitgate::mint` |
 | `disk-announced.json` | `Said` | `announce` |
-| `usage.json`, `usage-digests.json` | `Stored`, `Cache` | `usage` |
+| `usage.json`, `usage-digests.json` | `Stored`; a `DigestHeader`, then a `FileDigest` a line | `usage` |
 | `update.log`, `update.done`, `update.run` | text | `update` |
 | `first-tasks/<name>` | text | `sandbox` |
 | `server.log` | text | skein-server; `fleet::server` and the health page read it |
