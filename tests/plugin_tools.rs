@@ -2035,6 +2035,40 @@ fn a_withdrawal_of_a_question_skein_refused_is_refused_with_its_why() {
     assert_eq!(left, ["q-1.json"], "a withdrawal was written");
 }
 
+/// **`skein_withdraw` refuses, up front, an ask about a standing rule, which skein takes none of
+/// back** (`box_rules::judge`, SKEIN-2167), rather than say its card leaves the Inbox.
+///
+/// What would make it fail: the withdrawal written into the outbox.
+#[test]
+fn a_withdrawal_of_a_rule_ask_is_refused_at_once() {
+    let b = Box_::new("skein-tools-it-withdraw-rule");
+    b.file(
+        "example",
+        json!({"schema": 1, "id": "p-1", "kind": "rule", "at": "2026-12-27T10:00:00Z",
+               "body": {"change": "add", "text": "no pushes on Friday"}}),
+    );
+    let (got, said) = b.call_said("example", "skein_withdraw", json!({"id": "p-1"}));
+    assert_eq!(got["error"], "rule-asks-stand", "{got}");
+    assert!(said.contains("Nothing was withdrawn"), "{said}");
+    let left = fs::read_dir(b.at("fleet/.skein/outbox/example")).unwrap();
+    assert_eq!(left.count(), 1, "a withdrawal was written");
+}
+
+/// **A measure that was asked for is no error where skein has written no signal file** (SKEIN-2167).
+///
+/// What would make it fail: the missing file's `error` passed on with the ask, so the call is an
+/// error beside a sentence saying it worked.
+#[test]
+fn a_measure_asked_with_no_signal_file_is_no_error() {
+    let b = Box_::new("skein-tools-it-measure-blind");
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
+    let (got, _) = b.call_said("example", "skein_resources", json!({"measure": "disk"}));
+    assert_eq!(got["measure"], "asked", "{got}");
+    assert!(got.get("error").is_none(), "{got}");
+    let filed = fs::read_dir(b.at("fleet/.skein/outbox/example")).unwrap();
+    assert_eq!(filed.count(), 1, "nothing was asked");
+}
+
 /// **`skein_requests` reads a request's id as skein does: an outbox envelope's from its file name;
 /// and it says a refused withdrawal beside the request it named without mistaking the withdrawal's why
 /// for the request's** (SKEIN-1910).

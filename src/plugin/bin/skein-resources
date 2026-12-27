@@ -17,7 +17,9 @@
 # Each crossing is told to a session ONCE, by whichever of these speaks first (SKEIN-1610). They
 # share one record per session, `~/.local/state/skein/shown/<session>`, the crossing ids it has
 # been told; a channel says only what is not in it, and records what it said. The monitor finds
-# the session from `$CLAUDE_CODE_SESSION_ID`; without one it keeps its own record and can repeat
+# the session from `$CLAUDE_CODE_SESSION_ID`, and once the box's engine has named that session it
+# follows the engine to the next one, since a `/clear` moves the conversation to another session
+# without a new environment (`followed`); without one it keeps its own record and can repeat
 # what a hook said. So an agent told of a crossing by the monitor or at a prompt is not then held
 # for it: it has been told, and decides. Memory and process asks are no longer reminded at every
 # prompt.
@@ -246,6 +248,30 @@ def shown_file(session):
         os.path.expanduser("~"), ".local", "state"
     )
     return os.path.join(base, "skein", "shown", safe)
+
+
+def live_session():
+    """The session the box's engine names now, or "": `session` in `mod.json` in this box's own
+    reports, as `live_session` in src/fleet/boxrequest.rs reads it."""
+    box = os.environ.get("SKEIN_BOX", "").replace("/", "-")
+    fleet = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
+    try:
+        with open(os.path.join(fleet, ".skein", "reports", box, "mod.json"), encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not box or not isinstance(m, dict) or m.get("from") != "mod" or m.get("box") != box:
+        return ""
+    return m["session"] if isinstance(m.get("session"), str) else ""
+
+
+def followed(session, is_live, now):
+    """The monitor's session after a look that found the engine naming `now`, and whether it is the
+    engine's. Only a session the engine once named is moved on from: the file can still hold an
+    earlier one as a session starts, and a `claude -p` in the box is never the one it names."""
+    if not now or now == session:
+        return session, is_live or bool(now)
+    return (now, True) if is_live else (session, False)
 
 
 def box_file():
@@ -642,7 +668,7 @@ def monitor(args):
         elif flag == "--state":
             # Tests only: keep the last look in a file, so one pass at a time can be driven.
             keep = value
-    session_path = shown_file(os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    session, is_live = os.environ.get("CLAUDE_CODE_SESSION_ID", ""), False
     before = None
     if keep:
         try:
@@ -652,6 +678,12 @@ def monitor(args):
             before = None
     n = 0
     while passes is None or n < passes:
+        was = session
+        session, is_live = followed(session, is_live, live_session())
+        if session != was:
+            # A first look at this session: its SessionStart has told it what stands.
+            before = None
+        session_path = shown_file(session)
         before, lines = monitor_pass(before, signals(), path=session_path)
         restart = restart_told(shown(session_path)) if session_path else None
         if restart and not is_idle(session_path) and record(session_path, [restart[0]]):
