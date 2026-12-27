@@ -1818,6 +1818,8 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Stri
 /// as empty and written back, every running job would lose its grant and every job its place.
 /// Nothing starts, stops or moves meanwhile, running jobs carry on, and the views say why
 /// ([`say_unread`]).
+///
+/// Beside the queue, what of the rest could not be written: a box's view, the history, the page's list.
 pub fn tick(
     places: &Places,
     limits: Limits,
@@ -1825,7 +1827,7 @@ pub fn tick(
     now: DateTime<Utc>,
     rates: &mut cgroup::Rates,
     machine: &machine::Busy,
-) -> Result<Queue, String> {
+) -> Result<(Queue, Vec<String>), String> {
     let cgroups = places.cgroups.clone();
     let alive = move |name: &str, pid: u32, started: Option<u64>| {
         wrapper_alive(&cgroups, name, pid, started)
@@ -2134,10 +2136,7 @@ pub fn tick(
             }
         }
     }
-    match failed.is_empty() {
-        true => Ok(queue),
-        false => Err(failed.join("; ")),
-    }
+    Ok((queue, failed))
 }
 
 /// Write a box's `view` where its wrappers read it, unless `prev`, the one there, says the same and
@@ -2327,7 +2326,11 @@ pub async fn watch_jobs(
                 &mut rates,
                 &busy,
             );
-            (rates, machine, r.map(|q| (remote::to_send(&q), q)))
+            (
+                rates,
+                machine,
+                r.map(|(q, failed)| (remote::to_send(&q), q, failed)),
+            )
         });
         let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
         let kept = pulse::PULSE.keep_at(
@@ -2339,15 +2342,19 @@ pub async fn watch_jobs(
                 rates = read_rates;
                 machine = read;
                 match r {
-                    Ok((sending, queue)) => {
+                    Ok((sending, queue, mut failed)) => {
                         send(sending);
                         if list_moved(last_queue.as_ref(), &queue) {
                             moved();
                             last_queue = Some(queue);
                         }
-                        match kept {
-                            Ok(()) => String::new(),
-                            Err(e) => format!("skein: the sandbox's pauses were not kept: {e}"),
+                        failed.extend(
+                            kept.err()
+                                .map(|e| format!("the sandbox's pauses were not kept: {e}")),
+                        );
+                        match failed.is_empty() {
+                            true => String::new(),
+                            false => format!("skein: the heavy-work queue: {}", failed.join("; ")),
                         }
                     }
                     Err(e) => format!("skein: the heavy-work queue: {e}"),
@@ -3156,6 +3163,7 @@ mod tests {
                 &machine::Busy::now(busy),
             )
             .unwrap()
+            .0
         }
 
         fn view(&self, b: &str) -> View {
@@ -3242,6 +3250,35 @@ mod tests {
         assert_eq!(there(), ["j-new.json", "j-runs.json"], "at its time");
     }
 
+    /// **A box whose view cannot be written stops nothing else** (SKEIN-2170): the tick hands back the
+    /// queue, whose jobs are then sent and followed on other machines, and says which box failed.
+    ///
+    /// What would make it fail: `tick` answering with the failure alone.
+    #[test]
+    fn a_box_whose_view_cannot_be_written_does_not_keep_the_queue_from_the_rest() {
+        let f = Fleet::new(&["web-one", "web-two"]);
+        for (b, pid) in [("web-one", 11), ("web-two", 12)] {
+            f.submit(b, "j-1", pid, serde_json::json!({ "cores": 1 }));
+        }
+        let signals = f.places.states.join("web-one/signals");
+        std::fs::remove_dir_all(&signals).unwrap();
+        std::fs::write(&signals, "a file where the folder should be").unwrap();
+        let (queue, failed) = tick(
+            &f.places,
+            machine(2),
+            &|b| b.to_string(),
+            at(0),
+            &mut cgroup::Rates::default(),
+            &machine::Busy::now(None),
+        )
+        .expect("one box's folder stopped the whole tick");
+        assert!(queue.jobs.iter().all(|j| j.state == "granted"), "{queue:?}");
+        assert!(
+            failed.len() == 1 && failed[0].starts_with("web-one: "),
+            "{failed:?}"
+        );
+    }
+
     /// **A queue that is there and cannot be read is never read as empty and written back**: the
     /// tick grants nothing and leaves the file, every view says why with its jobs as they were, a
     /// stop is refused in the same words, and the job that was running still is once the file reads.
@@ -3300,7 +3337,7 @@ mod tests {
         assert_eq!(stop, says);
 
         std::fs::write(&f.places.queue, &good).unwrap();
-        let queue = tick_now(8).unwrap();
+        let (queue, _) = tick_now(8).unwrap();
         let states: Vec<_> = queue
             .jobs
             .iter()
@@ -3728,6 +3765,7 @@ mod tests {
                 &machine::Busy::default(),
             )
             .unwrap()
+            .0
         });
         assert_eq!(state_of(&q, "j-ok"), "granted", "{q:#?}");
         assert_eq!(state_of(&q, "j-fifo"), "absent", "{q:#?}");
@@ -5662,6 +5700,7 @@ mod tests {
 
         let states: BTreeMap<String, String> = queue
             .unwrap()
+            .0
             .jobs
             .into_iter()
             .map(|j| (j.id, j.state))

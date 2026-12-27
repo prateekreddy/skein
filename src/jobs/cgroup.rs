@@ -1095,7 +1095,9 @@ mod tests {
             mem_free_mib: None,
         };
         let idle = crate::jobs::machine::Busy::default();
-        crate::jobs::tick(places, limits, &|b: &str| b.to_string(), at, rates, &idle).unwrap()
+        crate::jobs::tick(places, limits, &|b: &str| b.to_string(), at, rates, &idle)
+            .unwrap()
+            .0
     }
 
     fn job<'a>(q: &'a crate::jobs::Queue, id: &str) -> &'a crate::jobs::Job {
@@ -1710,7 +1712,8 @@ mod tests {
             &mut Rates::default(),
             &crate::jobs::machine::Busy::default(),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         let next = job(&q, "j-2");
         assert_eq!(
             (next.cores, next.min, next.memory_need_mib),
