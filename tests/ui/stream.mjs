@@ -334,7 +334,9 @@ await check("a stream opened again asks it again, and the end it finds is the an
   if (!(await until(page, async () => acts.asks.length === 4 && (await page.evaluate(() => window.__ended && window.__ended.code)) === 0))) {
     throw new Error(`asked ${acts.asks.length} times; ended ${JSON.stringify(await page.evaluate(() => window.__ended))}`);
   }
-  if ((await page.evaluate(() => NX_WAITS.size)) !== 0) throw new Error("a wait is left");
+  // The page itself always waits to ask which build answers (`updWatchBuild`); the dialog's wait is over.
+  const left = await page.evaluate(() => [...NX_WAITS.keys()].filter(route => route !== "/api/health"));
+  if (left.length) throw new Error(`a wait is left: ${left}`);
   await page.keyboard.press("Escape");
 });
 
