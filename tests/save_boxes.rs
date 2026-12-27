@@ -84,7 +84,7 @@ impl Drop for Anchor {
 fn stand_in_for_fleet_commands(bin: &Path, log: PathBuf) -> skein::place::seam::Installed {
     let sudo = bin.join("sudo");
     std::fs::create_dir_all(bin).unwrap();
-    crate::common::write_executable(&sudo, "#!/bin/sh\nexec \"$@\"\n");
+    crate::common::write_executable(&sudo, "#!/bin/sh\n[ \"$1\" != -n ] || shift\nexec \"$@\"\n");
     let bin = bin.to_path_buf();
     skein::place::seam::install(Box::new(move |argv: &[String]| {
         let script = argv.last().cloned().unwrap_or_default();
@@ -321,7 +321,7 @@ fn tar_that_exits(root: &Path, code: i32) {
     common::write_executable(
         root.join("bin").join("tar"),
         format!(
-            "#!/bin/sh\n{} \"$@\" || exit $?\n\
+            "#!/bin/sh\n{} \"$@\" || exit $?\n[ \"$1\" != --version ] || exit 0\n\
              echo 'tar: ./tree/work.txt: file changed as we read it' >&2\nexit {code}\n",
             shell_quote(&real)
         ),
@@ -646,4 +646,81 @@ fn a_saved_box_is_put_back_as_it_was_and_its_copy_is_deleted_only_then() {
         );
     }
     assert!(!archive.exists(), "the box is back and its copy was kept");
+}
+
+/// **A box is saved, and put back, where sudo admits none of it**, as on skein's own VM: in a user
+/// namespace. The `unshare` here only takes its options off, since a user namespace with other uids in
+/// it needs more than every machine has; the test below makes a real one.
+///
+/// What would make it fail: a `sudo` on the way that the VM refuses; a refusal, which leaves an empty
+/// archive, reported as a save.
+#[test]
+fn a_box_is_saved_and_put_back_where_sudo_refuses() {
+    let _env = env_lock();
+    let (root, _log, _stood_in) = stage("nosudo", &["web-main"]);
+    let refuses = "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n";
+    common::write_executable(root.join("bin").join("sudo"), refuses);
+    let unshare = root.join("bin").join("unshare");
+    common::write_executable(&unshare, "#!/bin/sh\necho 'unshare: refused' >&2\nexit 1\n");
+    let refused = skein::fleet::save_boxes(&[]).expect("the save reports per box");
+    common::write_executable(
+        &unshare,
+        "#!/bin/sh\nwhile :; do case $1 in --*) shift ;; *) exec \"$@\" ;; esac; done\n",
+    );
+    let saved = skein::fleet::save_boxes(&[]).expect("the save reports per box");
+    unstage();
+
+    assert!(refused[0].error.contains("unshare: refused"), "{refused:?}");
+    assert_eq!(saved[0].error, "", "the box was not saved");
+    assert_eq!(saved[0].warning, "");
+    let its = root.join("boxes/web-main");
+    let before = everything_under(&its);
+    std::fs::remove_dir_all(&its).unwrap();
+    assert!(paste(&root, &saved[0].restore), "the box was not put back");
+    assert_eq!(before, everything_under(&its));
+}
+
+/// **`agent` saves a box and puts it back in the fleet image**, by the image's own sudo rules and
+/// subordinate uids: a file nobody may read and one a rootless container left come back as they were.
+///
+/// What would make it fail: a `sudo` the image does not admit; the copy read as `agent` alone; the
+/// owners lost on the way back.
+#[test]
+#[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
+fn a_box_in_the_image_is_saved_and_put_back_with_its_owners() {
+    let _env = env_lock();
+    let (root, _log, _stood_in) = stage("image", &["web-main"]);
+    std::fs::remove_file(root.join("bin").join("sudo")).unwrap();
+    let its = root.join("boxes/web-main");
+    let sh = |script: &str| {
+        let out = std::process::Command::new("unshare")
+            .args([
+                "--user",
+                "--map-root-user",
+                "--map-auto",
+                "sh",
+                "-ec",
+                script,
+                "_",
+            ])
+            .arg(&its)
+            .output()
+            .expect("unshare");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{script}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    sh("cd \"$1/tree\"; echo theirs > theirs; chmod 600 theirs; chown 70:71 theirs; chmod 000 work.txt");
+    let all = "cd \"$1\"; find . -printf '%p %U:%G %m %T@ '  -type f -exec sha256sum {} \\;";
+    let before = sh(all);
+    assert!(before.contains("70:71 600"), "{before}");
+    assert!(std::fs::read(its.join("tree/work.txt")).is_err());
+
+    let saved = skein::fleet::save_boxes(&[]).expect("the save reports per box");
+    unstage();
+    assert_eq!(saved[0].error, "", "the box was not saved");
+    sh("rm -rf \"$1\"");
+    assert!(paste(&root, &saved[0].restore), "the box was not put back");
+    assert_eq!(before, sh(all));
+    sh("rm -rf \"$1\"");
 }

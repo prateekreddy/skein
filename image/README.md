@@ -135,7 +135,9 @@ bootstrap.sh`). Left out, and what happens in the VM instead:
 - `sudo npm install -g` and the `$_skein_as` lines around it (`src/npm-install.sh`): npm runs
   package scripts as root, so this cannot be held to anything. It is reached only when npm's prefix
   is not writable, and the image's is `agent`'s (above).
-- `sudo tar`, `rm` and `chown` (`src/fleet/resize.rs`): sbx's resize, which the VM has no use for.
+- `sudo tar` and `mkdir` (`src/fleet/resize.rs`, `skein save`): root to the agent would be root to
+  whatever `tar` is told to write. Where sudo refuses, they run in a user namespace of `agent`'s own
+  subordinate uids, which reads what a box or its containers left there (SKEIN-2162).
 - `sbx exec … sudo sh -c` (`src/fleet/unowned.rs`), `sudo iptables` (`src/health/sandbox.rs`):
   commands printed for a person on the host, not run by skein.
 - `src/sudo-shim.sh`: it runs inside a box, where sudo cannot work.

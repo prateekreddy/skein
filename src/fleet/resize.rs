@@ -41,7 +41,7 @@ fn archive_box(fleet: &Place, name: &Name, run: &str) -> Result<(String, String)
         .map_err(|e| {
             let left = fleet
                 .exec(
-                    &format!("sudo rm -f {}", sh_quote(&archive)),
+                    &format!("rm -f {}", sh_quote(&archive)),
                     Duration::from_secs(60),
                 )
                 .err()
@@ -71,6 +71,16 @@ fn archive_box(fleet: &Place, name: &Name, run: &str) -> Result<(String, String)
     Ok((archive, warning))
 }
 
+/// The shell function that runs a command as root over a box's files: through `sudo` where that lets
+/// skein run `tar`, and else in a user namespace of the user's own subordinate uids, which holds
+/// everything a box and its rootless containers can own. skein's own VM is the second: its sudo admits
+/// neither `tar` nor anything else that could write as root where it liked (image/README.md, "sudo").
+///
+/// Uids in an archive are those of the way it was made, so a copy goes back by the same way: on the
+/// kind of fleet it was taken from.
+const AS_ROOT: &str = "as_root() { if sudo -n tar --version >/dev/null 2>&1; then sudo \"$@\"; \
+     else unshare --user --map-root-user --map-auto \"$@\"; fi; };";
+
 /// What [`archive_script`] prints when `tar` said that a file changed, or went, as it was read.
 const CHANGED_MEANWHILE: &str = "SKEIN_CHANGED_MEANWHILE";
 
@@ -78,7 +88,7 @@ const CHANGED_MEANWHILE: &str = "SKEIN_CHANGED_MEANWHILE";
 /// without one — the exclusions here are the difference between a box that comes back and a box that
 /// comes back claiming an anchor that does not exist.
 ///
-/// **As root, and that is not a convenience.** A box is a general-purpose machine: it holds files
+/// **As root ([`AS_ROOT`]), and that is not a convenience.** A box is a general-purpose machine: it holds files
 /// its own user cannot read — a fixture at mode 000, a root-owned build artifact, whatever a
 /// container left behind — and `tar` exits non-zero on the first one it cannot open. Under the
 /// `set -e` above that aborts the copy, and one unreadable file in one box then refuses the whole
@@ -94,25 +104,24 @@ const CHANGED_MEANWHILE: &str = "SKEIN_CHANGED_MEANWHILE";
 /// than a resize that refused to start.
 ///
 /// **`tar`'s 1 is a warning and its 2 is a failure.** It exits 1 when a file changed or went as it
-/// was read, which in a box that is working is ordinary, and the archive is whole. `sudo` exits 1
-/// too, when it refuses, and has then written nothing: the `chown` after it is what fails.
+/// was read, which in a box that is working is ordinary, and the archive is whole. `sudo` and
+/// `unshare` exit 1 too, when they refuse, and have then written nothing: an empty archive fails.
 ///
-/// The archive is handed back to the invoking user afterwards, so the rest of the run — `du` here,
-/// and the host reading it later — does not need root to touch what root has just written.
+/// The invoking user's own shell makes the archive and `tar` writes to it, so only the reading is
+/// root's, and nothing after it needs root to touch what root has written.
 pub(super) fn archive_script(name: &Name, archive: &str) -> String {
     format!(
-        // **`rm -f` before the create, and it is not tidiness** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). The archive lands in the
+        // **`rm -f` and `set -C` before the create, and it is not tidiness** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). The archive lands in the
         // box's own state directory — it has to, because that is the one place mounted into the
-        // sandbox that outlives the sandbox — and `tar -cf` FOLLOWS a symbolic link at its output
-        // path. Anything that can plant one there gets root to write a tar file wherever it points.
+        // sandbox that outlives the sandbox — and a plain `>` FOLLOWS a symbolic link at its output
+        // path. Anything that can plant one there gets a tar file written wherever it points.
         // The cover stops an ordinary box (its state is bound read-only inside its namespace) and
         // deliberately does not stop the workshop box, which sees every box's files by design.
-        // `rm -f` unlinks the link rather than following it, so the create always writes a fresh
-        // regular file.
-        "set -e; mkdir -p {state}; sudo rm -f {archive}; \
-         rc=0; sudo tar -C {root} --exclude=./anchor.pid --warning=no-file-ignored -cf {archive} . || rc=$?; \
+        // `rm -f` unlinks the link rather than following it, and `set -C` refuses one made since.
+        "set -eC; {AS_ROOT} mkdir -p {state}; rm -f {archive}; \
+         rc=0; as_root tar -C {root} --exclude=./anchor.pid --warning=no-file-ignored -cf - . > {archive} || rc=$?; \
+         [ -s {archive} ] || exit 1; \
          case $rc in 0) ;; 1) echo {CHANGED_MEANWHILE} ;; *) exit $rc ;; esac; \
-         sudo chown \"$(id -u):$(id -g)\" {archive}; \
          du -sm {archive} | cut -f1",
         state = sh_quote(
             &crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str())
@@ -139,7 +148,7 @@ fn restore_script(name: &Name, archive: &str) -> String {
         // the invoking user cannot recreate, and an unprivileged extract would either fail on them
         // or quietly hand every file to whoever ran the resize. As root, `tar` restores the
         // ownership recorded in the archive, which is what makes this a copy rather than a rebuild.
-        "set -e; sudo mkdir -p {root}; sudo tar -C {root} -xf {archive}; rm -f {archive}",
+        "set -e; {AS_ROOT} as_root mkdir -p {root}; as_root tar -C {root} -xf {archive}; rm -f {archive}",
         root = sh_quote(&box_root(name)),
         archive = sh_quote(archive),
     )
@@ -504,7 +513,7 @@ mod tests {
 
     /// What `tar` does with an archive that tries to escape the directory it is extracted into.
     ///
-    /// **Measured rather than assumed**, and pinned here because the restore is `sudo tar -xf` of an
+    /// **Measured rather than assumed**, and pinned here because the restore is root's `tar -xf` of an
     /// archive holding a box's own contents: the property that makes that safe belongs to tar and to
     /// the flags it is given, and it would vanish the day somebody added `-P`. Three escapes, all of
     /// them refused by GNU tar 1.35 with no flag asked for: a `..` member, an absolute member, and a
@@ -599,18 +608,12 @@ mod tests {
         let back = restore_script(&crate::util::Name::new("web-main").unwrap(), &archive);
 
         assert!(
-            out.contains("sudo tar -C"),
+            out.contains("as_root tar -C"),
             "an unreadable file anywhere in the box would abort the resize: {out}"
         );
         assert!(
-            back.contains("sudo tar -C"),
+            back.contains("as_root tar -C"),
             "the archive holds owners and modes an unprivileged extract cannot restore: {back}"
-        );
-        // Root wrote it, so the rest of the run — `du` here, the host reading it later — would
-        // otherwise be touching a file it does not own.
-        assert!(
-            out.contains("sudo chown"),
-            "an archive left owned by root is one the invoking user cannot clean up: {out}"
         );
         // Never `--ignore-failed-read`: that trades a resize that refused to start for a box
         // restored short of its own contents, with nobody told which files went missing.
