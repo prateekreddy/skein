@@ -201,12 +201,13 @@ export function fleetHostLine(plan) {
   return { line, title: w.host_title, why: w.host_why, sizedBy: line ? w.sized_by : "" };
 }
 
-// The host line as it is drawn: its paragraphs, each a list of `{ text }` and `{ command }`, a
-// command being what stands between backticks. The full stop after one goes, since a command is
-// drawn on a line of its own.
+// The host line as it is drawn: its paragraphs, each a list of `{ text }` and `{ command }`. A
+// command to run is one between backticks that ends its sentence after a colon, and is drawn on a
+// line of its own, so the full stop after it goes. Any other is one the prose speaks of, and stays
+// in its text, backticks and all: nothing offers to copy half of it.
 export function fleetHostParts(line) {
-  return String(line || "").split(/\n\s*\n/).map(par => par.split("`").map((s, i) => (i % 2 ? { command: s } : { text: (i ? s.replace(/^\./, "") : s).trim() }))
-    .filter(p => p.command || p.text)).filter(par => par.length);
+  return String(line || "").split(/\n\s*\n/).map(par => par.split(/(?<=: )`([^`]+)`(?:\.|$)/)
+    .map((s, i) => (i % 2 ? { command: s } : { text: s.trim() })).filter(p => p.command || p.text)).filter(par => par.length);
 }
 
 // The plan's words about the size, each "" before it has answered.

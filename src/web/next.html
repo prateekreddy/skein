@@ -3548,7 +3548,7 @@ function renderFleet() {
   // machine's, run here in a visiting box) gets a row of its own, so nothing running is missed.
   const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, stamp: localStamp, now: Date.now(), by: FL.by });
   const own = fleetBoxJobs(NX.jobs);
-  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "Last report"]
+  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "Reported"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
     ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`
@@ -3956,7 +3956,7 @@ function drawFleetSet() {
     if (g.key === "next") {
       html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">${esc(host.title)}</span>`
         + `<span class="bswhen">${esc(host.why)}</span></div>`
-        + (host.line ? `<div id="fshostline">${fleetHostParts(host.line).map((par, n) => `<div class="bshint">${par.map((p, i) => p.command ? repoCommand(`fshostcmd-${n}-${i}`, p.command) : `<span>${esc(p.text)}</span>`).join("")}</div>`).join("")}</div>` : "")
+        + (host.line ? `<div id="fshostline">${fleetHostParts(host.line).map((par, n) => `<div class="bshint">${par.map((p, i) => p.command ? repoCommand(`fshostcmd-${n}-${i}`, p.command) : `<span>${esc(p.text).replace(/`([^`]+)`/g, `<span class="mono">$1</span>`)}</span>`).join("")}</div>`).join("")}</div>` : "")
         + (host.sizedBy ? `<div class="bshint" id="fshostsize">${esc(host.sizedBy)}</div>` : "")
         + `</div>`;
     }

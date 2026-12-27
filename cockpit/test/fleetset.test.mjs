@@ -124,11 +124,12 @@ test("applying the ceilings names the boxes left as they were", () => {
   assert.equal(fleetLimitsApplied({ failed: ["web-a"] }).tone, "warn");
 });
 
-// What would make it fail: a command left in the prose, where it cannot be copied, or two of them
+// What would make it fail: a command left in the prose, where it cannot be copied; one the prose
+// only speaks of, which is half a command, offered to copy; or two of them
 // run together; the full stop after one left alone on a line.
 test("the host line is paragraphs, with its commands apart", () => {
-  assert.deepEqual(fleetHostParts("It cannot be done here.\n\nOn the host, destroy it first: `sbx rm -f x`. Then create it with: `sbx run x`.\n\nIf you don't: nothing."), [
-    [{ text: "It cannot be done here." }],
+  assert.deepEqual(fleetHostParts("It cannot be done here, since `sbx rm -f` deletes it.\n\nOn the host, destroy it first: `sbx rm -f x`. Then create it with: `sbx run x`.\n\nIf you don't: nothing."), [
+    [{ text: "It cannot be done here, since `sbx rm -f` deletes it." }],
     [{ text: "On the host, destroy it first:" }, { command: "sbx rm -f x" }, { text: "Then create it with:" }, { command: "sbx run x" }],
     [{ text: "If you don't: nothing." }],
   ]);

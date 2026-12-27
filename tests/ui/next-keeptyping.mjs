@@ -782,7 +782,8 @@ await check("an Inbox item opened while another's answer is out stays open, with
   await page.locator('#inboxdetail [data-choice="0"]').click();
   if (!(await until(() => save.posts.length === 1))) throw new Error("the answer was not sent");
   await question(FIRST).click();
-  await page.locator("#inboxreply").click();
+  // What an earlier check wrote here outlives the reloads since.
+  await page.locator("#inboxreply").fill("");
   await page.keyboard.type("only what");
   save.release();
   if (!(await until(async () => (await question(PICK).count()) === 0))) throw new Error("the answered question is still listed");
