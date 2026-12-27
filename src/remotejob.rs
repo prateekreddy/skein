@@ -3827,7 +3827,7 @@ mod tests {
                 "it did not say which checkout".into(),
             ),
         ] {
-            let said = asked(top, cwd).err().expect("it was sent");
+            let said = asked(top, cwd).expect_err("it was sent");
             assert!(said.starts_with(&why), "{said}");
         }
     }
