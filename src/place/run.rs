@@ -319,7 +319,7 @@ impl Place {
         // write was an unbounded wait no timeout covered — with an `sbx exec` held open for its
         // whole duration. Every install skein does goes through here, so a sandbox that went quiet
         // took the caller with it.
-        let mut pipe = child.stdin.take().ok_or("sbx exec: no stdin")?;
+        let mut pipe = child.stdin.take().ok_or("it has no stdin to write to")?;
         let wanted = body.len();
         let body = body.to_vec();
         // How many bytes the pipe has ACCEPTED, published as they are accepted — and the reason
@@ -355,9 +355,7 @@ impl Place {
                 match pipe.write(&body[at..body.len().min(at + CHUNK)]) {
                     // What `write_all` calls `WriteZero`, spelled out: the pipe stopped taking
                     // bytes without saying why, and looping on it would spin for ever.
-                    Ok(0) => {
-                        return Err("sbx exec: writing stdin: the pipe accepted nothing".into())
-                    }
+                    Ok(0) => return Err("writing its stdin: the pipe accepted nothing".into()),
                     Ok(n) => {
                         at += n;
                         counting.store(at, std::sync::atomic::Ordering::SeqCst);
@@ -365,11 +363,10 @@ impl Place {
                     // Exactly what `write_all` does with it: a signal interrupted the call before
                     // any bytes moved, so retry rather than fail.
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) => return Err(format!("sbx exec: writing stdin: {e}")),
+                    Err(e) => return Err(format!("writing its stdin: {e}")),
                 }
             }
-            pipe.flush()
-                .map_err(|e| format!("sbx exec: writing stdin: {e}"))
+            pipe.flush().map_err(|e| format!("writing its stdin: {e}"))
             // `pipe` drops here, which is the EOF the guest command is waiting for.
         });
         // Deadlined rather than a bare wait: a box that never exits would otherwise hang the
@@ -393,7 +390,7 @@ impl Place {
                         .trim()
                         .to_string();
                     return Err(if detail.is_empty() {
-                        format!("sbx exec exited {status}")
+                        format!("it ended with {status} and gave no reason")
                     } else {
                         detail
                     });
@@ -410,9 +407,9 @@ impl Place {
                     // stalled deserves the number that says so (SKEIN-944).
                     let sent = accepted.load(std::sync::atomic::Ordering::SeqCst);
                     return Err(format!(
-                        "sbx exec did not finish within {}s — the body was {} ({sent} of {wanted} \
-                         bytes accepted)",
-                        timeout.as_secs(),
+                        "it did not finish within {}, so skein stopped it — the body was {} ({sent} \
+                         of {wanted} bytes accepted)",
+                        crate::util::budget(timeout),
                         match sent == wanted {
                             true => "sent, so the box has it and did not finish with it",
                             // The distinction worth having: a guest that never drained the pipe is
@@ -822,7 +819,9 @@ mod tests {
             "the write hung past its own deadline ({spent:?}) — this is the shape that took the \
              whole server with it"
         );
-        assert!(why.contains("did not finish"), "{why}");
+        // Said of the script: whether an sbx is between is the fleet's business (SKEIN-2154).
+        assert!(why.starts_with("it did not finish within 2s"), "{why}");
+        assert!(!why.contains("sbx"), "{why}");
         // And it says which half stalled, because they are different faults: a body that was sent
         // means the box has it and is slow, one still being sent means nothing read it at all.
         assert!(why.contains("nothing in the box read it"), "{why}");

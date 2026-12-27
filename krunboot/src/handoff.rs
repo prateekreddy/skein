@@ -27,6 +27,7 @@ const TEXT_MAX: u64 = 1 << 20;
 
 pub const USAGE: &str = "  skein-krun handoff open|clear --share DIR
   skein-krun handoff has|show|rm --share DIR NAME...
+  skein-krun handoff current --share DIR NAME
   skein-krun handoff put|get --share DIR NAME -- COMMAND...
   skein-krun handoff clean";
 
@@ -237,7 +238,37 @@ fn run(command: &[String], stdin: Option<File>, stdout: Option<File>) -> Result<
     }
 }
 
-/// The verbs. `has` and `show` exit 1 when the file is not there, and every verb fails when what is
+/// Whether the backup `name` is the one the volume names as the last written for a move: the fleet that
+/// wrote it holds its boxes' starts for as long as that record is there (`fence::MovingOut`), so it has
+/// all their work. The volume's `moving-out.json` and the backup's opening manifest (`bundle::Manifest`)
+/// carry the same stamp. The receive checks the same again, and the rest of the file.
+fn current(share: &Path, name: &str) -> Result<bool, String> {
+    let read = |f: File, most: u64| {
+        let mut bytes = Vec::new();
+        f.take(most)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("read: {e}"))
+            .map(|_| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let Some(backup) = Folder::find(share)?.map(|f| f.read(name)).transpose()? else {
+        return Ok(false);
+    };
+    let volume = Folder::below(share, &[])?.map(|f| f.read("moving-out.json"));
+    let (Some(backup), Some(Ok(Some(record)))) = (backup, volume) else {
+        return Ok(false);
+    };
+    let record = read(record, 4096)?;
+    // A date and hex digits (`send::created_stamp`), which JSON writes as they are.
+    let stamp = record
+        .split_once("\"backup\":\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map_or("", |(stamp, _)| stamp);
+    let named = format!("\"created\":\"{stamp}\"");
+    Ok(!stamp.is_empty() && read(backup, 64 * 1024)?.contains(&named))
+}
+
+/// The verbs. `has` and `show` exit 1 when the file is not there, `current` when the backup is not
+/// that, and every verb fails when what is
 /// there is not what it should be.
 pub fn main(args: Vec<String>) -> Result<u8, String> {
     let mut args = args.into_iter();
@@ -292,8 +323,14 @@ pub fn main(args: Vec<String>) -> Result<u8, String> {
             }
             Ok(0)
         }
+        "current" => Ok(u8::from(!current(&share, one()?)?)),
+        // On the disk before it has its name, as the copy it was made from is then deleted.
         "put" => Folder::make(&share)?
-            .write(one()?, |new| run(&command, None, Some(new)))
+            .write(one()?, |new| {
+                let kept = new.try_clone().map_err(|e| format!("write: {e}"))?;
+                run(&command, None, Some(new))?;
+                kept.sync_all().map_err(|e| format!("write: {e}"))
+            })
             .map(|()| 0),
         "get" => {
             let name = one()?;
@@ -455,5 +492,41 @@ mod tests {
             printable("a\tb\n\u{1b}[31mred\u{1b}[0m\r\u{7}\u{1b}]0;title\u{7}\u{9b}2J é\n"),
             "a\tb\nred]0;title2J é\n"
         );
+    }
+
+    /// What would make it fail: a backup of before the move was called off, or of another move, taken
+    /// for the one whose fleet has been stopped since; a record that is a link read through.
+    #[test]
+    fn only_the_backup_the_volume_names_is_the_one_a_cut_move_goes_on_from() {
+        let r = Rig::new("current");
+        let asks = || {
+            let args = [
+                "current",
+                "--share",
+                r.share.to_str().unwrap(),
+                "move.bundle",
+            ];
+            main(args.map(String::from).to_vec()).unwrap() == 0
+        };
+        let record = r.share.join("moving-out.json");
+        let names = |stamp: &str| {
+            fs::write(&record, format!("{{\"epoch\":1,\"backup\":{stamp}}}")).unwrap();
+        };
+        names("\"2026-12-27T10:00:00+00:00 0a1b2c3d\"");
+        assert!(!asks(), "there is no backup");
+        let head =
+            "SKEINBDL..{\"os\":\"linux\",\"created\":\"2026-12-27T10:00:00+00:00 0a1b2c3d\"}";
+        Folder::make(&r.share)
+            .and_then(|f| f.write("move.bundle", text(head)))
+            .unwrap();
+        assert!(asks());
+        names("\"2026-12-27T11:00:00+00:00 4e5f6071\"");
+        assert!(!asks(), "another was written since");
+        names("null");
+        assert!(!asks(), "the one after the stop is not whole");
+        fs::rename(&record, r.top.join("host/record")).unwrap();
+        assert!(!asks(), "called off");
+        symlink(r.top.join("host/record"), &record).unwrap();
+        assert!(!asks());
     }
 }

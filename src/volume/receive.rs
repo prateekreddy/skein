@@ -671,9 +671,9 @@ const SET_ASIDE: &str = "set-aside";
 /// that fleet's boxes from before the volume left it: copies that stopped when the move away
 /// stopped them, older than the ones arriving, which hold everything done since. They are set
 /// aside whole into `aside`, by rename, as is the fleet state the backup brings a newer copy of,
-/// so the newer copies land where they were and nothing of the old ones is deleted. Each moves by
-/// one rename, so a kill leaves every name either still in place or set aside, and the rerun sets
-/// aside what is left.
+/// so the newer copies land where they were and nothing of the old ones is deleted. So is what a move
+/// onto this fleet that was given up had placed. Each moves by one rename, so a kill leaves every name
+/// either still in place or set aside, and the rerun sets aside what is left.
 fn set_aside_before(fleet: &Path, aside: &Path) -> Result<(), String> {
     let dot = fleet.join(".skein");
     let mut moving = Vec::new();
@@ -722,9 +722,9 @@ fn set_aside_text(aside: &Path) -> Result<String, String> {
         format!("its copies of {}", super::send::listed(&names))
     };
     Ok(format!(
-        "This fleet held the volume before, and {what} from then are set aside in {}, whole: \
-         the ones placed now are newer and hold everything done since. Delete it once you no \
-         longer want them: rm -rf {}\n",
+        "What this fleet held from before this move, {what}, is set aside in {} as it was: \
+         what is placed now is newer and holds everything done since. Delete it once you no \
+         longer want it: rm -rf {}\n",
         aside.display(),
         aside.display()
     ))
@@ -776,15 +776,21 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
         .join(".skein")
         .join(SET_ASIDE)
         .join(id.get(..16).unwrap_or(&id));
-    let mut receipt = match fs::read(&receipt_file) {
-        Ok(text) => {
-            let receipt: Receipt = serde_json::from_slice(&text).map_err(|_| {
-                format!(
-                    "{} cannot be read, so nothing was restored. Remove {} and run this again.",
-                    receipt_file.display(),
-                    landing.work().display()
-                )
-            })?;
+    let held = match fs::read(&receipt_file) {
+        Ok(text) => Some(serde_json::from_slice::<Receipt>(&text).map_err(|_| {
+            format!(
+                "{} cannot be read, so nothing was restored. Remove {} and run this again.",
+                receipt_file.display(),
+                landing.work().display()
+            )
+        })?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", receipt_file.display())),
+    };
+    // On a volume both fleets share, one of another backup is of a move before this one: it was given
+    // up half way, or the volume has gone back since. What it placed is older than what arrives now.
+    let mut receipt = match held.filter(|held| !shared || held.bundle == id) {
+        Some(receipt) => {
             if receipt.bundle != id {
                 return Err(format!(
                     "{} holds part of a different backup, so nothing was restored. Restore that \
@@ -795,7 +801,7 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
             }
             receipt
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        None => {
             if shared {
                 // Before anything of this fleet changes: a volume the fleet's own skein cannot
                 // read would be no use to it once it owns it.
@@ -835,7 +841,6 @@ pub fn migrate_receive_here(file: &str) -> Result<String, String> {
             landing.save(&receipt)?;
             receipt
         }
-        Err(e) => return Err(format!("reading {}: {e}", receipt_file.display())),
     };
     if !shared {
         // As for a restore into a directory: a volume killed partway is never one a fleet adopts.

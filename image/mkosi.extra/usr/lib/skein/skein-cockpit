@@ -131,6 +131,7 @@ back() {
     SKEIN_HOME=$home SKEIN_FLEET_ROOT=/boxes "$skein" migrate send "$out" --stop --now 2>&1 || return 1
     mv "$out" "$move/back.bundle.part"
     chmod 600 "$move/back.bundle.part"
+    sync "$move/back.bundle.part"
     mv "$move/back.bundle.part" "$move/back.bundle"
 }
 

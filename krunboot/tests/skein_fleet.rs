@@ -253,9 +253,11 @@ fn a_stopped_sandbox_is_started_only_once_the_vm_has_stopped() {
 }
 
 /// **A move the VM does not receive says that the sandbox is stopped and how to go back to it**, and
-/// one the sandbox refuses to begin leaves it running.
+/// one the sandbox refuses to begin leaves it running. Once what stood in the way is mended, the same
+/// line moves it.
 ///
-/// What would make it fail: the sandbox stopped before the backup is whole; no word of it.
+/// What would make it fail: the sandbox stopped before the backup is whole; no word of it; the VM's
+/// refusal left there, by which its next boot receives nothing.
 #[test]
 fn a_move_that_fails_says_how_the_sandbox_is_and_how_to_go_back() {
     let r = Rig::new("notreceived");
@@ -282,6 +284,13 @@ fn a_move_that_fails_says_how_the_sandbox_is_and_how_to_go_back() {
         said.contains("sbx run -d --name skein-fleet --kit "),
         "{said}"
     );
+    r.nothing_leaked(&said);
+
+    // As the image's skein-cockpit: a boot receives a move that no boot has answered.
+    r.vm("[ -f status ] || { echo received > result; echo 0 > status; }");
+    let (out, said) = r.run(&["migrate"]);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("moved. The cockpit is at"), "{said}");
     r.nothing_leaked(&said);
 }
 
@@ -501,7 +510,7 @@ fn the_console_is_shown_without_control_characters() {
 
 impl Rig {
     /// Put the script this host's paths, so what it reads and writes as root is in the rig, and
-    /// what it runs as root is written to `<top>/root`.
+    /// what it runs as root is written to `<top>/root`; of that, only files are put in place.
     fn host(&self) {
         let t = self.top.display().to_string();
         self.sandbox("stopped");
@@ -518,7 +527,10 @@ impl Rig {
         }
         fs::write(self.top.join("kvm"), "").unwrap();
         fs::write(self.top.join("restricted"), "0\n").unwrap();
-        self.script("bin/sudo", &format!("echo \"$@\" >> {t}/root"));
+        self.script(
+            "bin/sudo",
+            &format!("echo \"$@\" >> {t}/root; case $1 in install | mkdir) \"$@\" ;; esac"),
+        );
         self.script("bin/passt", "");
         // A fetch is a copy out of `<top>/serve`; the cockpit answers with what `<top>/http` holds.
         self.script(
@@ -814,7 +826,7 @@ impl Rig {
         }
         r.host();
         fs::copy(r.data().join("current/skein-fleet"), r.top.join("first")).unwrap();
-        fs::remove_dir_all(r.data()).unwrap();
+        fs::remove_dir_all(r.top.join("home/.local")).unwrap();
         fs::remove_dir_all(r.top.join("home/.skein")).unwrap();
         for d in ["apparmor.d", "profiles"] {
             fs::create_dir(r.top.join(d)).unwrap();
@@ -825,7 +837,21 @@ impl Rig {
         r.script(
             "krun",
             &format!(
-                "case $1 in status) [ ! -f {t}/active ] || echo ok state=ready ;; stop) rm -f {t}/active ;; esac"
+                "case $1 in\n\
+                 status) [ ! -f {t}/active ] || echo ok state=ready ;;\n\
+                 stop) rm -f {t}/active ;;\n\
+                 handoff) exec {} \"$@\" ;;\n\
+                 esac",
+                env!("CARGO_BIN_EXE_skein-krun")
+            ),
+        );
+        // One that runs already is not started again. `<top>/vm` is what the guest does.
+        r.script(
+            "boot",
+            &format!(
+                "[ ! -f {t}/active ] || exit 0\n\
+                 ! grep -q running {t}/sandbox || touch {t}/both\n\
+                 touch {t}/active; [ ! -x {t}/vm ] || exec {t}/vm"
             ),
         );
         r.script("bin/codesign", "");
@@ -857,7 +883,7 @@ impl Rig {
                  'daemon-reload ') if [ -f $unit ]; then cp $unit {t}/loaded; else rm -f {t}/loaded; fi ;;\n\
                  'enable '*) touch {t}/enabled ;;\n\
                  'disable '*) rm -f {t}/enabled; case \"$*\" in *--now*) rm -f {t}/active ;; esac ;;\n\
-                 'start '*) [ -f {t}/loaded ] && touch {t}/active ;;\n\
+                 'start '*) [ -f {t}/loaded ] && {t}/boot ;;\n\
                  'stop '*) rm -f {t}/active ;;\n\
                  'is-active '*) [ -f {t}/active ] ;;\n\
                  esac"
@@ -867,8 +893,8 @@ impl Rig {
             "bin/launchctl",
             &format!(
                 "case $1 in\n\
-                 bootstrap) [ -f \"$3\" ] && [ ! -f {t}/loaded ] && cp \"$3\" {t}/loaded && touch {t}/active ;;\n\
-                 kickstart) [ -f {t}/loaded ] && touch {t}/active ;;\n\
+                 bootstrap) [ -f \"$3\" ] && [ ! -f {t}/loaded ] && cp \"$3\" {t}/loaded && {t}/boot ;;\n\
+                 kickstart) [ -f {t}/loaded ] && {t}/boot ;;\n\
                  bootout) [ -f {t}/loaded ] && rm -f {t}/loaded {t}/active ;;\n\
                  enable) touch {t}/enabled ;;\n\
                  disable) rm -f {t}/enabled ;;\n\
@@ -912,10 +938,12 @@ impl Rig {
     }
 
     /// Run `args` cut short before and after each of its steps, each time from how the host is now,
-    /// and have `then` look at what each cut left. It is given the step.
+    /// and have `then` look at what each cut left. It is given the step. The host is left as `args`
+    /// makes it where nothing was cut.
     fn cut_at_each_step(&self, args: &[&str], mut then: impl FnMut(&str)) {
-        put(&self.top, &self.saved());
         let cut = self.top.join("cut");
+        let _ = fs::remove_file(cut.with_extension("n"));
+        put(&self.top, &self.saved());
         for at in 1.. {
             put(&self.saved(), &self.top);
             fs::write(cut.with_extension("at"), at.to_string()).unwrap();
@@ -926,7 +954,7 @@ impl Rig {
             if steps.lines().count() < at {
                 let said = String::from_utf8_lossy(&out.stderr);
                 assert!(out.status.success(), "{args:?}: {said}");
-                assert!(at > 4, "{args:?} has too few steps for a walk: {said}");
+                assert!(at > 2, "{args:?} has too few steps for a walk: {said}");
                 return;
             }
             assert!(!out.status.success());
@@ -968,9 +996,15 @@ impl Rig {
             "loaded",
             "enabled",
             "active",
+            "sandbox",
+            "sandbox-boxes",
+            "aside",
+            "inside",
         ] {
             add(&self.top.join(part), part.into(), &mut all);
         }
+        // Which backup a move went by, another each time one is written.
+        all.remove("home/.skein/moving-out.json");
         all
     }
 
@@ -1203,6 +1237,267 @@ fn an_uninstall_cut_short_is_finished_by_the_next() {
             r.walk(args, args, &mut wrong);
         }
     }
+    nothing_wrong(&wrong);
+}
+
+/// **A start or a stop cut short at any step is finished by the next.**
+///
+/// What would make it fail: a stop that leaves the VM half stopped where the next takes it for done.
+#[test]
+fn a_start_and_a_stop_cut_short_are_finished_by_the_next() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::with_two(&format!("cutstop{os}"), os);
+        r.walk(&["stop"], &["stop"], &mut wrong);
+        r.walk(&["start"], &["start"], &mut wrong);
+        r.walk(&["stop"], &["start"], &mut wrong);
+        r.walk(&["start"], &["stop"], &mut wrong);
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **A release is not started in another release's jail** (SKEIN-2154). The service starts by itself
+/// when the computer does, so also between two steps of an update or a rollback.
+///
+/// What would make it fail: a start that does not look at the jail; one refused where the two are the
+/// same; a refusal without the command that mends it.
+#[test]
+fn a_restart_after_a_cut_never_starts_a_release_in_anothers_jail() {
+    let mut wrong = vec![];
+    let r = Rig::with_two("cutjail", "Linux");
+    r.serve("3");
+    for args in [&UPDATE[..], &["rollback"]] {
+        r.cut_at_each_step(args, |step| {
+            let read = |at: PathBuf| fs::read_to_string(at).unwrap();
+            let now = r.data().join("current");
+            let same = ["skein-vmmjail", "skein-passt"].iter().all(|f| {
+                read(r.top.join("apparmor.d").join(f)) == read(now.join("apparmor").join(f))
+            }) && read(r.top.join("libexec/skein-vmmjail"))
+                == read(now.join("skein-vmmjail"));
+            for start in [&["run", "--service"][..], &["start"]] {
+                let out = r.typed(start).unwrap().output().unwrap();
+                let said = String::from_utf8_lossy(&out.stderr);
+                let told = said.contains(&format!("skein-fleet {}", args[0]));
+                if out.status.success() != same || !same && !told {
+                    wrong.push(format!(
+                        "{start:?} after {args:?} cut {step}: {same} {said}"
+                    ));
+                }
+            }
+        });
+    }
+    nothing_wrong(&wrong);
+}
+
+// ## A move, cut short at every step
+
+const BOXES: &str = "the boxes\ntheir work\n";
+
+impl Rig {
+    /// An sbx fleet that owns the volume and runs, and the VM installed beside it. The sandbox's
+    /// skein and the VM's hold to what the real ones do (src/fence.rs, src/volume/send.rs and
+    /// receive.rs, image/mkosi.extra/usr/lib/skein/skein-cockpit): the volume names its owner; a
+    /// backup is made by the owner alone, never over a file, and names itself on the volume once it
+    /// is whole; a fleet takes the volume only by the backup named there; and what is half in place
+    /// is known by its receipt. Each can be cut off half way through what it writes.
+    fn beside_sbx(name: &str, os: &str) -> Rig {
+        let r = Rig::bare(name, os);
+        let t = r.top.display();
+        let share = r.top.join("home/.skein");
+        fs::create_dir_all(&share).unwrap();
+        fs::write(share.join("owner"), "sbx\n").unwrap();
+        fs::write(r.top.join("sandbox-boxes"), BOXES).unwrap();
+        r.sandbox("running");
+        r.script(
+            "bin/half-way",
+            "[ -n \"${CUT:-}\" ] || exit 0\n\
+             echo \"half way through $*\" >> \"$CUT.n\"\n\
+             [ \"$(wc -l < \"$CUT.n\")\" != \"$(cat \"$CUT.at\")\" ] || kill -9 0",
+        );
+        fs::write(
+            r.top.join("skein-is"),
+            format!(
+                r#"cd {t}/home/.skein
+owner() {{ cat owner; }}
+fail() {{ echo "$1"; exit 1; }}
+named() {{ sed -n 's/.*"backup":"\([^"]*\)".*/\1/p' moving-out.json 2>/dev/null; }}
+# send WHO BOXES FILE
+send() {{
+    [ ! -e "$3" ] || fail "$3 already exists, and a backup never overwrites a file"
+    [ "$(owner)" = "$1" ] || fail "the volume belongs to $(owner)"
+    grep -q "\"$1\"" moving-out.json 2>/dev/null || echo "{{\"fleet_id\":\"$1\",\"backup\":null}}" > moving-out.json
+    echo x >> {t}/sends
+    id="backup $(wc -l < {t}/sends)"
+    {{ echo "{{\"created\":\"$id\"}}"; head -n 1 "$2"; }} > "$3"
+    half-way "the backup"
+    {{ tail -n +2 "$2"; echo end; }} >> "$3"
+    echo "{{\"fleet_id\":\"$1\",\"backup\":\"$id\"}}" > moving-out.json
+}}
+# receive WHO BOXES FILE
+receive() {{
+    [ "$(tail -n 1 "$3")" = end ] || fail "$3 is incomplete"
+    id=$(sed -n '1s/.*"created":"\([^"]*\)".*/\1/p' "$3")
+    [ "$id" = "$(named)" ] || fail "$3 was not written from this volume"
+    if [ "$(cat {t}/receipt-$1 2>/dev/null)" != "$id" ]; then
+        [ "$(owner)" != "$1" ] || fail "this fleet owns the volume"
+        if [ -e "$2" ]; then mkdir -p {t}/aside; mv "$2" {t}/aside/$1; fi
+        echo "$id" > {t}/receipt-$1
+    fi
+    [ "$(owner)" != "$1" ] || return 0
+    sed -n 2p "$3" > "$2"
+    half-way "the restore"
+    sed '1d;$d' "$3" > "$2"
+}}
+"#
+            ),
+        )
+        .unwrap();
+        r.script(
+            "bin/skein",
+            &format!(
+                ". {t}/skein-is\n\
+                 case \"$1 $2\" in\n\
+                 'fleet-owner check') [ \"$(owner)\" = sbx ] || exit 3 ;;\n\
+                 'migrate send') send sbx {t}/sandbox-boxes \"$3\" ;;\n\
+                 'migrate receive') receive sbx {t}/sandbox-boxes \"$3\"; echo 'then: skein fleet-owner claim vm' ;;\n\
+                 'fleet-owner claim') [ \"$(cat {t}/receipt-sbx)\" = \"$(named)\" ] && echo sbx > owner ;;\n\
+                 esac"
+            ),
+        );
+        r.script(
+            "vm",
+            &format!(
+                ". {t}/skein-is\n\
+                 mkdir -p {t}/vm-tmp; m=.skein-move; boxes={}\n\
+                 if [ -f $m/back.request ] && [ ! -f $m/back.status ]; then\n\
+                 rm -f {t}/vm-tmp/out; rc=0\n\
+                 (send vm $boxes {t}/vm-tmp/out) > $m/back.result || rc=1\n\
+                 [ $rc != 0 ] || mv {t}/vm-tmp/out $m/back.bundle\n\
+                 half-way \"the VM's answer\"\n\
+                 echo $rc > $m/back.status\n\
+                 fi\n\
+                 if [ -f $m/move.bundle ] && [ ! -f $m/status ]; then\n\
+                 mkdir -p ${{boxes%/*}}; rc=0\n\
+                 (receive vm $boxes $m/move.bundle) > $m/result || rc=1\n\
+                 if [ $rc = 0 ]; then echo vm > owner; half-way \"the VM's answer\"; fi\n\
+                 echo $rc > $m/status\n\
+                 fi",
+                r.volume().display()
+            ),
+        );
+        r.serve("1");
+        let out = r.typed(&INSTALL).unwrap().output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("skein-fleet migrate --sandbox"), "{said}");
+        assert!(!r.top.join("active").exists());
+        r
+    }
+
+    /// The fleet that owns the volume, and its boxes.
+    fn owned(&self) -> (String, String) {
+        let owner = fs::read_to_string(self.top.join("home/.skein/owner")).unwrap();
+        let at = match owner.trim() {
+            "vm" => self.volume(),
+            _ => self.top.join("sandbox-boxes"),
+        };
+        let boxes = fs::read_to_string(at).unwrap_or_default();
+        (owner.trim().into(), boxes)
+    }
+
+    /// Cut the move `args` short at each step and run it again. The fleet that owns the volume has
+    /// every box whole all the while, the two never run at once, and it ends as if it had not been
+    /// cut, once the person has run what it tells them to.
+    fn walk_a_move(&self, args: &[&str], wrong: &mut Vec<String>) {
+        put(&self.top, &self.saved());
+        let (_, had) = self.owned();
+        self.done(args);
+        let want = self.tree();
+        put(&self.saved(), &self.top);
+        self.cut_at_each_step(args, |step| {
+            let mut say = |what: String| wrong.push(format!("{args:?} cut {step}: {what}"));
+            let (owner, boxes) = self.owned();
+            if boxes != had {
+                say(format!("{owner} owns the volume with {boxes:?}"));
+            }
+            let out = self.typed(args).unwrap().output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success() {
+                match said.lines().find(|l| l.starts_with("    sbx stop ")) {
+                    Some(line) if said.contains("nothing to move back") => {
+                        let ran = self.asks(Path::new("-c"), &[line]).status().unwrap();
+                        assert!(ran.success(), "{line}");
+                    }
+                    _ => say(format!("again: {}", said.lines().last().unwrap_or(""))),
+                }
+            }
+            let differs = differences(&want, &self.tree());
+            if !differs.is_empty() {
+                say(format!("{differs:?}"));
+            }
+            if self.top.join("both").exists() {
+                say("both ran at once".into());
+            }
+        });
+    }
+
+    /// Cut the move `args` short at each step, call it off as skein says to where a box is started
+    /// (`fence::ensure_may_start`), work on, and move again: that work is what arrives.
+    fn walk_a_move_called_off(&self, args: &[&str], wrong: &mut Vec<String>) {
+        let (from, _) = self.owned();
+        self.cut_at_each_step(args, |step| {
+            let (owner, mut boxes) = self.owned();
+            if owner != from {
+                return;
+            }
+            let _ = fs::remove_file(self.top.join("home/.skein/moving-out.json"));
+            boxes.push_str("later work\n");
+            let at = match owner.as_str() {
+                "vm" => self.volume(),
+                _ => self.top.join("sandbox-boxes"),
+            };
+            fs::write(at, &boxes).unwrap();
+            let out = self.typed(args).unwrap().output().unwrap();
+            let (owner, arrived) = self.owned();
+            if !out.status.success() || owner == from || arrived != boxes {
+                let said = String::from_utf8_lossy(&out.stderr);
+                wrong.push(format!(
+                    "{args:?} cut {step}, called off: {owner} owns {arrived:?}: {}",
+                    said.lines().last().unwrap_or("")
+                ));
+            }
+        });
+    }
+}
+
+/// **A move cut short at any step is finished by the next, either way, and no box's work is lost**
+/// (SKEIN-2154): the fleet it comes from is whole and can be gone back to until the other has the
+/// volume, and what is half copied is never taken for whole.
+///
+/// What would make it fail: a backup left in the sandbox, which the next move cannot write over; the
+/// backup left in the share once it is received; the move back's request deleted before the sandbox
+/// is up, with no word of how to start it.
+#[test]
+fn a_move_cut_short_is_finished_by_the_next() {
+    let mut wrong = vec![];
+    for os in ["Linux", "Darwin"] {
+        let r = Rig::beside_sbx(&format!("cutmove{os}"), os);
+        r.walk_a_move(&["migrate"], &mut wrong);
+        fs::write(r.volume(), format!("{BOXES}work in the VM\n")).unwrap();
+        r.walk_a_move(&["migrate", "--back"], &mut wrong);
+    }
+    nothing_wrong(&wrong);
+}
+
+/// **A move that was cut short and called off takes the work done since when it is made again.**
+///
+/// What would make it fail: going on with the backup from before that work, which the fleet it is
+/// for then refuses.
+#[test]
+fn a_move_cut_short_and_called_off_takes_the_later_work() {
+    let mut wrong = vec![];
+    let r = Rig::beside_sbx("cutoff", "Linux");
+    r.walk_a_move_called_off(&["migrate"], &mut wrong);
+    r.walk_a_move_called_off(&["migrate", "--back"], &mut wrong);
     nothing_wrong(&wrong);
 }
 
