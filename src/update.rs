@@ -677,7 +677,9 @@ pub fn running(sandbox: &str) -> bool {
     believed_running()
 }
 
-/// Fetch, build and install — the same bytes `bootstrap.sh` runs, detached, writing to the log.
+/// Fetch, build and install — all of the `bootstrap.sh` this server was built with, detached, writing
+/// to the log. Once it has fetched the new version it goes on as that version's own `bootstrap.sh`,
+/// so what is installed for the build is what the new version asks for (SKEIN-2147).
 ///
 /// **Detached, because this ends by replacing the process serving the request.** The redirect is
 /// inside the script rather than around the call for the same reason the log exists at all: what a

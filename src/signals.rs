@@ -1038,7 +1038,21 @@ pub fn classify_message(msg: &str, blocked: bool) -> Pause {
         "ready to proceed",
         "let me know if you want me to",
     ];
-    if PROCEED.iter().any(|p| hay.contains(p)) {
+    // "Which way should we proceed?" holds one of these and is a real question: it cannot be
+    // answered with a yes. What makes it one is a question word before the phrase, in its own clause.
+    const ASKS: &[&str] = &["which", "what", "how", "where", "who", "when", "why"];
+    let may_i = |p: &&str| {
+        hay.match_indices(*p).any(|(at, _)| {
+            let clause = hay[..at]
+                .rsplit(['.', ',', ';', ':', '!', '?', '—', '–', '('])
+                .next();
+            !clause.is_some_and(|c| {
+                c.split(|c: char| !c.is_alphabetic())
+                    .any(|word| ASKS.contains(&word))
+            })
+        })
+    };
+    if PROCEED.iter().any(may_i) {
         return Pause::Proceed;
     }
     if ends_question {
@@ -1167,6 +1181,19 @@ mod tests {
             classify_message("Tests pass. Should I go ahead and merge?", false),
             Pause::Proceed
         );
+        assert_eq!(
+            classify_message("When the build is green, shall I proceed?", false),
+            Pause::Proceed
+        );
+        // An open question is a fork whatever it ends on (SKEIN-2147). Fails if a phrase of the
+        // list is looked for with no regard to the question word before it.
+        for open in [
+            "Which way should we proceed?",
+            "Both work. How should I proceed?",
+            "The tests pass; which one should I start with?",
+        ] {
+            assert_eq!(classify_message(open, false), Pause::Fork, "{open}");
+        }
         // a real question that isn't a rote proceed → a genuine fork
         assert_eq!(
             classify_message("Two schemas are possible. Which one do you want?", false),

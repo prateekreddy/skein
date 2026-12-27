@@ -400,7 +400,8 @@ async function openRequests($: Engine): Promise<string[]> {
     if (!Array.isArray(rows)) return []
 
     return rows
-      .filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null && r.state === 'waiting')
+      // A rule request is listed with the rules themselves, from the box's own record of it.
+      .filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null && r.state === 'waiting' && r.queue !== 'rule')
       .map(r => `- ${String(r.queue)} ${String(r.id)}: ${what(r)}`)
   } catch {
     return []

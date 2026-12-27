@@ -471,7 +471,8 @@ pub(super) fn stop_command_at(sock: &str, session: &Name) -> String {
 /// skein's own values for what it reads from the environment ahead of it.
 ///
 /// **One implementation of the build.** A person installing skein downloads `bootstrap.sh` and
-/// hands it to `sbx exec` (SKEIN-449); the cockpit upgrading itself runs the same bytes. This used
+/// hands it to `sbx exec` (SKEIN-449); the cockpit upgrading itself runs the copy
+/// this server was built with, which hands over to the fetched version's own. This used
 /// to be a Rust transcription of those steps, and a transcription of a build is right on the day it
 /// is written: the two would have drifted at the first change to either, and the way that failure
 /// presents is an upgrade producing a different binary from an install.
