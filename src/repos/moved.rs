@@ -244,13 +244,32 @@ pub struct Arrived {
 ///
 /// `start` starts one box as `skein start` does, passed in because starting is the fleet's. The
 /// record is written before any box starts, so a box that will not start does not leave the repo
-/// archived: it is named in the warnings, stopped, for the person to start.
+/// archived: it is named in the warnings, stopped, for the person to start. That record names the
+/// boxes still to be started, so a skein that stops before they all are goes on
+/// ([`start_the_rest`]).
 pub fn finish_arrival(
     id: &str,
     given: &str,
-    mut start: impl FnMut(&str) -> Result<(), String>,
+    start: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Arrived, String> {
-    let (repo, to_start) = update_repos(|repos| {
+    if !valid_name(id) {
+        return Err(format!("{}. Nothing was changed.", no_such_repo(id)));
+    }
+    // From before the record says so, so nothing else starts what it names.
+    crate::state::locks::hold(&crate::state::locks::arrival(&skein_home(), id), || {
+        let repo = arrive(id, given)?;
+        let (started, warnings) = start_named(id, start)?;
+        Ok(Arrived {
+            repo,
+            started,
+            warnings,
+        })
+    })
+}
+
+/// Take `given` for the answer to `id`'s arrival: unarchived, with its boxes to be started.
+fn arrive(id: &str, given: &str) -> Result<Repo, String> {
+    update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -272,24 +291,44 @@ pub fn finish_arrival(
         }
         repo.arrival = None;
         repo.archived = false;
-        Ok((repo.clone(), arrival.start))
-    })?;
+        repo.to_start = arrival.start;
+        Ok(repo.clone())
+    })
+}
+
+/// Start each box [`Repo::to_start`] of `id` names, and take it off once that has ended: those that
+/// started, and what is said of the others.
+fn start_named(
+    id: &str,
+    mut start: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(Vec<String>, Vec<String>), String> {
     let mut started = Vec::new();
     let mut warnings = Vec::new();
-    for name in &to_start {
-        match start(name) {
+    let left = read_repos_or_why()?.into_iter().find(|r| r.id == id);
+    for name in left.map(|r| r.to_start).unwrap_or_default() {
+        match start(&name) {
             Ok(()) => started.push(name.clone()),
             Err(why) => warnings.push(format!(
                 "{name} was running when the move began and did not start here ({why}); start it \
                  when you want it"
             )),
         }
+        update_repo(id, |repo| {
+            repo.to_start.retain(|n| *n != name);
+            Ok(())
+        })?;
     }
-    Ok(Arrived {
-        repo,
-        started,
-        warnings,
-    })
+    Ok((started, warnings))
+}
+
+/// **Go on starting the boxes of repo `id`, moved here, that a skein which stopped left**
+/// ([`Repo::to_start`]). `None` when they are being started now.
+pub fn start_the_rest(
+    id: &str,
+    start: impl FnMut(&str) -> Result<(), String>,
+) -> Result<Option<(Vec<String>, Vec<String>)>, String> {
+    let lock = crate::state::locks::arrival(&skein_home(), id);
+    crate::state::locks::hold_within(&lock, std::time::Duration::ZERO, || start_named(id, start))
 }
 
 /// The move of repo `id` from here, when it has arrived, or why there is none.
@@ -782,6 +821,55 @@ mod tests {
         assert!(done.warnings[0].contains("acme-three") && done.warnings[0].contains("no room"));
         let row = &load_repos()[0];
         assert!(!row.archived && row.arrival.is_none(), "{row:?}");
+    }
+
+    /// **The boxes of a repo that arrived which a stopped skein had not started yet are started by the
+    /// next one**, each once, and a box whose start failed is not tried for ever.
+    ///
+    /// What fails it: [`finish_arrival`] keeping no names (nothing is left to start), a name kept once
+    /// its start has ended, or [`start_the_rest`] starting them beside the one that does.
+    #[test]
+    fn the_boxes_of_an_arrival_cut_short_are_started_by_the_next_skein() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let boxes = ["acme-one", "acme-two", "acme-three"];
+        one(Repo {
+            archived: true,
+            arrival: Some(Arrival {
+                bundle: BUNDLE.into(),
+                checked_at: String::new(),
+                start: boxes.map(String::from).to_vec(),
+            }),
+            ..Default::default()
+        });
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finish_arrival("acme", &arrived_code(BUNDLE), |n| {
+                let beside = start_the_rest("acme", |n| panic!("{n} is started twice"));
+                assert!(matches!(beside, Ok(None)), "{beside:?}");
+                match n {
+                    "acme-one" => Ok(()),
+                    _ => panic!("skein stops here"),
+                }
+            })
+        }));
+        assert!(cut.is_err() && !load_repos()[0].archived);
+
+        let mut asked = Vec::new();
+        let rest = start_the_rest("acme", |n| {
+            asked.push(n.to_string());
+            match n {
+                "acme-two" => Err("no room".into()),
+                _ => Ok(()),
+            }
+        });
+        let (started, warnings) = rest.unwrap().expect("nobody else starts them");
+        assert_eq!(asked, ["acme-two", "acme-three"]);
+        assert_eq!(started, ["acme-three"]);
+        assert!(warnings[0].contains("no room"), "{warnings:?}");
+        let again = start_the_rest("acme", |n| panic!("{n} is started again"));
+        assert_eq!(again, Ok(Some((vec![], vec![]))));
     }
 
     /// **The copy left behind comes back only when its name is given again after the warning, and

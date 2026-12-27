@@ -194,11 +194,23 @@ fn drive(driver: &Driver, mut pass: Option<String>, found: bool) {
 
 /// **Drive every move that nothing here drives**, one pass of the `moves` reconciler: those under
 /// way when the skein that drove them stopped, and those waiting for a machine that did not answer.
+/// On the machine a repo was moved to, the boxes still to be started there are.
 pub(super) fn drive_moves() -> Result<(), String> {
     static STARTED: AtomicBool = AtomicBool::new(false);
     let first = !STARTED.swap(true, Ordering::SeqCst);
     let moves = skein::volume::moves_dir();
     for repo in skein::repos::read_repos_or_why()? {
+        if !repo.to_start.is_empty() {
+            // Beside this pass: a start takes as long as it takes, and other moves go on.
+            let id = repo.id.clone();
+            std::thread::spawn(move || {
+                let said = skein::sandbox::start_the_rest_of(&id);
+                for line in said.unwrap_or_else(|why| vec![format!("starting {id}'s boxes: {why}")])
+                {
+                    eprintln!("skein-server: {line}");
+                }
+            });
+        }
         let Some(on) = repo.moving else { continue };
         // A file written elsewhere is a command's run by hand, which is run again by hand.
         let by_hand =
@@ -398,8 +410,9 @@ fn advance(driver: &Driver, pass: &mut Option<String>, found: bool) -> Result<bo
                     return set(
                         Stage::Done,
                         format!(
-                            "{id} is on {to}, checked and started there. The copy here stays, \
-                             switched off."
+                            "{id} is on {to}, checked and running there. {to} starts the boxes of \
+                             it that were running here; how each went is on its page there. The copy \
+                             here stays, switched off."
                         ),
                     )
                 }
