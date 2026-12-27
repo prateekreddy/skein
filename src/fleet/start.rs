@@ -1156,8 +1156,8 @@ fn unmountable_path(mount: &str) -> String {
 /// The thread writes nothing to the start record. The fleet step's `now` is still only what
 /// `ensure_fleet_steps` says, and the mirror step names the wait when there is one.
 ///
-/// A start that fails before the mirror step drops this unjoined, and the fetch finishes on its
-/// own: it is the same `git fetch` a later start would run, into the same mirror, and making a
+/// A start that fails before the mirror step drops this unjoined, as does one of a box that has its
+/// checkout (`steps::mirror`), and the fetch finishes on its own: it is the same `git fetch` a later start would run, into the same mirror, and making a
 /// failed start wait for it to say why it failed would cost the person for nothing.
 pub(super) enum MirrorRefresh {
     Running(std::thread::JoinHandle<Result<(), Unrefreshed>>),
@@ -2456,6 +2456,72 @@ mod tests {
             Ok("develop".to_string()),
             "the base was read off a mirror its refresh was still writing"
         );
+    }
+
+    /// **A start of a box that has its checkout does not wait for the mirror's fetch**, and every
+    /// other wait at that step stays: for a box with none, which is cloned from it, and for a repo
+    /// that lives only on this machine, whose master copy's guard may refuse the start.
+    ///
+    /// What would make it fail: the step waiting whatever the box has; it letting a machine-only
+    /// repo's start go on without its guard; or it never waiting.
+    #[test]
+    fn only_a_start_that_needs_the_mirror_waits_for_its_fetch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static LET_GO: AtomicBool = AtomicBool::new(false);
+        static FETCHED: AtomicBool = AtomicBool::new(false);
+        fn a_fetch_github_does_not_answer(_: &Repo) -> Result<(), String> {
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while !LET_GO.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            FETCHED.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let name = Name::new("thing-x").unwrap();
+        let mirror_step = |repo: &Repo| {
+            let mut tell = say_on_stderr;
+            let mut start = Start {
+                refresh: Some(MirrorRefresh::begin(repo, a_fetch_github_does_not_answer)),
+                ..Start::of(Kind::Restart, &name, Some(repo), &mut tell)
+            };
+            (start_step("mirror").unwrap().run)(&mut start)
+        };
+        let github = Repo {
+            id: "thing".into(),
+            source: "https://github.com/acme/thing.git".into(),
+            ..Default::default()
+        };
+        let only_here = Repo {
+            machine_only: true,
+            ..github.clone()
+        };
+        std::fs::create_dir_all(std::path::Path::new(&box_root(&name)).join("tree/.git")).unwrap();
+
+        assert_eq!(mirror_step(&github), Ok(()));
+        assert!(
+            !FETCHED.load(Ordering::SeqCst),
+            "a box that has its checkout waited for the fetch"
+        );
+        let why = mirror_step(&only_here).expect_err("its master copy is not there");
+        assert!(!why.is_empty());
+
+        // Cloned from the mirror, so it waits: let the fetch end while it does.
+        std::fs::remove_dir_all(box_root(&name)).unwrap();
+        let ends = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            LET_GO.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(mirror_step(&github), Ok(()));
+        assert!(
+            FETCHED.load(Ordering::SeqCst),
+            "a box with no checkout went on without the mirror"
+        );
+        ends.join().unwrap();
     }
 
     /// A fleet that already rolled out Claude Code, so a start driven here goes past
