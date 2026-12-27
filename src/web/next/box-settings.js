@@ -35,7 +35,7 @@ let boxSetSaid = {};
 // loss route said (`undefined` while asking), what was typed, a press in flight, and the last
 // thing said. A press keeps the state it was made on, by box name while it runs (`boxEnding`), so
 // what comes of it is said of that box, whichever box's panel is open by then.
-const boxEndFresh = name => ({ name, open: false, loss: undefined, typed: "", busy: "", asking: null, said: "", tone: "" });
+const boxEndFresh = name => ({ name, open: false, loss: undefined, typed: "", busy: "", asking: null, pushing: false, said: "", tone: "" });
 let boxEnd = boxEndFresh("");
 const boxEnding = new Map();
 let boxLossTicket = 0;
@@ -223,7 +223,7 @@ function boxEndHtml() {
       html += `<div class="bsloss ${l.tone}" id="bsloss"><div id="bslosssays">${esc(l.says)}</div>`
         + (l.from ? `<div class="dim" id="bslossfrom">${esc(l.from)}</div>` : "")
         + `<div class="bsoffer">`
-        + (l.push && running ? `<button type="button" class="btn" id="bspush">Ask its agent to push first</button>` : "")
+        + (l.push && running ? `<button type="button" class="btn" id="bspush"${boxEnd.pushing ? " disabled" : ""}>Ask its agent to push first</button>` : "")
         + (l.push && !running ? `<span class="dim" id="bspushnote">To push it first, start it again and push from inside it.</span>` : "")
         + (saveOffered(boxEnd.loss) ? `<button type="button" class="btn" id="bssave" title="${esc(SAVE_SAYS)}"${boxSaving === name ? " disabled" : ""}>${boxSaving === name ? "Saving…" : "Download"}</button>` : "")
         + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div>`
@@ -325,13 +325,13 @@ async function deleteBox(name) {
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
 async function askAgentToPush(name) {
   const end = boxEnd;
-  if (end.asking) return;
-  end.asking = true;
+  if (end.pushing) return;
+  end.pushing = true;
   endSays(end, "Waiting for its terminal to connect…");
   const asked = typeToAgent(name, DESTROY_PUSH_ASK);
   renderBoxEnd();
   const typed = await asked;
-  end.asking = false;
+  end.pushing = false;
   if (typed) endSays(end, "Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
   else endSays(end, "Nothing was typed: its terminal is not connected. Once its Agent tab shows the agent again, press Ask its agent to push first again.", "bad");
   if (boxEnd === end) renderBoxEnd();
