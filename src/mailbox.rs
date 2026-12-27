@@ -2296,12 +2296,13 @@ mod tests {
 
         let list = said(&run("boxB", &["list"]));
         for to in ["broadcast", "all-projects", "project:other"] {
-            let line = list
-                .lines()
-                .find(|l| l.contains(&format!("old {to}")))
-                .unwrap_or("");
+            // The heading, which is the line over the message's own.
+            let mut lines = list.lines();
+            let line = lines.find(|l| l.contains(&format!("→{to} ")));
+            let body = lines.next().unwrap_or("");
             assert!(
-                line.contains("not an address any more"),
+                body.contains(&format!("old {to}"))
+                    && line.is_some_and(|l| l.contains("not an address any more")),
                 "list does not say the mail to {to} reaches nobody: {list}"
             );
         }
