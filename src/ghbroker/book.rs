@@ -4,7 +4,7 @@
 //! **Two halves, one per side of the wall.**
 //!
 //! * **In the box**, `git-tokens/` keeps exactly the layout the credential helper and the `gh` shim
-//!   already read (`<owner>%2F<name>`, `read/<owner>`, `read/_any`), and each file holds a
+//!   already read (`<owner>%2F<name>`, `read/<owner>%2F<name>`, `read/<owner>`, `read/_any`), and each file holds a
 //!   placeholder instead of a token: [`PREFIX`] and 64 hex characters from the kernel. Neither the
 //!   helper nor the shim changes; what they hand git and gh is now worthless anywhere but the broker.
 //! * **Outside every box**, under `private/ghbroker/boxes/<box>/`, the real token for each of those
@@ -34,7 +34,8 @@ pub const PREFIX: &str = "skein_ph_";
 /// What a placeholder may be swapped in for: the repository, owner or reach its file was placed for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Scope {
-    /// A write token for one repository, `owner/name` in lower case.
+    /// A token for one repository, `owner/name` in lower case: one to push with, or one that only
+    /// reads. Which it is, GitHub holds the token to; the broker sends the one that was placed.
     Repo(String),
     /// A read token for one owner's installation, lower case.
     Owner(String),
@@ -234,6 +235,11 @@ fn scope_of(rel: &Path) -> Option<Scope> {
     let text = rel.to_str()?;
     match text.strip_prefix("read/") {
         Some("_any") => Some(Scope::Any),
+        // Placed for one repository the box may only read, so it is worth that one and not all of
+        // its owner's.
+        Some(one) if one.contains("%2F") => {
+            Some(Scope::Repo(one.replace("%2F", "/").to_ascii_lowercase()))
+        }
         Some(owner) => Some(Scope::Owner(owner.to_ascii_lowercase())),
         None => {
             let slug = text.replace("%2F", "/").to_ascii_lowercase();

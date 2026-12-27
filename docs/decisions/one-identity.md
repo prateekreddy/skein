@@ -225,6 +225,13 @@ holds is that it is handed out only for its ticks (`src/gitgate/mod.rs`). Before
 token covered one repository unless it was shared on purpose (2026-09-29, SKEIN-1231; from a card
 since 2026-10-15, SKEIN-1241).
 
+**Amended 2026-12-27 (SKEIN-2153): one repository can be let read and not pushed to.** The owner
+approved it as a choice for a single repository. It is one field on the grant and on the ask,
+decided in `state::access`, and stays within the box's own identity as every grant does. What it may
+be served with is judged by what GitHub answers for the credential: one that can push there, or that
+GitHub says nothing about, never serves it. A grant for reading only is stored so that a skein from
+before it sees no grant, and never one to push.
+
 **Enforced at.**
 
 - `src/gitgate/mint.rs` — `mint_token_from`, which chooses a box's write token by the

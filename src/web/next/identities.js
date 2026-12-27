@@ -155,7 +155,7 @@ function idsForm(c) {
   const busy = IDS.busy === c.id;
   if (f.kind === "replace") {
     return `<div class="idform" data-form="replace" data-subject="${esc(idsFormKey())}"><label>The new token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The new token"${busy ? " readonly" : ""}></label>`
-      + `<span class="dim">GitHub is asked whether it can push to every repo ticked here before it is stored. Refused, nothing changes and the token before it goes on working.</span>`
+      + `<span class="dim">${c.reads_only ? "GitHub is asked whether it can read every repo ticked here and cannot push there, before it is stored." : "GitHub is asked whether it can push to every repo ticked here before it is stored."} Refused, nothing changes and the token before it goes on working.</span>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="replace-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Store it"}</button></div></div>`;
   }
@@ -186,7 +186,7 @@ function idsTicks(c) {
   ].filter(Boolean);
   const more = idnMore(listing, c.id);
   return `<div class="idticks" data-ticks="${esc(c.id)}"><div class="idtline"><input type="search" id="idsq-${esc(c.id)}" data-q="${esc(c.id)}" value="${esc(IDS.q[c.id] || "")}" placeholder="Search this token's repos" autocomplete="off" spellcheck="false" aria-label="Search this token's repos">`
-    + `<span class="dim">Replacing keeps these ticks. Removing first lists the boxes that would lose push access.</span></div>`
+    + `<span class="dim">Replacing keeps these ticks.${c.reads_only ? "" : " Removing first lists the boxes that would lose push access."}</span></div>`
     + `<div class="idgrid">${t.rows.map(r => `<label class="idtick${r.can ? "" : " off"}"><input type="checkbox" data-tick="${esc(r.slug)}"${r.on ? " checked" : ""}${r.can && IDS.busy !== c.id ? "" : " disabled"}>`
       + `<span class="mono idslug">${esc(r.slug)}</span><span class="idnote">${esc(r.note)}</span></label>`).join("")
       || `<div class="dim">${IDS.q[c.id] ? "No repo matches." : "Nothing is ticked and GitHub lists nothing it reaches."}</div>`}</div>`
@@ -204,7 +204,8 @@ function idsAddForm(row) {
   const busy = IDS.busy === "add";
   return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"${busy ? " readonly" : ""}></label>`
     + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"${busy ? " readonly" : ""}></label></div>`
-    + `<span class="dim">Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. GitHub is asked whether it can push to each before it is stored.</span>`
+    + `<label class="idtick"><input type="checkbox" data-addreading${f.reading ? " checked" : ""}${busy ? " disabled" : ""}><span>For reading only: for a box you let read a repo and not push to it</span></label>`
+    + `<span class="dim">${f.reading ? "Make it on GitHub as a fine-grained token with Contents: Read-only. " : ""}Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. ${f.reading ? "GitHub is asked whether it can read each and cannot push there, and a token that can push is not stored." : "GitHub is asked whether it can push to each before it is stored."}</span>`
     + `<div class="idgrid">${can.map(s => `<label class="idtick"><input type="checkbox" data-addrepo="${esc(s)}"${f.repos.includes(s) ? " checked" : ""}><span class="mono idslug">${esc(s)}</span></label>`).join("")}</div>`
     + `<label>Other repos on GitHub<input type="text" id="idsmore" placeholder="owner/name, owner/other" autocomplete="off" spellcheck="false" aria-label="Other repos on GitHub, as owner/name"${busy ? " readonly" : ""}></label>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
@@ -389,10 +390,10 @@ function drawIds() {
   const given = idnGrants(IDS.grants, now);
   const givenUnread = idnGrantsUnread(IDS.grants);
   html += `<section class="idsec" aria-label="Access you gave for a while"><div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
-    + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
+    + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> ${esc(g.may)} <span class="mono">${esc(g.repo)}</span></span>`
       + `<span class="dim">${esc(g.left)}</span><span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span></div>`).join("")
       : givenUnread ? `<div class="note iderr" id="idsgrantsunread">${esc(givenUnread)}</div>`
-      : `<div class="note">No box has write access to another repo.</div>`) + `</div>`;
+      : `<div class="note">No box has access to another repo from you.</div>`) + `</div>`;
   // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
   // above left as it is.
   const pairs = idnPairs(IDS.grants);
@@ -446,8 +447,9 @@ async function idsTick(credId, slug, on) {
     await idsSend("/api/fleet/git-credentials", { method: "POST", json: made.body });
     // A tick under an identity the repo does not use does nothing for its boxes: said, with the
     // switch offered, and kept until it is answered (SKEIN-1986).
-    const effect = on ? idnTickEffect(IDS.open, slug, IDS.repos, IDS.grants) : null;
-    if (effect) IDS.said[credId] = { text: `Ticked ${slug}. ${effect.says}`, tone: "wait", offer: effect };
+    const effect = on ? idnTickEffect(IDS.open, slug, IDS.repos, IDS.grants, !!c.reads_only) : null;
+    if (effect && !effect.to) idsOk(credId, `Ticked ${slug}. ${effect.says}`);
+    else if (effect) IDS.said[credId] = { text: `Ticked ${slug}. ${effect.says}`, tone: "wait", offer: effect };
     else idsOk(credId, on ? `Ticked ${slug}. Its boxes are being given the token.` : `Unticked ${slug}. The token is being taken back from its boxes.`);
   } catch (e) {
     IDS.said[credId] = idsRefused(e, "Not saved: ");
@@ -502,7 +504,7 @@ async function idsAdd() {
   const label = (document.getElementById("idslabel") || {}).value || "";
   const taken = ((IDS.grants && IDS.grants.identities) || []).flatMap(i => (i.credentials || []).map(c => c.id));
   const typed = (document.getElementById("idsmore") || {}).value || "";
-  const made = idnAddBody({ label, repos: f.repos, typed, hasToken: !!(field && field.value.trim()), identity: IDS.open }, taken);
+  const made = idnAddBody({ label, repos: f.repos, typed, hasToken: !!(field && field.value.trim()), identity: IDS.open, reading: !!f.reading }, taken);
   if (made.problem) { IDS.said.add = { text: made.problem, tone: "bad" }; drawIds(); return; }
   IDS.busy = "add";
   delete IDS.said.add;
@@ -511,7 +513,8 @@ async function idsAdd() {
     const token = document.getElementById("idstoken").value.trim();
     await idsSend("/api/fleet/git-credentials", { method: "POST", json: { ...made.body, token } }, idsAsked(token));
     IDS.form = null;
-    idsOk("add", `Added as ${made.body.id}. Its repos' boxes are being given it.`);
+    idsOk("add", made.body.reads_only ? `Added as ${made.body.id}, for reading only. A box gets it once you let it read ${made.body.repos.join(" or ")}.`
+      : `Added as ${made.body.id}. Its repos' boxes are being given it.`);
     delete IDS.listing[IDS.open];
   } catch (e) {
     IDS.said.add = idsRefused(e);
@@ -924,6 +927,7 @@ if (idsEl) {
       return;
     }
     if (t.dataset.tick) { idsTick(t.closest("[data-ticks]").dataset.ticks, t.dataset.tick, t.checked); return; }
+    if (t.dataset.addreading !== undefined && IDS.form) { IDS.form.reading = t.checked; drawIds(); return; }
     if (t.dataset.addrepo && IDS.form) {
       IDS.form.repos = t.checked ? [...IDS.form.repos, t.dataset.addrepo] : IDS.form.repos.filter(s => s !== t.dataset.addrepo);
     }

@@ -63,6 +63,19 @@ pub(super) fn is_write_token(c: &WriteCredential) -> bool {
     c.kind != CredentialKind::App && !c.reads_only
 }
 
+/// Is this credential a token stored for reading the repositories ticked on it, and never to push:
+/// what a grant for reading only is served with. Not [`READ_CREDENTIAL_ID`], which is ticked for
+/// nothing and goes to every box of its identity.
+pub(super) fn is_reading_token(c: &WriteCredential) -> bool {
+    c.reads_only && c.kind != CredentialKind::App && c.id != READ_CREDENTIAL_ID
+}
+
+/// Is this credential a token kept in `github-pats/` and ticked for repositories, to push or to
+/// read only?
+fn is_stored_token(c: &WriteCredential) -> bool {
+    is_write_token(c) || is_reading_token(c)
+}
+
 /// Fields that are derived rather than stored, put right on everything read.
 fn settle(c: &mut WriteCredential) {
     // `shared` says only that a token is ticked for several repositories, which the cockpit's
@@ -121,10 +134,18 @@ pub(super) fn update_identities<R>(
 
 /// Every write token across every identity, in order, with the derived fields settled.
 pub(super) fn flat_write_tokens(ids: &Identities) -> Vec<WriteCredential> {
+    let mut found = flat_stored_tokens(ids);
+    found.retain(is_write_token);
+    found
+}
+
+/// Every stored token ticked for repositories, across every identity, in order: those to push with
+/// and those for reading only.
+pub(super) fn flat_stored_tokens(ids: &Identities) -> Vec<WriteCredential> {
     ids.identities
         .iter()
         .flat_map(|i| i.credentials.iter())
-        .filter(|c| is_write_token(c))
+        .filter(|c| is_stored_token(c))
         .cloned()
         .map(|mut c| {
             settle(&mut c);
@@ -133,7 +154,8 @@ pub(super) fn flat_write_tokens(ids: &Identities) -> Vec<WriteCredential> {
         .collect()
 }
 
-/// [`update_identities`] for the code that thinks in write tokens: `f` is handed every write token
+/// [`update_identities`] for the code that thinks in stored tokens: `f` is handed every one, those
+/// for reading only among them ([`WriteCredential::reads_only`]),
 /// as one list, as `github-pats.json` was, and what it leaves is put back where each came from. A
 /// token that is new goes to the identity of the repository it is ticked for, when that repository
 /// has one; else to the first identity; else to a new one.
@@ -141,7 +163,7 @@ pub(super) fn update_credentials<R>(
     f: impl FnOnce(&mut Vec<WriteCredential>) -> Result<R, String>,
 ) -> Result<R, String> {
     update_identities(|ids| {
-        let mut flat = flat_write_tokens(ids);
+        let mut flat = flat_stored_tokens(ids);
         let out = f(&mut flat)?;
         put_back(ids, flat, None);
         Ok(out)
@@ -179,14 +201,14 @@ pub(super) fn update_credentials_under<R>(
                 identity_named(held)
             ));
         }
-        let mut flat = flat_write_tokens(ids);
+        let mut flat = flat_stored_tokens(ids);
         let out = f(&mut flat)?;
         put_back(ids, flat, Some(home));
         Ok(out)
     })
 }
 
-/// Put the write tokens back where each came from. One that is new goes to `home` when the caller
+/// Put the stored tokens back where each came from. One that is new goes to `home` when the caller
 /// named an identity for it, and otherwise where [`home_for`] says.
 fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>, home: Option<usize>) {
     let owner: Vec<(String, usize)> = ids
@@ -196,12 +218,12 @@ fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>, home: Option<usize
         .flat_map(|(n, i)| {
             i.credentials
                 .iter()
-                .filter(|c| is_write_token(c))
+                .filter(|c| is_stored_token(c))
                 .map(move |c| (c.id.clone(), n))
         })
         .collect();
     for i in ids.identities.iter_mut() {
-        i.credentials.retain(|c| !is_write_token(c));
+        i.credentials.retain(|c| !is_stored_token(c));
     }
     for mut c in flat {
         settle(&mut c);

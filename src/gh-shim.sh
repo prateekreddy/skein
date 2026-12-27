@@ -82,6 +82,8 @@ if [ -z "$GH_TOKEN" ] && [ -n "$skein_gh_unnamed" ] && [ -z "$skein_gh_repo" ] \
     skein_gh_one=''
     for skein_gh_arg in "$SKEIN_GIT_TOKENS"/read/*; do
       [ -f "$skein_gh_arg" ] || continue
+      # A grant to read one repository, which the call is not about.
+      case "$skein_gh_arg" in *%2F*) continue ;; esac
       [ -n "$skein_gh_one" ] && { skein_gh_one=''; break; }
       skein_gh_one="$skein_gh_arg"
     done
@@ -116,7 +118,7 @@ case "$skein_gh_status:$skein_gh_said" in
     skein_gh_ask='ask the owner with skein_ask_person'
     case "$skein_gh_said" in
       '') skein_gh_said='skein: this box has no GitHub token for this.' ;;
-      *'cannot sign in to it'*) skein_gh_ask="$skein_gh_ask, or with skein_request_write to push to it" ;;
+      *'cannot sign in to it'*) skein_gh_ask='use skein_request_write as said above' ;;
     esac
     skein_gh_said="$skein_gh_said
 skein: do not log gh in or set GH_TOKEN: a box uses only the tokens skein gives it. For access, $skein_gh_ask. A public repo can be read without a token, with git clone or with curl from https://api.github.com/repos/."

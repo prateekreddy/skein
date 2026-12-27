@@ -373,8 +373,8 @@ if [ -x "$skein_asks" ]; then
   [ -n "$out" ] && printf '%s\n' "$out" >&2
 fi
 cat >&2 <<WHY
-skein: this box's GitHub helper hands its token only to this box's own repository, so
-nothing here grants you $owner/$name. That is deliberate, not a misconfiguration —
+skein: this box's GitHub helper hands a token to push with only to this box's own repository, so
+nothing here lets it push to $owner/$name. That is deliberate, not a misconfiguration —
 re-authenticating, switching to SSH or editing the remote will not change it.
 WHY
 # "Approve the request above" is only true if there IS a request above. Filing can fail — the queue

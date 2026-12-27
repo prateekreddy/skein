@@ -975,8 +975,56 @@ fn git_base() -> String {
 /// Not `GET /repos/{slug}`'s `permissions.push`: on a public repository that reports what the
 /// **account** may do there, whatever the token was granted.
 pub(crate) fn can_push_by_git(slug: &str, token: &crate::secret::Secret) -> Result<bool, String> {
+    let_in_by_git(slug, token, "git-receive-pack")
+}
+
+/// **Can `token` fetch `slug`?** — [`can_push_by_git`]'s question of git's other half,
+/// `git-upload-pack`, which is the first request of every clone, fetch and submodule update.
+pub(crate) fn can_read_by_git(slug: &str, token: &crate::secret::Secret) -> Result<bool, String> {
+    let_in_by_git(slug, token, "git-upload-pack")
+}
+
+/// **Is it certain that `token` cannot push to `slug`?** `Ok(true)` when GitHub says it cannot,
+/// `Ok(false)` when it can, and `Err` when neither can be told, which a caller keeping a box from
+/// pushing takes for "it can".
+///
+/// A refused push alone does not say it: GitHub refuses everybody's push to an archived repository
+/// ("This repository was archived so it is read-only"), and the same token pushes there the moment
+/// it is unarchived. So a refusal counts once GitHub also says the repository takes pushes, or that
+/// this token cannot see it at all, and then no push of its could be let in either. A refusal for
+/// the account's role rather than the token's own rights reads the same as the token's: it is true
+/// now, and is why a token is asked about again at every refresh.
+pub(crate) fn cannot_push(slug: &str, token: &crate::secret::Secret) -> Result<bool, String> {
+    if can_push_by_git(slug, token)? {
+        return Ok(false);
+    }
+    let about = match get_json_within(&repo_path(slug), token, Duration::from_secs(15)) {
+        Ok(about) => about,
+        Err(e) if matches!(answered_status(&e), Some(401 | 404)) => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let is = |what: &str| about.get(what).and_then(|v| v.as_bool());
+    match (is("archived"), is("disabled")) {
+        (Some(false), None | Some(false)) => Ok(true),
+        (Some(true), _) => Err(format!(
+            "{slug} is archived on GitHub, which refuses every push to it, so whether this token \
+             could push there cannot be told"
+        )),
+        _ => Err(format!(
+            "GitHub did not say whether {slug} takes pushes at all, so whether this token could \
+             push there cannot be told"
+        )),
+    }
+}
+
+/// Whether git's endpoint for `service` lets `token` in at `slug`.
+fn let_in_by_git(
+    slug: &str,
+    token: &crate::secret::Secret,
+    service: &str,
+) -> Result<bool, String> {
     let url = format!(
-        "{}/{}.git/info/refs?service=git-receive-pack",
+        "{}/{}.git/info/refs?service={service}",
         git_base(),
         path_segments(slug)
     );

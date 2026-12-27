@@ -20,7 +20,7 @@
 //!
 //! Runs in the box, as the box, so it reads nothing under skein's home and trusts nothing it finds.
 
-use crate::state::access::{reason_path, token_path};
+use crate::state::access::{read_reason_path, read_token_path, reason_path, token_path};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -64,6 +64,9 @@ impl Said {
         }
     }
 }
+
+/// Before the repository of a `write` ask: to read it and not push to it.
+const READ_FLAG: &str = "--read";
 
 /// A name in the box's environment, or nothing; one set to nothing is not set.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -323,21 +326,24 @@ impl Asker<'_> {
         Said::filed(&id, lines)
     }
 
-    /// `write <box> <owner/name> [reason…]`: ask for write access to another repository.
+    /// `write <box> [--read] <owner/name> [reason…]`: ask for write access to another repository, or
+    /// with `--read` to read it and not push to it.
     ///
     /// The box holds a token for its own repo and a read-only one for everything else, so a push
     /// elsewhere has no credential to make it with whatever this queue says. The request exists so
     /// the refusal has somewhere to go.
     pub fn write(&self, args: &[String]) -> Said {
         let box_name = self.asking(args.first());
-        let repo = args.get(1).map(String::as_str).unwrap_or_default();
+        let reading = args.get(1).is_some_and(|a| a == READ_FLAG);
+        let words = args.get(1 + usize::from(reading)..).unwrap_or_default();
+        let repo = words.first().map(String::as_str).unwrap_or_default();
         if box_name.is_empty() || repo.is_empty() {
             return Said::no(
                 NOT_FILED,
-                format!("usage: skein {VERB} write <box> <owner/name> [reason…]"),
+                format!("usage: skein {VERB} write <box> [{READ_FLAG}] <owner/name> [reason…]"),
             );
         }
-        let reason = args[2..].join(" ");
+        let reason = words[1..].join(" ");
         if !crate::gitgate::slug_is_nameable(repo) {
             // **A box of a repo that lives only on this machine asking for its own repo**
             // (SKEIN-1674). It has no GitHub name, so what such a box names for it is its id, its
@@ -370,38 +376,68 @@ impl Asker<'_> {
         // true on every refresh, a token file for the repository or the line saying why a live grant
         // has none; neither means it ended, and this asks again. Only their presence is asked. A box
         // told of no token directory has nothing to check against, and the ask counts.
+        //
+        // **An ask to read and one to push are two asks.** One waiting does not stand in for the
+        // other, and a grant for reading only does not stand in for one to push, so a push after it
+        // asks. One to push reads as well, so with it there is nothing left to ask for.
         let queue = crate::gitgate::KIND;
+        let what = if reading { "read" } else { "write" };
         let mut lines = Vec::new();
         for (id, body) in &self.asked(&outbox, queue) {
-            if body.get("repo").and_then(|r| r.as_str()) != Some(repo) {
+            let (asked_for, to_read) = match body.get("reads") {
+                Some(slug) => (slug, true),
+                None => (&body["repo"], false),
+            };
+            if asked_for.as_str() != Some(repo) {
                 continue;
             }
             let Some(open) = self.open(queue, id) else {
                 continue;
             };
-            let live = || {
-                let Some(tokens) = (self.env)("SKEIN_GIT_TOKENS").map(PathBuf::from) else {
-                    return true;
+            if open == "granted" {
+                let tokens = (self.env)("SKEIN_GIT_TOKENS").map(PathBuf::from);
+                let live = |one_of: [PathBuf; 2]| {
+                    one_of
+                        .into_iter()
+                        .any(|p| self.settled(|| p.exists().then_some(())).is_some())
                 };
-                let there = |p: PathBuf| self.settled(|| p.exists().then_some(())).is_some();
-                there(token_path(&tokens, repo)) || there(reason_path(&tokens, repo))
-            };
-            if open == "granted" && !live() {
-                lines = vec![format!(
-                    "skein: request {id} for {repo} was granted, but that grant has ended (expired \
-                     or revoked) — asking again."
-                )];
+                let (pushes, reads) = match &tokens {
+                    None => (true, true),
+                    Some(t) => (
+                        live([token_path(t, repo), reason_path(t, repo)]),
+                        live([read_token_path(t, repo), read_reason_path(t, repo)]),
+                    ),
+                };
+                if !pushes && !(reading && reads) {
+                    lines = vec![match reads {
+                        true => format!(
+                            "skein: request {id} for {repo} was granted for reading only, so this \
+                             box cannot push there — asking to push."
+                        ),
+                        false => format!(
+                            "skein: request {id} for {repo} was granted, but that grant has ended \
+                             (expired or revoked) — asking again."
+                        ),
+                    }];
+                    continue;
+                }
+            } else if to_read != reading {
                 continue;
             }
-            let line = format!("skein: already asked to write {repo} — request {id} is {open}.");
+            let line = format!("skein: already asked to {what} {repo} — request {id} is {open}.");
             return Said::filed(id, vec![line]);
         }
 
-        let body = serde_json::json!({"repo": repo, "reason": reason});
+        // Under a name of its own, so the version before reading only never takes it for a push
+        // (`gitgate::request_of`).
+        let body = match reading {
+            true => serde_json::json!({"reads": repo, "reason": reason}),
+            false => serde_json::json!({"repo": repo, "reason": reason}),
+        };
         match self.file(&outbox, "w-", queue, body) {
             Ok(id) => {
                 lines.push(format!(
-                    "skein: asked to write {repo}. Request {id} is pending approval in the cockpit."
+                    "skein: asked to {what} {repo}. Request {id} is pending approval in the cockpit."
                 ));
                 Said::filed(&id, lines)
             }

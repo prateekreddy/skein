@@ -93,7 +93,9 @@ pub struct WriteCredential {
     /// What it is: the App, a fine-grained token or a classic one (`gitgate::token_kind`).
     #[serde(default)]
     pub kind: CredentialKind,
-    /// The read-only token (`github-read-token`): placed for reading, never handed out to push.
+    /// For reading, and never handed out to push. Either the identity's one read-only token
+    /// (`github-read-token`), ticked for nothing and placed in each of its boxes, or a token ticked
+    /// for the repositories a box may be let read and not push to, placed only by such a grant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_only: bool,
     /// More than one repository is ticked. Derived, never written.

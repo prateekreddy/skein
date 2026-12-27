@@ -176,7 +176,7 @@ pub(super) fn package(box_name: &str, id: &str, body: Body) -> Result<Answered, 
     })
 }
 
-/// Approve or deny one write request. The token that makes a grant usable is minted once the answer
+/// Approve or deny one write request, in full or for reading only. The token that makes a grant usable is minted once the answer
 /// was said, because it is two round trips to GitHub; the box picks it up the moment it lands.
 pub(super) fn write(box_name: &str, id: &str, body: Body) -> Result<Answered, Unanswered> {
     use crate::gitgate;
@@ -192,6 +192,10 @@ pub(super) fn write(box_name: &str, id: &str, body: Body) -> Result<Answered, Un
         hours: Option<i64>,
         #[serde(default)]
         repo: String,
+        /// With `approve`: `true` grants it for reading only, `false` to push as well. Absent ⇒ what
+        /// the box asked for, so a request for reading is not granted in full by leaving this out.
+        #[serde(default)]
+        reads_only: Option<bool>,
         /// With `approve`: grant it for every box of this box's repository that asks for the same
         /// one, as well as this box, with no expiry (`gitgate::decide_for_pair`). `hours` is not
         /// read.
@@ -214,7 +218,7 @@ pub(super) fn write(box_name: &str, id: &str, body: Body) -> Result<Answered, Un
     };
     let done = match sent.approve && sent.pair {
         true => gitgate::fleet_decide_for_pair(&rendered),
-        false => gitgate::fleet_decide(&rendered, sent.approve, hours),
+        false => gitgate::fleet_decide(&rendered, sent.approve, hours, sent.reads_only),
     }
     .map_err(Unanswered::Refused)?;
     let granted = done.box_name.clone();

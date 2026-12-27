@@ -321,9 +321,8 @@ function renderInboxDetail(item, groups) {
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
   const job = item.link ? safeHref(item.link, document.baseURI) : null;
   if (job) body += `<div class="idwhy"><span class="lab">On GitHub</span><span><a href="${esc(job)}" target="_blank" rel="noopener">Open the failing job</a></span></div>`; // judged by safeHref(item.link, …) above
-  const cannot = inboxWriteBlocked(item, record);
-  if (cannot) {
-    body += `<div class="idwhy idblocked"><span class="lab">Why it cannot be granted yet</span><span>${esc(cannot.says)}</span>`
+  for (const cannot of inboxAccessBlocked(item, record)) {
+    body += `<div class="idwhy idblocked"><span class="lab">${esc(cannot.lab)}</span><span>${esc(cannot.says)}</span>`
       + (cannot.step ? `<span>${esc(cannot.step)}</span>` : "")
       + (cannot.setting ? `<span><button type="button" class="btn" data-setting-open="${esc(cannot.setting)}">Open GitHub identities</button></span>` : "")
       + `</div>`;

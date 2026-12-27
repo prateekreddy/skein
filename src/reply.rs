@@ -240,8 +240,9 @@ pub fn says_package(box_name: &str, kind: &str, packages: &[String], also: &[Str
 }
 
 /// A write-access row's `says`.
-pub fn says_write(box_name: &str, repo: &str) -> String {
-    closed(format!("{box_name} asks to push to {repo}"))
+pub fn says_write(box_name: &str, repo: &str, reads_only: bool) -> String {
+    let what = if reads_only { "read" } else { "push to" };
+    closed(format!("{box_name} asks to {what} {repo}"))
 }
 
 /// A disk row's `says`: the allowance asked for, and the one it has now.
@@ -358,8 +359,12 @@ mod tests {
             "web-main and web-two ask to install the apt package libnss3 for every box."
         );
         assert_eq!(
-            says_write("web-main", "acme/docs"),
+            says_write("web-main", "acme/docs", false),
             "web-main asks to push to acme/docs."
+        );
+        assert_eq!(
+            says_write("web-main", "acme/docs", true),
+            "web-main asks to read acme/docs."
         );
         assert_eq!(
             says_disk("web-main", 20480, 10240),

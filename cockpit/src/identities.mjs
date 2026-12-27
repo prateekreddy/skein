@@ -167,12 +167,13 @@ export function idnCredential(c, detail, now, login) {
       says: "Its tokens are made for one push at a time and last an hour, so nothing of it is stored here. Which repos it covers is chosen where it is installed on GitHub.",
     };
   }
-  if (c.reads_only) {
+  if (c.id === "read") {
     return {
       id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
       says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
+  if (c.reads_only) return idnReadingToken(c, d, now);
   const named = idnTokenName(c, d);
   const title = named.title;
   const kind = c.kind === "classic" || d.reaches_all ? "Classic" : "Fine-grained";
@@ -214,6 +215,29 @@ export function idnCredential(c, detail, now, login) {
     covers: `covers ${idnPlural(ticked, "repo")}` };
 }
 
+// A token stored for reading the repos ticked on it and never to push (`gitgate::save_reading_token`):
+// what a box you let read one of them, and not push to it, is given.
+function idnReadingToken(c, d, now) {
+  const repos = c.repos || [];
+  const exp = idnExpiryOf(d, now, repos);
+  const may = `For reading only: skein gives it to a box you let read ${repos.length === 1 ? "the repo" : "one of the repos"} ticked, and to no other. Ticking a repo gives it to no box by itself.`;
+  let state = "Reading only", tone = "ok", says = `${may}${["far", "none", "unread"].includes(exp.level) ? ` ${exp.says}` : ""}`;
+  const more = d.reaches_more || [];
+  if (d.problem) {
+    state = "Cannot be used"; tone = "bad"; says = `This token ${d.problem}.`;
+  } else if (d.has_token === false) {
+    state = "No token stored"; tone = "bad"; says = "Its repos are ticked and no token is stored for them. Replace token stores one.";
+  } else if (d.reaches_all || more.length) {
+    state = "It can push"; tone = "bad";
+    says = `GitHub lets this token push to ${d.reaches_all ? "every repo its account can push to" : more.join(", ")}, so skein gives it to no box. Replace it with a fine-grained token with Contents: Read-only.`;
+  } else if (exp.level === "expired" || exp.level === "soon") {
+    state = exp.state; tone = exp.tone;
+    says = exp.level === "expired" ? "It has expired, so boxes cannot read with it. Replace token stores a new one." : `${may} It expires soon: ${idnShortDate(exp.at, now)}.`;
+  }
+  return { id: c.id, title: idnTokenName(c, d).title, state, tone, says, link: null, token: true, ticks: true, reading: true, kind: "Fine-grained",
+    label: (d.label || "").trim(), covers: `reads ${idnPlural(repos.length, "repo")}` };
+}
+
 // The identities, each as one line: who it commits as, what it holds, how many repos use it, and
 // the worst state among its credentials. `filter` keeps an identity whose name, login or committer
 // holds it, one with a token whose name holds it, and one a repo in skein uses whose name or
@@ -244,7 +268,7 @@ export function idnRows(grants, repos, filter, now) {
       tone: !creds.length ? "dim" : worst.tone === "dim" ? "ok" : worst.tone,
       creds,
       // What else the filter reads: each token's names, and each repo using it.
-      also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.reads_only || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
+      also: [...(i.credentials || []).flatMap(c => [details.get(c.id)?.label || "", c.id === "read" || c.kind === "app" ? "" : idnTokenName(c, details.get(c.id)).name]),
         ...mine.flatMap(r => [r.id, r.slug || ""])].filter(Boolean),
     };
   }).filter(r => !q || [r.name, r.id, r.login, r.who, ...r.also].some(s => String(s).toLowerCase().includes(q)));
@@ -268,6 +292,12 @@ export function idnTicks(c, detail, listing, repos, boxes, query, page, owner) {
   };
   for (const s of ticked) put(s, true);
   for (const s of d.reaches_more || []) put(s, true);
+  // One for reading only is not among the tokens GitHub was asked what they reach. Every repo known
+  // here is offered, and GitHub is asked about one as it is ticked.
+  if (c.reads_only) {
+    for (const r of repos || []) if (r.slug) put(r.slug, true);
+    for (const r of (listing && listing.repos) || []) put(r.slug, true);
+  }
   for (const r of (listing && listing.repos) || []) {
     // Every credential that reached it (`gitgate::Reachable::credentials`), so a repo the App
     // reaches too is still this token's to tick.
@@ -359,8 +389,8 @@ export function idnSlugs(typed) {
 
 // The body that adds a token to identity `identity`, or why it cannot be sent yet. `hasToken` is
 // whether the token field holds anything: the token itself is read from the field when the request
-// is made and nowhere else.
-export function idnAddBody({ label = "", repos = [], typed = "", hasToken = false, identity = "" } = {}, taken) {
+// is made and nowhere else. `reading` stores it for reading its repos and never to push.
+export function idnAddBody({ label = "", repos = [], typed = "", hasToken = false, identity = "", reading = false } = {}, taken) {
   const id = idnNewId(label, taken);
   if (!id) return { problem: "Give the token a name, so you can tell it from the others later." };
   if (!hasToken) return { problem: "Paste the token." };
@@ -369,7 +399,7 @@ export function idnAddBody({ label = "", repos = [], typed = "", hasToken = fals
   const all = [...repos];
   for (const s of more.slugs) if (!all.some(a => idnSame(a, s))) all.push(s);
   if (!all.length) return { problem: "Tick at least one repo it is for, or type one as owner/name." };
-  return { body: { id, label: label.trim(), repos: all, ...(identity ? { identity } : {}) } };
+  return { body: { id, label: label.trim(), repos: all, ...(identity ? { identity } : {}), ...(reading ? { reads_only: true } : {}) } };
 }
 
 // The body that makes an identity (`was` absent) or edits one, or why it cannot be sent. An edit
@@ -410,10 +440,10 @@ export function idnApp(id, grants) {
 // The read-only token (SKEIN-1728): one per machine, optional, kept by `POST
 // /api/fleet/git-read-token` and forgotten by posting it empty. `read_pat_set` says whether one is
 // stored and never what it is; the identity whose boxes read with it is the one whose credentials
-// list it as `reads_only`. `forget` is what is said before it is forgotten.
+// list it as `read`. `forget` is what is said before it is forgotten.
 export function idnReadToken(grants) {
   const g = grants || {};
-  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.reads_only));
+  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.id === "read"));
   const name = holder ? (holder.name || "").trim() || holder.id : "";
   if (!g.read_pat_set) {
     return { set: false, state: "None stored", tone: "dim", offer: "Add a read-only token", forget: "",
@@ -480,6 +510,11 @@ export function idnRemoveArmed(c, typed) {
 // What removing one token takes away, said before it is removed: every box of every repo ticked
 // on this token and on no other token of its identity. `identity` is the identity's own entry.
 export function idnRemoval(c, identity, repos, boxes) {
+  if (c.reads_only) {
+    return { lines: [], bare: [], button: "Remove token",
+      says: `Boxes you let read ${(c.repos || []).join(", ")} and not push there stop reading it, unless another token of this identity can. No box loses push access.`,
+      notes: ["The token is deleted from this machine and taken back from every box before this answers. It stays valid on GitHub until you delete it there."] };
+  }
   const others = ((identity && identity.credentials) || []).filter(o => o.id !== c.id && o.kind !== "app" && !o.reads_only);
   const app = ((identity && identity.credentials) || []).some(o => o.kind === "app");
   const only = (c.repos || []).filter(s => !others.some(o => (o.repos || []).some(r => idnSame(r, s))));
@@ -507,7 +542,8 @@ export function idnRemoval(c, identity, repos, boxes) {
   return { says, lines, notes, bare, button: lines.length ? `Remove it, and ${idnPlural(lines.length, "box", "boxes")} stop${lines.length === 1 ? "s" : ""} pushing` : "Remove token" };
 }
 
-// The write access given to a box for a while, each with how long is left. `expires` is the grant's
+// The access given to a box for a while, each with how long is left, and what the box may do with
+// the repo: read it only, or push to it. `expires` is the grant's
 // own RFC 3339 time, absent for one kept until it is ended.
 export function idnGrants(grants, now) {
   return ((grants && grants.grants) || []).map(g => {
@@ -517,7 +553,7 @@ export function idnGrants(grants, now) {
       const min = Math.round((at - now) / 60000);
       left = min <= 0 ? "Ended; it goes at the next refresh" : min < 90 ? `${min} min left` : min < 2880 ? `${Math.round(min / 60)} h left` : `${Math.round(min / 1440)} days left`;
     }
-    return { box: g.box, repo: g.repo, left };
+    return { box: g.box, repo: g.repo, left, may: g.reads_only ? "may read, and not push to," : "may push to" };
   });
 }
 
@@ -782,11 +818,18 @@ export function idnProbe(list) {
 
 // What a tick on a token of identity `identity` does for repo `slug` (SKEIN-1986). A box uses only
 // its own repo's identity's tokens, so a tick under another identity changes nothing for a repo in
-// skein until the repo is switched: said, with the switch offered. Null when the tick takes effect,
-// or the repo is not in skein.
-export function idnTickEffect(identity, slug, repos, grants) {
+// skein until the repo is switched: said, with the switch offered. A repo that is not in skein has
+// no boxes of its own, and a box of another repo gets nothing by the tick alone: said, with nothing
+// to switch. `reading` is a token for reading only, which goes to no box by a tick either. Null when
+// the tick takes effect.
+export function idnTickEffect(identity, slug, repos, grants, reading) {
   const here = (repos || []).find(r => idnSame(r.slug, slug));
-  if (!here || here.identity === identity) return null;
+  if (reading || !here) {
+    const why = reading ? "" : `${slug} is not a repo in skein, so no box gets the token by this alone. `;
+    return { repo: "", to: "", button: "",
+      says: `${why}A box of ${idnIdentityName(grants, identity)} gets it once it asks for ${slug} and you allow it in the Inbox.` };
+  }
+  if (here.identity === identity) return null;
   const mine = idnIdentityName(grants, identity);
   const known = ((grants && grants.identities) || []).some(i => i.id === here.identity);
   return {

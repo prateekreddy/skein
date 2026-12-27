@@ -1644,7 +1644,7 @@ def clean(args):
 # owner's to answer, so they are not listed; `skein_resources` reads them to file one at a time.
 QUEUES = (
     ("package", ("kind", "packages")),
-    ("write", ("repo", "reason")),
+    ("write", ("repo", "reading_only", "reason")),
     ("question", ("question", "options")),
     ("disk", ("size", "why")),
     ("rule", ("change", "ids", "text", "scope", "reason")),
@@ -1798,6 +1798,10 @@ def own_requests(kind, refused=()):
         if kind == "package":
             row["kind"] = body.get("manager", "")
             row.pop("manager", None)
+        # A write envelope that asks to read names its repository under `reads` (`gitgate::request_of`).
+        if kind == "write" and "reads" in row:
+            row["repo"] = row.pop("reads")
+            row["reading_only"] = True
         rows.append((rid, row))
     return rows
 
@@ -1987,7 +1991,10 @@ def requests(_args):
             if isinstance(answer, dict) and answer.get("answers", {}).get("late") is True:
                 row["late"] = True
             if kind == "write" and decision == "granted":
-                row.update(write_access_now(r.get("repo")))
+                now = write_access_now(r.get("repo"))
+                row.update(now)
+                # What it is worth now stands over what the owner's answer said it was for.
+                why = now.get("why", why)
             if kind == "disk" and decision in (None, "approved", "denied", "covered") and disk_now.get("id") == rid:
                 row["state"] = disk_now["state"]
                 row["says"] = disk_now["says"]
@@ -2053,25 +2060,44 @@ def write_access_now(repo):
     """What a `granted` write answer is worth now, from what the host has placed in this box.
 
     The inbox says `granted` for ever: nothing answers again when a grant expires. So the answer
-    stands only while the token file is there. Only its metadata is read, never the token. With no
-    token directory (a box on the fleet-wide credential) there is nothing to check.
+    stands only while the token file is there, to push with or, under `read/`, to read with and not
+    push. Only its metadata is read, never the token. With no token directory (a box on the
+    fleet-wide credential) there is nothing to check.
     """
     tokens = os.environ.get("SKEIN_GIT_TOKENS", "")
     if not tokens or not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         return {}
     name = repo.replace("/", "%2F")
-    try:
-        held = os.lstat(os.path.join(tokens, spelled(tokens, name)))
-        if stat.S_ISREG(held.st_mode) and held.st_size > 0:
-            return {}
-    except OSError:
-        pass
-    try:
-        why = os.path.join(tokens, "why")
-        with open(os.path.join(why, spelled(why, name)), encoding="utf-8") as f:
-            said = f.readline(1024).strip()
-    except (OSError, ValueError):
-        said = ""
+
+    def placed(folder):
+        try:
+            held = os.lstat(os.path.join(folder, spelled(folder, name)))
+        except OSError:
+            return False
+        return stat.S_ISREG(held.st_mode) and held.st_size > 0
+
+    def reason(folder):
+        try:
+            with open(os.path.join(folder, spelled(folder, name)), encoding="utf-8") as f:
+                return f.readline(1024).strip()
+        except (OSError, ValueError):
+            return ""
+
+    if placed(tokens):
+        return {}
+    if placed(os.path.join(tokens, "read")):
+        return {
+            "access": "reading only",
+            "why": "This box can fetch %s and cannot push to it. To push, ask with "
+            "skein_request_write and leave reading_only out." % repo,
+        }
+    said = reason(os.path.join(tokens, "why", "read"))
+    if said:
+        return {
+            "state": "no token",
+            "why": "Granted for reading only, but skein has no token to give this box: %s" % said,
+        }
+    said = reason(os.path.join(tokens, "why"))
     if said:
         return {
             "state": "no token",
@@ -2190,11 +2216,15 @@ def request_package(args):
 def request_write(args):
     repo = args.get("repo")
     why = args.get("why", "")
+    reading_only = args.get("reading_only", False)
     if not isinstance(repo, str) or not repo:
         return {"error": "repo-must-be-owner/name"}
     if not isinstance(why, str):
         return {"error": "why-must-be-text"}
-    return file_request("write", ["write", repo] + ([why] if why else []))
+    if not isinstance(reading_only, bool):
+        return {"error": "reading_only-must-be-true-or-false"}
+    ask = ["write"] + (["--read"] if reading_only else [])
+    return file_request("write", ask + [repo] + ([why] if why else []))
 
 
 def parse_mib(value):
@@ -2942,11 +2972,18 @@ TOOLS = [
     },
     {
         "name": "skein_request_write",
-        "description": "Ask the fleet's owner for write access to a repository that is not this "
-        "box's own (owner/name), and say why. The answer arrives in your inbox.",
+        "description": "Ask the fleet's owner for access to a repository that is not this box's "
+        "own (owner/name), and say why. Set `reading_only` when fetching is enough, as for a "
+        "private submodule: the box can then fetch it and not push to it. Without it you ask to "
+        "push as well, and the owner may still give reading only. The answer arrives in your "
+        "inbox and says which you were given.",
         "inputSchema": {
             "type": "object",
-            "properties": {"repo": {"type": "string"}, "why": {"type": "string"}},
+            "properties": {
+                "repo": {"type": "string"},
+                "why": {"type": "string"},
+                "reading_only": {"type": "boolean"},
+            },
             "required": ["repo", "why"],
             "additionalProperties": False,
         },

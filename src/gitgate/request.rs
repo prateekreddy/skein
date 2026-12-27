@@ -34,6 +34,12 @@ pub struct Request {
     /// `owner/name`, as [`slug_from_url`] normalises it.
     #[serde(default)]
     pub repo: String,
+    /// The box asked to read the repository and not to push to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_only: bool,
+    /// The owner granted it for reading only, whichever was asked for. The host's, set by `decide`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub given_reads_only: bool,
     /// Whatever the box said it was for. Free text, shown to the approver and never executed.
     #[serde(default)]
     pub reason: String,
@@ -62,6 +68,10 @@ pub struct Request {
     /// box's file**, which may say anything here.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked: String,
+    /// Why a pending request cannot be granted for reading only now, with the step that fixes it, and
+    /// empty when it can. **Set by [`list`] and never read from a file.**
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub read_blocked: String,
     /// The same refusal as `blocked`, in parts ([`GrantRefusal`]), for a page that names its own
     /// next step. **Set by [`list`] and never read from a file**, like `access`.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -83,6 +93,56 @@ pub struct Request {
     /// Why skein closed it itself, for a `refused` one, as the box is told. The host's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+}
+
+/// A decision as its file spells it: the request with its answer, and one granted for reading only
+/// as `denied`, with the request whole under `reads`.
+///
+/// For the reason [`crate::state::access::Grant`] is stored so: the version before reading only,
+/// put back, reads what it knows how to read, and that box has no grant there.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "StoredDecision", into = "StoredDecision")]
+pub(super) struct Decision(pub Request);
+
+#[derive(Serialize, Deserialize)]
+struct StoredDecision {
+    #[serde(flatten)]
+    top: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reads: Option<Request>,
+}
+
+impl From<StoredDecision> for Decision {
+    fn from(stored: StoredDecision) -> Decision {
+        Decision(match stored.reads {
+            Some(r) => Request {
+                given_reads_only: true,
+                ..r
+            },
+            None => stored.top,
+        })
+    }
+}
+
+impl From<Decision> for StoredDecision {
+    fn from(Decision(r): Decision) -> StoredDecision {
+        match r.given_reads_only {
+            false => StoredDecision {
+                top: r,
+                reads: None,
+            },
+            true => StoredDecision {
+                top: Request {
+                    state: "denied".into(),
+                    given_reads_only: false,
+                    revoked: String::new(),
+                    revoked_by: String::new(),
+                    ..r.clone()
+                },
+                reads: Some(r),
+            },
+        }
+    }
 }
 
 impl Request {
@@ -253,9 +313,9 @@ pub fn access(
     if same_repo(own, target) {
         return Access::Write;
     }
-    let granted = grants
-        .iter()
-        .any(|g| g.box_name == box_name && same_repo(&g.repo, target) && g.is_live(now));
+    let granted = grants.iter().any(|g| {
+        g.box_name == box_name && same_repo(&g.repo, target) && !g.reads_only && g.is_live(now)
+    });
     if granted {
         Access::Granted
     } else {

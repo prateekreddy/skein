@@ -60,6 +60,7 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
             "repo": g.repo,
             "granted": g.granted,
             "expires": g.expires,
+            "reads_only": g.reads_only,
             "access": skein::gitgate::shown_access(
                 &g.box_name, &g.repo, on_record.as_deref(), now,
             ),
@@ -104,8 +105,13 @@ pub(super) async fn api_git_grants() -> Answer<serde_json::Value> {
                 "id": c.id, "kind": c.kind, "repos": c.repos, "reads_only": c.reads_only,
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>()),
-        "credentials": skein::gitgate::write_credentials().iter().map(|c| serde_json::json!({
+        "credentials": skein::gitgate::write_credentials().iter().chain(
+            &skein::gitgate::reading_credentials(),
+        ).map(|c| serde_json::json!({
             "id": c.id,
+            // For reading its repositories and never to push: what a grant for reading only is
+            // served with.
+            "reads_only": c.reads_only,
             "label": c.label,
             "kind": c.kind,
             "identity": identity_of(&c.id),
@@ -160,6 +166,10 @@ pub(super) struct CredentialReq {
     /// identities page (SKEIN-1668). Left out, it is the identity of the first repository ticked.
     #[serde(default)]
     identity: Option<String>,
+    /// Store it for reading its repositories and never to push. One already stored so stays so
+    /// whether this is sent or not.
+    #[serde(default)]
+    reads_only: bool,
 }
 
 /// Store a token and the repositories it is ticked for — any number of them (SKEIN-1599).
@@ -172,6 +182,9 @@ pub(super) struct CredentialReq {
 /// repository it is to cover, or nothing is written and the token before it goes on working. A
 /// GitHub out of reach saves it marked unchecked, for the next tick to ask
 /// ([`skein::gitgate::recheck_unchecked`]).
+///
+/// **One for reading only is asked the other way round** (`gitgate::save_reading_token`): GitHub must
+/// say it can fetch each repository and cannot push to it, and out of reach it is not saved.
 ///
 /// **When GitHub turned the token down for an organisation's single sign-on, the refusal carries the
 /// address GitHub gave, as `sso_url`** (SKEIN-1669). skein does not open the address: the page shows
@@ -186,6 +199,23 @@ pub(super) async fn api_git_credential(
         .unwrap_or_default()
         .to_string();
     let save = move || {
+        let identity = r
+            .identity
+            .as_deref()
+            .map(str::trim)
+            .filter(|i| !i.is_empty());
+        let reading = skein::gitgate::reading_credentials()
+            .iter()
+            .any(|c| c.id == r.id);
+        if r.reads_only || reading {
+            return skein::gitgate::save_reading_token(
+                identity,
+                &r.id,
+                &r.label,
+                &r.repos,
+                r.token.as_deref(),
+            );
+        }
         if r.repos.is_empty() {
             skein::gitgate::load_identities()?;
             let known = skein::gitgate::write_credentials()
@@ -206,11 +236,6 @@ pub(super) async fn api_git_credential(
             true => skein::gitgate::check_new_ticks(&r.id, &r.repos)?,
             false => skein::gitgate::check_new_token(&token, &r.repos, "")?,
         };
-        let identity = r
-            .identity
-            .as_deref()
-            .map(str::trim)
-            .filter(|i| !i.is_empty());
         skein::gitgate::set_write_credential_under(identity, &r.id, &r.label, &r.repos)?;
         match r.token {
             Some(token) => {
