@@ -363,11 +363,7 @@ fn a_running_box_moves_through_a_cut_link_and_a_stopped_server() {
     // mac-studio stops while it takes the repo in.
     m.move_it();
     let receipt = m.to_home.join(".skein-import/web/receipt.json");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while !receipt.exists() {
-        assert!(Instant::now() < deadline, "the import never began");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    until_there(&receipt);
     m.studio = None;
     assert!(
         receipt.exists() && std::fs::read_to_string(m.to_home.join("repos.json")).unwrap() == "[]",
@@ -477,6 +473,86 @@ fn a_move_that_waits_on_a_dead_link_is_called_off() {
     );
     assert_ne!(status, 200, "mac-studio runs it too: {raw}");
     assert_eq!(row_on(&m.to, "web")["archived"], true);
+}
+
+/// **A move asked for again is taken at once after a cut link, and after a Cancel that came while
+/// mac-studio took the whole copy in it is refused with what to wait for** (SKEIN-2155). A stream
+/// cut short is never imported, so nothing of it is in the way; a whole copy is imported to its end.
+///
+/// What would make it fail: a part of a stream left there and counted as an import; the import that
+/// runs said to be a part kept from an earlier one, whose folders the person is told to remove.
+#[test]
+fn a_move_asked_for_again_is_taken_or_says_what_it_waits_for() {
+    let m = Machines::new("again");
+    let cancel = || {
+        let (status, raw) = post(&m.from, "/api/repos/web/move-cancel", serde_json::json!({}));
+        assert_eq!(status, 200, "{raw}");
+        progress_until(&m.from, "web", &["cancelled"], 30)
+    };
+    let again = || loop {
+        let answer = post(
+            &m.from,
+            "/api/repos/web/move-to-machine",
+            serde_json::json!({ "machine": "mac-studio" }),
+        );
+        // The laptop reads cancelled just before what drove that move has ended.
+        if body_of(&answer.1) != "web is already being moved." {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    m.move_it();
+    m.half_sent();
+    m.link.cut();
+    let pr = m.ended();
+    assert_eq!(pr["stage"], "failed", "{pr}");
+    m.link.mend();
+    cancel();
+    let (status, raw) = again();
+    assert_eq!(status, 200, "{raw}");
+
+    progress_until(&m.from, "web", &["check"], 60);
+    let receipt = m.to_home.join(".skein-import/web/receipt.json");
+    until_there(&receipt);
+    cancel();
+    let (status, raw) = again();
+    assert!(
+        row_on(&m.to, "web").is_null(),
+        "the import had ended, so this proves nothing"
+    );
+    let why = body_of(&raw);
+    assert_eq!(status, 409, "{raw}");
+    assert!(
+        why.contains("mac-studio is still taking in a copy of web")
+            && !why.contains(".skein-import"),
+        "{why}"
+    );
+
+    // It ends there as the words say, and the copy is the person's to remove.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let why = loop {
+        let (status, raw) = again();
+        assert_eq!(status, 409, "it took the place of a whole copy: {raw}");
+        if !body_of(&raw).contains("still taking in") {
+            break raw;
+        }
+        assert!(Instant::now() < deadline, "the import never ended: {raw}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        why.contains("mac-studio already has a repo called web"),
+        "{why}"
+    );
+    assert_eq!(row_on(&m.to, "web")["archived"], true);
+}
+
+/// Wait for the file at `path`.
+fn until_there(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{path:?} never came");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Where the laptop's skein stops in [`a_restart_of_the_laptop_at_each_stage_of_a_move`].

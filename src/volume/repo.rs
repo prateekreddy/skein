@@ -917,15 +917,25 @@ pub fn receive_repo_once(file: &str) -> Result<String, String> {
     receive(file, Rerun::Never)
 }
 
+/// The manifest of the bundle at `file` and its digest, which is what names the bundle.
+fn manifest_of(file: &Path) -> Option<(Manifest, String)> {
+    let bundle = fs::File::open(file).ok()?;
+    let mut reader = BundleReader::open(BufReader::new(bundle)).ok()?;
+    let (payload, digest) = reader.frame(KIND_MANIFEST, "the manifest").ok()?;
+    Some((parse(&payload, "the manifest").ok()?, hex(&digest)))
+}
+
+/// The id of the repo in the bundle at `file`.
+pub fn repo_in_bundle(file: &Path) -> Option<String> {
+    Some(manifest_of(file)?.0.repo?.row.id)
+}
+
 /// **Take back what an import of the bundle at `file` placed before it was cut off with the program
 /// that ran it** (SKEIN-2081), as one that failed takes it back ([`discard`]), so the repo's next
 /// move is taken. Only for a bundle nothing imports now. `None` when there is nothing to take back:
 /// the import never began, or its repo is registered here, which it is only once it is whole.
 pub fn take_back_import(file: &Path) -> Option<String> {
-    let bundle = fs::File::open(file).ok()?;
-    let mut reader = BundleReader::open(BufReader::new(bundle)).ok()?;
-    let (payload, digest) = reader.frame(KIND_MANIFEST, "the manifest").ok()?;
-    let manifest: Manifest = parse(&payload, "the manifest").ok()?;
+    let (manifest, digest) = manifest_of(file)?;
     let note = manifest.repo.as_ref()?;
     let id = &note.row.id;
     let named = std::iter::once(id).chain(&note.boxes);
@@ -936,7 +946,7 @@ pub fn take_back_import(file: &Path) -> Option<String> {
     }
     let import = Import::here(id, &note.boxes);
     let receipt: Receipt = serde_json::from_slice(&fs::read(import.receipt()).ok()?).ok()?;
-    if receipt.bundle != hex(&digest) || receipt.complete {
+    if receipt.bundle != digest || receipt.complete {
         return None;
     }
     Some(format!(

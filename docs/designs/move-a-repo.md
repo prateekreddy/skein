@@ -295,6 +295,7 @@ files every current repo already has.
 | A unit fails its hash | "refused: … synapse is not registered here. Pack it again on the machine it left … What of synapse had been placed here was removed, so synapse can be moved here again." (`src/volume/repo.rs`) | target removes the units before it and its receipt, so a new pack is taken; nothing is sent again by itself |
 | Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage, or keeps an archived copy when it had the whole of it |
+| You move it again while the copy a Cancel left there is still being taken in | "mac-studio is still taking in a copy of synapse that was sent to it before, so it was not moved. Wait until that has ended. If synapse is on mac-studio then, remove it there, then move it again." (`src/bin/skein-server/repomove.rs`) | nothing has stopped; the target finishes the import |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |
 | No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Until you choose, its boxes get no GitHub token: no push, no gh and no private repos. Choose No identity if they need no GitHub access. Identities are added under Settings → GitHub identities." | boxes run |
 
