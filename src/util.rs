@@ -190,6 +190,12 @@ pub(crate) const SETTLE: Duration = Duration::from_millis(2);
 /// directory ([`GONE`]). A file being replaced was made after that look, which moved the
 /// directory's stamp. Settings nobody has saved are asked for four times for each row of the board,
 /// and waiting each time made one reading of it 219 ms where it is 8 (SKEIN-2146).
+///
+/// What is remembered only ever saves the wait: the file is opened first each time, so one that has
+/// appeared is read at the next look whatever its directory's stamp says. A replacement the stamp
+/// does not show, on a filesystem that keeps whole seconds or made from the other side of a mount
+/// that has not passed the new stamp on yet, can be missed for the moment it takes, as any was
+/// before there was a wait, and the look after that reads it.
 pub fn read_settled(path: &Path) -> std::io::Result<String> {
     read_settled_with(path, || std::thread::sleep(SETTLE))
 }
@@ -2293,6 +2299,40 @@ mod tests {
         fs::rename(&path, &aside).unwrap();
         let got = read_settled_with(&path, || fs::rename(&aside, &path).unwrap());
         assert_eq!(got.unwrap(), "[1]", "a file being replaced read as absent");
+    }
+
+    /// **A file remembered as missing is read as soon as it is there** (SKEIN-2146), also when its
+    /// directory still has the stamp it was remembered with, as one whose stamps are too coarse to
+    /// show the change has.
+    ///
+    /// What would make it fail: what is remembered being believed before the file is opened.
+    #[test]
+    fn a_file_remembered_as_missing_is_read_once_it_appears_whatever_the_directorys_stamp() {
+        let dir = crate::testutil::tempdir();
+        let stamp = || fs::metadata(&dir).unwrap().modified().unwrap();
+        for same_stamp in [false, true] {
+            let path = dir.join(format!("settings-{same_stamp}.json"));
+            std::thread::sleep(STAMPS_APART * 2);
+            read_settled(&path).unwrap_err();
+            let waited = || panic!("it was not remembered as missing");
+            read_settled_with(&path, waited).unwrap_err();
+            let was = stamp();
+            let made = dir.join("made");
+            fs::write(&made, "[1]").unwrap();
+            fs::rename(&made, &path).unwrap();
+            if same_stamp {
+                fs::File::open(&dir).unwrap().set_modified(was).unwrap();
+                assert_eq!(stamp(), was);
+            } else {
+                assert_ne!(stamp(), was, "the directory's stamp did not move");
+            }
+            let got = read_settled(&path);
+            assert_eq!(
+                got.ok().as_deref(),
+                Some("[1]"),
+                "a file that is there read as missing"
+            );
+        }
     }
 
     /// A command that could not run says **which** way it could not run.
