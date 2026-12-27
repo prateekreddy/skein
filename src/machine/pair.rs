@@ -1793,6 +1793,32 @@ mod tests {
         );
     }
 
+    /// **A machine paired before pairs again under its own name** (SKEIN-2142), whether this one still
+    /// has its record, lost it, or could not read it and had it removed. What would make it fail:
+    /// `name_taken` counting the machine's own record as another's.
+    #[test]
+    fn a_machine_paired_before_pairs_again_under_its_own_name() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let pair = |at: u64| {
+            let offered = offer(&mini, "127.0.0.1", at).unwrap();
+            let max = here(&a, "fleet-bbbb", "m3-max");
+            let (asked, _) = asked_for(&max, &offered.code_for_the_page());
+            answer(&mini, &asked, &seen(), at + 1).expect("its own name was refused");
+            assert_eq!(peers(&a).len(), 1);
+        };
+        pair(1_000);
+        pair(1_100);
+        let file = peers_path(&dir(&a));
+        std::fs::remove_file(&file).unwrap();
+        pair(1_200);
+        std::fs::write(&file, "[{").unwrap();
+        assert!(offer(&mini, "127.0.0.1", 1_300).is_err());
+        std::fs::remove_file(&file).unwrap();
+        pair(1_400);
+    }
+
     /// **A peer that forgot this machine is forgotten here too, with a note, and only the pairing
     /// it was judged by; the note goes when the two pair again or the person dismisses it**
     /// (SKEIN-1777). What would make it fail: `was_forgotten_by` leaving the record

@@ -672,6 +672,54 @@ mod tests {
         assert!(!at("notes").exists(), "left by the next add");
     }
 
+    /// **The clean-up never takes a master copy, nor one another process is making** (SKEIN-2142). A
+    /// master copy is the only copy of what it holds: a registered repo's, and one a removed repo
+    /// left, are the same after it, history and all, whether it runs at the start or in an add. The
+    /// server's start and `skein add` are two processes, so the lock is held here by another one.
+    ///
+    /// What would make it fail: the sweep matching more than a part-made copy's name (the history
+    /// goes), or asking for the lock only of its own process (what the other is making goes).
+    #[test]
+    fn the_clean_up_takes_no_master_copy_and_nothing_another_process_is_making() {
+        let _g = env_lock();
+        let (home, _env) = home();
+        let part_made = |id: &str| {
+            let at = crate::state::home::repo(&home, id).join(".master-making-4194999");
+            fs::create_dir_all(at.join("objects")).unwrap();
+            at
+        };
+        let head = |id: &str| in_bare(&master_path(id), &["rev-parse", "main"]);
+        add_machine_only_repo("kept", LocalStart::Empty).unwrap();
+        add_machine_only_repo("gone", LocalStart::Empty).unwrap();
+        remove_repo("gone").unwrap();
+        let before = [head("kept"), head("gone")];
+        let left = [part_made("kept"), part_made("gone")];
+        assert_eq!(sweep_part_made(), Vec::<String>::new());
+        assert!(left.iter().all(|at| !at.exists()), "left at the start");
+        assert_eq!([head("kept"), head("gone")], before);
+        add_machine_only_repo("gone", LocalStart::Empty).unwrap();
+        assert_eq!([head("kept"), head("gone")], before);
+
+        let making = part_made("busy");
+        let lock = crate::state::home::repo(&home, "busy").join(".master.lock");
+        let mut other = Command::new("flock")
+            .arg(&lock)
+            .args(["sh", "-c", "echo held; read _"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("flock");
+        let mut said = [0u8; 4];
+        std::io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut said).unwrap();
+        let swept = sweep_part_made();
+        let there = making.join("objects").is_dir();
+        drop(other.stdin.take());
+        other.wait().unwrap();
+        assert_eq!((swept, there), (Vec::new(), true), "another's was taken");
+        assert_eq!(sweep_part_made(), Vec::<String>::new());
+        assert!(!making.exists(), "left once nobody is making it");
+    }
+
     /// **A machine-only repo refused at its master copy says what to do next, in full**
     /// (SKEIN-752): a folder that is not there names the add dialog that sends one, a folder git
     /// cannot read names the file-or-empty choice, and a guard git cannot write names the command

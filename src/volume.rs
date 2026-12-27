@@ -996,7 +996,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&home));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let store = |id: &str| format!("/moved/from/repos/{id}/store");
         let list = |ids: &[&str]| {
             let repos: Vec<crate::state::repos::Repo> = ids
