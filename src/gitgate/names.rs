@@ -427,11 +427,12 @@ fn in_the_way(moves: &[(String, Found)], found: &Found) -> Option<String> {
     let names = on_record();
     let known = names.ids.get(&found.name.to_ascii_lowercase());
     if known.is_some_and(|id| *id != found.id) {
-        return Some(format!(
+        return Some(
             "skein still has things filed under that name for another repository, which GitHub no \
              longer shows. Remove it, untick it and take back its grants, and skein follows \
              within 20 minutes"
-        ));
+                .into(),
+        );
     }
     None
 }
