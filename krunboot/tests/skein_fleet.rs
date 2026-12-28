@@ -912,6 +912,37 @@ fn an_update_writes_the_service_again_and_keeps_two_releases() {
     );
 }
 
+/// **Later updates fetch from the address the last release came from** (SKEIN-2195): a test version goes
+/// on updating from its own, and one moved to the ordinary releases does not go back to it. An address
+/// that answered with no release is not kept.
+///
+/// What would make it fail: the address given to an update, or to an install over another release, used
+/// that once; or kept before it has answered.
+#[test]
+fn later_updates_fetch_from_the_address_that_was_given_last() {
+    let r = Rig::installed("address", "1");
+    let asks = |url: &str| {
+        let (out, said) = r.run(&["update"]);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains(&format!("{url}/SHA256SUMS")), "{url}: {said}");
+    };
+    asks("http://127.0.0.1:8765");
+    for (v, verb) in [("2", "update"), ("3", "install")] {
+        r.serve(v);
+        let url = format!("http://127.0.0.1:8765/{verb}");
+        let (out, said) = r.run(&[verb, "--release-url", &url]);
+        assert!(out.status.success(), "{said}");
+        asks(&url);
+    }
+    let sums = r.top.join("serve/SHA256SUMS");
+    let had = fs::read(&sums).unwrap();
+    fs::remove_file(&sums).unwrap();
+    let (out, said) = r.run(&["update", "--release-url", "http://127.0.0.1:8765/wrong"]);
+    assert!(!out.status.success(), "{said}");
+    fs::write(&sums, had).unwrap();
+    asks("http://127.0.0.1:8765/install");
+}
+
 /// **An update to the release in use downloads only the list of hashes** (SKEIN-2112), and stops
 /// nothing; one to a release that is kept, after a rollback, goes to it without downloading it either.
 /// A release whose files are not as they were unpacked is fetched again and replaced, by an update and

@@ -1,0 +1,32 @@
+name: kernel
+
+# **Once a week: is the kernel of skein's VM the newest Debian has?** Every other package is updated in
+# the running VM; the kernel comes only with a release built on a newer `Snapshot=` (image/README.md,
+# "Security updates"). image/kernel-check.sh compares, and when it is behind the run fails with one
+# line that says which snapshot to set. GitHub mails that failure; nothing here opens, pushes or
+# publishes anything.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: "A snapshot to ask about in place of image/mkosi.conf's, e.g. 20261220T204557Z"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq debian-archive-keyring
+      - name: the kernel is Debian's newest
+        run: image/kernel-check.sh ${SNAPSHOT:+"$SNAPSHOT"}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
