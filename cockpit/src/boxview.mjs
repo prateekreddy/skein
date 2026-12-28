@@ -264,15 +264,20 @@ export function boxIsUp(box, groupOf) {
   const state = (box && box.state) || "";
   return !!box && (state === "not-reporting" || (state !== "failed" && !["stale", "unknown"].includes(groupOf(state))));
 }
-export const boxCanStop = boxIsUp;
+
+// Whether Stop has something to stop: a box that is up, or one still starting, whose start it ends
+// (SKEIN-2066).
+export function boxCanStop(box, groupOf) {
+  return boxIsUp(box, groupOf) || !!box && box.state === "starting";
+}
 
 // Why Stop or Restart (`verb`: "stop" | "restart") is held back on a box that is not up, and what
-// works instead, or "" for a box that is up (SKEIN-2011). A disabled button says why beside it: the
+// works instead, or "" where it is offered (SKEIN-2011). A disabled button says why beside it: the
 // header's Restart and the panel's Stop both read this, so the two never give different reasons.
 // Opening the Agent or Shell tab is the step because the terminal route starts a box that has no
 // session (`fleet::ensure_box_session`).
 export function boxNotUpWhy(box, groupOf, verb) {
-  if (!box || boxIsUp(box, groupOf)) return "";
+  if (!box || (verb === "stop" ? boxCanStop : boxIsUp)(box, groupOf)) return "";
   const state = box.state || "";
   const Verb = verb.charAt(0).toUpperCase() + verb.slice(1);
   if (state === "starting") return `It is still starting, so there is nothing to ${verb} yet. ${Verb} comes back once it is up.`;
@@ -290,7 +295,16 @@ export function boxEndWait(name, busy) {
 }
 
 // What Stop costs, which is nothing, said before it is pressed.
-export const BOX_STOP_SAYS = "Stop ends everything running in it and frees its compute. Its checkout, and everything in it, stays; starting it again carries on.";
+const BOX_STOP_SAYS = "Stop ends everything running in it and frees its compute. Its checkout, and everything in it, stays; starting it again carries on.";
+const BOX_STOP_STARTING_SAYS = "It is still starting. Stop ends the start and leaves the box stopped, to start again or delete.";
+export const boxStopSays = box => (box && box.state === "starting" ? BOX_STOP_STARTING_SAYS : BOX_STOP_SAYS);
+// What is said once it has: `box` is its row as Stop was pressed.
+export const boxStopped = box => (box && box.state === "starting"
+  ? "Stopped. You can start it again, or delete it." : "Stopped. Its checkout is kept.");
+
+// Whether a box's first start did not make it, so opening it creates it again: the start failed, or
+// was stopped (`BoxView::unmade`).
+export const boxNotMade = box => !!box && (box.state === "failed" || !!box.unmade);
 
 // What pressing Stop on `box` asks first, in Restart's own form (`boxRestartPlan`), or null for a box
 // with no turn to cut off, which stops at once (SKEIN-2085).

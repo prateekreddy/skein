@@ -5,6 +5,10 @@
 //! - `<box>.starting`: a start under way, JSON ([`Starting`]).
 //! - `<box>.step`: the step a failed start stopped at, the step's word alone.
 //! - `<box>.err`: why the last start failed, as text a person reads.
+//! - `<box>.stopped`: the first start of a box was stopped by the person, so there is a box that was
+//!   asked for and never made. Empty.
+//! - `<box>.stop-asked`: a stop of the box was asked for. What it holds is another word each time,
+//!   and a start that finds it changed since it was asked for ends.
 //!
 //! Under the skein home rather than in the fleet, because a start that failed may never have
 //! reached the sandbox.
@@ -32,12 +36,24 @@ pub fn failure(home: &Path, name: &str) -> PathBuf {
     dir(home).join(format!("{name}.err"))
 }
 
-/// Which of the three records a file in [`dir`] is.
+/// That box `name`'s first start was stopped before it made the box: `starts/<name>.stopped`.
+pub fn stopped(home: &Path, name: &str) -> PathBuf {
+    dir(home).join(format!("{name}.stopped"))
+}
+
+/// The last stop asked of box `name`: `starts/<name>.stop-asked`.
+pub fn stop_asked(home: &Path, name: &str) -> PathBuf {
+    dir(home).join(format!("{name}.stop-asked"))
+}
+
+/// Which of the records a file in [`dir`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Starting,
     Step,
     Failure,
+    Stopped,
+    StopAsked,
 }
 
 /// The box a file in [`dir`] belongs to and which record it is, from its file name; `None` for any
@@ -47,6 +63,8 @@ pub fn of_file(file: &str) -> Option<(&str, Kind)> {
         (".err", Kind::Failure),
         (".step", Kind::Step),
         (".starting", Kind::Starting),
+        (".stopped", Kind::Stopped),
+        (".stop-asked", Kind::StopAsked),
     ]
     .iter()
     .find_map(|(suffix, kind)| file.strip_suffix(suffix).map(|name| (name, *kind)))
@@ -135,6 +153,14 @@ mod tests {
         assert_eq!(
             of_file("web-main.starting"),
             Some(("web-main", Kind::Starting))
+        );
+        assert_eq!(
+            of_file("web-main.stopped"),
+            Some(("web-main", Kind::Stopped))
+        );
+        assert_eq!(
+            of_file("web-main.stop-asked"),
+            Some(("web-main", Kind::StopAsked))
         );
         assert_eq!(of_file("web-main.json"), None);
 

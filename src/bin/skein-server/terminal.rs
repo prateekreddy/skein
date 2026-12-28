@@ -143,6 +143,11 @@ async fn terminal_session(
         return;
     }
     if let Ok(Err(e)) = ensured {
+        // Not tried again by itself: that would start the box the person has just stopped.
+        if e == skein::fleet::stopped_meanwhile(&name) {
+            refuse(&mut socket, format!("skein: {e}."), AFTER_CHILD_ENDED).await;
+            return;
+        }
         restored = false;
         let _ = socket
             .send(Message::Text(session_not_restored(&name, &e)))

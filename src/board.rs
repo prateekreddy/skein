@@ -219,6 +219,7 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
             // beside the status its signals give, and `skein doctor`'s `starts` line reads the
             // same row (`health::unfinished_of`).
             let starting = crate::fleet::start_in_progress(&name);
+            let unmade = crate::fleet::first_start_stopped(&name);
             let shown = box_status::derive(&box_status::Observed {
                 turn: status.unwrap_or_default(),
                 live,
@@ -229,6 +230,7 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
                 } else {
                     crate::fleet::start_failure_now(&name)
                 },
+                first_start_stopped: unmade,
                 failed_after_up: crate::fleet::last_failed_step(&name)
                     .is_some_and(crate::fleet::StartStep::box_is_up),
             });
@@ -372,6 +374,7 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
                 agent_started,
                 failure,
                 start,
+                unmade,
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
                 // rest of the line is the reason; empty means no launcher answered, which is not
                 // the same as capped and must not read as it.
@@ -732,6 +735,10 @@ pub struct BoxView {
     /// start refused before it had one, and otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<crate::fleet::StartView>,
+    /// The box was never made, because its first start was stopped: opening it has nothing to attach
+    /// to, and starting it is creating it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmade: bool,
     /// `"older"` when this box was started by a launcher that is not the one skein installs now,
     /// and empty when it was started by the current one.
     ///

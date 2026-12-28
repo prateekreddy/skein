@@ -196,6 +196,15 @@ pub const PARTS: &[Part] = &[
     )
     .locked("locks/start/{}.lock"),
     of_box(
+        "home/starts/{}.stopped",
+        RUNNING,
+        RUNNING,
+        By("the start records' own"),
+    )
+    .locked("locks/start/{}.lock"),
+    // Written without the lock: a stop asks it of whoever holds that.
+    of_box("home/starts/{}.stop-asked", RUNNING, RUNNING, Deleted::Goes),
+    of_box(
         "home/boxes/{}/claude-projects",
         Goes,
         Goes,
@@ -398,6 +407,8 @@ mod tests {
             starts::starting("n"),
             starts::step("n"),
             starts::failure("n"),
+            starts::stopped("n"),
+            starts::stop_asked("n"),
             home::first_task("n"),
             home::launch_spec("n"),
             home::gitgate_box("n"),

@@ -321,6 +321,7 @@ fn every_word_the_hooks_write_reads_on_the_board_as_it_did() {
             last_seen_secs: None,
             starting: false,
             start_failure: None,
+            first_start_stopped: false,
             failed_after_up: false,
         });
         assert_eq!((shown.state.as_str(), shown.tier), (want, tier), "{word}");

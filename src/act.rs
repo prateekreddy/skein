@@ -279,17 +279,27 @@ pub fn begin(id: &str, command: &str) -> Result<Look, String> {
         // Killed by a signal. `-1` rather than a pretend success, because "it stopped and nobody
         // knows why" is a real answer and a zero here would be a lie.
         let code = ended.unwrap_or(-1);
-        *act.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        *act.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Ended { code };
-        // A watcher blocked on the stream has to learn that there will be no more, and a closed
-        // channel is the only signal that cannot be mistaken for a slow act.
-        let _ = act.say.send(String::new());
+        act.end(code);
     });
 
     look(id).ok_or_else(|| format!("{id} vanished as it started"))
 }
 
 impl Running {
+    /// Say that it ended. Once: an act [`let_go`] ended keeps the end it was given.
+    fn end(&self, code: i32) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*state, State::Ended { .. }) {
+            return;
+        }
+        *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *state = State::Ended { code };
+        drop(state);
+        // A watcher blocked on the stream has to learn that there will be no more, and a closed
+        // channel is the only signal that cannot be mistaken for a slow act.
+        let _ = self.say.send(String::new());
+    }
+
     fn append(&self, chunk: &str) {
         let mut held = self.output.lock().unwrap_or_else(|e| e.into_inner());
         held.push_str(chunk);
@@ -337,6 +347,37 @@ pub fn watch(id: &str) -> Option<(String, tokio::sync::broadcast::Receiver<Strin
     Some((held.clone(), act.say.subscribe()))
 }
 
+/// How long [`let_go`] gives an act to end by itself, which leaves its last words in its output.
+const LET_GO_AFTER: Duration = Duration::from_secs(1);
+
+/// Count an act as over though its command still runs: a create that was stopped, whose process stays
+/// for the work it shares with other boxes (`fleet::finish_shared_steps`). The name can then be
+/// created again, and whoever watches the act hears that it ended. Waits up to a second for the
+/// command to end by itself, and does nothing for an act that has ended.
+pub fn let_go(id: &str) {
+    let Some(act) = registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .cloned()
+    else {
+        return;
+    };
+    let running = || {
+        matches!(
+            *act.state.lock().unwrap_or_else(|e| e.into_inner()),
+            State::Running
+        )
+    };
+    let until = Instant::now() + LET_GO_AFTER;
+    while running() && Instant::now() < until {
+        std::thread::sleep(LOOKED_AT_EVERY);
+    }
+    if running() {
+        act.end(1);
+    }
+}
+
 /// The act id for creating a box. Its own function so the route and the watcher cannot disagree.
 pub fn creating(box_name: &str) -> String {
     format!("create-{box_name}")
@@ -364,6 +405,32 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("{id} never finished");
+    }
+
+    /// **An act that is let go is over for whoever watches it, and can be begun again** while its
+    /// command runs on (SKEIN-2066). What the command says as it ends is not a second end.
+    #[test]
+    fn an_act_that_is_let_go_is_over_and_can_be_begun_again() {
+        let _env = crate::testutil::env_lock();
+        let id = "create-let-go-2066";
+        begin(id, "echo first; exec sleep 5").expect("begun");
+        let (_, mut rest) = watch(id).expect("an act");
+        let_go(id);
+        assert_eq!(look(id).unwrap().state, State::Ended { code: 1 });
+        let mut ends = 0;
+        while let Ok(chunk) = rest.try_recv() {
+            ends += usize::from(chunk.is_empty());
+        }
+        assert_eq!(
+            ends, 1,
+            "whoever watches it was not told once that it ended"
+        );
+        begin(id, "echo second").expect("begun again");
+        let second = settle(id);
+        assert_eq!(second.state, State::Ended { code: 0 });
+        assert_eq!(second.output.trim(), "second");
+        let_go(id);
+        assert_eq!(look(id).unwrap().state, State::Ended { code: 0 });
     }
 
     /// **A finished act stays readable for [`RETENTION`] after it ENDED** (SKEIN-1285).

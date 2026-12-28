@@ -109,9 +109,10 @@ export function firstRunInstallUrl(url) {
 // `state` is what the page has read: `{ machine, health, grants, listing, repos, boxes, skipped }`,
 // any of which may still be missing; a step whose answer has not arrived is not done.
 // Whether a box has come up at least once: its row has a checkout (`dir`), which its placement
-// record names and a start writes only once the box is running, or it is in a state no first start is.
+// record names and a start writes only once the box is running, or it is in a state no first start is. One whose first
+// start was stopped (`unmade`) has not.
 export function firstRunCameUp(box) {
-  return !!box && (!!box.dir || !["starting", "failed"].includes(box.state || ""));
+  return !!box && !box.unmade && (!!box.dir || !["starting", "failed"].includes(box.state || ""));
 }
 
 export function firstRunSteps(state) {

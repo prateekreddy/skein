@@ -453,7 +453,9 @@ them. It first says which are idle and what each of the others has running.
 - A box cut off mid-work is told so when it is back, and carries on in the same conversation. One
   that does not come back shows as any failed start does, and the rest go on.
 
-A box's own Restart and Stop never wait. `skein archive <id>` and `skein send-repo <id> <file>` name
+A box's own Restart and Stop never wait. Stop on a box that is still starting ends its start at the
+step it is on and leaves the box stopped, to start again or delete; what it shares with other boxes'
+starts, such as fetching the repo's mirror, goes on. `skein archive <id>` and `skein send-repo <id> <file>` name
 the boxes with work running and stop nothing, unless you add `--now`.
 
 ### One disk or two

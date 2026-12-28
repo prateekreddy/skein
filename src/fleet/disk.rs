@@ -588,6 +588,7 @@ impl Registers {
             crate::state::starts::starting(&skein_home(), name),
             crate::state::starts::step(&skein_home(), name),
             crate::state::starts::failure(&skein_home(), name),
+            crate::state::starts::stopped(&skein_home(), name),
         ];
         if dir.is_some() || any(&started) {
             return here("a start of it was begun");
@@ -645,11 +646,11 @@ pub(super) fn presence(name: &Name, asker: Asker) -> Presence {
     }
 }
 
-/// Whether it is known that a box was never made: its last start failed, and there is no placement,
+/// Whether it is known that a box was never made: its last start failed or was stopped, and there is no placement,
 /// no start under way and nothing in the fleet root under its name. `false` when any of that could
 /// not be read, so it is only ever said of a box that holds nothing (SKEIN-2149).
 pub fn never_made(name: &Name) -> bool {
-    super::start::start_failure_now(name).is_some()
+    super::start::first_start_ended(name)
         && Registers::read().is_ok_and(|registers| {
             registers.dirs.is_some() && registers.say(name, Asker::Delete) == Presence::Gone
         })

@@ -299,6 +299,25 @@ pub fn stop_box(name: &Name, why: crate::reports::StopReason) -> Result<(), Stri
     Ok(())
 }
 
+/// [`stop_box`] for a person's Stop, which also stops a box that is still starting: the start is
+/// ended first, at whatever step it is (SKEIN-2066), and the box is a stopped one.
+///
+/// A start that got to its end before it was told is a box that is up, and is stopped as one. Every
+/// other caller of [`stop_box`] stops a box it knows is up, or is itself the start.
+pub fn stop_box_or_its_start(name: &Name, why: crate::reports::StopReason) -> Result<(), String> {
+    // Nothing is left behind for a name that has no box.
+    if !crate::fleet::box_is_here(name) && !crate::fleet::start_in_progress(name) {
+        return stop_box(name, why);
+    }
+    let _held = crate::fleet::hold_to_stop(name)?;
+    let stopped = match crate::fleet::first_start_stopped(name) {
+        true => Ok(()),
+        false => stop_box(name, why),
+    };
+    crate::fleet::stop_is_done(name);
+    stopped
+}
+
 fn stop_box_inner(name: &Name) -> Result<(), String> {
     // A shared box has no sandbox of its own to stop. `sbx stop <box>` would either fail or — worse
     // — stop an unrelated sandbox that happens to carry the same name. Killing its tmux server ends
@@ -2565,6 +2584,8 @@ mod tests {
         archives: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, a launch cannot give the box the GitHub broker, and routes it direct.
         routeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The command that holds these words runs this instead, once.
+        instead: std::sync::Arc<std::sync::Mutex<Option<(&'static str, String)>>>,
         _crossing: crate::place::seam::Installed,
         _env: crate::testutil::EnvPins,
         _home: TempDir,
@@ -2617,8 +2638,16 @@ mod tests {
         let archives = Arc::new(AtomicBool::new(false));
         let archive = archives.clone();
         let at = home.to_path_buf();
+        let instead = Arc::new(Mutex::new(None::<(&'static str, String)>));
+        let once = instead.clone();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
+            let mut once = once.lock().unwrap();
+            if once.as_ref().is_some_and(|(words, _)| all.contains(words)) {
+                return once
+                    .take()
+                    .map(|(_, run)| vec!["sh".into(), "-c".into(), run]);
+            }
             // First, since a crossing into the box also names its anchor's `/proc/<pid>/stat`.
             let answer = if all.contains("new-session -d -s skein-agent")
                 && no_agent.load(Ordering::SeqCst)
@@ -2626,7 +2655,8 @@ mod tests {
                 "echo 'no agent here' >&2; exit 1".into()
             } else if all.contains("tree=0; sess=0") {
                 let seen = session.lock().unwrap().is_some() && !blind.load(Ordering::SeqCst);
-                format!("echo 1{}", u8::from(seen))
+                let tree = Path::new(&crate::util::fleet_root()).join("thing-x/tree");
+                format!("echo {}{}", u8::from(tree.exists()), u8::from(seen))
             } else if all.contains("cgroup.kill") {
                 let stuck = stuck.load(Ordering::SeqCst);
                 if !stuck {
@@ -2704,6 +2734,7 @@ mod tests {
             storeless,
             archives,
             routeless,
+            instead,
             _crossing: crossing,
             _env: env,
             _home: home,
@@ -2855,6 +2886,209 @@ mod tests {
         archived(fleet.start().expect_err("archived as it came up"));
         assert_eq!(fleet.launched_by.lock().unwrap().len(), 1);
         assert_eq!(crate::fleet::is_up("thing-x"), Some(false), "it runs on");
+    }
+
+    impl OneBox {
+        /// The box as it is before its first start.
+        fn not_made_yet(&self) {
+            crate::place::forget_place("thing-x");
+            fs::remove_dir_all(self._fleet.join("thing-x")).unwrap();
+        }
+
+        /// Start the box in a thread, as `skein start` does, and wait until the command that holds
+        /// `words` runs `then` in its place. Answers the start, and the pid of that command.
+        fn starting_at(&self, words: &'static str, then: &str) -> (Starting, u32) {
+            let at = self._home.join("reached");
+            let _ = fs::remove_file(&at);
+            let reached = crate::util::sh_quote(at.to_str().unwrap());
+            *self.instead.lock().unwrap() = Some((
+                words,
+                format!("echo $$ > {reached}.new; mv {reached}.new {reached}; {then}"),
+            ));
+            let name = self.name.clone();
+            let start = std::thread::spawn(move || bring_box_up(&name, None));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !at.exists() {
+                assert!(
+                    !start.is_finished() && std::time::Instant::now() < until,
+                    "the start never got to {words:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let pid = fs::read_to_string(&at).unwrap().trim().parse().unwrap();
+            (start, pid)
+        }
+
+        /// The board's row of the box: its state, whether it failed, and whether it was never made.
+        fn row(&self) -> (String, Option<String>, bool) {
+            let row = crate::board::load_views()
+                .into_iter()
+                .find(|v| v.name == "thing-x")
+                .expect("a row");
+            (row.state, row.failure, row.unmade)
+        }
+    }
+
+    type Starting = std::thread::JoinHandle<Result<(String, Vec<String>), String>>;
+
+    const BY: crate::reports::StopReason = crate::reports::StopReason::Cockpit;
+    /// Far less than the commands below would take, and room for a slow machine.
+    const SOON: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// **A stop ends a start in the middle of its clone, its launch or its provisioning, and the box
+    /// is a stopped one, not a failed one** (SKEIN-2066). The command that ran is ended with it, and
+    /// the box can be started again.
+    ///
+    /// What would make it fail: the stop waiting for the command to end, which is five minutes here;
+    /// the start kept as a failed one; or a box that was never placed having no row, or one that
+    /// nothing can start.
+    #[test]
+    fn a_stop_ends_a_start_at_any_step_and_leaves_a_stopped_box() {
+        let _g = env_lock();
+        for (step, words, made) in [
+            ("the clone", "remote.origin.fetch", false),
+            ("the launch", " --launch ", false),
+            ("the provisioning", "SKEIN_PROVISION=1", true),
+        ] {
+            let fleet = one_box(false, || {});
+            fleet.not_made_yet();
+            let (start, pid) = fleet.starting_at(words, "exec sleep 300");
+            assert_eq!(fleet.row(), ("starting".into(), None, false), "{step}");
+            let asked = std::time::Instant::now();
+            stop_box_or_its_start(&fleet.name, BY).expect(step);
+            let why = start.join().unwrap().expect_err(step);
+            assert!(asked.elapsed() < SOON, "{step}: {:?}", asked.elapsed());
+            assert_eq!(why, crate::fleet::stopped_meanwhile("thing-x"), "{step}");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "{step}: its command runs on"
+            );
+            assert_eq!(fleet.row(), ("stale".into(), None, !made), "{step}");
+            assert_eq!(crate::fleet::start_failure_now("thing-x"), None, "{step}");
+            assert_eq!(shared_record("thing-x").is_some(), made, "{step}");
+            if !made {
+                crate::fleet::admit_again("thing-x").map(drop).expect(step);
+            }
+
+            bring_box_up(&fleet.name, None).expect(step);
+            let (state, failure, unmade) = fleet.row();
+            assert!(
+                state != "stale" && failure.is_none() && !unmade,
+                "{step}: {state}"
+            );
+        }
+    }
+
+    /// **What a start shares with other boxes' starts is not ended with it** (SKEIN-2066): the stop
+    /// is answered while bringing the fleet into line goes on, and that gets to its end.
+    ///
+    /// What would make it fail: ending every command of the start, or the stop waiting for this one.
+    #[test]
+    fn a_stop_leaves_what_the_start_shares_with_others_to_finish() {
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        fleet.not_made_yet();
+        let go = fleet._home.join("go");
+        let done = fleet._home.join("done");
+        let script = format!(
+            "while [ ! -e {} ]; do sleep 0.05; done; echo ok > {}",
+            crate::util::sh_quote(go.to_str().unwrap()),
+            crate::util::sh_quote(done.to_str().unwrap()),
+        );
+        let (start, _) = fleet.starting_at("SKEIN_APPROVED_APT=", &script);
+        let stopped = stop_box_or_its_start(&fleet.name, BY);
+        let why = start.join().unwrap().expect_err("stopped");
+        let early = done.exists();
+        fs::write(&go, "").unwrap();
+        crate::fleet::finish_shared_steps();
+        stopped.expect("the stop");
+        assert_eq!(why, crate::fleet::stopped_meanwhile("thing-x"));
+        assert!(!early, "the stop waited for the shared step");
+        assert!(done.exists(), "the shared step was ended with the start");
+        assert_eq!(fleet.row(), ("stale".into(), None, true));
+    }
+
+    /// **A stop asked for as a start does its last step ends in a stopped box** (SKEIN-2066): the
+    /// start is not cut short, and what it brought up is then stopped.
+    ///
+    /// What would make it fail: the stop not looking again once the start has let the box go.
+    #[test]
+    fn a_stop_that_comes_as_the_start_ends_stops_the_box_it_brought_up() {
+        use crate::fleet::steps::{in_place::with_one_more, Left};
+        static STOP: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), String>>>> =
+            std::sync::Mutex::new(None);
+        let _g = env_lock();
+        let fleet = one_box(false, || {});
+        let last = crate::fleet::StartStep {
+            key: "made-up",
+            doing: "Doing what a test made up",
+            what_to_do: "Nothing.",
+            left: Left::Box,
+            before_stop: false,
+            not_for: &[],
+            run: |_| {
+                let name = crate::util::Name::new("thing-x").unwrap();
+                let asked = crate::state::starts::stop_asked(&crate::config::skein_home(), &name);
+                *STOP.lock().unwrap() =
+                    Some(std::thread::spawn(move || stop_box_or_its_start(&name, BY)));
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while !asked.exists() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Ok(())
+            },
+        };
+        with_one_more(last, || fleet.start()).expect("the start had done all it does");
+        let stop = STOP.lock().unwrap().take().unwrap();
+        stop.join().unwrap().expect("the stop");
+        assert_eq!(crate::fleet::is_up("thing-x"), Some(false), "it runs on");
+        assert_eq!(fleet.row(), ("stale".into(), None, false));
+    }
+
+    /// **Whoever waited for the box while it was being stopped does not start it** (SKEIN-2066): a
+    /// terminal left open on it, `skein start`, and a restart.
+    ///
+    /// What would make it fail: a start that waited not asking whether the box was stopped meanwhile.
+    #[test]
+    fn a_start_that_waited_behind_a_stop_does_not_start_the_box() {
+        type Start = fn(&crate::util::Name) -> Result<(), String>;
+        let starts: [(&str, Start); 3] = [
+            ("a terminal", |name| {
+                crate::fleet::ensure_box_session_telling(name, &mut |_| {}).map(drop)
+            }),
+            ("skein start", |name| bring_box_up(name, None).map(drop)),
+            ("a restart", |name| restart_box(name, None, BY).map(drop)),
+        ];
+        let _g = env_lock();
+        for (case, asked) in starts {
+            let (stopping, on_stop) = std::sync::mpsc::channel::<()>();
+            let stopping = std::sync::Mutex::new(stopping);
+            let fleet = one_box(true, move || {
+                let _ = stopping.lock().unwrap().send(());
+                // Long enough for the start to be waiting for the box.
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            });
+            let name = fleet.name.clone();
+            let second = std::thread::spawn(move || {
+                on_stop.recv_timeout(SOON).expect("the stop never came");
+                asked(&name)
+            });
+            stop_box_or_its_start(&fleet.name, BY).expect(case);
+            let why = second.join().unwrap().expect_err(case);
+            assert_eq!(why, crate::fleet::stopped_meanwhile("thing-x"), "{case}");
+            assert!(fleet.launched_by.lock().unwrap().is_empty(), "{case}");
+            assert_eq!(fleet.row(), ("stale".into(), None, false), "{case}");
+        }
+    }
+
+    /// A stop of a name that has no box says so, and leaves nothing under that name.
+    #[test]
+    fn a_stop_of_a_name_with_no_box_is_refused_and_keeps_nothing() {
+        let _g = env_lock();
+        let fleet = one_box(true, || {});
+        let name = crate::util::Name::new("thing-never").unwrap();
+        stop_box_or_its_start(&name, BY).expect_err("there is no such box");
+        assert!(!crate::state::starts::stop_asked(&fleet._home, "thing-never").exists());
     }
 
     /// **A start asked for while its box is being restarted waits for the restart, and the box is
@@ -3127,8 +3361,8 @@ mod tests {
         assert_eq!(
             ends(delete(fleet.name.clone())),
             Err(
-                "thing-x is being started or restarted now, so it was not deleted. Wait for that \
-                 to finish, then delete it"
+                "thing-x is being started or restarted now, so it was not deleted. Stop it, \
+                 or wait for that to finish, then delete it"
                     .to_string()
             )
         );

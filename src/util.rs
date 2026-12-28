@@ -582,6 +582,33 @@ impl From<String> for GaveUp {
     }
 }
 
+thread_local! {
+    /// What [`ended_when`] was given, while it runs on this thread.
+    static WANTED_NO_MORE: std::cell::RefCell<Option<Box<dyn Fn() -> bool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// How often a running command's [`ended_when`] is asked.
+const WANTED_EVERY: Duration = Duration::from_millis(100);
+
+/// Run `run`, whose commands are ended, each with what it started, once `no_more` says they are not
+/// wanted (SKEIN-2066). **The commands of this thread alone**: what `run` leaves to another thread,
+/// which others may be waiting on too, goes on.
+pub(crate) fn ended_when<T>(no_more: impl Fn() -> bool + 'static, run: impl FnOnce() -> T) -> T {
+    struct PutBack(Option<Box<dyn Fn() -> bool>>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            WANTED_NO_MORE.set(self.0.take());
+        }
+    }
+    let _was = PutBack(WANTED_NO_MORE.replace(Some(Box::new(no_more))));
+    run()
+}
+
+fn wanted_no_more() -> bool {
+    WANTED_NO_MORE.with_borrow(|no_more| no_more.as_ref().is_some_and(|no_more| no_more()))
+}
+
 /// When [`run_bounded`] gives a command up.
 #[derive(Clone, Copy)]
 enum Limit {
@@ -709,6 +736,7 @@ fn run_bounded(
         std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner()))
     };
     let mut interrupted_at: Option<std::time::Instant> = None;
+    let mut wanted_at = start;
     let status = loop {
         // The interrupt arm is checked first and deliberately does NOT call `try_wait`: the child's
         // pid is the name of the group still to be ended, and reaping the child frees that name.
@@ -737,6 +765,13 @@ fn run_bounded(
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
+                if wanted_at.elapsed() >= WANTED_EVERY {
+                    wanted_at = std::time::Instant::now();
+                    if wanted_no_more() {
+                        end_group(&mut child);
+                        return Err(format!("{} was stopped", program_of(cmd)).into());
+                    }
+                }
                 if let Some(over) = over(Duration::ZERO) {
                     end_group(&mut child);
                     // What it wrote before that is in its pipe, unless something it left behind goes

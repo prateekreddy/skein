@@ -244,8 +244,14 @@ fn main() {
         other => Err(format!("unknown command {other:?} (try: skein help)")),
     };
 
+    let failed = result.is_err();
     if let Err(e) = result {
         eprintln!("{DIM}skein:{RESET} {e}");
+    }
+    // A start that was stopped is over, and what it shares with other boxes' starts is not: exiting
+    // would cut that off (SKEIN-2066).
+    skein::fleet::finish_shared_steps();
+    if failed {
         std::process::exit(1);
     }
 }
@@ -2077,7 +2083,7 @@ fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
                 serde_json::json!({ "by": "command" }),
             )?;
         }
-        None => skein::sandbox::stop_box(name, skein::reports::StopReason::Command)?,
+        None => skein::sandbox::stop_box_or_its_start(name, skein::reports::StopReason::Command)?,
     }
     eprintln!(
         "{DIM}skein:{RESET} {name} is stopped — its checkout, branch and conversation are untouched"
@@ -2224,8 +2230,13 @@ fn settle_start(name: &skein::util::Name, out: Result<(), StartFailed>) -> Resul
     match out {
         Ok(()) => Ok(()),
         Err(StartFailed::Start(why)) => {
-            // Not a failed start: kept as one, it would put the deleted box back on the board.
-            if why != skein::fleet::deleted_meanwhile(name) {
+            // Not failed starts: kept as one, the first would put the deleted box back on the board,
+            // and the second is a box the person stopped.
+            let ended_by_the_person = [
+                skein::fleet::deleted_meanwhile(name),
+                skein::fleet::stopped_meanwhile(name),
+            ];
+            if !ended_by_the_person.contains(&why) {
                 skein::fleet::remember_start_failure(name, &why);
             }
             Err(why)
@@ -2787,6 +2798,12 @@ mod tests {
             .expect_err("a box that was not started fails the command");
         assert_eq!(said, why);
         assert!(!record.exists(), "a deleted box was kept as a failed start");
+
+        // Nor is one the person stopped (SKEIN-2066).
+        let why = skein::fleet::stopped_meanwhile(&name);
+        super::settle_start(&name, Err(super::StartFailed::Start(why)))
+            .expect_err("a box that was not started fails the command");
+        assert!(!record.exists(), "a stopped box was kept as a failed start");
         let _ = std::fs::remove_dir_all(&home);
     }
 

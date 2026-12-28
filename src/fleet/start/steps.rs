@@ -223,6 +223,8 @@ pub(crate) struct Start<'a> {
     /// The box has been stopped, looked at and given its disk project: what follows is done to it.
     pub(in crate::fleet) settled: bool,
     pub(in crate::fleet) starting: Starting,
+    /// What was asked of the box when this start began: a stop asked since ends it.
+    pub(in crate::fleet) since: Since,
     /// Whether the board shows this start and keeps its failure: one that was asked for, and one a
     /// terminal makes of a box whose last start failed, whose reason it answers (SKEIN-2134).
     pub(in crate::fleet) shown: bool,
@@ -258,6 +260,7 @@ impl<'a> Start<'a> {
             found: None,
             settled: false,
             starting: Starting::unrecorded(),
+            since: Since::now(name),
             shown: kind.asked(),
             refresh: None,
             broker: None,
@@ -280,9 +283,17 @@ impl<'a> Start<'a> {
             Kind::Reopened => crate::operation::BoxLifecycle::Relaunch,
             _ => crate::operation::BoxLifecycle::Start,
         };
-        let out = performing(act, || self.admit().and_then(|()| self.walk()));
+        let mut out = performing(act, || self.admit().and_then(|()| self.walk()));
+        let stopped = out.is_err() && self.since.stopped();
+        if stopped {
+            out = self.end_what_it_left().and(out);
+        }
         match &out {
             Ok(()) => forget_start_failure(self.name),
+            Err(why) if stopped && *why == stopped_meanwhile(self.name) => {
+                remember_first_start_stopped(self.name);
+                return out.map(|()| Vec::new());
+            }
             Err(why) if self.failure_is_kept() => {
                 remember_start_failure(self.name, why);
                 // After the reason, which clears any older step: a failure refused before the
@@ -300,6 +311,17 @@ impl<'a> Start<'a> {
                 .collect()),
             Err(why) => Err(self.told(why)),
         }
+    }
+
+    /// What a start that a stop ended still has to end: the session of a box it had not recorded yet,
+    /// which nothing else would find ([`end_unrecorded_session`]). A recorded box's is the stop's own
+    /// to end. Fails with [`stopped_meanwhile`] when nothing is left, whatever the start had failed
+    /// with, since a command that is ended says only that.
+    fn end_what_it_left(&self) -> Result<(), String> {
+        if self.settled && crate::place::place_recorded_at(self.name).is_none() {
+            end_unrecorded_session(&self.fleet(), self.name)?;
+        }
+        Err(stopped_meanwhile(self.name))
     }
 
     /// Whether the board is to say this start failed.
@@ -393,6 +415,9 @@ impl<'a> Start<'a> {
             if step.not_for.iter().any(|(kind, _)| *kind == self.kind) {
                 continue;
             }
+            if self.since.stopped() {
+                return Err(stopped_meanwhile(self.name));
+            }
             if !step.before_stop && !self.settled {
                 if self.found.is_none() {
                     self.stop_and_look()?;
@@ -474,7 +499,7 @@ impl<'a> Start<'a> {
     /// Wait for the refresh begun with the start, if it has not been waited for.
     fn mirrored(&mut self) -> Result<(), String> {
         match self.refresh.take() {
-            Some(refresh) => refresh.wait(self.name, &self.starting),
+            Some(refresh) => refresh.wait(self.name, &self.starting, &self.since),
             None => Ok(()),
         }
     }
@@ -562,7 +587,7 @@ fn fleet(s: &mut Start) -> Result<(), String> {
     // This refreshes the launcher and the docker config before anything starts a box under them. On
     // a sandbox that is asleep or busy it is where the first minute goes.
     eprintln!("skein: bringing {} into line with this build…", s.sandbox);
-    ensure_fleet_steps(&s.sandbox, &|words| s.starting.doing_now(name, words))?;
+    fleet_in_line(s)?;
     // The store is a HOST path used verbatim inside the sandbox, so this is the one precondition
     // worth paying a round-trip for: unreachable, every later step still "succeeds" and the box
     // comes up with no hooks and no probe — the failure this whole path is least able to see.
@@ -571,6 +596,30 @@ fn fleet(s: &mut Start) -> Result<(), String> {
     match seen.is_ok_and(|out| out.trim() == "ok") {
         true => Ok(()),
         false => Err(store_not_seen(name, repo)),
+    }
+}
+
+/// [`ensure_fleet_steps`], which is every box's and not this start's alone: a start that is stopped
+/// leaves it to finish.
+fn fleet_in_line(s: &Start) -> Result<(), String> {
+    let (says, said) = std::sync::mpsc::channel::<String>();
+    let sandbox = s.sandbox.clone();
+    let work = move || {
+        ensure_fleet_steps(&sandbox, &|words| {
+            let _ = says.send(words.to_string());
+        })
+    };
+    let doing = || {
+        for words in said.try_iter() {
+            s.starting.doing_now(s.name, &words);
+        }
+    };
+    let running = Shared::begin("fleet-in-line", work)
+        .map_err(|e| format!("skein could not start a thread to bring the fleet into line: {e}"))?;
+    match running.unless_stopped(&s.since, doing) {
+        None => Err(stopped_meanwhile(s.name)),
+        Some(Ok(done)) => done,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -644,11 +693,10 @@ fn clone(s: &mut Start) -> Result<(), String> {
     }
     let base = s.base(repo)?;
     let script = clone_script(name, &source, &base, s.branch, &upstream);
-    s.fleet()
-        .exec(
-            &confined_clone(name, &source, &script),
-            Duration::from_secs(600),
-        )
+    let script = confined_clone(name, &source, &script);
+    let fleet = s.fleet();
+    s.since
+        .ending(|| fleet.exec(&script, Duration::from_secs(600)))
         .map(drop)
 }
 
@@ -732,7 +780,10 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
     let fleet = s.fleet();
     let spec = BoxSpec::for_box(name, s.tell)?;
     let script = spec.render(name, "skein-shell", s.agent_command);
-    let said = match fleet.exec(&script, step_limit(Duration::from_secs(120))) {
+    let launched = s
+        .since
+        .ending(|| fleet.exec(&script, step_limit(Duration::from_secs(120))));
+    let said = match launched {
         Ok(said) => said,
         // Another start brought the box up since this one looked. If it is the box this start would
         // have made, that is what was asked for (SKEIN-2059), and the rest goes on as it does over a
@@ -804,8 +855,11 @@ fn provision(s: &mut Start) -> Result<(), String> {
     if s.kind.asked() && launch_spec(name).is_none() {
         write_launch_spec_for_agent(name, s.branch, &agent_for_box(name))?;
     }
-    provision_box(name, &repo.store, s.tell, &|words| {
-        s.starting.doing_now(name, words)
+    let (starting, tell) = (&s.starting, &mut *s.tell);
+    s.since.ending(|| {
+        provision_box(name, &repo.store, tell, &|words| {
+            starting.doing_now(name, words)
+        })
     })?;
     record_provisioned_kit(name, s.anchor.0, s.anchor.1, s.tell);
     Ok(())

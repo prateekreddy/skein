@@ -3,8 +3,12 @@
 
 use super::*;
 
+mod cancel;
 pub(crate) mod steps;
 
+pub use cancel::{finish_shared_steps, first_start_ended, first_start_stopped, stopped_meanwhile};
+pub(crate) use cancel::{hold_to_stop, stop_is_done};
+use cancel::{remember_first_start_stopped, Shared, Since};
 pub use steps::{start_step, StartStep};
 use steps::{Kind, Start};
 
@@ -662,13 +666,14 @@ pub struct StartAsked {
     id: u64,
 }
 
-/// Which files a box's failed-start reason and start record are: when each was written, and which
-/// file it is, as a clock can give two writes one time.
-type OnRecord = [Option<(std::time::SystemTime, u64)>; 2];
+/// Which files a box's failed-start reason, start record and record of a stopped first start are: when
+/// each was written, and which file it is, as a clock can give two writes one time.
+type OnRecord = [Option<(std::time::SystemTime, u64)>; 3];
 
 fn on_record(name: &str) -> OnRecord {
     use std::os::unix::fs::MetadataExt;
-    [start_failure_path(name), starting_path(name)].map(|path| {
+    let stopped = valid_name(name).then(|| crate::state::starts::stopped(&skein_home(), name));
+    [start_failure_path(name), starting_path(name), stopped].map(|path| {
         let file = std::fs::metadata(path?).ok()?;
         Some((file.modified().ok()?, file.ino()))
     })
@@ -788,7 +793,7 @@ fn begun_since(name: &str, path: &std::path::Path) -> bool {
     begun.is_some() && written(path) < begun
 }
 
-/// Every box with a start record — one running, or one that failed — or with a start asked for here
+/// Every box with a start record — one running, one that failed, or a first one that was stopped — or with a start asked for here
 /// ([`StartAsked`]), whether or not it was ever placed: the names the board adds to the placements, so a box being created, and a create that
 /// failed, each have a row.
 pub fn boxes_with_start_records() -> Vec<String> {
@@ -803,9 +808,13 @@ pub fn boxes_with_start_records() -> Vec<String> {
             let name = match crate::state::starts::of_file(&file)? {
                 (
                     name,
-                    crate::state::starts::Kind::Failure | crate::state::starts::Kind::Starting,
+                    crate::state::starts::Kind::Failure
+                    | crate::state::starts::Kind::Starting
+                    | crate::state::starts::Kind::Stopped,
                 ) => name,
-                (_, crate::state::starts::Kind::Step) => return None,
+                (_, crate::state::starts::Kind::Step | crate::state::starts::Kind::StopAsked) => {
+                    return None
+                }
             };
             valid_name(name).then(|| name.to_string())
         })
@@ -884,8 +893,8 @@ fn remember_failed_step(name: &str, step: &StartStep) {
 pub(crate) fn refuse_while_first_starting(name: &str) -> Result<(), String> {
     match start_in_progress(name) {
         true => Err(format!(
-            "a start of {name} is running now, so there is no failed start to remove. Wait for it to \
-             finish or fail."
+            "a start of {name} is running now, so it was not deleted. Stop it, or wait for it to \
+             finish, then delete it"
         )),
         false => Ok(()),
     }
@@ -933,9 +942,14 @@ pub fn forget_failed_start(name: &str) -> Result<bool, String> {
             }
         }
     }
-    for path in [start_failure_path(name), failed_step_path(name)]
-        .into_iter()
-        .flatten()
+    let stopped = crate::state::starts::stopped(&skein_home(), name);
+    for path in [
+        start_failure_path(name),
+        failed_step_path(name),
+        Some(stopped),
+    ]
+    .into_iter()
+    .flatten()
     {
         match std::fs::remove_file(&path) {
             Ok(()) => had = true,
@@ -975,6 +989,7 @@ pub fn remember_start_failure(name: &str, why: &str) {
     if let Some(step) = failed_step_path(name) {
         let _ = std::fs::remove_file(step);
     }
+    let _ = std::fs::remove_file(crate::state::starts::stopped(&skein_home(), name));
 }
 
 /// Drop the record once the box starts. A stale reason on a working box is worse than none: it
@@ -987,7 +1002,8 @@ pub fn remember_start_failure(name: &str, why: &str) {
 /// A failure after the box came up outlives that, and [`super::say_stopped`] forgets it: it is
 /// about the session the stop ended.
 pub(super) fn forget_start_failure(name: &str) {
-    for path in [start_failure_path(name), failed_step_path(name)]
+    let stopped = valid_name(name).then(|| crate::state::starts::stopped(&skein_home(), name));
+    for path in [start_failure_path(name), failed_step_path(name), stopped]
         .into_iter()
         .flatten()
     {
@@ -1184,7 +1200,7 @@ fn unmountable_path(mount: &str) -> String {
 /// checkout (`steps::mirror`), and the fetch finishes on its own: it is the same `git fetch` a later start would run, into the same mirror, and making a
 /// failed start wait for it to say why it failed would cost the person for nothing.
 pub(super) enum MirrorRefresh {
-    Running(std::thread::JoinHandle<Result<(), Unrefreshed>>),
+    Running(Shared<Result<(), Unrefreshed>>),
     /// No thread could be made. That is not a reason to refuse a start: the refresh then runs at
     /// the mirror step, as it did before it was a thread.
     /// Boxed, since a `Repo` is many times the size of a thread handle.
@@ -1202,26 +1218,25 @@ impl MirrorRefresh {
     /// `repos::fetch_mirror` in production, a parameter so a test can make it slow.
     fn begin(repo: &Repo, fetch: fn(&Repo) -> Result<(), String>) -> MirrorRefresh {
         let owned = repo.clone();
-        match std::thread::Builder::new()
-            .name("mirror-refresh".into())
-            .spawn(move || refresh_mirror(&owned, fetch))
-        {
+        match Shared::begin("mirror-refresh", move || refresh_mirror(&owned, fetch)) {
             Ok(handle) => MirrorRefresh::Running(handle),
             Err(_) => MirrorRefresh::Deferred(Box::new(repo.clone()), fetch),
         }
     }
 
     /// Wait for the refresh to end. `Err` only for a refusal that stops the start; a fetch that
-    /// failed is said, and the start goes on from what the mirror last fetched.
-    fn wait(self, name: &str, starting: &Starting) -> Result<(), String> {
+    /// failed is said, and the start goes on from what the mirror last fetched. A start that is
+    /// stopped leaves it to finish, since other boxes' starts may be waiting for the same fetch.
+    fn wait(self, name: &str, starting: &Starting, since: &Since) -> Result<(), String> {
         let outcome = match self {
             MirrorRefresh::Running(handle) => {
                 if !handle.is_finished() {
                     starting.doing_now(name, "waiting for the mirror refresh begun with the start");
                 }
-                handle
-                    .join()
-                    .unwrap_or_else(|_| Err(Unrefreshed::Stale("the refresh panicked".into())))
+                let Some(done) = handle.unless_stopped(since, || ()) else {
+                    return Err(stopped_meanwhile(name));
+                };
+                done.unwrap_or_else(|_| Err(Unrefreshed::Stale("the refresh panicked".into())))
             }
             MirrorRefresh::Deferred(repo, fetch) => refresh_mirror(&repo, fetch),
         };
@@ -1440,6 +1455,9 @@ fn absent_start_line(name: &str) -> String {
         }
         Some(why) if why == START_INTERRUPTED => why,
         Some(why) => format!("Its last start failed: {why}"),
+        None if first_start_stopped(name) => {
+            "Its first start was stopped before it made the box.".to_string()
+        }
         None => "There is no record of a start having been attempted.".to_string(),
     }
 }
@@ -1647,18 +1665,27 @@ pub(crate) fn hold_start(
 }
 
 /// [`hold_start`] for a start of a box: refused with [`deleted_meanwhile`] when the box was there
-/// before the wait and is not after it (SKEIN-2065). A name with no box before the wait is a box to
-/// be made, which is the caller's to do.
+/// before the wait and is not after it (SKEIN-2065), and with [`stopped_meanwhile`] when a stop of it
+/// was asked for during the wait (SKEIN-2066). A name with no box before the wait is a box to be made,
+/// which is the caller's to do.
 pub(crate) fn hold_start_unless_deleted(
     name: &Name,
     tell: &mut dyn FnMut(&str),
 ) -> Result<Option<crate::state::locks::Held>, String> {
     let there = shared_record(name).is_some();
+    let since = Since::now(name);
     let held = hold_start(name, tell);
-    match there && shared_record(name).is_none() {
-        true => Err(deleted_meanwhile(name)),
-        false => Ok(held),
+    if there && shared_record(name).is_none() {
+        return Err(deleted_meanwhile(name));
     }
+    if since.stopped() {
+        // Of a box deleted meanwhile there is nothing to keep that for.
+        if box_is_here(name) {
+            remember_first_start_stopped(name);
+        }
+        return Err(stopped_meanwhile(name));
+    }
+    Ok(held)
 }
 
 /// How long a delete waits for whoever has its box: longer than a terminal's look at a box that is
@@ -1668,9 +1695,8 @@ const DELETE_WAITS: Duration = Duration::from_secs(10);
 /// [`hold_start`] for a delete, which is refused after [`DELETE_WAITS`] rather than left waiting
 /// for as long as a start takes, with nothing on the page to say why.
 ///
-/// The words say to wait, and not to stop the box: a stop ends what runs in the box, which is
-/// nothing until the start launches it, so before that the start goes on and brings the box up. The
-/// wait does end, since each of a start's steps has a time limit.
+/// The words say to stop it or to wait: a stop ends a start at any step (SKEIN-2066), and the wait
+/// does end, since each of a start's steps has a time limit.
 ///
 /// Every start but a visiting box's and a terminal's of a box whose last start did not fail has a
 /// start record while it runs, and a delete has none; without one the words are true of any of them.
@@ -1679,8 +1705,8 @@ pub(crate) fn hold_to_delete(name: &Name) -> Result<Option<crate::state::locks::
     match crate::state::locks::take_within(&lock, DELETE_WAITS) {
         Ok(Some(held)) => Ok(Some(held)),
         Ok(None) if start_in_progress(name) => Err(format!(
-            "{name} is being started or restarted now, so it was not deleted. Wait for that to \
-             finish, then delete it"
+            "{name} is being started or restarted now, so it was not deleted. Stop it, or wait for \
+             that to finish, then delete it"
         )),
         Ok(None) => Err(format!(
             "{name} is already being started, restarted or deleted, so this did not delete it. Wait \

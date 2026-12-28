@@ -1245,6 +1245,7 @@ mod tests {
                 last_seen_secs: None,
                 starting: false,
                 start_failure: None,
+                first_start_stopped: false,
                 failed_after_up: false,
             });
             assert_eq!(

@@ -121,7 +121,7 @@ function renderBoxWire() {
   const el = document.getElementById("bswire");
   if (!el) return;
   const name = boxSetFor;
-  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf), boxNamed(name)?.state);
+  const w = trkBoxWire(boxSetCur, boxIsUp(boxNamed(name), groupOf), boxNamed(name)?.state);
   const busy = boxWiring.busy;
   boxWireDrawn = JSON.stringify([name, w, busy, boxWiring.said, boxWiring.restart]);
   redraw(el, `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
@@ -137,7 +137,7 @@ function renderBoxWire() {
 // would say changed, so a tick never takes the button from under a press.
 function boxWireOnBoard() {
   if (!boxSetOpen || !document.getElementById("bswire")) return;
-  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(boxSetFor), groupOf), boxNamed(boxSetFor)?.state);
+  const w = trkBoxWire(boxSetCur, boxIsUp(boxNamed(boxSetFor), groupOf), boxNamed(boxSetFor)?.state);
   if (JSON.stringify([boxSetFor, w, boxWiring.busy, boxWiring.said, boxWiring.restart]) !== boxWireDrawn) renderBoxWire();
 }
 async function wireBox(name) {
@@ -189,7 +189,7 @@ function wiredBoxRestarted(name) {
 // ---------- Stop and Delete ----------
 // Whether Stop was last drawn offered, and why not, so the board's read redraws it when that changed.
 let boxEndDrawn = "";
-const boxEndKey = name => JSON.stringify([name, boxNotUpWhy(boxNamed(name), groupOf, "stop")]);
+const boxEndKey = name => JSON.stringify([name, boxNotUpWhy(boxNamed(name), groupOf, "stop"), boxStopSays(boxNamed(name))]);
 function renderBoxEnd() {
   const el = document.getElementById("bsend");
   if (!el) return;
@@ -205,7 +205,7 @@ function boxEndHtml() {
   // beside it, and the one waiting on the other's press by `boxEndWait`, under them both.
   const wait = boxEndWait(name, boxEnd.busy);
   let html = `<div class="bsrow" data-row="stop"><div class="bsk"><span class="bsl">Stop</span>`
-    + `<span class="bswhen" id="bsstopwhen">${esc(canStop ? BOX_STOP_SAYS : boxNotUpWhy(b, groupOf, "stop"))}</span></div>`
+    + `<span class="bswhen" id="bsstopwhen">${esc(canStop ? boxStopSays(b) : boxNotUpWhy(b, groupOf, "stop"))}</span></div>`
     + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : ` disabled title="${esc(canStop ? wait : boxNotUpWhy(b, groupOf, "stop"))}"`}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div>`
     // Asked first of a box at work, in Restart's own form (`boxStopAsk`).
     + (boxEnd.asking && canStop ? `<div class="bsask" id="bsstopask" role="group" aria-label="${esc(boxEnd.asking.question)}"><b>${esc(boxEnd.asking.question)}</b> <span>${esc(boxEnd.asking.says)}</span> `
@@ -219,7 +219,7 @@ function boxEndHtml() {
       html += `<div class="bsloss" id="bsloss">asking ${esc(name)} what it has not pushed…</div>`;
     } else {
       const l = destroyLoss(name, boxEnd.loss);
-      const running = canStop;
+      const running = boxIsUp(b, groupOf);
       html += `<div class="bsloss ${l.tone}" id="bsloss"><div id="bslosssays">${esc(l.says)}</div>`
         + (l.from ? `<div class="dim" id="bslossfrom">${esc(l.from)}</div>` : "")
         + `<div class="bsoffer">`
@@ -289,7 +289,7 @@ async function stopBox(name) {
   end.busy = "stopping"; endSays(end, "");
   boxEnding.set(name, end);
   renderBoxEnd();
-  let came = ["Stopped. Its checkout is kept.", "ok"];
+  let came = [boxStopped(boxNamed(name)), "ok"];
   try {
     const d = await askEither(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
     if (!d.ok) throw new Error(d.error);

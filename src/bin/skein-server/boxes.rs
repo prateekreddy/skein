@@ -683,7 +683,7 @@ fn restart_answer(result: Result<skein::sandbox::Restarted, String>) -> Answer<s
 }
 
 /// Stop a box: halt the sandbox (frees compute; resume later via attach). Non-destructive — the box
-/// stays listed and goes stale until resumed.
+/// stays listed and goes stale until resumed. One that is still starting has its start ended.
 ///
 /// The body says who asked, for the box's row (SKEIN-2008): `{"by": "command"}` from `skein stop`,
 /// and anything else, the cockpit's empty body included, is the cockpit's Stop.
@@ -699,9 +699,14 @@ pub(super) async fn api_stop(
         Some("command") => skein::reports::StopReason::Command,
         _ => skein::reports::StopReason::Cockpit,
     };
-    blocking(move || skein::sandbox::stop_box(&name, why))
-        .await?
-        .map_err(failed)?;
+    blocking(move || {
+        skein::sandbox::stop_box_or_its_start(&name, why)?;
+        // Its create, when that is what was stopped, is over now for whoever watches it.
+        skein::act::let_go(&skein::act::creating(&name));
+        Ok::<(), String>(())
+    })
+    .await?
+    .map_err(failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
