@@ -2655,6 +2655,8 @@ mod tests {
             } else if all.contains("tree=0; sess=0") {
                 let seen = session.lock().unwrap().is_some() && !blind.load(Ordering::SeqCst);
                 format!("echo 1{}", u8::from(seen))
+            } else if all.contains("SKEIN_LOGIN_ROOT=") {
+                "true".into()
             } else if all.contains("cgroup.kill") {
                 let stuck = stuck.load(Ordering::SeqCst);
                 if !stuck {

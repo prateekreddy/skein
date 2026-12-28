@@ -163,7 +163,7 @@ impl Door {
         fs::create_dir_all(&build).unwrap();
         fs::write(build.join("build"), "before0\n").unwrap();
         let server = build.join("skein-server");
-        common::write_executable(&server, &SERVER.replace("/broken", "/never"));
+        common::write_executable(&server, SERVER.replace("/broken", "/never"));
         let file = fs::File::options().write(true).open(&server).unwrap();
         file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
             .unwrap();

@@ -127,7 +127,7 @@ async function suite() {
   value("and the page that was open says to load it again", await until(open, async () => /build before it is kept: reload this page/.test(await open.locator("#lost").innerText())), true);
   await press.click();
   for (const [who, page] of [["the tab it was pressed in", tab], ["the open page", open]]) {
-    value(`${who} goes on by itself on the build before`, await until(page, () => isIn(page), 60000), true);
+    value(`${who} goes on by itself on the build before`, await until(page, () => isIn(page), 60000) || await body(page), true);
   }
   value("which is the one skein runs now", fs.readlinkSync(path.join(dot, "current")), "releases/before");
 }
@@ -140,6 +140,6 @@ try {
 }
 await Promise.race([browser.close(), after(5000, resolve => resolve())]);
 const failed = report();
-if (failed.length) console.log(`\nserver log:\n${log()}`);
+if (failed.length) console.log(`\nserver log:\n${log().split("\n").slice(-12).join("\n")}`);
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

@@ -1008,7 +1008,8 @@ def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict
     doorway's only HTTP, and only here.
 
     A caller is answered when its request is whole, so one that says nothing keeps no other waiting:
-    `CALLERS` and `CALLER_SECONDS` are how many are held, and for how long.
+    `CALLERS` and `CALLER_SECONDS` are how many are held, and for how long. One taken before the time is
+    up is answered after it: it may be a press.
     """
     import select
 
@@ -1022,8 +1023,8 @@ def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict
     held = {}  # each caller's connection: when it is given up, and what it has sent; oldest first
     door.settimeout(0)
     try:
-        while not state["reload"] and time.monotonic() < ends:
-            ready, _, _ = select.select([door, *held], [], [], 0.2)
+        while not state["reload"] and (held or time.monotonic() < ends):
+            ready, _, _ = select.select([door, *held] if time.monotonic() < ends else [*held], [], [], 0.2)
             for conn in [c for c in ready if c is not door]:
                 until, got = held.pop(conn)
                 try:

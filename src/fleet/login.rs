@@ -898,21 +898,17 @@ pub(crate) fn keep_login_of(name: &Name) -> Result<(), String> {
     }
     let sandbox = fleet_sandbox();
     let going = format!("{}/home/{}", box_root(name), LOGIN_FILES[0]);
-    let (read, last) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let last = std::cell::Cell::new(false);
     let told = move_with(
         &boxes,
         &|script| sandbox_itself(&sandbox).exec(script, Duration::from_secs(60)),
         &mut |_| {},
         &|copies| {
             let plan = crate::state::login::last_of(copies, &going);
-            read.set(true);
             last.set(plan.is_some());
             plan
         },
     )?;
-    if !read.get() {
-        return Err("the fleet's logins could not be read".to_string());
-    }
     if !last.get() {
         return Ok(());
     }
@@ -1975,8 +1971,10 @@ mod tests {
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         std::fs::create_dir_all(volume.join("fleet")).unwrap();
         place_box("stuck", crate::place::Purpose::Manual);
-        let _stood_in =
-            crate::place::seam::install(Box::new(|_: &[String]| Some(vec!["true".into()])));
+        let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let login = argv.join(" ").contains("SKEIN_LOGIN_ROOT=");
+            Some(vec![if login { "false" } else { "true" }.into()])
+        }));
         let stuck = Name::new("stuck").unwrap();
         assert!(crate::sandbox::destroy_box(&stuck).is_err());
         assert_eq!(crate::sandbox::destroy_box(&stuck), Ok(None));
