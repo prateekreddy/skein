@@ -29,7 +29,7 @@ pub fn journal(home: &Path, id: &str, name: &str) -> PathBuf {
 
 /// The tokens an older skein counted for box `name`, one JSON line a turn:
 /// `runs/telemetry/<name>.jsonl`. Nothing reads or adds to one: an answer is in it once for each
-/// of its blocks, so its totals are too high, and `skein usage` has the same turns (SKEIN-2117).
+/// of its blocks, so its totals are too high, and [`crate::usage`] has the same turns (SKEIN-2117).
 pub fn telemetry(home: &Path, id: &str, name: &str) -> PathBuf {
     dir(home, id)
         .join("telemetry")

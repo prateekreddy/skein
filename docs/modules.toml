@@ -131,9 +131,6 @@ depends_on = []
 # delivery unattended; the verb stays because it is the only way to drive it on a fleet whose server
 # is not running, which is exactly the fleet somebody is debugging.
 #
-# `usage` for `skein usage --rereads`, the offline counterfactual (SKEIN-1072): it replays the
-# transcripts `usage` already reads and calls no model, so it is a verb a person runs by hand, not
-# a route the cockpit polls.
 # `scope` for `skein scope-signals` (SKEIN-1898): every start and every crossing run this binary to
 # put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
@@ -141,7 +138,7 @@ depends_on = []
 # `help` for what `skein help` prints, kept in the library where `health`'s tests can read it.
 # `reports` for `StopReason` alone (SKEIN-2008): each verb that stops a box says which one it is,
 # for the box's launch record.
-depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "repos", "reports", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "repos", "reports", "runtime", "sandbox", "sbx", "scope", "sharedhome", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -1078,8 +1075,7 @@ depends_on = ["config", "health", "mailbox", "reconcile", "state", "util"]
 # scan reads it (SKEIN-1841).
 # `state` for the state root and a box's `claude-projects/` path, which `state::boxes` owns, so
 # where a box's transcripts are is not restated here (SKEIN-1975).
-# `readagain` so a call that a compaction wrote again is replayed once.
-depends_on = ["boxfile", "config", "fleet", "readagain", "repos", "state", "util"]
+depends_on = ["boxfile", "config", "fleet", "repos", "state", "util"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores

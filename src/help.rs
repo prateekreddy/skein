@@ -37,9 +37,6 @@ usage:
   skein shared import <box> [--include <name> ...] [--apply]
                         inspect/import durable files from a box's private home
   skein doctor          check registry, tools, and the shared sandbox if one is on
-  skein usage --rereads [--dir <claude-projects>] [--t7-within <requests>] [--json]
-                        what four token-saving techniques (T5-T8) would have saved, replayed
-                        from transcripts on disk (calls no model; prints counts, never text)
   skein announce        tell the fleet if its disk has just crossed the line (nothing is
                         deleted; silent while the figure has not moved across it)
   skein migrate plan    report what moving this whole skein would involve (changes nothing)

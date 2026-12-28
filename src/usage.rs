@@ -98,8 +98,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub mod counterfactual;
-
 // ─────────────────────────────── the price table ───────────────────────────────
 
 /// The day the prices below were read, and the only thing to change when they move.
@@ -750,13 +748,6 @@ fn parse_line(line: &str, notes: &mut Notes) -> Option<Turn> {
             return None;
         }
     };
-    turn_of(&v, notes)
-}
-
-/// [`parse_line`] after the JSON parse, for a reader that needs the rest of the record too:
-/// [`counterfactual`] reads the tool calls on the same line, and parsing it twice would double the
-/// cost of a scan whose cost is the reason this module has a cache.
-fn turn_of(v: &serde_json::Value, notes: &mut Notes) -> Option<Turn> {
     if v.get("type").and_then(|t| t.as_str()) != Some("assistant") {
         return None;
     }
@@ -892,12 +883,10 @@ const LINE_CAP: usize = 64 << 20;
 ///
 /// Generic over the reader so that a test can hand it a string ([`Lines::new`] over
 /// `body.as_bytes()`) and drive the same per-line rules a file goes through.
-pub(crate) struct Lines<R> {
+struct Lines<R> {
     reader: R,
     buf: Vec<u8>,
     cap: usize,
-    /// Lines passed over for being longer than `cap`, in this file.
-    pub(crate) over: u64,
 }
 
 impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
@@ -911,7 +900,7 @@ impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
     ///
     /// `cap` is the longest line held: [`LINE_CAP`] everywhere but a test, which passes a small
     /// one so that a file several times its size takes kilobytes to write rather than 64 MiB.
-    pub(crate) fn open(root: &Path, path: &Path, cap: usize) -> std::io::Result<Self> {
+    fn open(root: &Path, path: &Path, cap: usize) -> std::io::Result<Self> {
         crate::boxfile::between("reading", path);
         let (file, meta) = crate::boxfile::open(path)?;
         let file = crate::boxfile::inside(root, file)?;
@@ -924,12 +913,11 @@ impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
 }
 
 impl<R: std::io::BufRead> Lines<R> {
-    pub(crate) fn new(reader: R) -> Self {
+    fn new(reader: R) -> Self {
         Lines {
             reader,
             buf: Vec::new(),
             cap: LINE_CAP,
-            over: 0,
         }
     }
 
@@ -938,7 +926,7 @@ impl<R: std::io::BufRead> Lines<R> {
     /// A line over the limit is skipped and counted in [`Notes::oversized_lines`]; a line that is
     /// not UTF-8 is counted in [`Notes::unparsable_lines`]. Neither ends the file: invalid UTF-8
     /// costs only its own line.
-    pub(crate) fn next_line(&mut self, notes: &mut Notes) -> std::io::Result<Option<&str>> {
+    fn next_line(&mut self, notes: &mut Notes) -> std::io::Result<Option<&str>> {
         let Some(range) = self.fill(notes)? else {
             return Ok(None);
         };
@@ -960,7 +948,6 @@ impl<R: std::io::BufRead> Lines<R> {
             if self.buf.last() != Some(&b'\n') && self.buf.len() > self.cap {
                 // The rest of this line, up to and including its newline, passed over unheld.
                 self.reader.skip_until(b'\n')?;
-                self.over += 1;
                 notes.oversized_lines += 1;
                 continue;
             }

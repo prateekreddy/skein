@@ -745,7 +745,7 @@ box's journal (`journals/<box>.md`) as of its last stop, one line for each box d
 (`destroyed.jsonl`, which was the store's `history.jsonl`), import receipts (`imports/`) and the hand-off briefs an old skein left (`handoffs/`). No box sees the
 directory, so give an agent a file from it by copying it into `~/shared` or the box.
 
-What a box has spent is `skein usage`, which reads its conversations and still counts a box that was
+What a box has spent is on Settings → Cost, which reads its conversations and still counts a box that was
 destroyed. A `telemetry/<box>.jsonl` there is an older skein's own count, which nothing adds to now.
 Do not compare the two: that count took an answer once for each block of it (its text, each
 tool call), so its token totals are too high, nearly twice in the one conversation measured.
