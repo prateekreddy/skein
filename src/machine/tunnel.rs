@@ -512,9 +512,8 @@ mod tests {
         let prompt = r.act("mini-01").prompt(None);
         assert_eq!(
             prompt.command,
-            "ssh '-N' '-L' '127.0.0.1:41900:127.0.0.1:7879' '-p' '22' '-o' \
-             'ExitOnForwardFailure=yes' '-o' 'ServerAliveInterval=15' '-o' \
-             'ServerAliveCountMax=3' '--' 'agent@mini-01.example.net'"
+            "ssh -N -L 127.0.0.1:41900:127.0.0.1:7879 -p 22 -o 'ExitOnForwardFailure=yes' -o \
+             'ServerAliveInterval=15' -o 'ServerAliveCountMax=3' -- agent@mini-01.example.net"
         );
         assert!(prompt.why.contains("mini-01") && prompt.if_declined.contains("mini-01"));
     }

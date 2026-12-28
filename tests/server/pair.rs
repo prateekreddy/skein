@@ -952,8 +952,8 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     let local = local_port_in(&line);
     assert!(
         line.starts_with("ssh ")
-            && line.contains(&format!("'127.0.0.1:{local}:127.0.0.1:{far}'"))
-            && line.ends_with("'--' 'agent@mini-01.example.net'"),
+            && line.contains(&format!(" 127.0.0.1:{local}:127.0.0.1:{far} "))
+            && line.ends_with(" -- agent@mini-01.example.net"),
         "{line}"
     );
     assert!(
