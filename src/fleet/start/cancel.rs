@@ -5,8 +5,8 @@
 //! next step, or in the middle of the clone, the launch or the provisioning, whose processes are
 //! ended with it. A file, because the start may be in another process than the stop.
 //!
-//! What other boxes use too is not ended: bringing the fleet into line and the repo's mirror each run
-//! on a thread of their own ([`Shared`]), which a stopped start leaves to finish.
+//! What other boxes use too is not ended: bringing the fleet into line and making or fetching the
+//! repo's mirror each run on a thread of their own ([`Shared`]), which a stopped start leaves to finish.
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -189,6 +189,23 @@ impl<T: Send + 'static> Shared<T> {
         }
         meanwhile();
         Some(self.0.join())
+    }
+}
+
+/// Run `work`, which others use too, for the start `since` is of: its answer, or [`stopped_meanwhile`]
+/// once that start is stopped, which leaves it to finish. `meanwhile` is called while it runs.
+pub(super) fn shared<T: Send + 'static>(
+    thread: &str,
+    since: &Since,
+    meanwhile: impl FnMut(),
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let running = Shared::begin(thread, work)
+        .map_err(|e| format!("skein could not start a thread for a step of the start: {e}"))?;
+    match running.unless_stopped(since, meanwhile) {
+        None => Err(stopped_meanwhile(&since.name)),
+        Some(Ok(done)) => Ok(done),
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
     }
 }
 

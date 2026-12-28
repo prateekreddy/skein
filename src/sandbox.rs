@@ -315,6 +315,11 @@ pub fn stop_box_or_its_start(name: &Name, why: crate::reports::StopReason) -> Re
         false => stop_box(name, why),
     };
     crate::fleet::stop_is_done(name);
+    // Deleted while this waited for it.
+    if !crate::fleet::box_is_here(name) {
+        let asked = crate::state::starts::stop_asked(&crate::config::skein_home(), name);
+        let _ = fs::remove_file(asked);
+    }
     stopped
 }
 

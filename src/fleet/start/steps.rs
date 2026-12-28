@@ -277,7 +277,10 @@ impl<'a> Start<'a> {
         match &out {
             Ok(()) => forget_start_failure(self.name),
             Err(why) if stopped && *why == stopped_meanwhile(self.name) => {
-                remember_first_start_stopped(self.name);
+                // A start nobody is shown leaves no row either.
+                if self.shown {
+                    remember_first_start_stopped(self.name);
+                }
                 return out.map(|()| Vec::new());
             }
             Err(why) if self.failure_is_kept() => {
@@ -600,13 +603,7 @@ fn fleet_in_line(s: &Start) -> Result<(), String> {
             s.starting.doing_now(s.name, &words);
         }
     };
-    let running = Shared::begin("fleet-in-line", work)
-        .map_err(|e| format!("skein could not start a thread to bring the fleet into line: {e}"))?;
-    match running.unless_stopped(&s.since, doing) {
-        None => Err(stopped_meanwhile(s.name)),
-        Some(Ok(done)) => done,
-        Some(Err(panic)) => std::panic::resume_unwind(panic),
-    }
+    shared("fleet-in-line", &s.since, doing, work)?
 }
 
 /// Wait for the mirror's refresh, unless nothing of this start turns on it: a box that has its
@@ -657,7 +654,9 @@ fn clone(s: &mut Start) -> Result<(), String> {
         return Ok(());
     };
     let has_tree = s.found.is_some_and(|(tree, _)| tree);
-    let source = clone_source(repo);
+    // Makes the mirror if there is none, which is the whole repo from its remote.
+    let of = repo.clone();
+    let source = shared("clone-source", &s.since, || (), move || clone_source(&of))?;
     // Every repo needs this now, not only an adopted one: the clone comes from the mirror, so
     // `git clone` sets `origin` to a path on the volume, and a box that pushed there would push
     // into skein's own mirror instead of the repo it came from.

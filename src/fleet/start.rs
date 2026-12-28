@@ -8,7 +8,7 @@ pub(crate) mod steps;
 
 pub use cancel::{finish_shared_steps, first_start_ended, first_start_stopped, stopped_meanwhile};
 pub(crate) use cancel::{hold_to_stop, stop_is_done};
-use cancel::{remember_first_start_stopped, Shared, Since};
+use cancel::{remember_first_start_stopped, shared, Shared, Since};
 pub use steps::{start_step, StartStep};
 use steps::{Kind, Start};
 
