@@ -387,17 +387,18 @@ fn id_for(source: &str, given: Option<&str>) -> Result<String, String> {
         return Err(format!(
             "{id:?} cannot be a repo id: ids starting with `{}` are kept for the boxes that run \
              another machine's jobs here, and a repo of yours named so would have its jobs wait \
-             behind every other repo's. Pass `--id <name>` to choose another.",
+             behind every other repo's. Give it another name: Name in skein in Add a repo, or \
+             `--id <name>` on `skein add`.",
             VISITING_PREFIX
         ));
     }
     Ok(id)
 }
 
-/// Why a repository about to be made at `source` could not then be added, said before it is made
-/// (SKEIN-2137).
-pub fn new_repo_refusal(source: &str) -> Option<String> {
-    let why = match id_for(source, None) {
+/// Why a repository about to be made at `source` could not then be added, as `given` when the person
+/// chose its name in skein, said before it is made (SKEIN-2137).
+pub fn new_repo_refusal(source: &str, given: Option<&str>) -> Option<String> {
+    let why = match id_for(source, given) {
         Ok(id) => match load_repos() {
             Ok(repos) => id_collision(&repos, &id, source)?,
             Err(why) => return Some(format!("{why}. Nothing was made on GitHub.")),
@@ -407,20 +408,21 @@ pub fn new_repo_refusal(source: &str) -> Option<String> {
     // Its own name is the person's to choose still, so no command is needed for another id.
     let why = why.split("\n").next().unwrap_or_default();
     Some(format!(
-        "{why}\n  Nothing was made on GitHub. Give the new repository another name."
+        "{why}\n  Nothing was made on GitHub. Give the new repository another name, or another Name \
+         in skein."
     ))
 }
 
-/// Why a repo was refused for want of an id, and the two ways to give one (SKEIN-752). The add
-/// dialog sends no id, so the address is the one it can fix; a command takes `--id` as well, and is
-/// named only by its flag, since no shell the person has holds a `skein` (SKEIN-1939).
+/// Why a repo was refused for want of an id, and the ways to give one (SKEIN-752): its own address,
+/// the add dialog's Name in skein, or a command's `--id`, which is named only by its flag, since no
+/// shell the person has holds a `skein` (SKEIN-1939).
 fn no_id_in_source(source: &str) -> String {
     let source = source.trim();
     format!(
         "skein names a repo after the last part of its address, and {source:?} has none to name \
          it by, so nothing was added.\n  Give the repository's own address, which ends in its \
-         name (https://github.com/<owner>/<repo>.git), or, adding it from a command, name it \
-         yourself with `--id <name>` (the add dialog names a repo after its address only)."
+         name (https://github.com/<owner>/<repo>.git), or name it yourself: Name in skein in Add \
+         a repo, or `--id <name>` from a command."
     )
 }
 
@@ -559,8 +561,8 @@ mod tests {
     }
 
     /// **A repo refused for want of an id, or for a kept mirror git would not repoint, says what to
-    /// do next, in full** (SKEIN-752). The add dialog sends no id, so the address is the fix it can
-    /// make; `skein add` takes `--id` too; and the repoint is the command that failed, run by hand.
+    /// do next, in full** (SKEIN-752): the address, the dialog's Name in skein, or `--id`; and
+    /// the repoint is the command that failed, run by hand.
     /// What would make it fail: either sentence going back to "could not derive a repo id — pass
     /// one explicitly" or to no step at all, or `add_repo` refusing an address with no last part
     /// with any other words, or after writing anything.
@@ -576,8 +578,8 @@ mod tests {
             "skein names a repo after the last part of its address, and \
              \"https://127.0.0.1:1/owner/.git\" has none to name it by, so nothing was added.\n  \
              Give the repository's own address, which ends in its name \
-             (https://github.com/<owner>/<repo>.git), or, adding it from a command, name it \
-             yourself with `--id <name>` (the add dialog names a repo after its address only)."
+             (https://github.com/<owner>/<repo>.git), or name it yourself: Name in skein in Add a \
+             repo, or `--id <name>` from a command."
         );
         assert!(load_repos().unwrap().is_empty(), "the registry changed");
         assert_eq!(

@@ -22,6 +22,8 @@
 //   it is being saved (below): a click or a
 //   choice in one is an act the page answers at once, and what it is drawn with is the page's
 //   record of that answer, a refusal included.
+// - **Words kept over a reload are put back** in a field the markup names with `data-keep`
+//   (typed.js), and stay in it whatever the page draws there, until they are sent.
 // - **A field that saves on change is the person's until the save of what it holds is answered.**
 //   The page hands the fields a save carries to `rdSent` and says how it ended. The answer draws the
 //   saved value, which is new to the page and old to a person who typed on meanwhile; so such a
@@ -353,6 +355,7 @@ function redraw(el, html, subject = "") {
     }
   }
   inHand.forEach((f, i) => { if (f.isConnected) rdSettle(f, inHandWas[i]); });
+  twBack(el);
   rdWatch(el);
   if (!focusKey || (typing && document.activeElement === typing)) return;
   const back = [...el.querySelectorAll("input, textarea, select, button, a, [tabindex]")].find(f => rdKey(f, el) === focusKey);

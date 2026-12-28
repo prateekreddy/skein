@@ -24,8 +24,9 @@ const memFresh = repo => ({
 let MM = memFresh("");
 let memTicket = 0;
 // The rules on the page: `mode` is "", "add", "edit" (of `id`) or "retract" (of `id`).
-const mrFresh = repo => ({ repo, read: null, err: "", mode: "", id: "", scope: "repo", draft: "", said: null, busy: false });
+const mrFresh = repo => ({ repo, read: null, err: "", mode: "", id: "", scope: "repo", draft: "", said: null, busy: false, putBack: false });
 let MR = mrFresh("");
+const mrAt = repo => `rule/repo/${repo}`;
 
 function memoryCommands() {
   const repos = [...NX.repos].sort();
@@ -79,6 +80,10 @@ async function loadSharedRules() {
   // A rule being written stays on the page with the rules last read, and the failure is said above it.
   if (err && MR.mode && MR.read) { MR.said = { text: `The rules could not be read again: ${err}`, tone: "bad" }; renderMemRules(); return; }
   MR.read = read; MR.err = err;
+  if (read) {
+    const { person, repo: ofRepo } = rulesShared(read);
+    rulesPutBack(mrAt(repo), MR, [...person.active, ...ofRepo.active]);
+  }
   renderMemRules();
 }
 // One change, as the owner. The answer is the rules after it; a refusal keeps what was typed.
@@ -93,6 +98,7 @@ async function sendSharedRule(body) {
       method: "POST", json: body,
     });
   } catch (e) { err = e.message; }
+  if (after) FORM_WORDS.delete(mrAt(repo));
   if (MR.repo !== repo) return;
   MR.busy = false;
   if (after && after.repo === repo) {
@@ -112,6 +118,7 @@ function mrSubmit() {
   return null;
 }
 function mrFormState() {
+  rulesKeep(mrAt(MR.repo), MR);
   const go = document.getElementById("mrgo");
   if (go) go.disabled = MR.busy || !mrSubmit();
   const p = document.getElementById("mrproblem");
@@ -164,6 +171,7 @@ function memRulesHtml() {
 }
 const memRulesSubject = () => `${MR.repo}:${MR.mode}:${MR.id}`;
 function renderMemRules() {
+  rulesKeep(mrAt(MR.repo), MR);
   redraw(document.getElementById("memrules"), memRulesHtml(), memRulesSubject());
 }
 function mrStart(mode, id = "") {

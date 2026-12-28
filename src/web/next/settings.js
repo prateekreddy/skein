@@ -11,6 +11,8 @@
 // read its body's `hidden` to know it is the one showing. The functions it calls are declared by
 // the page's own part, later in the one script; they are looked up when `show` runs, not here.
 // `left` runs whenever another page or another place is shown, so it may run with nothing to do.
+// `again` reads the page's values again when the tab gets the focus, since another tab or a command
+// may have changed them; what is typed in a field and not saved stays in it (typed.js).
 // `find` is what the palette calls the page where its nav label alone would read as something else
 // (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
 //
@@ -20,10 +22,10 @@ const SETTING_PAGES = [
   { key: "cost", label: "Cost", body: "cost", show: () => renderCost() },
   { key: "identities", label: "GitHub identities", body: "identities", show: () => { drawIds(); loadIds(); } },
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
-  { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
-  { key: "packages", label: "System packages", body: "syspackages", show: () => showPackages(), left: () => packagesLeft() },
-  { key: "machines", label: "Other machines", body: "othermachines", show: () => { drawMachines(); loadMachines(); } },
-  { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
+  { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); }, again: () => loadFleetSet() },
+  { key: "packages", label: "System packages", body: "syspackages", show: () => showPackages(), again: () => loadPackages(), left: () => packagesLeft() },
+  { key: "machines", label: "Other machines", body: "othermachines", show: () => { drawMachines(); loadMachines(); }, again: () => loadMachines() },
+  { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking(), again: () => loadTracking() },
   { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport(), left: () => repoImportLeft() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
 ];
@@ -60,6 +62,10 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
 function settingsLeft(shown = null) {
   for (const p of SETTING_PAGES) if (p !== shown && p.left) p.left();
 }
+window.addEventListener("focus", () => {
+  const p = settingPage(NX.setting);
+  if (p && p.again && settingShown(p.key)) p.again();
+});
 const settingShown = key => NX.place === "settings" && NX.settingOpen && NX.setting === key;
 // Which of Settings' pages is on screen, or on a phone the list of them. `go("settings")` comes here;
 // a key the list does not name shows its first page.

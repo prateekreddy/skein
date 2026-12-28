@@ -13,7 +13,9 @@ skein — see and steer your fleet of agent sandboxes
 
 usage:
   skein [ls]            show the fleet (default)
-  skein add <git-url>   register a repo by its git URL (skein clones a mirror)
+  skein add <git-url> [--id <name>]
+                        register a repo by its git URL (skein clones a mirror), under its own
+                        name or the one given
   skein add --local <name> [--copy <git-url>]
                         add a repo that lives only on this machine, empty or copied once
   skein repos           list registered repos

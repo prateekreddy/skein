@@ -161,7 +161,7 @@ function idsForm(c) {
   }
   if (f.kind === "rename") {
     const now = (idsDetail(c.id) || {}).label || "";
-    return `<div class="idform" data-form="rename" data-subject="${esc(idsFormKey())}"><label>Name it<input type="text" id="idsrename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"${busy ? " readonly" : ""}></label>`
+    return `<div class="idform" data-form="rename" data-subject="${esc(idsFormKey())}"><label>Name it<input type="text" id="idsrename" data-keep="identity/rename" value="${esc(now)}" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="The token's name"${busy ? " readonly" : ""}></label>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
       + `<button type="button" class="btn primary" data-ids="rename-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : "Rename"}</button></div></div>`;
   }
@@ -202,12 +202,12 @@ function idsAddForm(row) {
   if (!f || f.kind !== "add") return "";
   const can = idnAddOffer(row.id, IDS.repos, IDS.listing[IDS.open]);
   const busy = IDS.busy === "add";
-  return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"${busy ? " readonly" : ""}></label>`
+  return `<div class="idform" data-form="add" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name it<input type="text" id="idslabel" data-keep="identity/label" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"${busy ? " readonly" : ""}></label>`
     + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"${busy ? " readonly" : ""}></label></div>`
     + `<label class="idtick"><input type="checkbox" data-addreading${f.reading ? " checked" : ""}${busy ? " disabled" : ""}><span>For reading only: for a box you let read a repo and not push to it</span></label>`
     + `<span class="dim">${f.reading ? "Make it on GitHub as a fine-grained token with Contents: Read-only. " : ""}Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. ${f.reading ? "GitHub is asked whether it can read each and cannot push there, and a token that can push is not stored." : "GitHub is asked whether it can push to each before it is stored."}</span>`
     + `<div class="idgrid">${can.map(s => `<label class="idtick"><input type="checkbox" data-addrepo="${esc(s)}"${f.repos.includes(s) ? " checked" : ""}><span class="mono idslug">${esc(s)}</span></label>`).join("")}</div>`
-    + `<label>Other repos on GitHub<input type="text" id="idsmore" placeholder="owner/name, owner/other" autocomplete="off" spellcheck="false" aria-label="Other repos on GitHub, as owner/name"${busy ? " readonly" : ""}></label>`
+    + `<label>Other repos on GitHub<input type="text" id="idsmore" data-keep="identity/repos" placeholder="owner/name, owner/other" autocomplete="off" spellcheck="false" aria-label="Other repos on GitHub, as owner/name"${busy ? " readonly" : ""}></label>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="add-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Add token"}</button></div></div>`;
 }
@@ -219,9 +219,9 @@ function idsIdentityForm(was) {
   if (!f || f.kind !== kind) return "";
   const busy = IDS.busy === kind;
   const v = k => esc(was ? (k === "name" ? (was.name || "").trim() || was.id : was[k] || "") : "");
-  return `<div class="idform" data-form="${kind}" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"${busy ? " readonly" : ""}></label>`
-    + `<label>Commits as<input type="text" id="idscname" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"${busy ? " readonly" : ""}></label>`
-    + `<label>Commit email<input type="text" id="idscemail" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"${busy ? " readonly" : ""}></label></div>`
+  return `<div class="idform" data-form="${kind}" data-subject="${esc(idsFormKey())}"><div class="idfields"><label>Name<input type="text" id="idsname" data-keep="identity/name" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"${busy ? " readonly" : ""}></label>`
+    + `<label>Commits as<input type="text" id="idscname" data-keep="identity/commit-name" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"${busy ? " readonly" : ""}></label>`
+    + `<label>Commit email<input type="text" id="idscemail" data-keep="identity/commit-email" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"${busy ? " readonly" : ""}></label></div>`
     + `<span class="dim">${was ? "Its repos and its tokens stay with it under the new name. A box that is running commits as before until it restarts."
       : "It holds nothing until you add a token to it. Left empty, its repos' boxes commit as the fleet's own committer."}</span>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
@@ -234,7 +234,7 @@ function idsAppForm(row) {
   const busy = IDS.busy === "app";
   if (a.setup) {
     return `<div class="idform" data-form="app" data-subject="${esc(idsFormKey())}"><div id="idsappsays">${esc(a.says)}</div>`
-      + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"${busy ? " readonly" : ""}></label>`
+      + `<div class="idfields"><label>App ID<input type="text" id="idsappid" data-keep="identity/app-id" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"${busy ? " readonly" : ""}></label>`
       + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"${busy ? " readonly" : ""}></label>`
       + `<label>or its file<input type="file" data-appfile accept=".pem,application/x-pem-file" aria-label="The App's private key file"></label></div>`
       + `<span class="dim">The key is kept on this machine only, readable by skein alone, and is never shown again.</span>`
@@ -293,7 +293,23 @@ function idsFixButton(fix) {
 function idsFormKey() {
   return IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
 }
+// The open form, and what is typed in it, kept over a reload (typed.js): never a token or a key,
+// which are typed again, nor the name typed to confirm a Remove. A form that closes or is changed for
+// another takes its words with it.
+const IDS_KEPT_FORMS = ["add", "new", "edit", "app", "rename"];
+function idsKeepForm() {
+  const f = IDS.form && IDS_KEPT_FORMS.includes(IDS.form.kind) ? IDS.form : null;
+  if (f) FORM_WORDS.set("identity", { open: IDS.open, kind: f.kind, cred: f.cred, repos: f.repos, reading: !!f.reading });
+  else FORM_WORDS.delete("identity");
+  const of = `/${idsFormKey()}`;
+  twForget(k => k.startsWith("identity/") && !(f && k.endsWith(of)));
+}
+{
+  const kept = FORM_WORDS.get("identity");
+  if (kept) { IDS.open = kept.open; IDS.form = { kind: kept.kind, cred: kept.cred, repos: kept.repos, reading: kept.reading }; }
+}
 function drawIds() {
+  idsKeepForm();
   if (!idsEl || NX.setting !== "identities") return;
   // What is being typed survives a redraw, with the caret and the selection, through the page's one
   // redraw (redraw.js). A token passes through the page's fields and nowhere else. An open form is
@@ -931,6 +947,7 @@ if (idsEl) {
     if (t.dataset.addreading !== undefined && IDS.form) { IDS.form.reading = t.checked; drawIds(); return; }
     if (t.dataset.addrepo && IDS.form) {
       IDS.form.repos = t.checked ? [...IDS.form.repos, t.dataset.addrepo] : IDS.form.repos.filter(s => s !== t.dataset.addrepo);
+      idsKeepForm();
     }
   });
   idsEl.addEventListener("keydown", e => {

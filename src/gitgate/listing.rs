@@ -332,7 +332,15 @@ pub fn repo_name_problem(name: &str) -> Option<String> {
 /// fine-grained token make a repository only when it was granted that, and the App cannot make one
 /// for a person at all. The first that GitHub lets make it is the one returned, to be reused for the
 /// repository; when none may, every refusal is said, each naming its token.
-pub fn create_repo(id: &str, owner: &str, name: &str, private: bool) -> Result<Created, String> {
+///
+/// `called` is the name the person chose for it in skein; `None` is its own.
+pub fn create_repo(
+    id: &str,
+    owner: &str,
+    name: &str,
+    called: Option<&str>,
+    private: bool,
+) -> Result<Created, String> {
     if let Some(why) = repo_name_problem(name) {
         return Err(why);
     }
@@ -347,9 +355,8 @@ pub fn create_repo(id: &str, owner: &str, name: &str, private: bool) -> Result<C
     let mine = owner.is_empty() || owner.eq_ignore_ascii_case(&identity.login);
     let org = (!mine).then_some(owner);
     let account = if mine { &identity.login } else { owner };
-    if let Some(why) =
-        crate::repos::new_repo_refusal(&format!("https://github.com/{account}/{name}.git"))
-    {
+    let source = format!("https://github.com/{account}/{name}.git");
+    if let Some(why) = crate::repos::new_repo_refusal(&source, called) {
         return Err(why);
     }
     let mut tokens: Vec<&WriteCredential> = identity
@@ -701,7 +708,7 @@ mod tests {
         )]);
         env.set("SKEIN_GITHUB_API", &api.url);
 
-        let made = create_repo("work", "acme", "fresh", true).expect("made");
+        let made = create_repo("work", "acme", "fresh", None, true).expect("made");
         assert_eq!(
             made,
             Created {
@@ -712,12 +719,12 @@ mod tests {
         );
         assert_eq!(api.asked(), ["POST /orgs/acme/repos"]);
 
-        let why = create_repo("work", "", "bad name", false).unwrap_err();
+        let why = create_repo("work", "", "bad name", None, false).unwrap_err();
         assert!(why.contains("cannot be a GitHub repository name"), "{why}");
         assert_eq!(api.asked().len(), 1, "GitHub was asked about a bad name");
 
         // Its own account: `/user/repos`, which this GitHub refuses, and both refusals are said.
-        let why = create_repo("work", "wk", "fresh", false).unwrap_err();
+        let why = create_repo("work", "wk", "fresh", None, false).unwrap_err();
         assert!(
             why.contains("cl-label") && why.contains("fine-label"),
             "{why}"
@@ -761,12 +768,17 @@ mod tests {
             (".github", "starting with a dot"),
             ("visiting-tools", "another machine's jobs"),
         ] {
-            let why = create_repo("work", "acme", name, true).expect_err(name);
+            let why = create_repo("work", "acme", name, None, true).expect_err(name);
             assert!(
                 why.contains(says) && why.contains("Give the new repository another name"),
                 "{name}: {why}"
             );
         }
+        // The name chosen for it in skein is the one judged: taken it is refused, free it is made.
+        let why = create_repo("work", "acme", "fresh", Some("there"), true).expect_err("taken");
+        assert!(why.contains(there), "{why}");
         assert_eq!(api.asked(), [""; 0], "GitHub was asked to make one");
+        let _ = create_repo("work", "acme", "there", Some("acme-there"), true);
+        assert!(!api.asked().is_empty(), "a free name was refused");
     }
 }

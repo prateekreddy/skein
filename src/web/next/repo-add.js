@@ -16,6 +16,7 @@
 const AR = {
   open: false, mode: "github", ids: [], identity: "", listing: null, listingFor: "", listErr: "",
   query: "", pick: null, paste: "", create: { owner: "", name: "", private: true },
+  called: "",    // Name in skein, or "" for the repo's own
   box: "", branch: "", task: "", at: "", done: [], failed: "", notes: [], busy: false,
   made: null, added: null, boxKey: "", act: "",
   tried: null,   // { key, branch, task } of the box whose start failed here, which Carry on starts again
@@ -31,10 +32,27 @@ document.body.appendChild(arEl);
 // Everything chosen and typed in the dialog, put back to what a first opening shows.
 function arEmpty() {
   Object.assign(AR, {
-    mode: "github", query: "", pick: null, paste: "", box: "", branch: "", task: "", at: "", done: [], failed: "",
+    mode: "github", query: "", pick: null, paste: "", called: "", box: "", branch: "", task: "", at: "", done: [], failed: "",
     notes: [], busy: false, made: null, added: null, boxKey: "", act: "", tried: null, create: { owner: "", name: "", private: true },
     local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
   });
+  FORM_WORDS.delete("addrepo");
+}
+// What is typed in the dialog, kept over a reload for its next opening (typed.js). A pasted address
+// goes with it only where it can hold no credential.
+function arKeep() {
+  const { mode, called, box, branch, task, create, local } = AR;
+  FORM_WORDS.set("addrepo", {
+    mode, called, box, branch, task, paste: keptAddress(AR.paste),
+    create: { owner: create.owner, name: create.name, private: create.private },
+    local: { name: local.name, start: local.start, from: keptAddress(local.from) },
+  });
+}
+{
+  const { create, local, ...rest } = FORM_WORDS.get("addrepo") || {};
+  Object.assign(AR, rest);
+  Object.assign(AR.create, create);
+  Object.assign(AR.local, local);
 }
 // `mode` is the way to add it that the opener asks for; without one, the dialog opens on the last
 // one chosen, with what was typed when it was closed.
@@ -116,6 +134,11 @@ const arLocalTarget = () => addRepoLocalTarget({
   tooBig: addRepoFolderProblem(AR.local.picked),
 });
 
+// Why what is chosen cannot have the name it would get in skein, or "". A repo that lives only on this
+// machine is named by its own field.
+function arCalledProblem(t) {
+  return t && !t.local && !AR.added ? addRepoIdProblem({ name: AR.called, source: t.source || t.slug, slug: t.slug, repos: NX.repoSlugs }) : "";
+}
 // What is being added was chosen again, so what stopped the last choice is not said of this one. The
 // first box's name, branch and task are not that choice: they are what a failed start is carried on with.
 function arChosen() {
@@ -124,7 +147,7 @@ function arChosen() {
 }
 
 function arRows() {
-  const added = (NX.repoSlugs || []);
+  const added = NX.repoSlugs.map(r => r.slug);
   return addRepoRows(AR.listing, added, AR.query, Date.now());
 }
 // A step's note. A refusal that ends with an indented line gives a command there, drawn to be copied.
@@ -134,6 +157,7 @@ function arNote(note) {
 }
 function renderAddRepo() {
   if (!AR.open) return;
+  arKeep();
   const ident = arIdentity();
   // What is being added, or already is, is not chosen again.
   const locked = AR.busy || AR.added ? " disabled" : "";
@@ -200,6 +224,11 @@ function renderAddRepo() {
   }
   const t = arTarget();
   const boxProblem = addRepoBoxNameProblem(AR.box);
+  const calledProblem = arCalledProblem(t);
+  if (AR.mode !== "local") {
+    body += `<div class="arfields"><label>Name in skein<input type="text" id="arcalled" value="${esc(AR.called)}" placeholder="${esc((t && addRepoIdOf(t.source || t.slug)) || "its own name")}" autocomplete="off" spellcheck="false"${locked}></label></div>`
+      + (calledProblem ? `<div class="rpsaid bad" id="arcalledprob">${esc(calledProblem)}</div>` : "");
+  }
   body += `<div class="arbox"><span class="lab">First box</span><div class="arfields">`
     + `<label>Name<input type="text" id="arboxname" value="${esc(AR.box)}" placeholder="chosen for you" spellcheck="false"></label>`
     + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label>`
@@ -227,14 +256,14 @@ function renderAddRepo() {
     + `<div class="arbody"><div class="armain">${body}</div>${side}</div>`
     + `<div class="rpcfoot"><span class="mono" id="arsummary">${esc(summary)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" data-ar="close" data-drop${AR.busy ? " disabled" : ""}>Cancel</button>`
-    + `<button type="button" class="btn primary" id="argo"${t && !boxProblem && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`);
+    + `<button type="button" class="btn primary" id="argo"${t && !boxProblem && !calledProblem && !AR.busy ? "" : " disabled"}>${label}</button></div></div>`);
 }
 
 // ---------- the add, a step at a time ----------
 const arFail = (step, why) => { AR.at = step; AR.failed = why; };
 async function runAddRepo() {
   const t = arTarget();
-  if (!t || AR.busy || addRepoBoxNameProblem(AR.box)) return;
+  if (!t || AR.busy || addRepoBoxNameProblem(AR.box) || arCalledProblem(t)) return;
   AR.busy = true; AR.failed = "";
   // The method is written at each call, where the route check can read it
   // (`tools/route-check.py`); this is the rest of a JSON post.
@@ -247,6 +276,7 @@ async function runAddRepo() {
       try {
         const made = await ask("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
+          ...(AR.called.trim() ? { id: AR.called.trim() } : {}),
         }) });
         AR.made = { ...made, key };
       } catch (e) { arFail("create", e.message); return; }
@@ -274,7 +304,7 @@ async function runAddRepo() {
     if (!AR.added) {
       AR.at = "clone"; renderAddRepo();
       try {
-        const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity);
+        const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity, AR.called);
         const res = await ask("/api/repos", { method: "POST", ...json(body) });
         AR.added = res.repo || res;
         AR.notes = [res.token_note, res.kept].filter(Boolean);
@@ -376,12 +406,13 @@ arEl.addEventListener("keydown", e => {
 arEl.addEventListener("input", e => {
   const el = e.target;
   if (el.id === "arq") { AR.query = el.value; renderAddRepo(); return; }
-  if (["arname", "arowner", "arpaste", "arlname", "arcopy"].includes(el.id)) arChosen();
+  if (["arname", "arowner", "arpaste", "arlname", "arcopy", "arcalled"].includes(el.id)) arChosen();
   if (el.id === "arname") AR.create.name = el.value;
   else if (el.id === "arowner") AR.create.owner = el.value;
   else if (el.id === "arpaste") AR.paste = el.value;
   else if (el.id === "arlname") AR.local.name = el.value;
   else if (el.id === "arcopy") AR.local.from = el.value;
+  else if (el.id === "arcalled") AR.called = el.value;
   else if (el.id === "arboxname") AR.box = el.value;
   else if (el.id === "arbranch") AR.branch = el.value;
   else if (el.id === "artask") AR.task = el.value;

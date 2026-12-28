@@ -232,21 +232,20 @@ pub(crate) fn whose_files(id: &str) -> String {
     }
 }
 
-/// How `source` is added under an id that is free. The page's dialog takes no id, so what is given
-/// is the whole command, on a line of its own that the dialog draws with a Copy.
+/// How `source` is added under an id that is free: the dialog's Name in skein, and the whole command,
+/// on a line of its own that the dialog draws with a Copy.
 fn under_another(repos: &[Repo], id: &str, source: &str) -> String {
     let free = free_id(repos, id, source);
     let source = sh_quote(&url_without_userinfo(source.trim()));
     let command = format!("skein add {source} --id {free}");
     match crate::fleet::on_the_host(&command) {
         Some(command) => format!(
-            "  It needs another id, such as {free}, which this gives it, typed on the computer \
-             skein's sandbox runs on:\n    {command}"
+            "  It needs another name, such as {free}: give it under Name in skein in Add a repo, or \
+             with this, typed on the computer skein's sandbox runs on:\n    {command}"
         ),
         None => format!(
-            "  It needs another id, such as {free}, which this gives it inside skein's VM. There \
-             is no way yet to type a skein command there from your computer, and the add dialog \
-             names a repo after its address:\n    {command}"
+            "  It needs another name, such as {free}: give it under Name in skein in Add a repo, or \
+             with this, inside skein's VM:\n    {command}"
         ),
     }
 }

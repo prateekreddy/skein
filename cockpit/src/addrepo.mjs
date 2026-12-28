@@ -96,11 +96,38 @@ export function addRepoNameProblem(name) {
   return "";
 }
 
+// The name skein gives a repo at `source` when none is typed, as `repos::repo_id_from_source` takes
+// it: the last part of its address.
+export function addRepoIdOf(source) {
+  return String(source || "").trim().replace(/\/+$/, "").split(/[/:]/).pop().replace(/\.git$/, "");
+}
+
+// Why the repo cannot have the name it would get in skein, or "": what is typed in `Name in skein`,
+// or else its own (`addRepoIdOf`). The grammar is `util::valid_name`'s and the prefix
+// `repos::VISITING_PREFIX`'s. `repos` is every repo skein has (`{ id, slug }`), and the one at the
+// same GitHub address is this repo, which may be added again. The server asks all of it again, and
+// what only it can tell: a name kept for a repo that was removed.
+export function addRepoIdProblem({ name = "", source = "", slug = "", repos = [] } = {}) {
+  const typed = String(name).trim();
+  const id = typed || addRepoIdOf(source);
+  if (!id) return "";
+  const other = typed ? "" : " Give it another under Name in skein.";
+  if (addRepoLocalNameProblem(id)) return typed ? addRepoLocalNameProblem(id) : `${id} cannot be its name in skein.${other}`;
+  if (id.startsWith("visiting-")) return `A name starting with visiting- is kept for boxes that run another machine's jobs.${other}`;
+  const held = repos.find(r => r.id === id);
+  if (!held || (!held.slug && !slug) || (held.slug && held.slug.toLowerCase() === slug.toLowerCase())) return "";
+  const free = slug.includes("/") ? slug.replace("/", "-") : "";
+  const such = free && !addRepoLocalNameProblem(free) && !repos.some(r => r.id === free) ? `, such as ${free}` : "";
+  return `${id} is already ${held.slug && held.slug !== id ? held.slug : "a repo"} in skein. Give this one another name${typed ? "" : " under Name in skein"}${such}.`;
+}
+
 // The body of `POST /api/repos` for what was picked: the source, the identity the owner chose, and
 // the stored token that reached it, reused by id (plan 2.2) so it is never pasted again. A repo
-// reached through the App sends no credential: the App's tokens are minted per push.
-export function addRepoBody(pick, identity) {
+// reached through the App sends no credential: the App's tokens are minted per push. `called` is
+// Name in skein, sent only when it was typed.
+export function addRepoBody(pick, identity, called = "") {
   const body = { source: pick.source };
+  if (called.trim()) body.id = called.trim();
   if (identity) body.identity = identity;
   if (pick.credential && pick.credential !== "app") body.credential = pick.credential;
   return body;

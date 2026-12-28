@@ -105,7 +105,7 @@ function startPrivateHost(fx) {
       res.writeHead(401, { "WWW-Authenticate": 'Basic realm="x"' });
       return res.end();
     }
-    const m = /^\/acme\/([a-z0-9-]+)\.git\/(.*)$/.exec(decodeURIComponent(req.url.split("?")[0]));
+    const m = /^\/(?:acme|beta)\/([a-z0-9-]+)\.git\/(.*)$/.exec(decodeURIComponent(req.url.split("?")[0]));
     const file = m && path.resolve(fx.bare, m[2]);
     if (!m || !file.startsWith(path.resolve(fx.bare) + path.sep)) { res.writeHead(404); return res.end(); }
     fs.readFile(file, (err, body) => {
@@ -137,7 +137,7 @@ function startGitHubApi() {
     }
     const [code, answer] = state.down ? [503, { message: "Service Unavailable" }]
       : req.url.startsWith("/user/repos")
-        ? [200, ["acme/first", "acme/second"].map(slug => ({ full_name: slug, private: true, visibility: "private",
+        ? [200, ["acme/first", "acme/second", "beta/second"].map(slug => ({ full_name: slug, private: true, visibility: "private",
           pushed_at: "", clone_url: `https://github.com/${slug}.git`, permissions: { push: state.listPush } }))]
       : req.url === "/user" ? [200, { login: "me-on-github" }]
       : state.siblings && req.url.startsWith("/orgs/acme/repos")
@@ -263,6 +263,25 @@ try {
     { first: (await creds()).find(c => c.id === "acme-first").repos, files: fs.readdirSync(path.join(fx.home, "private", "github-pats")).sort() },
     { first: ["acme/first", "acme/second"], files: ["acme-first"] });
 
+  // --- another repo with the same name on GitHub (SKEIN-2185) ----------------------------------------
+  // **What would make this fail:** the dialog letting the press go to a refusal, `Name in skein` not
+  // sent as the add's `id`, or a name that is taken not refused beside its field.
+  await page.locator("#addrepobtn").click();
+  await until(async () => (await page.locator('#addrepo [data-slug="beta/second"]').count()) === 1);
+  await page.locator('#addrepo [data-slug="beta/second"]').click();
+  check("a repo whose name is taken here is refused in place, before the press",
+    { said: await text("#arcalledprob"), shows: await page.locator("#arcalled").getAttribute("placeholder"), off: await page.locator("#argo").isDisabled() },
+    { said: "second is already acme/second in skein. Give this one another name under Name in skein, such as beta-second.", shows: "second", off: true });
+  await page.locator("#arcalled").fill("../x");
+  check("and so is a name skein does not take", { said: (await text("#arcalledprob")).startsWith("A repo's name is letters"), off: await page.locator("#argo").isDisabled() },
+    { said: true, off: true });
+  await page.locator("#arcalled").fill("beta-second");
+  await page.locator("#argo").click();
+  await until(async () => !(await dialogOpen()));
+  check("with a name of its own it is added beside the first, and its first box is named after it",
+    { repos: await repoIds(), sent: adds.at(-1).id, boxes: boxCreates.at(-1), source: (await getJson("/api/repos")).find(r => r.id === "beta-second")?.source },
+    { repos: ["beta-second", "second"], sent: "beta-second", boxes: "beta-second-quiet-lynx", source: "https://github.com/beta/second.git" });
+
   // --- a pasted URL that no stored token reaches -------------------------------------------------
   // **What would make this fail:** an add of a URL no stored token covers being registered with
   // nothing to clone it, or its failure not said on the step.
@@ -280,7 +299,7 @@ try {
   check("a pasted private repo no stored token reaches is refused on the step, saying so, and nothing is kept",
     { failed: await failedAt("clone"), said: (await step("clone")).includes(nextStep) || await step("clone"),
       cloned: host.served.has("private"), repos: await repoIds() },
-    { failed: 1, said: true, cloned: false, repos: ["second"] });
+    { failed: 1, said: true, cloned: false, repos: ["beta-second", "second"] });
   await page.keyboard.press("Escape");
 
   // --- the identities page asks GitHub before it stores a token (SKEIN-1239, SKEIN-1338) ---------
@@ -304,7 +323,7 @@ try {
   // (`api_git_credential` replacing without `replace_token_checked`), or `idsReplace` not drawing
   // the refusal.
   check("a token GitHub turns down is refused on the page, naming each repo and what GitHub said",
-    (await said()).startsWith("This token was not saved: GitHub rejected it for acme/first (401: Bad credentials); GitHub rejected it for acme/second (401: Bad credentials)."),
+    (await said()).startsWith("This token was not saved: GitHub rejected it for acme/first (401: Bad credentials); GitHub rejected it for acme/second (401: Bad credentials); GitHub rejected it for beta/second (401: Bad credentials)."),
     true);
   check("and the token before it is still the one stored", tokenFile("acme-first"), LET_IN);
   api.state.refuse.clear();

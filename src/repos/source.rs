@@ -186,8 +186,8 @@ pub(super) fn repo_id_refusal(id: &str) -> String {
     let why = match id.starts_with('.') {
         true => {
             "a repo id starting with a dot would name boxes starting with a dot, and skein \
-             cannot tell those apart from its own substrate directory. Pass `--id <name>` to \
-             choose one"
+             cannot tell those apart from its own substrate directory. Give it another name: \
+             Name in skein in Add a repo, or `--id <name>` on `skein add`"
         }
         false => {
             "a repo id is a directory name, so it may hold only letters, digits, `.`, `_` and \

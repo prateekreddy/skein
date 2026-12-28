@@ -39,7 +39,7 @@ const NX = {
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
   settingOpen: true,  // whether that page is open; on a phone Settings is first the list of its pages
   repo: "",           // the repo on screen when place is "repo" (repo.js)
-  repoSlugs: [],      // every registered repo's GitHub slug, for the add dialog's "Already added"
+  repoSlugs: [],      // every registered repo's id with its GitHub slug ("" for none), for the add dialog
   tabs: [],           // box names open in a tab, in strip order
   folds: {},          // the person's own fold clicks, by repo id (and RAIL_STOPPED)
   filter: "",

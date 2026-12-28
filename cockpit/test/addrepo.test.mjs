@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  ADD_REPO_FOLDER_MAX_BYTES, ADD_REPO_FOLDER_MAX_FILES, ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderProblem, addRepoFolderSays, addRepoIdentities,
+  ADD_REPO_FOLDER_MAX_BYTES, ADD_REPO_FOLDER_MAX_FILES, ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderProblem, addRepoFolderSays, addRepoIdOf, addRepoIdProblem, addRepoIdentities,
   addRepoBoxNameProblem, addRepoLocalBody, addRepoLocalNameProblem, addRepoLocalTarget, addRepoNameProblem, addRepoPasted,
   addRepoPastedPush, addRepoPushed, addRepoRows, addRepoSlugOf, addRepoSteps, addRepoSummary,
 } from "../src/addrepo.mjs";
@@ -73,6 +73,22 @@ test("the add reuses the token that reached the repo by id, sends none for the A
   assert.deepEqual(addRepoBody({ source: "s", credential: "t1" }, "work"), { source: "s", identity: "work", credential: "t1" });
   assert.deepEqual(addRepoBody({ source: "s", credential: "app" }, "work"), { source: "s", identity: "work" });
   assert.deepEqual(addRepoBody({ source: "s" }, ""), { source: "s" });
+  assert.deepEqual(addRepoBody({ source: "s" }, "", " tools-b "), { source: "s", id: "tools-b" });
+});
+
+// Broken by: a name another repo has let through (it is refused only after the press); the same
+// repository taken for another; or a name the server refuses let through.
+test("a repo's name in skein is its own or the one typed, and says when it cannot have it", () => {
+  for (const [source, id] of [["https://github.com/acme/Web.git", "Web"], ["https://git.example.com/a/b/", "b"], ["git@github.com:acme/web.git", "web"], ["", ""]]) assert.equal(addRepoIdOf(source), id);
+  const repos = [{ id: "tools", slug: "acme/tools" }, { id: "notes", slug: "" }];
+  const b = { source: "https://github.com/beta/tools.git", slug: "beta/tools", repos };
+  assert.equal(addRepoIdProblem(b), "tools is already acme/tools in skein. Give this one another name under Name in skein, such as beta-tools.");
+  assert.equal(addRepoIdProblem({ ...b, name: "beta-tools" }), "");
+  assert.match(addRepoIdProblem({ ...b, name: " notes " }), /^notes is already a repo in skein\. Give this one another name, such as beta-tools\.$/);
+  assert.equal(addRepoIdProblem({ ...b, source: "https://github.com/Acme/tools", slug: "Acme/tools" }), "");
+  for (const bad of ["../x", ".x", "a b", "visiting-x"]) assert.notEqual(addRepoIdProblem({ ...b, name: bad }), "", bad);
+  assert.match(addRepoIdProblem({ source: "https://github.com/acme/.github.git", slug: "acme/.github" }), /^\.github cannot be its name in skein\. Give it another/);
+  assert.equal(addRepoIdProblem(), "");
 });
 
 // Broken by: the failing step's reason not replacing its note; a finished step not drawn done; the

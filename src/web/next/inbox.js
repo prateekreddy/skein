@@ -22,7 +22,7 @@ const IB = {
   steps: new Map(),     // item key -> { stamp, reading, steps, note }: what led up to it, as last read
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
-  typed: new Map(),     // item key -> the reply being written, kept across redraws and a reload of this tab
+  typed: typedWords("skein.inbox.typed"), // item key -> the reply being written, kept across redraws and a reload of this tab
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
@@ -278,12 +278,9 @@ function ibLooked(...items) {
   try { sessionStorage.setItem(IB_LOOKED, JSON.stringify([...IB.looked].slice(-500))); } catch { /* a convenience */ }
 }
 
-// The words being written, by item, kept over a reload of this tab too.
-const IB_TYPED = "skein.inbox.typed";
-try { for (const [k, words] of JSON.parse(sessionStorage.getItem(IB_TYPED) || "[]")) IB.typed.set(k, words); } catch { /* a convenience */ }
+// The words being written, by item, kept over a reload of this tab too (typed.js).
 function ibTyped(key, words) {
   if (words) IB.typed.set(key, words); else IB.typed.delete(key);
-  try { sessionStorage.setItem(IB_TYPED, JSON.stringify([...IB.typed])); } catch { /* a convenience */ }
 }
 // Words written on a request that went away unanswered from here go to the box's own item, where they
 // can still be sent. Not a question's: those were its answer, and go with it (one-outbox.md).

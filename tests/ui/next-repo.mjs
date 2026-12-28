@@ -837,7 +837,7 @@ await check("what a removal left behind is said in the page, where it stays unti
 console.log("\nadding a repo");
 await check("the dialog lists what the identity reaches, marks what skein has, and filters as you type", async () => {
   // alpha is gone now; beta stays. The list still names Acme/Alpha, so the mark is from the slug.
-  await page.evaluate(() => { NX.repoSlugs = ["acme/alpha"]; });
+  await page.evaluate(() => { NX.repoSlugs = [{ id: "alpha", slug: "acme/alpha" }]; });
   await page.locator("#addrepobtn").click();
   if (!(await until(() => visible('#addrepo [data-slug="acme/web"]')))) throw new Error("no list");
   if (listed[0] !== "work") throw new Error(`the listing asked for ${listed}`);
