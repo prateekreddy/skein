@@ -1,0 +1,25 @@
+// What skein-security.service lets Debian's own unattended-upgrades install: packages of Debian's
+// security archive, and nothing else. Read after the package's 50unattended-upgrades, whose list also
+// takes every point release of the main archive, so that list is emptied first.
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+// The VM boots the kernel its release put beside the disk (README.md, "Security updates"): one
+// installed here would never run, and one of the same name would replace the running kernel's modules.
+Unattended-Upgrade::Package-Blacklist {
+  "linux-image-";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+// It upgrades, and takes nothing away.
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+// Debian's own timers (apt-daily, apt-daily-upgrade) do nothing: skein-security.timer is the one.
+APT::Periodic::Enable "0";
+// A file of /etc that was changed here stays as it is, rather than keeping the update out: nobody is
+// there to be asked.
+Dpkg::Options { "--force-confdef"; "--force-confold"; };
+// How long an apt-get that finds another at work waits for it: for a package a box asked for while an
+// update is going in. Inside src/package-install.sh's bound of 180 s, with time left to install.
+// unattended-upgrades itself does not wait, and its run is made again an hour later.
+DPkg::Lock::Timeout "60";

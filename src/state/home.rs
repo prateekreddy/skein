@@ -69,6 +69,8 @@ home_files! {
     update_done = "update.done", Here;
     /// `update.run`, the `update` module's record of an update under way.
     update_run = "update.run", Here;
+    /// `released.json`, the latest release of skein as the `update` module last heard it.
+    released = "released.json", Here;
     /// `fleet-kit/`, which `fleet::kit` owns.
     fleet_kit = "fleet-kit", Here;
     /// `moves/`, which `repos::moved` owns.
@@ -302,6 +304,7 @@ mod tests {
             (at(update_log(home)), "update.log"),
             (at(update_done(home)), "update.done"),
             (at(update_run(home)), "update.run"),
+            (at(released(home)), "released.json"),
             (at(first_task(home, "web-main")), "first-tasks/web-main"),
             (at(fleet_kit(home)), "fleet-kit"),
             (at(moves(home)), "moves"),

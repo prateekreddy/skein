@@ -19,6 +19,8 @@ guest.sh doing the guest's half through files on the share:
   - has the guest put its clock an hour back, and checks it comes right from the host's;
   - runs git under load on the share from the host and the guest at once (many small commits with
     renames, and a checkout of a big tree), and has each side verify everything both sides wrote;
+  - installs Debian's security updates as the VM does by itself, and then from archives made here
+    (secrepo.py), for what Debian's cannot be asked to show (security.sh), except with --quick;
   - measures file speed on the share against a data volume, and the VMM's resident memory idle,
     under load, and after the guest frees what it used;
   - runs vmmjail's shared-folder escape suite in the guest with the network on, and checks from
@@ -52,8 +54,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 HOST_LOOPBACK_PORT = 7999
 MACHINE_PORT = 7879
 
-FULL = dict(WORKERS=4, COMMITS=150, BIGFILES=20000, SPEED_MB=1024, SMALL_FILES=5000)
-QUICK = dict(WORKERS=1, COMMITS=10, BIGFILES=500, SPEED_MB=32, SMALL_FILES=200)
+FULL = dict(WORKERS=4, COMMITS=150, BIGFILES=20000, SPEED_MB=1024, SMALL_FILES=5000, SECURITY=1)
+QUICK = dict(WORKERS=1, COMMITS=10, BIGFILES=500, SPEED_MB=32, SMALL_FILES=200, SECURITY=0)
 
 results = []  # (ok, name, detail)
 
@@ -235,6 +237,9 @@ def main():
     for f in ("guest.sh", "load.sh", "mktree.py", "files.py"):
         shutil.copy(os.path.join(HERE, f), ci)
     shutil.copy(os.path.join(REPO, "image", "probe.sh"), ci)
+    if params["SECURITY"]:
+        shutil.copy(os.path.join(HERE, "security.sh"), ci)
+        subprocess.run([sys.executable, os.path.join(HERE, "secrepo.py"), os.path.join(ci, "secrepo")], check=True)
     shutil.copy(a.escape, os.path.join(ci, "vmmjail-escape"))
     canary_outside = os.path.join(work, "canary-outside")
     open(canary_outside, "w").write("VMM-SIDE CANARY beside the export")
@@ -523,6 +528,9 @@ def after_checks(work, before, sockets, host_canary, share, quick):
     record_file(os.path.join(out, "net.txt"), "network")
     record_file(os.path.join(out, "guest-verify.txt"), "guest verifies")
     record_file(os.path.join(out, "clock.txt"), "clock")
+    if not quick:
+        record_file(os.path.join(out, "security.txt"), "security updates")
+        record("# done" in lines(os.path.join(out, "security.txt")), "the security updates' checks ran to their end")
     record_file(os.path.join(out, "persist.txt"), "boot 1")
     record_file(os.path.join(out, "persist-2.txt"), "boot 2")
     esc = lines(os.path.join(out, "escape.txt"))

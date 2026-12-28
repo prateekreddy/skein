@@ -1443,8 +1443,9 @@ mod tests {
 
     /// **What turns the banner red is a fault of a check that is `OnBanner::Counted` and nothing
     /// else** (SKEIN-1003, SKEIN-1184), and `counted` tells the page which those are (SKEIN-1013).
-    /// The warden is the one that is not, by the owner's decision
-    /// (`docs/decisions/warden-audits-and-observes.md`).
+    /// Two are not: the warden, by the owner's decision
+    /// (`docs/decisions/warden-audits-and-observes.md`), and a security update that waits for a
+    /// restart, which is the person's to time (SKEIN-2187).
     ///
     /// What would make it fail: `gh` made `NotCounted`, `warden` made `Counted`, or
     /// [`HealthReport::of`] leaving a counted check out of `counted`.
@@ -1452,7 +1453,7 @@ mod tests {
     fn only_a_counted_check_turns_the_banner_red() {
         for a in all_checks() {
             let report = report_with(&[a.key]);
-            let counts = a.key != "warden";
+            let counts = !["warden", "security_updates"].contains(&a.key);
             assert_eq!(
                 (report.first_counted_fault(), report.ok),
                 (counts.then_some(a.key), !counts),
@@ -1552,6 +1553,10 @@ mod tests {
             }]
         };
 
+        let updates = |restart, failed| {
+            super::updates::security_updates_said(restart, failed, &crate::place::OWN_VM, "")
+        };
+
         let mut faults = vec![
             (
                 "box agent",
@@ -1643,6 +1648,12 @@ mod tests {
             (
                 "repairs",
                 repairs_from(None, None, &serde_json::json!({"failed": "sudo refused"})),
+            ),
+            ("security_updates", updates(Some("containerd"), None)),
+            ("security_updates", updates(Some(""), Some("2026-12-01"))),
+            (
+                "security_updates",
+                updates(Some("containerd"), Some("2026-12-01\nno network")),
             ),
         ];
         // A box's row puts its fault on one of the two checks: `probes` for one whose signals do

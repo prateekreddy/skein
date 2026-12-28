@@ -17,7 +17,8 @@ name: krunboot
 #           2. boots the image under the enforced list and runs krunboot/ci/boot.py: probe.sh, what a
 #              person's tools do to files on the share (files.py), git
 #              under load on the share from host and guest, the escape suite with the network on,
-#              the forwarded port, and the measurements (boot to ready, memory, file speed).
+#              the VM's own security updates (security.sh), the forwarded port, and the measurements
+#              (boot to ready, memory, file speed).
 #
 # It runs when one of those three directories changes, or the workspace's Cargo.toml or Cargo.lock,
 # which the jail is built from (krunboot has its own lockfile).

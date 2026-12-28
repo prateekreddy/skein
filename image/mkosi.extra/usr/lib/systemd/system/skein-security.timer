@@ -1,0 +1,12 @@
+# Debian's security updates, once a day, and soon after each boot: a VM may be on for an hour a day, and
+# the first boot of a new image is without what the old one had installed.
+[Unit]
+Description=Install Debian's security updates once a day
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=1d
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

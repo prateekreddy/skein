@@ -919,6 +919,8 @@ cmd_run() {
         set -- --jail "$current/skein-vmmjail" --gvproxy "$current/gvproxy"
     fi
     cmdline="skein.source=$SKEIN_FLEET_SOURCE_URL${SKEIN_FLEET_SOURCE_REF:+ skein.ref=$SKEIN_FLEET_SOURCE_REF}"
+    # Which release the VM runs, so that skein's page can say when a newer one is out.
+    cmdline="$cmdline skein.release=$(name_of "$(readlink "$current")")"
     # A move waiting to be received (`skein-fleet migrate`): this boot receives it, once.
     if handoff has move.bundle && ! handoff has status; then
         cmdline="$cmdline skein.move=1"

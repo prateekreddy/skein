@@ -41,6 +41,12 @@ pub(super) async fn api_update() -> Answer<serde_json::Value> {
     .map(Json)
 }
 
+/// The newer release of skein that is out, and what of this one is older than it. From what was last
+/// heard: this asks GitHub nothing.
+pub(super) async fn api_update_release() -> Answer<skein::update::released::Released> {
+    blocking(skein::update::released::released).await.map(Json)
+}
+
 /// Start the update, and answer at once. What it is doing comes back on `/api/update/log`.
 ///
 /// It ends by replacing this process, so there is nothing useful to await: a handler that held the

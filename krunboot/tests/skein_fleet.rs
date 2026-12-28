@@ -757,6 +757,37 @@ impl Rig {
     }
 }
 
+/// **The VM is told which release it runs**, on its kernel command line, which is what skein's page
+/// holds against the newest one: after an update, the new one.
+///
+/// What would make it fail: `skein.release=` left out of what `run` hands `skein-krun`, or taken from
+/// something an update leaves as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_vm_is_told_which_release_it_runs() {
+    let r = Rig::installed("told", "v1.0.0");
+    let told = || {
+        let given = r.top.join("given");
+        let t = r.top.display();
+        r.script(
+            "krun",
+            &format!("[ \"$1\" != up ] || echo \"$*\" > {t}/given"),
+        );
+        let (out, said) = r.run(&["run", "--service"]);
+        assert!(out.status.success(), "{said}");
+        let given = fs::read_to_string(given).unwrap();
+        let word = given.split(' ').find(|w| w.starts_with("skein.release="));
+        r.krun();
+        word.unwrap_or_else(|| panic!("no skein.release= in {given}"))
+            .to_string()
+    };
+    assert_eq!(told(), "skein.release=v1.0.0");
+    r.serve("v1.1.0");
+    let (out, said) = r.run(&["update", "--release-url", "http://127.0.0.1:8765"]);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(told(), "skein.release=v1.1.0");
+}
+
 /// **A release cut off on its way in is not taken for a whole one.** The temporary directory is on
 /// another file system, as `/tmp` often is, and the `mv` stand-in stops half way where a real one
 /// killed there would have: only a move across file systems has a half way.

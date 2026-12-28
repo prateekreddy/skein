@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updNextTry, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updNextTry, updQuiet, updReleased, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -24,6 +24,23 @@ test("an installed build waiting for a restart, and a binary that is not its che
   assert.equal(updVerdict({ source: "a", remote: "b", behind: true, restartable: true }).text, UPD_WORDS.behind);
 });
 
+
+test("a newer release is said with the way to update what is older, and nothing without one", () => {
+  // Fails if a line is drawn for a fleet that is up to date, or the VM's command is shown where only
+  // skein itself is older, or left out where the VM is.
+  for (const none of [null, {}, { version: "", skein: false, machine: null }, { version: "0.3.0", skein: false, machine: null }]) assert.equal(updReleased(none), null);
+  const skein = updReleased({ version: "0.3.0", skein: true, machine: null });
+  assert.equal(skein.note, "0.3.0 is out");
+  assert.match(skein.text, /^skein 0\.3\.0 is out\. Press Update skein/);
+  assert.deepEqual([skein.cmd, skein.ends], ["", ""]);
+  const vm = updReleased({ version: "0.3.0", skein: false, machine: "skein-fleet update" });
+  assert.equal(vm.cmd, "skein-fleet update");
+  assert.doesNotMatch(vm.text, /Update skein/);
+  assert.match(vm.ends, /restarts, so everything running in your boxes ends/);
+  const both = updReleased({ version: "0.3.0", skein: true, machine: "skein-fleet update" });
+  assert.match(both.text, /Press Update skein.*host/);
+  assert.equal(both.cmd, "skein-fleet update");
+});
 
 test("a revision is cut by cutting the sha, never the marker", () => {
   assert.equal(updRev("89cf36b-dirty"), "89cf36b");

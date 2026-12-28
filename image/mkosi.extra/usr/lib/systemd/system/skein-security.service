@@ -1,0 +1,29 @@
+# Installs Debian's security updates by itself (README.md, "Security updates"), with Debian's
+# unattended-upgrades: which packages it may take is /etc/apt/apt.conf.d/60skein-security.
+#
+# Never beside another install: apt's own locks keep it out while a package a box asked for goes in,
+# and a run that could not have them is made again later, as is one with no network.
+[Unit]
+Description=Install Debian's security updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# No package script restarts a service meanwhile (/usr/sbin/policy-rc.d).
+Environment=SKEIN_SECURITY_UPDATE=1 DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+# Finishes what a run cut off part way left. It fails, and changes nothing, while another apt works.
+ExecStartPre=-/usr/bin/dpkg --force-confdef --force-confold --configure -a
+# The security archive's list alone, and the others' left as they are. Any that is not fetched whole
+# and signed fails the run.
+ExecStartPre=/usr/bin/apt-get update -q -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian-security.sources -o Dir::Etc::sourceparts=-
+ExecStart=/usr/bin/unattended-upgrade
+# Whatever became of it, what skein's page says of it.
+ExecStopPost=/usr/lib/skein/security-said
+Restart=on-failure
+RestartSec=1h
+# A stop is told to unattended-upgrade alone, which ends after the package it is at. The host waits
+# 60 s for the VM to power off (`skein-fleet halt`).
+KillMode=mixed
+TimeoutStopSec=45
+StandardOutput=journal+console

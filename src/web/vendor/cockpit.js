@@ -6903,7 +6903,7 @@ function keptAddress(text) {
 // refused token or a refused restart says, when a quiet log counts as no progress, and which
 // version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
 //
-// The routes: GET `/api/update` (`update::Reading`), POST `/api/update/start`, GET
+// The routes: GET `/api/update` (`update::Reading`), GET `/api/update/release`, POST `/api/update/start`, GET
 // `/api/update/log?from=`, POST `/api/update/cancel {run}`, GET and POST `/api/update/restart`, POST
 // `/api/update/rollback {to}`, POST `/api/update/seal {to}`, GET
 // `/api/fleet/versions`, POST `/api/fleet/versions/rollout {component, entry}` and
@@ -6917,6 +6917,16 @@ const UPD_WORDS = {
   restartable: "A newer build is installed than the one answering this page. Restart to run it.",
   unbuilt: "The running binary is not the checkout beside it: a build that did not finish, or one from an edited tree.",
   newest: "This is the newest skein.",
+  // A newer release (SKEIN-2187), with the way to it: skein itself is updated on this page, and the
+  // VM it runs in by a command on the host.
+  released: {
+    note: version => `${version} is out`,
+    out: version => `skein ${version} is out.`,
+    skein: "Press Update skein, below, to get it.",
+    machine: "The VM skein runs in is older. Run this on your host to update it:",
+    both: "Press Update skein, below, to get it. The VM skein runs in is older as well: when that is done, run this on your host to update it.",
+    ends: "The VM restarts, so everything running in your boxes ends; their files and chats are kept.",
+  },
   onEarlier: "The cockpit is on an earlier build than the checkout beside it, as the line below says.",
   // The last update's build never answered and the doorway started the one before it (SKEIN-1869).
   // Said until an install succeeds, which removes `release-state`. The build from before releases
@@ -7058,6 +7068,20 @@ function updVerdict(u) {
   if (u.unbuilt && u.release && /^rolled-back/.test(u.release.state || "")) return { tone: "warn", text: UPD_WORDS.onEarlier };
   if (u.unbuilt) return { tone: "warn", text: UPD_WORDS.unbuilt };
   return { tone: "ok", text: UPD_WORDS.newest };
+}
+
+// The line about a newer release, from `/api/update/release` (`released::Released`), or null while
+// nothing here is older than the latest: `note` for the rail, `text`, and the host's command with
+// what running it ends.
+function updReleased(r) {
+  if (!r || !r.version || !(r.skein || r.machine)) return null;
+  const w = UPD_WORDS.released;
+  return {
+    note: w.note(r.version),
+    text: `${w.out(r.version)} ${!r.machine ? w.skein : r.skein ? w.both : w.machine}`,
+    cmd: r.machine || "",
+    ends: r.machine ? w.ends : "",
+  };
 }
 
 // The lasting line for an update whose build never answered, from `/api/update`'s `release`
