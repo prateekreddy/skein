@@ -394,7 +394,7 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
     .unwrap();
     // Both repos, and the whole command that gives another id, as it is typed on the computer: no
     // shell there or in a box holds a bare `skein` (SKEIN-1939).
-    let command = format!("\n    sbx exec skein-fleet skein add '{SECOND}' --id tools-2");
+    let command = format!("\n    sbx exec skein-fleet skein add {SECOND} --id tools-2");
     let refused = |why: &str| why.contains(FIRST) && why.trim_end().ends_with(&command);
 
     let (child, addr) = serving(
@@ -502,7 +502,7 @@ fn a_repo_is_not_added_over_http_under_a_removed_ones_id() {
     let body = format!(r#"{{"source":"{SECOND}"}}"#);
     let json = "Content-Type: application/json\r\n";
     let (code, why) = http_post(&addr, "/api/repos", json, body.as_bytes());
-    let command = format!("\n    sbx exec skein-fleet skein add '{SECOND}' --id tools-2");
+    let command = format!("\n    sbx exec skein-fleet skein add {SECOND} --id tools-2");
     assert_eq!(code, 400, "the add was not refused: {why}");
     let why = refusal(&why);
     assert!(

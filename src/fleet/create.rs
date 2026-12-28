@@ -800,20 +800,20 @@ mod tests {
         let line = create_line("skein-fleet").unwrap();
         std::env::remove_var("SKEIN_HOME");
 
-        // As its OWN argument, quoted, and not merely as a substring. A first draft of this
+        // As its OWN argument, and not merely as a substring. A first draft of this
         // asserted `line.contains(&volume)` and could not fail: `fleet_mounts` yields
         // `<volume>/repos`, which contains the volume's path, so the wrong mount set passed it.
         // The sabotage found that, not the author.
-        let arg = |p: &str| format!("'{p}'");
+        let words: Vec<&str> = line.split(' ').collect();
         let volume = home.to_string_lossy().to_string();
         assert!(
-            line.contains(&arg(&volume)),
+            words.contains(&volume.as_str()),
             "the create line does not mount the volume {volume} itself — only paths beneath it — \
              so skein's own server could not read its token or the box state:\n{line}"
         );
         let store = elsewhere.join(".claude").to_string_lossy().to_string();
         assert!(
-            line.contains(&arg(&store)),
+            words.contains(&store.as_str()),
             "the create line does not name {store}, a store kept outside the volume, so its \
              boxes come up with no store — and mounts cannot be added after a create:\n{line}"
         );
@@ -1373,9 +1373,7 @@ mod tests {
             rebuild.contains("push each box's branch, or copy its tree out of the sandbox"),
             "the refusal offers a save and names no way to take it: {rebuild}"
         );
-        // The destroy line as `Act::command` renders it, not as this test would spell it. That
-        // renderer quotes every argument (`sbx 'rm' '-f' 'x'`), and a hand-written `rm -f` here
-        // would be asserting against a spelling nothing produces.
+        // The destroy line as `Act::command` renders it, not as this test would spell it.
         let destroy = crate::warden_client::Act::Destroy {
             sandbox: "skein-fleet".to_string(),
         }

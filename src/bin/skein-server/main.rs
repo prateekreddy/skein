@@ -818,7 +818,7 @@ fn announced(app: Router, addr: &str) -> Router {
                     // No doorway started this one, so its address and its token file are its own.
                     let here = || {
                         let file = skein::apiauth::token_path();
-                        let file = skein::util::sh_quote(&file.to_string_lossy());
+                        let file = skein::util::paste_word(&file.to_string_lossy());
                         format!("open \"http://{addr}/?t=$(cat {file})\"")
                     };
                     let way_in = match skein::doorway::inherited_only() {

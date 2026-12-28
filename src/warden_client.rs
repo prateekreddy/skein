@@ -17,7 +17,7 @@
 //! **The operation id is derived, not minted**, so asking twice for the same tunnel names one
 //! operation, and the id a person types at the warden's terminal is short and stable.
 
-use crate::util::{sh_quote, Gate};
+use crate::util::{paste_word, paste_words, Gate};
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -585,15 +585,9 @@ fn slug(raw: &str) -> String {
         .collect()
 }
 
-/// An `sbx` line as a person types it, every argument quoted.
+/// An `sbx` line as a person types it, with quotes only where a shell needs them.
 pub fn by_hand(argv: &[String]) -> String {
-    format!(
-        "sbx {}",
-        argv.iter()
-            .map(|a| sh_quote(a))
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
+    format!("sbx {}", paste_words(argv))
 }
 
 /// A host act: one of the things skein must not — and in the fleet cannot — do itself.
@@ -638,15 +632,14 @@ pub enum Act {
 impl Act {
     /// The command, exactly as it must be typed.
     ///
-    /// Every argument quoted, for [`by_hand`]'s reason — a line a person pastes has to be right for
-    /// the argument that needs quoting, and quoting uniformly is how that stays true when somebody
-    /// adds one. The environment is quoted too: this line is run, not only read.
+    /// Every argument goes through [`paste_word`], the environment's values too, so one that needs
+    /// quotes has them whichever it is: this line is run, not only read.
     pub fn command(&self) -> String {
         match self {
             Act::Create { sandbox, argv, env } => {
                 let described: String = env
                     .iter()
-                    .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
+                    .map(|(k, v)| format!("{k}={} ", paste_word(v)))
                     .collect();
                 // `argv` in full and nothing prepended, which this got wrong: `fleet::create_argv`
                 // ALREADY begins `["create", "--name", <sandbox>]`, so adding a verb and a name in
@@ -661,13 +654,7 @@ impl Act {
                 format!("{described}{}", by_hand(argv))
             }
             Act::Destroy { sandbox } => by_hand(&["rm".to_string(), "-f".into(), sandbox.clone()]),
-            Act::Tunnel { argv, .. } => format!(
-                "ssh {}",
-                argv.iter()
-                    .map(|a| sh_quote(a))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
+            Act::Tunnel { argv, .. } => format!("ssh {}", paste_words(argv)),
             // Every `ssh` whose forward is this one: the person's, run from the tunnel's prompt,
             // and the warden's, `-o BatchMode=yes` in front, alike. A pattern because the person's
             // `ssh` has no pid skein could know. Anchored at the command's first word, so a shell,
@@ -679,7 +666,7 @@ impl Act {
                 ..
             } => format!(
                 "pkill -f {}",
-                sh_quote(&format!(
+                paste_word(&format!(
                     "^([^ ]*/)?ssh .*-L 127\\.0\\.0\\.1:{local_port}:127\\.0\\.0\\.1:{machine_port} "
                 ))
             ),
@@ -1003,10 +990,7 @@ mod tests {
     #[test]
     fn the_by_hand_line_is_the_argv_that_would_have_run() {
         let line = by_hand(&["create".into(), "--name".into(), "skein fleet".into()]);
-        // Every argument quoted, including the ones that do not need it: a line a person pastes has
-        // to be right for the argument that *does*, and quoting uniformly is how that stays true
-        // when somebody adds one.
-        assert_eq!(line, "sbx 'create' '--name' 'skein fleet'");
+        assert_eq!(line, "sbx create --name 'skein fleet'");
     }
 
     /// A far end whose answers a test chooses, keyed on the path.
@@ -1098,8 +1082,8 @@ mod tests {
         };
         let warden = Warden::at("127.0.0.1", port);
         for (act, line) in [
-            (creating(), "sbx 'create'"),
-            (destroying(), "sbx 'rm' '-f' 'skein-fleet'"),
+            (creating(), "sbx create"),
+            (destroying(), "sbx rm -f skein-fleet"),
         ] {
             match perform_through(&warden, &act) {
                 Performed::Prompt(prompt) => {
@@ -1134,7 +1118,7 @@ mod tests {
         });
         match perform_through(&Warden::at("127.0.0.1", port), &tunneling()) {
             Performed::Prompt(prompt) => {
-                assert!(prompt.command.starts_with("ssh '-N'"), "{prompt:?}");
+                assert!(prompt.command.starts_with("ssh -N"), "{prompt:?}");
                 assert!(
                     prompt
                         .warden_said
@@ -1296,7 +1280,7 @@ mod tests {
         // that produces the fleet skein was configured for.
         assert_eq!(
             creating().command(),
-            "DOCKER_SANDBOXES_ROOT_SIZE='200g' sbx 'create' '--name' 'skein-fleet' '-m' '26g'",
+            "DOCKER_SANDBOXES_ROOT_SIZE=200g sbx create --name skein-fleet -m 26g",
             "the line offered is not `sbx` plus the create argv, with nothing added in front"
         );
     }

@@ -381,15 +381,6 @@ fn and_list(items: &[String]) -> String {
     }
 }
 
-/// A container name as a shell word. Docker allows only `[a-zA-Z0-9][a-zA-Z0-9_.-]*`, so this
-/// quotes nothing in practice; it is here so a name docker did not check cannot become two words.
-fn word(name: &str) -> String {
-    match valid_name(name) {
-        true => name.to_string(),
-        false => sh_quote(name),
-    }
-}
-
 /// The command that shows the processes in a gone box's cgroup **and every cgroup under it**,
 /// which is what the count beside it counts ([`procs_in`]): each one's number and command line.
 ///
@@ -407,7 +398,7 @@ fn word(name: &str) -> String {
 fn see_procs(path: &str) -> String {
     let script = format!(
         "ps -o pid,args -p $(find {} -name cgroup.procs -exec cat {{}} +)",
-        path_word(path)
+        paste_word(path)
     );
     format!("sh -c {}", sh_quote(&script))
 }
@@ -419,12 +410,12 @@ fn see_procs(path: &str) -> String {
 ///
 /// `sudo`, because `cgroup.kill` is root's. [`stale_offers`] puts the way in from the host before it,
 /// because the cgroup is in the sandbox and the person reading this is not. The redirect needs a shell, so there are two to quote for:
-/// the path is one word for the `sh -c` run as root ([`path_word`]), and that whole script is one
+/// the path is one word for the `sh -c` run as root ([`paste_word`]), and that whole script is one
 /// word for the person's shell. A path made of box names is quoted by neither, so the command
 /// reads as it always has; any other path can no longer split, or leave the quotes, as root
 /// (SKEIN-1849).
 fn end_procs(path: &str) -> String {
-    let script = format!("echo 1 > {}", path_word(&format!("{path}/cgroup.kill")));
+    let script = format!("echo 1 > {}", paste_word(&format!("{path}/cgroup.kill")));
     format!("sudo sh -c {}", sh_quote(&script))
 }
 
@@ -459,19 +450,6 @@ fn stale_offers(way: &Way, sandbox: &str, stale: &StaleCgroup) -> Vec<Offer> {
             destructive: true,
         },
     ]
-}
-
-/// A path as one shell word: as it is when it holds only the characters a cgroup path made of box
-/// names has, and quoted when it holds anything else.
-fn path_word(path: &str) -> String {
-    let plain = !path.is_empty()
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
-    match plain {
-        true => path.to_string(),
-        false => sh_quote(path),
-    }
 }
 
 /// What one pass found, empty when it found nothing. `containers` is `Err` when docker did not
@@ -578,11 +556,7 @@ fn containers_said(found: &[Unowned], way: &Way, sandbox: &str) -> Vec<Said> {
             disk(found.iter().map(|u| u.disk_bytes).sum()),
         ),
     };
-    let names = found
-        .iter()
-        .map(|u| word(&u.name))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let names = paste_words(found.iter().map(|u| &u.name));
     let one = found.len() == 1;
     // Every box shares the one daemon, so with no way in from the host a box's own shell reaches
     // these; the variable is what its `docker` asks for before touching a container that is not the

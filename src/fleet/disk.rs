@@ -867,11 +867,7 @@ pub fn stray_advice(strays: &[Stray]) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     let total: u64 = strays.iter().map(|s| s.bytes).sum();
-    let paths = strays
-        .iter()
-        .map(|s| sh_quote(&format!("{dir}/{}", s.name)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let paths = paste_words(strays.iter().map(|s| format!("{dir}/{}", s.name)));
     let subject = match strays.len() {
         1 => "1 directory".to_string(),
         n => format!("{n} directories"),
@@ -1103,11 +1099,7 @@ pub fn orphaned_build_advice(builds: &[OrphanedBuild]) -> Option<String> {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let paths = builds
-        .iter()
-        .map(|b| sh_quote(&b.path))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let paths = paste_words(builds.iter().map(|b| &b.path));
     let subject = match builds.len() {
         1 => "1 build directory".to_string(),
         n => format!("{n} build directories"),
@@ -1343,11 +1335,7 @@ pub fn stale_build_advice(builds: &[StaleBuild], older_than_days: u32) -> Option
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let paths = builds
-        .iter()
-        .map(|b| sh_quote(&b.path))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let paths = paste_words(builds.iter().map(|b| &b.path));
     let subject = match builds.len() {
         1 => "1 build directory".to_string(),
         n => format!("{n} build directories"),
@@ -1690,7 +1678,7 @@ pub fn reclaimable_report(
                 .iter()
                 .filter(|r| r.tokens)
                 .map(|r| {
-                    sh_quote(
+                    paste_word(
                         &crate::state::boxes::git_tokens(&skein_home(), &r.name)
                             .display()
                             .to_string(),
@@ -1710,7 +1698,7 @@ pub fn reclaimable_report(
                 records
                     .iter()
                     .map(|r| {
-                        sh_quote(
+                        paste_word(
                             &crate::state::boxes::of_box(&skein_home(), &r.name)
                                 .display()
                                 .to_string(),
@@ -1735,11 +1723,7 @@ pub fn reclaimable_report(
                  you do not need them:\n\x20   rm -f {paths}",
                 n = backups.len(),
                 total = gib(total),
-                paths = backups
-                    .iter()
-                    .map(|b| sh_quote(&b.path))
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                paths = paste_words(backups.iter().map(|b| &b.path)),
             ));
         }
         Err(why) => said.push(format!("resize copies not read: {why}")),
@@ -2958,15 +2942,15 @@ mod tests {
         for command in [
             format!(
                 "rm -rf {}",
-                sh_quote(state.join("web-gone/git-tokens").to_str().unwrap())
+                paste_word(state.join("web-gone/git-tokens").to_str().unwrap())
             ),
             format!(
                 "rm -rf {}",
-                sh_quote(state.join("web-gone").to_str().unwrap())
+                paste_word(state.join("web-gone").to_str().unwrap())
             ),
             format!(
                 "rm -f {}",
-                sh_quote(
+                paste_word(
                     state
                         .join("web-main/resize-20260805T1.tar")
                         .to_str()

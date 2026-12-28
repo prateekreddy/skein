@@ -739,7 +739,7 @@ fn set_aside_text(aside: &Path) -> Result<String, String> {
          what is placed now is newer and holds everything done since. Delete it once you no \
          longer want it: rm -rf {}\n",
         aside.display(),
-        aside.display()
+        crate::util::paste_word(&aside.to_string_lossy())
     ))
 }
 

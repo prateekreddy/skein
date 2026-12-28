@@ -1263,6 +1263,29 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// `word` as it is put into a line a person is asked to paste: bare when no shell reads anything
+/// into it, [`sh_quote`]d otherwise.
+///
+/// The bare characters are the ones neither a POSIX shell nor zsh treats specially anywhere in a
+/// word. `=` and `%` are not among them: zsh reads a leading `=` as a command's path, and a leading
+/// `%` can name a job. The word is an argument, after a command skein wrote: in first place a bare
+/// `if` would be the shell's own.
+///
+/// For display. A script skein runs quotes every word, with [`sh_quote`].
+pub fn paste_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:,+@".contains(c);
+    match !word.is_empty() && word.chars().all(plain) {
+        true => word.to_string(),
+        false => sh_quote(word),
+    }
+}
+
+/// `words` as [`paste_word`] writes each, with a space between.
+pub fn paste_words<S: AsRef<str>>(words: impl IntoIterator<Item = S>) -> String {
+    let words: Vec<String> = words.into_iter().map(|w| paste_word(w.as_ref())).collect();
+    words.join(" ")
+}
+
 // ───────────────────────────── skein-owned repo registry ─────────────────────────────
 //
 // skein is no longer single-repo. `~/.skein/repos.json` lists every repo skein manages; each box
@@ -3189,6 +3212,132 @@ mod tests {
             .age(chrono::Utc::now())
             .ends_with("h ago"));
         assert_eq!(sb("nope").age(chrono::Utc::now()), "?");
+    }
+
+    /// **A pasted line reads back as the words it was made of**, in every shell here that a person
+    /// may paste it into, and a word that needs no quotes has none (SKEIN-463).
+    ///
+    /// What would make it fail: a character a shell reads something into let through bare, such as
+    /// `~`, `=`, `*` or `$`; an empty word written as nothing; or every word quoted again.
+    #[test]
+    fn a_pasted_line_reads_back_as_its_words_and_quotes_only_what_needs_it() {
+        assert_eq!(
+            paste_words([
+                "create",
+                "--name",
+                "skein-fleet",
+                "-p",
+                "7878:7878",
+                "/a/b_c.d"
+            ]),
+            "create --name skein-fleet -p 7878:7878 /a/b_c.d"
+        );
+        let mut words: Vec<String> = [
+            "",
+            " ",
+            "a b",
+            "it's",
+            "'",
+            "''",
+            "\"q\"",
+            "$HOME",
+            "${HOME}",
+            "$(echo no)",
+            "`echo no`",
+            ";",
+            "a;b",
+            "&",
+            "|",
+            "<",
+            ">",
+            "2>x",
+            "(a)",
+            "a(b)",
+            "{a,b}",
+            "~",
+            "~root",
+            "a:~",
+            "a=~",
+            "=",
+            "=sh",
+            "a=b",
+            "--name=x",
+            "%",
+            "%1",
+            "*",
+            "?",
+            "/*",
+            "[a-z]",
+            "/et[c]",
+            "!",
+            "!!",
+            "a!b",
+            "it's!b",
+            "^",
+            "^a^b",
+            "a^b",
+            "#",
+            "a#b",
+            "\\",
+            "a\\b",
+            "\\n",
+            "a\nb",
+            "a\n",
+            "\t",
+            "-",
+            "--",
+            "-n",
+            "@",
+            "+",
+            ",",
+            ".",
+            "..",
+            ":",
+            "if",
+            "then",
+            "done",
+            "time",
+            "repeat",
+            "é",
+            "\u{a0}",
+        ]
+        .map(String::from)
+        .to_vec();
+        // Every printable character alone, first, last and in the middle.
+        for c in (0x20u8..0x7f).map(char::from) {
+            words.extend([
+                format!("{c}"),
+                format!("{c}a"),
+                format!("a{c}"),
+                format!("a{c}a"),
+            ]);
+        }
+        let line = format!("printf '%s\\0' {}", paste_words(&words));
+        // zsh is not on every machine; `-f` keeps it from reading a person's own files.
+        for (shell, args) in [
+            ("sh", &["-c"][..]),
+            ("bash", &["-c"][..]),
+            ("bash", &["-O", "extglob", "-c"][..]),
+            ("zsh", &["-f", "-c"][..]),
+            ("zsh", &["-f", "-o", "extendedglob", "-c"][..]),
+            ("zsh", &["-f", "-o", "magicequalsubst", "-c"][..]),
+        ] {
+            let out = match std::process::Command::new(shell)
+                .args(args)
+                .arg(&line)
+                .output()
+            {
+                Err(e) if shell == "zsh" && e.kind() == std::io::ErrorKind::NotFound => continue,
+                out => out.unwrap(),
+            };
+            let mut read: Vec<String> = String::from_utf8(out.stdout)
+                .unwrap()
+                .split('\0')
+                .map(String::from)
+                .collect();
+            assert_eq!(read.pop().as_deref(), Some(""), "{shell} {args:?}: {line}");
+            assert_eq!(read, words, "{shell} {args:?}");
+        }
     }
 
     #[test]
