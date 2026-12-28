@@ -26,16 +26,6 @@ impl Kind {
     }
 }
 
-/// What there is of a box whose start stopped in a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Left {
-    Nothing,
-    /// Perhaps a checkout.
-    Checkout,
-    /// The box, running.
-    Box,
-}
-
 /// One step of a start: what the board shows while it runs, and what a failed start names as the
 /// place it stopped (SKEIN-1595).
 ///
@@ -49,7 +39,8 @@ pub struct StartStep {
     /// What to do when a start stopped in it. The reason beside it says what went wrong; this says
     /// where that leaves the box, which the reason alone does not.
     pub what_to_do: &'static str,
-    pub(crate) left: Left,
+    /// Whether a start that stopped in it had brought its box up.
+    pub(crate) up: bool,
     /// Whether a restart runs it before it stops the box. Everything that can refuse a start without
     /// the box being down is in one of these, or in [`Start::admit`] before them.
     pub(crate) before_stop: bool,
@@ -65,7 +56,7 @@ static STEPS: &[StartStep] = &[
         doing: "Bringing the fleet sandbox into line and checking it can see the repo's store",
         what_to_do: "Nothing was made or changed for this box. The reason says whether the fleet \
                      sandbox would not come up or cannot see the store; fix that, then start it again.",
-        left: Left::Nothing,
+        up: false,
         before_stop: true,
         not_for: &[(
             Kind::Reopened,
@@ -80,7 +71,7 @@ static STEPS: &[StartStep] = &[
         what_to_do: "Nothing was made or changed for this box: the fleet sandbox did not answer. \
                      Start it again; if it repeats, the sandbox itself is not answering, which nothing on \
                      this box changes.",
-        left: Left::Nothing,
+        up: false,
         before_stop: true,
         not_for: &[
             (Kind::Reopened, "it clones nothing"),
@@ -93,7 +84,7 @@ static STEPS: &[StartStep] = &[
         doing: "Cloning the repo into the box",
         what_to_do: "The clone did not finish. Check that the branch exists and the repo can be \
                      reached, then start it again.",
-        left: Left::Checkout,
+        up: false,
         before_stop: false,
         not_for: &[
             (
@@ -111,7 +102,7 @@ static STEPS: &[StartStep] = &[
         key: "credentials",
         doing: "Giving the box its credentials",
         what_to_do: "The box's checkout is there. Start it again: the checkout is kept.",
-        left: Left::Checkout,
+        up: false,
         before_stop: false,
         not_for: &[(Kind::Visiting, "it is given nothing of the owner's")],
         run: credentials,
@@ -121,7 +112,7 @@ static STEPS: &[StartStep] = &[
         doing: "Starting the box's session and its isolation",
         what_to_do: "The box's checkout is there, and its session did not come up. Start it \
                      again: the checkout is kept.",
-        left: Left::Checkout,
+        up: false,
         before_stop: false,
         not_for: &[],
         run: launch,
@@ -131,7 +122,7 @@ static STEPS: &[StartStep] = &[
         doing: "Installing the kit and hooks",
         what_to_do: "The box's session came up without its kit or hooks. Start it again to \
                      provision it again; the checkout is kept.",
-        left: Left::Box,
+        up: true,
         before_stop: false,
         not_for: &[(
             Kind::Visiting,
@@ -143,7 +134,7 @@ static STEPS: &[StartStep] = &[
         key: "ready",
         doing: "Setting the box's git identity and finding its conversation",
         what_to_do: "The box's checkout is there. Start it again: the checkout is kept.",
-        left: Left::Box,
+        up: true,
         before_stop: false,
         not_for: &[
             (
@@ -172,12 +163,7 @@ pub fn start_step(key: &str) -> Option<&'static StartStep> {
 impl StartStep {
     /// Whether a start that stopped in this step had brought its box up.
     pub fn box_is_up(&self) -> bool {
-        self.left == Left::Box
-    }
-
-    /// Whether a start that stopped in this step may have left a checkout.
-    pub fn checkout_is_left(&self) -> bool {
-        self.left != Left::Nothing
+        self.up
     }
 
     /// This step as a row carries it. `failed` adds what to do.

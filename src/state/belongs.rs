@@ -123,6 +123,7 @@ pub const PARTS: &[Part] = &[
     .locked("locks/refresh/{}.lock"),
     of_box("home/boxes/{}/rules.jsonl", Goes, Goes, Deleted::Goes).locked("rules/.lock"),
     of_box("home/boxes/{}/permission", Goes, Goes, Deleted::Goes),
+    of_box("home/boxes/{}/folder", RUNNING, RUNNING, Deleted::Goes),
     // The id of a connection, which is each machine's own: the gateway it is for is told.
     of_box("home/boxes/{}/tracking", Told, Goes, Deleted::Goes),
     of_box("home/boxes/{}/inbox", REBUILT, REBUILT, Deleted::Goes).locked("locks/inbox/{}.lock"),
@@ -401,6 +402,7 @@ mod tests {
             boxes::signals_state("n"),
             boxes::gh_broker_route("n"),
             boxes::limits_state("n"),
+            boxes::folder("n"),
             boxes::resource_signal("n"),
             declared::of_box("n"),
             places::record("n"),

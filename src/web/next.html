@@ -5907,6 +5907,7 @@ function boxEndHtml() {
       const running = boxIsUp(b, groupOf);
       html += `<div class="bsloss ${l.tone}" id="bsloss"><div id="bslosssays">${esc(l.says)}</div>`
         + (l.from ? `<div class="dim" id="bslossfrom">${esc(l.from)}</div>` : "")
+        + (destroyFolder(boxEnd.loss) ? `<div class="dim" id="bslossfolder">${esc(destroyFolder(boxEnd.loss))}</div>` : "")
         + `<div class="bsoffer">`
         + (l.push && running ? `<button type="button" class="btn" id="bspush"${boxEnd.pushing ? " disabled" : ""}>Ask its agent to push first</button>` : "")
         + (l.push && !running ? `<span class="dim" id="bspushnote">To push it first, start it again and push from inside it.</span>` : "")

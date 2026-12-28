@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, boxEngineState, boxHeadState, boxPane, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, boxStopSays, boxStopped, boxNotMade, boxStopAsk, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
+  boxCanStop, boxStopSays, boxStopped, boxNotMade, boxStopAsk, boxEndWait, boxNotUpWhy, destroyArmed, destroyFolder, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
@@ -277,6 +277,14 @@ test("Delete says what it loses, where that was read, and never reads an unknown
   const never = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "nothing" });
   assert.deepEqual([never.tone, never.push, never.from, never.says],
     ["none", false, "", "web-main never started, so it holds nothing: deleting it loses no work."]);
+  // SKEIN-2180: a create that did not finish, whose folder goes with it, or is not skein's and stays.
+  assert.equal(destroyFolder({ known: true, commits: 0, changes: 1, stashes: 0, from: "checkout", folder: "/boxes/web-main" }),
+    "Its folder /boxes/web-main is removed with it.");
+  assert.equal(destroyFolder({ known: false, why: "no HEAD", folder: "/boxes/web-main" }), "Its folder /boxes/web-main is removed with it.");
+  const kept = { known: true, commits: 0, changes: 0, stashes: 0, from: "kept", folder: "/boxes/web-main" };
+  assert.equal(destroyFolder(kept), "");
+  assert.match(destroyLoss("web-main", kept).says, /The folder \/boxes\/web-main is left as it is/);
+  for (const u of [null, undefined, { known: true, from: "box", folder: null }]) assert.equal(destroyFolder(u), "");
   const none = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "box" });
   assert.equal(none.tone, "none");
   assert.equal(none.push, false);

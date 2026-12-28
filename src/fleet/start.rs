@@ -907,8 +907,7 @@ pub(crate) fn refuse_while_first_starting(name: &str) -> Result<(), String> {
 /// start of the name is running: that row is a box on its way, not a failure.
 ///
 /// Whether the name is placed is the caller's question ([`crate::sandbox::destroy_box`] asks it
-/// first), and a placed box is destroyed by its own teardown, which removes the checkout this
-/// leaves alone. Of the fleet this touches one thing: a session that start left running with no
+/// first), and so is what the start left in the fleet ([`leftover`]). Of the fleet this touches one thing: a session that start left running with no
 /// record of it ([`end_unrecorded_session`], SKEIN-2073), which nothing would reach once the row is
 /// gone. One that cannot be ended keeps the row.
 pub fn forget_failed_start(name: &str) -> Result<bool, String> {
@@ -1341,8 +1340,7 @@ fn uncapped_warning(name: &str, why: &str) -> String {
 /// walking it, as on a volume without them, and nothing else changes. A directory that cannot be
 /// made is not this function's to report: the clone that follows fails on it, and says so.
 fn adopt_disk(name: &Name) -> Option<String> {
-    let root = std::path::PathBuf::from(box_root(name));
-    std::fs::create_dir_all(&root).ok()?;
+    let root = super::leftover::make_box_folder(name)?;
     match super::quota::adopt_box(&root) {
         super::quota::Adopted::Walked(why) => Some(why),
         super::quota::Adopted::Quota { .. } | super::quota::Adopted::Unsupported => None,

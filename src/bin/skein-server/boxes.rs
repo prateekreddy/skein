@@ -305,9 +305,17 @@ pub(super) async fn api_transcript_search(
 /// paths and stashes, asked of a running box and read from a stopped one's checkout
 /// (`sandbox::destroy_loss`). `{"known": false, "why"}` when it cannot be read, so the page says
 /// that rather than guessing in either direction; `from` says which of the two answered, or `nothing`
-/// for a box that was never made and so holds nothing.
+/// for a box that was never made and so holds nothing, or `kept` for one whose folder skein did not
+/// make and a delete leaves. `folder` is that folder of a box whose create did not finish, null where
+/// there is none.
 pub(super) async fn api_unpushed(BoxName(name): BoxName) -> Answer<serde_json::Value> {
-    let loss = blocking(move || skein::sandbox::destroy_loss(&name)).await?;
+    let (loss, folder) = blocking(move || {
+        (
+            skein::sandbox::destroy_loss(&name),
+            skein::sandbox::left_folder(&name),
+        )
+    })
+    .await?;
     Ok(Json(match loss {
         skein::sandbox::Loss::Known { unpushed: u, from } => serde_json::json!({
             "known": true,
@@ -315,9 +323,10 @@ pub(super) async fn api_unpushed(BoxName(name): BoxName) -> Answer<serde_json::V
             "changes": u.changes,
             "stashes": u.stashes,
             "from": from.as_str(),
+            "folder": folder,
         }),
         skein::sandbox::Loss::Unknown { why } => {
-            serde_json::json!({ "known": false, "why": why })
+            serde_json::json!({ "known": false, "why": why, "folder": folder })
         }
     }))
 }

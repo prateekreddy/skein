@@ -1092,6 +1092,86 @@ fn a_session_a_failed_start_left_unrecorded_is_ended_by_the_next_start_or_a_dele
         Vec::<u32>::new(),
         "the deleted box's session is still running"
     );
+    assert!(
+        !std::path::Path::new(&skein::fleet::box_root(&gone)).exists(),
+        "the deleted box's folder is still there"
+    );
+}
+
+/// **A box stopped at any step of its first start is a stopped box with nothing running, and deleting
+/// it frees its name** (SKEIN-2066, SKEIN-2180), against the real launcher and the real teardown.
+///
+/// A step can end before the stop is heard, so the start may also have brought the box up; what is
+/// asked of the box afterwards is the same. What would make it fail: a session or a process of the
+/// start left running, a start kept as a failed one, or its folder left by the delete.
+#[test]
+fn a_box_stopped_while_it_starts_runs_nothing_and_its_delete_frees_its_name() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
+        return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");
+    }
+    let mut pins = env_pins();
+    pins.set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // A destroy is reported to the warden; nothing listens here.
+        .set("SKEIN_WARDEN", "127.0.0.1:1");
+    let fleet = super::realbox::RealFleet::realbox("startstopped");
+    let store = fleet.store("demo");
+    ensure_probe_in(&store).expect("seed the store's scripts");
+    let repo = Repo {
+        id: "demo".into(),
+        source: write_remote(&fleet.root),
+        store: store.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    save_repos(std::slice::from_ref(&repo)).expect("register the repo");
+    plant_claude_rollout();
+    let name = skein::util::Name::new("demo-stopped").unwrap();
+    let root = std::path::PathBuf::from(skein::fleet::box_root(&name));
+    for step in ["clone", "launch", "provision"] {
+        skein::fleet::admit_new_box(&name, "demo")
+            .map(drop)
+            .unwrap_or_else(|why| panic!("{step}: the name is taken: {why:?}"));
+        let start = std::thread::spawn({
+            let (name, repo) = (name.clone(), repo.clone());
+            move || {
+                start_box(
+                    &name,
+                    &repo,
+                    "",
+                    "exec sleep 300",
+                    skein::place::Purpose::Manual,
+                )
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(300);
+        while !start.is_finished()
+            && !skein::fleet::start_step_now(&name).is_some_and(|now| now.step == step)
+        {
+            assert!(Instant::now() < until, "the start never got to {step}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = Instant::now();
+        skein::sandbox::stop_box_or_its_start(&name, skein::reports::StopReason::Cockpit)
+            .unwrap_or_else(|why| panic!("{step}: {why}"));
+        let took = asked.elapsed();
+        if let Err(why) = start.join().unwrap() {
+            assert_eq!(why, skein::fleet::stopped_meanwhile(&name), "{step}");
+        }
+        assert!(took < Duration::from_secs(60), "{step}: it took {took:?}");
+        assert_eq!(skein::fleet::start_failure_now(&name), None, "{step}");
+        assert!(!skein::fleet::start_in_progress(&name), "{step}");
+        let row = skein::board::load_views()
+            .into_iter()
+            .find(|row| row.name == name.as_str())
+            .unwrap_or_else(|| panic!("{step}: the box has no row"));
+        assert_eq!(row.state, "stale", "{step}");
+        let left: Vec<_> = common::processes_under(&root);
+        assert!(left.is_empty(), "{step}: still running: {left:?}");
+
+        assert_eq!(destroy_box(&name), Ok(None), "{step}");
+        assert!(!root.exists(), "{step}: its folder is still there");
+    }
 }
 
 /// **A restart that nobody has a terminal waiting on leaves the box up with its agent open**: the

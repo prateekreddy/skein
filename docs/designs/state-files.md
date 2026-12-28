@@ -31,6 +31,7 @@ path. A path with no row stays and the move's report names it.
 | `home/private/ghbroker/boxes/<box>` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes | `locks/refresh/<box>.lock` |
 | `home/boxes/<box>/rules.jsonl` | goes | goes | goes | `rules/.lock` |
 | `home/boxes/<box>/permission` | goes | goes | goes | - |
+| `home/boxes/<box>/folder` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
 | `home/boxes/<box>/tracking` | told | goes | goes | - |
 | `home/boxes/<box>/inbox` | stays: skein fills it again from the answers that go | stays: skein fills it again from the answers that go | goes | `locks/inbox/<box>.lock` |
 | `home/gitgate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |

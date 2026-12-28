@@ -786,6 +786,10 @@ function destroyLoss(name, u) {
       button: `Delete ${name} anyway`,
     };
   }
+  if (u.from === "kept") {
+    return { tone: "none", push: false, from: "",
+      says: `${name} never started. The folder ${u.folder} is left as it is: skein has no record that it made it.`, button: `Delete ${name}` };
+  }
   if (u.from === "nothing") {
     return { tone: "none", push: false, from: "",
       says: `${name} never started, so it holds nothing: deleting it loses no work.`, button: `Delete ${name}` };
@@ -813,6 +817,12 @@ function destroyLoss(name, u) {
     says: `Deleting ${name} loses work no remote has: ${boxAnd(lost)}. It cannot be undone.`,
     button: `Delete and lose ${boxAnd(short)}`,
   };
+}
+
+// The folder that goes with a box whose create did not finish, in words, or "" for any other box
+// (SKEIN-2180).
+function destroyFolder(u) {
+  return u && u.folder && u.from !== "kept" ? `Its folder ${u.folder} is removed with it.` : "";
 }
 
 // Whether what was typed is the box's name: the delete is armed by that and nothing else. Spaces
@@ -855,7 +865,7 @@ function savedSays(file, branches) {
 
 // What the page says after a delete the server accepted, or "" when there is nothing to say. A
 // `warning` on the answer is something left for the person to do (a work-tracking token not
-// revoked, a failed start's clone left in the fleet), and the box's view is gone by then, so the
+// revoked, a folder skein did not make), and the box's view is gone by then, so the
 // sentence names the box and is drawn by the page, where it stays until closed (SKEIN-1651). A
 // delete with no warning says nothing: the box leaving the rail is the answer.
 function destroyNotice(name, answer) {
@@ -6038,6 +6048,7 @@ function repoBoxLoss(u) {
     return { tone: "unknown", says: `Could not tell what it would lose: ${why}. Anything in it no remote has goes with it.`, loses: true };
   }
   if (u.from === "nothing") return { tone: "none", says: "It never started, so it holds nothing.", loses: false };
+  if (u.from === "kept") return { tone: "none", says: `It never started. The folder ${u.folder} is left as it is.`, loses: false };
   const lost = [
     u.commits ? `${repoCount(u.commits, "commit", "commits")} not pushed` : "",
     u.changes ? `${repoCount(u.changes, "change", "changes")} not committed` : "",

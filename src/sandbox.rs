@@ -460,8 +460,12 @@ pub enum LossFrom {
     /// Read from the stopped box's checkout on the fleet's side, without its git config
     /// ([`crate::diff::checkout_unpushed_script`]).
     Checkout,
-    /// Read from nowhere: the box was never made ([`crate::fleet::never_made`]).
+    /// Read from nowhere: the box was never made ([`crate::fleet::never_made`]), or what its start
+    /// left has no checkout in it yet.
     Nothing,
+    /// Not read, since it is not removed: the box was never made, and what is under its name is not
+    /// known to be skein's ([`crate::fleet::Leftover::NotKnown`]).
+    Kept,
 }
 
 impl LossFrom {
@@ -470,6 +474,7 @@ impl LossFrom {
             LossFrom::Box => "box",
             LossFrom::Checkout => "checkout",
             LossFrom::Nothing => "nothing",
+            LossFrom::Kept => "kept",
         }
     }
 }
@@ -481,8 +486,19 @@ impl LossFrom {
 /// in. Only a box that the sweep calls stopped is read that way: a box that may be running is one
 /// whose files could change under the copy, and "could not tell whether it is running" is said as
 /// that.
+///
+/// A box whose create did not finish has its checkout read the same way, where its start got as far as
+/// one (SKEIN-2180).
 pub fn destroy_loss(name: &Name) -> Loss {
     let unknown = |why: String| Loss::Unknown { why };
+    let none = |from| Loss::Known {
+        unpushed: crate::diff::Unpushed {
+            commits: 0,
+            changes: 0,
+            stashes: 0,
+        },
+        from,
+    };
     match box_liveness(name) {
         Liveness::Running => match crate::diff::box_unpushed(name) {
             Some(unpushed) => Loss::Known {
@@ -492,39 +508,20 @@ pub fn destroy_loss(name: &Name) -> Loss {
             None => unknown(format!("{name} is running, but git in it did not answer")),
         },
         Liveness::Stopped => match shared_record(name).filter(|r| !r.tree.is_empty()) {
-            Some(rec) => match sandbox_itself(&rec.sandbox)
-                .exec(
-                    &crate::diff::checkout_unpushed_script(&rec.tree),
-                    Duration::from_secs(30),
-                )
-                .and_then(|out| {
-                    let lines: Vec<String> = out
-                        .lines()
-                        .map(|l| l.trim().to_string())
-                        .filter(|l| !l.is_empty())
-                        .collect();
-                    crate::diff::parse_unpushed(&lines)
-                        .ok_or_else(|| "git did not answer with three counts".to_string())
-                }) {
-                Ok(unpushed) => Loss::Known {
-                    unpushed,
-                    from: LossFrom::Checkout,
-                },
-                Err(why) => unknown(format!(
-                    "skein could not read {name}'s checkout: {}",
-                    why.trim()
-                )),
-            },
+            Some(rec) => checkout_loss(name, &rec.sandbox, &rec.tree),
             None => unknown(format!("skein has no record of where {name}'s checkout is")),
         },
-        Liveness::Unknown if crate::fleet::never_made(name) => Loss::Known {
-            unpushed: crate::diff::Unpushed {
-                commits: 0,
-                changes: 0,
-                stashes: 0,
-            },
-            from: LossFrom::Nothing,
-        },
+        Liveness::Unknown if crate::fleet::never_made(name) => none(LossFrom::Nothing),
+        Liveness::Unknown if crate::fleet::first_start_ended(name) && never_placed(name) => {
+            match crate::fleet::leftover(name) {
+                crate::fleet::Leftover::Nothing => none(LossFrom::Nothing),
+                crate::fleet::Leftover::NotKnown(_) => none(LossFrom::Kept),
+                crate::fleet::Leftover::Made(_) => match left_checkout(name) {
+                    Some(tree) => checkout_loss(name, &crate::place::fleet_sandbox(), &tree),
+                    None => none(LossFrom::Nothing),
+                },
+            }
+        }
         Liveness::Unknown if shared_record(name).is_none() => unknown(format!(
             "skein has not placed {name}, so it holds no checkout skein can read. Destroying it \
              forgets the record of its start and touches nothing in the fleet"
@@ -532,6 +529,63 @@ pub fn destroy_loss(name: &Name) -> Loss {
         Liveness::Unknown => unknown(format!(
             "skein could not tell whether {name} is running, so it did not read its work"
         )),
+    }
+}
+
+/// Whether the box has no placement record at all: not one that is there and cannot be read.
+fn never_placed(name: &Name) -> bool {
+    shared_record(name).is_none() && crate::place::record_unread(name).is_none()
+}
+
+/// The checkout in the folder a create that did not finish made, once it is there whole: a clone is
+/// made beside it and put there when it is done (`fleet::checkout`).
+fn left_checkout(name: &Name) -> Option<String> {
+    match crate::fleet::leftover(name) {
+        crate::fleet::Leftover::Made(root) => Some(root.join("tree"))
+            .filter(|tree| fs::symlink_metadata(tree).is_ok())
+            .map(|tree| tree.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+/// The folder that deleting a box whose create did not finish removes, or finds and leaves
+/// ([`LossFrom::Kept`]). `None` for a box that is placed, and where there is none.
+pub fn left_folder(name: &Name) -> Option<String> {
+    if !never_placed(name) {
+        return None;
+    }
+    match crate::fleet::leftover(name) {
+        crate::fleet::Leftover::Nothing => None,
+        crate::fleet::Leftover::Made(at) | crate::fleet::Leftover::NotKnown(at) => {
+            Some(at.to_string_lossy().into_owned())
+        }
+    }
+}
+
+/// [`destroy_loss`] of a box that is not running, from its checkout `tree` in `sandbox`.
+fn checkout_loss(name: &Name, sandbox: &str, tree: &str) -> Loss {
+    let read = sandbox_itself(sandbox)
+        .exec(
+            &crate::diff::checkout_unpushed_script(tree),
+            Duration::from_secs(30),
+        )
+        .and_then(|out| {
+            let lines: Vec<String> = out
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            crate::diff::parse_unpushed(&lines)
+                .ok_or_else(|| "git did not answer with three counts".to_string())
+        });
+    match read {
+        Ok(unpushed) => Loss::Known {
+            unpushed,
+            from: LossFrom::Checkout,
+        },
+        Err(why) => Loss::Unknown {
+            why: format!("skein could not read {name}'s checkout: {}", why.trim()),
+        },
     }
 }
 
@@ -556,22 +610,27 @@ const BUNDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// checked to be a bundle that names a branch and needs nothing it does not carry, so a crossing
 /// that printed something else is a refusal rather than a file that will not open.
 pub fn bundle_box(name: &Name) -> Result<Bundle, String> {
+    let of_checkout = |sandbox: &str, tree: &str| {
+        sandbox_itself(sandbox).bytes(&crate::diff::checkout_bundle_script(tree), BUNDLE_TIMEOUT)
+    };
     let raw = match box_liveness(name) {
         Liveness::Running => {
             crate::place::located(name)?.bytes(&crate::diff::bundle_script(), BUNDLE_TIMEOUT)
         }
         Liveness::Stopped => match shared_record(name).filter(|r| !r.tree.is_empty()) {
-            Some(rec) => sandbox_itself(&rec.sandbox).bytes(
-                &crate::diff::checkout_bundle_script(&rec.tree),
-                BUNDLE_TIMEOUT,
-            ),
+            Some(rec) => of_checkout(&rec.sandbox, &rec.tree),
             None => return Err(format!("skein has no record of where {name}'s checkout is")),
         },
-        Liveness::Unknown => {
-            return Err(format!(
+        Liveness::Unknown => match left_checkout(name)
+            .filter(|_| crate::fleet::first_start_ended(name) && never_placed(name))
+        {
+            Some(tree) => of_checkout(&crate::place::fleet_sandbox(), &tree),
+            None => {
+                return Err(format!(
                 "skein could not tell whether {name} is running, so it did not read its branches"
             ))
-        }
+            }
+        },
     }
     .map_err(|why| format!("skein could not save {name}'s branches: {}", why.trim()))?;
     let branches = crate::diff::bundle_branches(&raw)
@@ -645,7 +704,7 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
         "destroyed a box",
         &match &gone {
             Ok(_) if placed => format!("{name} and its checkout are gone"),
-            Ok(_) => format!("{name} was never placed; the record of its failed start is removed"),
+            Ok(_) => format!("{name} was never placed; what skein made for it is removed"),
             Err(why) => format!("{name} was not destroyed: {why}"),
         },
     );
@@ -707,34 +766,45 @@ fn destroy_box_inner(
         }
         return Ok((token, None));
     }
-    // **A create that failed is removed by forgetting its start record** (SKEIN-1627), and what skein
-    // was told of the box, unless its checkout may be left for the next start to carry on from.
-    // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
-    // until this a destroy refused the name and the row stayed until a later start of it worked.
     // A record that is there and cannot be read is a box that was placed, not a start that failed.
     if let Some(why) = crate::place::record_unread(name) {
         return Err(why);
     }
-    // Nothing in the fleet is touched: with no placement there is no checkout skein can address as
-    // this box's, and a start that got past its clone left one that the next start of the name
-    // carries on from — said to the person, since it is disk they may want back.
-    let left =
-        crate::fleet::last_failed_step(name).is_some_and(crate::fleet::StartStep::checkout_is_left);
-    if crate::fleet::forget_failed_start(name)? {
-        let token = crate::tracking::destroyed_token(name);
-        if !left {
-            if let Err(why) = crate::fleet::forget_departed_box(name) {
-                eprintln!("skein: {why}");
-            }
+    // **A create that did not finish is removed with what it left** (SKEIN-2180), and its name can be
+    // used again. Its row is on the board because of its start records
+    // (`fleet::boxes_with_start_records`), so they go last. Asked again whether a start of it runs,
+    // now that no other can begin.
+    crate::fleet::refuse_while_first_starting(name)?;
+    if crate::fleet::first_start_ended(name) {
+        let left = crate::fleet::leftover(name);
+        if let crate::fleet::Leftover::Made(_) = left {
+            let script = destroy_script(name, &crate::fleet::unrecorded(name));
+            let said = sandbox_itself(&crate::place::fleet_sandbox())
+                .exec(&script, Duration::from_secs(120))
+                .map_err(|why| {
+                    format!(
+                        "{}. {name} stays on the board: delete it again to go on from there",
+                        why.trim().trim_end_matches('.')
+                    )
+                })?;
+            crate::fleet::ended(name, &said)?;
+            all_removed(name, &said)?;
         }
-        let kept = left.then(|| {
-            format!(
-                "{name}'s failed start got as far as cloning, so a checkout of it may still be in the \
-                 fleet. It is not removed, since no placement says it is {name}'s; starting {name} \
-                 again carries on from it"
-            )
-        });
-        return Ok((token, kept));
+        crate::fleet::forget_failed_start(name)?;
+        let token = crate::tracking::destroyed_token(name);
+        // A folder skein did not make for the box is left, and holds the name.
+        if let crate::fleet::Leftover::NotKnown(at) = left {
+            let kept = format!(
+                "the folder {} is still there: skein has no record that it made it, so it left it \
+                 alone. Remove it yourself before you make another box called {name}",
+                at.display()
+            );
+            return Ok((token, Some(kept)));
+        }
+        if let Err(why) = crate::fleet::forget_departed_box(name) {
+            eprintln!("skein: {why}");
+        }
+        return Ok((token, None));
     }
     // Same as `stop_box`: no placement record means there is no box here to tear down, and the
     // refusal says which of the two reasons it is rather than reporting a teardown that failed.
@@ -2367,139 +2437,6 @@ mod tests {
         );
     }
 
-    /// **A failed create's row can be removed, and removing it touches nothing in the fleet**
-    /// (SKEIN-1627). The start fails for real, through `fleet::start_box` against a crossing that
-    /// answers each command of a start with `ok` and does nothing, so the record removed is the one a failed
-    /// create leaves, step and all — and the step is the one `start_box` kept.
-    ///
-    /// What would make this fail: a destroy that refuses a name with no placement whatever records
-    /// it has (the row stays); one that forgets the reason but not the start record or the step;
-    /// one that crosses into the fleet for a name nothing placed; one that does not say a clone
-    /// may be left behind.
-    #[test]
-    fn destroying_a_box_whose_create_failed_forgets_its_start_and_touches_nothing_in_the_fleet() {
-        let _g = env_lock();
-        let _warden = crate::testutil::no_warden();
-        let dir = tempdir();
-        let fleet = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", &fleet)
-            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        crate::config::save_config(&crate::config::Config {
-            fleet_sandbox: "skein-fleet".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let repo = Repo {
-            id: "thing".into(),
-            // A path that is not there, so refreshing the mirror fails at once rather than reaching
-            // a network; that refresh is best-effort, and the start goes on past it.
-            source: dir.join("no-such-remote").to_string_lossy().into(),
-            store: dir.join("store/.claude").to_string_lossy().into(),
-            ..Default::default()
-        };
-        save_repos(std::slice::from_ref(&repo)).unwrap();
-        // Past the fleet step, which fetches Claude Code on a fleet with none (SKEIN-1382).
-        crate::testutil::plant_claude_rollout();
-        // Every command "succeeds" and says `ok`, having read whatever it was sent: enough for the
-        // fleet, the store check, the clone and the credentials, and not for the launch, which has
-        // to report the box's anchor.
-        let (_crossing, seen) = crossing_answering(
-            &[
-                crate::testutil::crossings::FLEET,
-                crate::testutil::crossings::INSTALL,
-                crate::testutil::crossings::START,
-            ],
-            "cat >/dev/null; echo ok",
-        );
-        crate::fleet::start_box(
-            &crate::util::Name::new("thing-x").unwrap(),
-            &repo,
-            "feat/x",
-            "exec bash -l",
-            crate::place::Purpose::Manual,
-        )
-        .expect_err("the launcher said nothing, so the start cannot have worked");
-        assert!(
-            shared_record("thing-x").is_none(),
-            "the start got as far as placing the box, so this is not a failed create"
-        );
-        assert_eq!(
-            crate::fleet::boxes_with_start_records(),
-            vec!["thing-x".to_string()]
-        );
-        let step = crate::fleet::last_failed_step("thing-x").expect("the failure names no step");
-        assert!(
-            step.checkout_is_left(),
-            "the start stopped before its clone ({step:?}), so the warning is not being tested"
-        );
-
-        seen.lock().unwrap().clear();
-        let warning = destroy_box(&crate::util::Name::new("thing-x").unwrap())
-            .expect("a failed create's record was not removed");
-        assert!(
-            crate::fleet::boxes_with_start_records().is_empty(),
-            "the row is still on the board: {:?}",
-            fs::read_dir(crate::state::starts::dir(&dir))
-                .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
-        );
-        assert!(
-            !crate::state::starts::step(&dir, "thing-x").exists(),
-            "the failed step was kept"
-        );
-        assert_eq!(
-            seen.lock().unwrap().clone(),
-            Vec::<String>::new(),
-            "removing a failed create crossed into the fleet, for a name nothing placed"
-        );
-        assert!(
-            warning
-                .as_deref()
-                .is_some_and(|w| w.contains("a checkout of it may still be in the fleet")),
-            "a start that got past its clone is removed without saying its checkout may be left: \
-             {warning:?}"
-        );
-        // And with the record gone, the name is what it was before: nothing to destroy.
-        let why = destroy_box(&crate::util::Name::new("thing-x").unwrap())
-            .expect_err("a name with no record was destroyed");
-        assert!(why.contains("box thing-x does not exist"), "{why}");
-    }
-
-    /// **Deleting a create that failed before its clone takes what was chosen for it**, so a later box
-    /// of the name is not `privileged` by it; one that may have left its checkout keeps them, since
-    /// its next start carries on from there.
-    ///
-    /// What would make this fail: the failed create's delete not forgetting the box, or doing it
-    /// whatever step the start got to.
-    #[test]
-    fn deleting_a_create_that_failed_takes_what_was_chosen_for_it_unless_a_checkout_is_left() {
-        let _g = env_lock();
-        let _warden = crate::testutil::no_warden();
-        for (step, kept) in [("fleet", false), ("clone", true)] {
-            let (dir, fleet) = (tempdir(), tempdir());
-            let mut env = env_pins();
-            env.set("SKEIN_HOME", &dir)
-                .set("SKEIN_FLEET_ROOT", &fleet)
-                .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-            let chosen = crate::state::declared::of_box(&dir, "thing-x").join("privileged");
-            fs::create_dir_all(chosen.parent().unwrap()).unwrap();
-            fs::write(&chosen, "1").unwrap();
-            fs::create_dir_all(crate::state::starts::dir(&dir)).unwrap();
-            fs::write(crate::state::starts::failure(&dir, "thing-x"), "no").unwrap();
-            fs::write(crate::state::starts::step(&dir, "thing-x"), step).unwrap();
-            let left = crate::fleet::last_failed_step("thing-x").unwrap();
-            assert_eq!(
-                left.checkout_is_left(),
-                kept,
-                "{step}: not the step this needs"
-            );
-            destroy_box(&crate::util::Name::new("thing-x").unwrap())
-                .expect("the failed create is removed");
-            assert_eq!(chosen.exists(), kept, "failed at {step}");
-        }
-    }
-
     /// **A restart whose start failed says the box was stopped** (SKEIN-1326), because that is
     /// what the person who pressed Restart now has — the reason alone reads as though nothing
     /// happened. The crossing answers each command and does nothing, so the stop "succeeds" and
@@ -2585,7 +2522,7 @@ mod tests {
         /// While set, a launch cannot give the box the GitHub broker, and routes it direct.
         routeless: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// The command that holds these words runs this instead, once.
-        instead: std::sync::Arc<std::sync::Mutex<Option<(&'static str, String)>>>,
+        instead: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, String)>>>,
         _crossing: crate::place::seam::Installed,
         _env: crate::testutil::EnvPins,
         _home: TempDir,
@@ -2638,15 +2575,13 @@ mod tests {
         let archives = Arc::new(AtomicBool::new(false));
         let archive = archives.clone();
         let at = home.to_path_buf();
-        let instead = Arc::new(Mutex::new(None::<(&'static str, String)>));
+        let instead = Arc::new(Mutex::new(Vec::<(&'static str, String)>::new()));
         let once = instead.clone();
         let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
             let mut once = once.lock().unwrap();
-            if once.as_ref().is_some_and(|(words, _)| all.contains(words)) {
-                return once
-                    .take()
-                    .map(|(_, run)| vec!["sh".into(), "-c".into(), run]);
+            if let Some(at) = once.iter().position(|(words, _)| all.contains(words)) {
+                return Some(vec!["sh".into(), "-c".into(), once.remove(at).1]);
             }
             // First, since a crossing into the box also names its anchor's `/proc/<pid>/stat`.
             let answer = if all.contains("new-session -d -s skein-agent")
@@ -2861,7 +2796,7 @@ mod tests {
     /// What would make it fail: the flag not asked again before the launch, or not once the box is up.
     #[test]
     fn a_box_whose_repo_is_archived_while_it_starts_does_not_come_up() {
-        use crate::fleet::steps::{in_place::with_one_first, Left};
+        use crate::fleet::steps::in_place::with_one_first;
         let _g = env_lock();
         let archived = |why: String| assert!(why.contains("thing, which is archived"), "{why}");
 
@@ -2870,7 +2805,7 @@ mod tests {
             key: "made-up",
             doing: "Doing what a test made up",
             what_to_do: "Nothing.",
-            left: Left::Nothing,
+            up: false,
             before_stop: true,
             not_for: &[],
             run: |_| crate::repos::archive_repo("thing", &[], &[], |_| Ok(())).map(drop),
@@ -2901,7 +2836,7 @@ mod tests {
             let at = self._home.join("reached");
             let _ = fs::remove_file(&at);
             let reached = crate::util::sh_quote(at.to_str().unwrap());
-            *self.instead.lock().unwrap() = Some((
+            self.instead.lock().unwrap().push((
                 words,
                 format!("echo $$ > {reached}.new; mv {reached}.new {reached}; {then}"),
             ));
@@ -3014,7 +2949,7 @@ mod tests {
     /// What would make it fail: the stop not looking again once the start has let the box go.
     #[test]
     fn a_stop_that_comes_as_the_start_ends_stops_the_box_it_brought_up() {
-        use crate::fleet::steps::{in_place::with_one_more, Left};
+        use crate::fleet::steps::in_place::with_one_more;
         static STOP: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), String>>>> =
             std::sync::Mutex::new(None);
         let _g = env_lock();
@@ -3023,7 +2958,7 @@ mod tests {
             key: "made-up",
             doing: "Doing what a test made up",
             what_to_do: "Nothing.",
-            left: Left::Box,
+            up: true,
             before_stop: false,
             not_for: &[],
             run: |_| {
@@ -3078,6 +3013,169 @@ mod tests {
             assert_eq!(why, crate::fleet::stopped_meanwhile("thing-x"), "{case}");
             assert!(fleet.launched_by.lock().unwrap().is_empty(), "{case}");
             assert_eq!(fleet.row(), ("stale".into(), None, false), "{case}");
+        }
+    }
+
+    /// **A create that did not finish is deleted with everything it left, and a box of the name can be
+    /// made again** (SKEIN-2180), whatever it left: nothing, an empty folder, a clone cut off, a whole
+    /// checkout, or the leavings of a start the person stopped.
+    ///
+    /// What would make it fail: the folder left, which holds the name; the start's records, what was
+    /// chosen for the box or which folder was made left for the next box of the name; or the work in
+    /// the checkout or the folder not said before the delete.
+    #[test]
+    fn a_create_that_did_not_finish_is_deleted_whole_and_its_name_made_again() {
+        const CLONE: &str = "remote.origin.fetch";
+        let _g = env_lock();
+        for left in ["nothing", "empty", "cut off", "checkout", "stopped"] {
+            let fleet = one_box(false, || {});
+            fleet.not_made_yet();
+            let root = fleet._fleet.join("thing-x");
+            let in_root = |path: &str| crate::util::sh_quote(root.join(path).to_str().unwrap());
+            let instead = |words, run: String| fleet.instead.lock().unwrap().push((words, run));
+            let chosen = crate::state::declared::of_box(&fleet._home, "thing-x").join("privileged");
+            fs::create_dir_all(chosen.parent().unwrap()).unwrap();
+            fs::write(&chosen, "0").unwrap();
+            match left {
+                "nothing" => instead("test -d ", "echo no".into()),
+                "empty" => instead(CLONE, "exit 1".into()),
+                "cut off" => instead(
+                    CLONE,
+                    format!("mkdir -p {}; exit 1", in_root("tree.new/.git")),
+                ),
+                _ => {
+                    instead(CLONE, format!("mkdir -p {}", in_root("tree/.git")));
+                    if left == "checkout" {
+                        instead(" --launch ", "echo 'no namespace' >&2; exit 1".into());
+                    }
+                }
+            }
+            if left == "stopped" {
+                let (start, _) = fleet.starting_at(" --launch ", "exec sleep 300");
+                let why = destroy_box(&fleet.name).expect_err("it is being made");
+                assert!(why.contains("Stop it, or wait for it to finish"), "{why}");
+                assert!(
+                    root.join("tree").exists(),
+                    "a refused delete took its files"
+                );
+                stop_box_or_its_start(&fleet.name, BY).expect("the stop");
+                start.join().unwrap().expect_err("stopped");
+            } else {
+                bring_box_up(&fleet.name, None).expect_err(left);
+            }
+            assert!(shared_record("thing-x").is_none(), "{left}: it was placed");
+            assert_eq!(root.exists(), left != "nothing", "{left}");
+
+            let folder = (root.exists()).then(|| root.to_string_lossy().into_owned());
+            assert_eq!(left_folder(&fleet.name), folder, "{left}");
+            let has_checkout = root.join("tree").exists();
+            if has_checkout {
+                instead("GIT_CONFIG_NOSYSTEM", "printf '2\\n1\\n0\\n'".into());
+            }
+            let (commits, changes, from) = match has_checkout {
+                true => (2, 1, LossFrom::Checkout),
+                false => (0, 0, LossFrom::Nothing),
+            };
+            assert_eq!(
+                destroy_loss(&fleet.name),
+                Loss::Known {
+                    unpushed: crate::diff::Unpushed {
+                        commits,
+                        changes,
+                        stashes: 0
+                    },
+                    from
+                },
+                "{left}"
+            );
+
+            if folder.is_some() {
+                // One that could not be removed keeps the box, to delete again.
+                instead(
+                    "SKEIN_LEFT",
+                    "echo 'SKEIN_LEFT rm: cannot remove it'".into(),
+                );
+                destroy_box(&fleet.name).expect_err("its folder is still there");
+                assert_eq!(left_folder(&fleet.name), folder, "{left}");
+                fleet.row();
+                instead("SKEIN_LEFT", format!("rm -rf {}", in_root("")));
+            }
+            assert_eq!(destroy_box(&fleet.name), Ok(None), "{left}");
+            assert!(!root.exists(), "{left}: its folder is still there");
+            assert!(
+                crate::fleet::boxes_with_start_records().is_empty(),
+                "{left}"
+            );
+            assert!(
+                !chosen.exists(),
+                "{left}: what was chosen for it is still there"
+            );
+            let made = crate::state::boxes::folder(&fleet._home, "thing-x");
+            assert!(!made.exists(), "{left}: the folder's record is still there");
+            let why = destroy_box(&fleet.name).expect_err("it is gone");
+            assert!(why.contains("box thing-x does not exist"), "{left}: {why}");
+
+            crate::fleet::admit_new_box("thing-x", "thing")
+                .map(drop)
+                .unwrap_or_else(|why| panic!("{left}: the name is still taken: {why:?}"));
+            bring_box_up(&fleet.name, None).expect(left);
+        }
+    }
+
+    /// **A folder skein did not make for the box is not removed with it** (SKEIN-2180): one that was
+    /// there before the create, and one put there since in place of skein's. The delete says where it
+    /// is, and the page is told that it stays.
+    ///
+    /// What would make it fail: a delete taking whatever is under the box's name.
+    #[test]
+    fn a_folder_skein_did_not_make_is_left_by_a_delete() {
+        let _g = env_lock();
+        for case in ["there before", "put there since"] {
+            let ended = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = ended.clone();
+            let fleet = one_box(false, move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+            fleet.not_made_yet();
+            let root = fleet._fleet.join("thing-x");
+            let own = root.join("notes.txt");
+            let put = || {
+                fs::create_dir_all(&root).unwrap();
+                fs::write(&own, "mine").unwrap();
+            };
+            if case == "there before" {
+                put();
+            }
+            (fleet.instead.lock().unwrap()).push(("remote.origin.fetch", "exit 1".into()));
+            bring_box_up(&fleet.name, None).expect_err(case);
+            if case == "put there since" {
+                // Beside the old one until it is there, so it is another folder for certain.
+                let new = fleet._fleet.join("new");
+                fs::create_dir(&new).unwrap();
+                fs::remove_dir_all(&root).unwrap();
+                fs::rename(&new, &root).unwrap();
+                put();
+            }
+            assert!(
+                matches!(
+                    destroy_loss(&fleet.name),
+                    Loss::Known {
+                        from: LossFrom::Kept,
+                        ..
+                    }
+                ),
+                "{case}: {:?}",
+                destroy_loss(&fleet.name)
+            );
+            assert_eq!(left_folder(&fleet.name).as_deref(), root.to_str(), "{case}");
+            let said = destroy_box(&fleet.name).expect(case).expect("a warning");
+            assert!(said.contains(root.to_str().unwrap()), "{case}: {said}");
+            assert_eq!(fs::read_to_string(&own).unwrap(), "mine", "{case}");
+            assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            assert!(
+                crate::fleet::boxes_with_start_records().is_empty(),
+                "{case}"
+            );
         }
     }
 
@@ -3173,7 +3271,7 @@ mod tests {
     /// the old reason), or its failure not kept (the row goes back to the old reason).
     #[test]
     fn a_box_started_again_after_a_failed_start_never_shows_the_old_reason() {
-        use crate::fleet::steps::{in_place::with_one_first, Left};
+        use crate::fleet::steps::in_place::with_one_first;
         type Way = fn(&crate::util::Name) -> Result<(), String>;
         type Row = (String, Option<String>);
         const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
@@ -3200,7 +3298,7 @@ mod tests {
             key: "made-up",
             doing: "Doing what a test made up",
             what_to_do: "Nothing.",
-            left: Left::Nothing,
+            up: false,
             before_stop: true,
             not_for: &[],
             run,
@@ -3647,14 +3745,14 @@ mod tests {
     /// box).
     #[test]
     fn a_step_added_in_one_place_is_run_by_every_way_of_starting() {
-        use crate::fleet::steps::{in_place::with_one_more, Kind, Left};
+        use crate::fleet::steps::{in_place::with_one_more, Kind};
         static RAN: std::sync::Mutex<Vec<Kind>> = std::sync::Mutex::new(Vec::new());
         const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
         let made_up = |not_for| crate::fleet::StartStep {
             key: "made-up",
             doing: "Doing what a test made up",
             what_to_do: "Nothing.",
-            left: Left::Box,
+            up: true,
             before_stop: false,
             not_for,
             run: |start| {
@@ -4124,11 +4222,18 @@ mod tests {
                 from: LossFrom::Nothing
             }
         );
+        // Nobody knows who made this one, so a delete leaves it.
         fs::create_dir_all(fleet.join("thing-failed/tree")).unwrap();
         let left = destroy_loss(&failed);
         assert!(
-            matches!(left, Loss::Unknown { .. }),
-            "a failed start's leavings were read as nothing: {left:?}"
+            matches!(
+                left,
+                Loss::Known {
+                    from: LossFrom::Kept,
+                    ..
+                }
+            ),
+            "a folder skein did not make was said to go: {left:?}"
         );
         assert!(
             seen.lock().unwrap().is_empty(),

@@ -338,6 +338,10 @@ export function destroyLoss(name, u) {
       button: `Delete ${name} anyway`,
     };
   }
+  if (u.from === "kept") {
+    return { tone: "none", push: false, from: "",
+      says: `${name} never started. The folder ${u.folder} is left as it is: skein has no record that it made it.`, button: `Delete ${name}` };
+  }
   if (u.from === "nothing") {
     return { tone: "none", push: false, from: "",
       says: `${name} never started, so it holds nothing: deleting it loses no work.`, button: `Delete ${name}` };
@@ -365,6 +369,12 @@ export function destroyLoss(name, u) {
     says: `Deleting ${name} loses work no remote has: ${boxAnd(lost)}. It cannot be undone.`,
     button: `Delete and lose ${boxAnd(short)}`,
   };
+}
+
+// The folder that goes with a box whose create did not finish, in words, or "" for any other box
+// (SKEIN-2180).
+export function destroyFolder(u) {
+  return u && u.folder && u.from !== "kept" ? `Its folder ${u.folder} is removed with it.` : "";
 }
 
 // Whether what was typed is the box's name: the delete is armed by that and nothing else. Spaces
@@ -407,7 +417,7 @@ export function savedSays(file, branches) {
 
 // What the page says after a delete the server accepted, or "" when there is nothing to say. A
 // `warning` on the answer is something left for the person to do (a work-tracking token not
-// revoked, a failed start's clone left in the fleet), and the box's view is gone by then, so the
+// revoked, a folder skein did not make), and the box's view is gone by then, so the
 // sentence names the box and is drawn by the page, where it stays until closed (SKEIN-1651). A
 // delete with no warning says nothing: the box leaving the rail is the answer.
 export function destroyNotice(name, answer) {
