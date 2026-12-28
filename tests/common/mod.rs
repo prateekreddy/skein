@@ -131,6 +131,21 @@ pub fn have(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// May a test make and remove things on this machine's Docker daemon: `$SKEIN_TEST_REAL_DOCKER` is
+/// `1`, which `.github/actions/suite-machine` sets, **and this is GitHub's runner and no box**: on a
+/// fleet the daemon holds every box's data, so there the variable alone does not do.
+pub fn real_docker_allowed() -> bool {
+    Command::new("sh")
+        .arg("-c")
+        .arg(
+            "[ \"$SKEIN_TEST_REAL_DOCKER\" = 1 ] && [ \"$GITHUB_ACTIONS\" = true ] && \
+             [ -z \"$SKEIN_BOX\" ]",
+        )
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Can bwrap actually make a namespace here — which `have("bwrap")` does not ask.
 ///
 /// `have` answers "is it on PATH". On `ubuntu-24.04`, which is what CI runs, bubblewrap installs
@@ -303,6 +318,11 @@ pub const DOCKER: Tool = Tool {
     name: "docker",
     probe: None,
 };
+/// **A daemon a test may change things on**, which having a `docker` does not say.
+pub const REAL_DOCKER: Tool = Tool {
+    name: "real-docker",
+    probe: Some(real_docker_allowed),
+};
 pub const DU: Tool = Tool {
     name: "du",
     probe: None,
@@ -433,6 +453,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `project-quota` because a box's use is read from a real ext4 project quota, which needs a
     // loop-mounted volume (SKEIN-1521); `du` because that reading is held to du's.
     ("disk_quota", &[PROJECT_QUOTA, DU]),
+    // `real-docker` because it makes and removes containers, volumes, networks and images, and
+    // anywhere but on GitHub's runner the daemon is somebody's own (SKEIN-2138).
+    ("docker_shim", &[REAL_DOCKER]),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `mode-bits` because one test asks for a token in another box's name through a directory
     // that box cannot read (SKEIN-898).

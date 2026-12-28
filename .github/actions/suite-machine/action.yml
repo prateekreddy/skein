@@ -149,6 +149,14 @@ runs:
     # the whole binary — so the prefix is made, owned by this job's user as a box's is.
     - run: sudo install -d -o "$(id -un)" /usr/local/share/npm-global
       shell: bash
+    # This machine is thrown away after the job, so its Docker daemon is one a test may make and remove
+    # things on: `tests/docker_shim.rs` runs the box's docker shim against it and the image's compose
+    # (SKEIN-2138). Said here and nowhere else, since on a fleet the daemon is every box's.
+    - run: |
+        docker version
+        docker compose version
+        echo "SKEIN_TEST_REAL_DOCKER=1" >> "$GITHUB_ENV"
+      shell: bash
     # Node BEFORE `cargo test`, because `cargo test` shells out to it: `cockpit::tests::
     # the_cockpit_bundle_is_not_stale` runs `node cockpit/build.mjs --check`, and the suites
     # listed in `tests/browser_suites.rs` run from there too. It passed only because the runner image preinstalls some
