@@ -624,7 +624,6 @@ fn routes() -> Router {
         .route("/api/boxes/:name/sync", post(api_sync_provision))
         .route("/api/boxes/:name/unpushed", get(api_unpushed))
         .route("/api/boxes/:name/bundle", post(api_bundle))
-        .route("/api/mailbox", get(api_mailbox))
         .route("/api/boxes/:name/transcript", get(api_transcript))
         .route(
             "/api/boxes/:name/transcript/search",

@@ -838,7 +838,7 @@ back from, and no transport to choose (`reach`, `src/place/argv.rs`).
 
 ## How it fits the sbx setup
 
-skein **reads** each repo's store, which that repo's boxes maintain (`mailbox/`), and each box's own
+skein **reads** each repo's store, which that repo's boxes maintain (its memory), and each box's own
 reports (`<fleet root>/.skein/reports/<box>/`, its registry entry among them), and **drives** `git`
 and GitHub's API. It owns no state the bootstrap owns. `sbx` is
 host-only, so skein inside the fleet runs none of it; what needs `sbx` is a line it shows a person

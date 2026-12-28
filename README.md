@@ -422,7 +422,7 @@ written. A row that rests on a hook edge alone says so. What the box's screen us
 says it now, is [`docs/architecture.md`](docs/architecture.md) §11.1.
 
 Signals come through Claude's `Notification`, `TodoWrite`, and turn lifecycle hooks, written as status,
-task, session and mailbox files that skein reads and ranks.
+task and session files that skein reads and ranks.
 
 Each box's **Files** tab browses its workspace and reads files without leaving skein:
 markdown renders (README auto-opens at the root, relative links navigate), images display inline,
@@ -435,7 +435,7 @@ substituting one tree for the other silently.
 
 API, the part you would reach for: `GET /api/{boxes,health}`, `GET /api/events` (SSE),
 `GET /api/boxes/:name/files?path=` + `GET /api/boxes/:name/file?path=` (the Files tab),
-`GET /api/{repos,settings,mailbox}`, `POST /api/boxes/:name/{stop,destroy,upload}`,
+`GET /api/{repos,settings}`, `POST /api/boxes/:name/{stop,destroy,upload}`,
 `POST /api/{repos,settings}`, `GET /api/boxes/:name/terminal` (WebSocket).
 That is a selection and not the set. Every route is declared in one `Router` in
 `src/bin/skein-server/main.rs`, so `.route(` in that file is the list, and it is the only version of it

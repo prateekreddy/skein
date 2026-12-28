@@ -194,8 +194,6 @@ const NX_STALE = {
   "/api/machine/peers": () => fsPeersAgain(),
   "/api/machine/let-in": () => omLetInAgain(),
   "/api/restarts": () => loadRestarts(),
-  // The boxes wrote mail; read again only while the reader is open (mailbox.js).
-  "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },
 };
 // The routes an open dialog is waiting on (nxStaleWait), each with the set of what wakes its waits:
 // a route of its own, such as one act's, that the stream names when its answer changes (SKEIN-1938).

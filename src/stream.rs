@@ -58,18 +58,17 @@ use std::sync::{Mutex, OnceLock};
 ///   started, ended, moved up or was granted (never for a reading);
 /// - one `gauges` every fifth turn ([`GAUGES_EVERY`]), when the machine's figures or the Claude
 ///   limits changed, which the cores in use nearly always have;
-/// - one `reconcilers` on the same turns, when a pass ended since the last look;
-/// - one `stale /api/mailbox` every second turn ([`MAILBOX_EVERY`]), when a box wrote mail.
+/// - one `reconcilers` on the same turns, when a pass ended since the last look.
 ///
 /// And less often: `stale /api/machine/peers` once per look at the paired machines (ten seconds)
 /// and once per hello from a peer this machine has no address for (each on its own ten seconds);
 /// `stale /api/acts/<id>` when a box create ends and `pty-freed` when a terminal closes, each a
 /// person's doing; `stale /api/update` at most every ten minutes; `alive` only on a turn
-/// with no board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + 6 + 15 + a
-/// person's few ≈ 132 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs
-/// every third, one paired machine, the gauges, a reconciler's pass every ten seconds, mail every
-/// twenty) about 30 + 10 + 10 + 6 + 6 + 6 + 3 = 71; eight turns of the first is
-/// 24 + 2 + 2 + 2 + 2 + 2 + 4 = 38, and forty leaves a person's two acts room.
+/// with no board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + 6 + a
+/// person's few ≈ 117 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs
+/// every third, one paired machine, the gauges, a reconciler's pass every ten seconds) about
+/// 30 + 10 + 10 + 6 + 6 + 6 = 68; eight turns of the first is
+/// 24 + 2 + 2 + 2 + 2 + 2 = 34, and forty leaves a person's two acts room.
 /// `a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind` drives the emitters through
 /// that minute and holds the figure to it. The cost is memory: forty held events, at most forty
 /// copies of the board for a reader that is not reading.
@@ -386,38 +385,27 @@ impl InboxBuild {
 
 /// **The rest of one producer turn once the board is read, in the order a page must hear it**
 /// (SKEIN-1523): the board first, then what can be slow: the Inbox, which this starts and does not
-/// wait for ([`InboxBuild`]), the mailbox look and the reconcilers' read. A page that has just
+/// wait for ([`InboxBuild`]), and the reconcilers' read. A page that has just
 /// subscribed is waiting for the picture, and nothing slow is allowed ahead of it: with the board
-/// published last, a cold producer's first turn spent the mailbox's walk of every box's files
-/// before the page heard anything, and `routes::server_serves_ui_vendor_and_guards_routes` saw no
+/// published last, a cold producer's first turn read files before the page heard anything, and
+/// `routes::server_serves_ui_vendor_and_guards_routes` saw no
 /// snapshot in its six seconds under coverage.
 ///
-/// `build` makes the Inbox from this turn's board, when `inbox_due` ([`queue_due`]). `mailbox` and
-/// `reconcilers` are `None` on a turn they are not due. The caller decides all three before this
-/// publishes, because [`publish`] moves the board and the count they read: decided after, the
-/// first turn would never look at the mailbox.
-///
-/// The mailbox look is before the reconcilers, so a page that has heard this turn's reconcilers
-/// has its baseline too (`tests/ui/next-mailbox.mjs` waits on them before a box writes).
-pub async fn finish_turn<Q, M, R>(
+/// `build` makes the Inbox from this turn's board, when `inbox_due` ([`queue_due`]).
+/// `reconcilers` is `None` on a turn they are not due. The caller decides both before this
+/// publishes, because [`publish`] moves the board and the count they read.
+pub async fn finish_turn<Q, R>(
     views: Vec<BoxView>,
     inbox: &mut InboxBuild,
     inbox_due: bool,
     build: Q,
-    mailbox: Option<M>,
     reconcilers: Option<R>,
 ) where
     Q: FnOnce(&[BoxView]) -> Vec<Row> + Send + 'static,
-    M: FnOnce() -> u64 + Send + 'static,
     R: FnOnce() -> Vec<Status> + Send + 'static,
 {
     publish(views.clone());
     inbox.follow(inbox_due, move || build(&views));
-    if let Some(mark) = mailbox {
-        if let Ok(mark) = tokio::task::spawn_blocking(mark).await {
-            stale_when_moved("/api/mailbox", mark);
-        }
-    }
     if let Some(read) = reconcilers {
         if let Ok(view) = tokio::task::spawn_blocking(read).await {
             publish_reconcilers(view);
@@ -477,27 +465,6 @@ pub fn publish_gauges(gauges: Gauges) -> bool {
     true
 }
 
-/// Look at the boxes' mailbox every this many ticks — four seconds at [`TICK`], about the five the
-/// mailbox reader asked on before it went (SKEIN-1523). A look is a `stat` of each message file,
-/// no read; the read is the page's, and only when the look says something moved.
-pub const MAILBOX_EVERY: u64 = 2;
-
-/// Whether the producer should look at the mailbox this turn: its first turn, and every
-/// [`MAILBOX_EVERY`] after. **The first**, because the first look is the baseline the next is
-/// compared with ([`stale_when_moved`]), and one taken a turn late takes in whatever a box wrote
-/// meanwhile as already seen: found by `tests/ui/next-mailbox.mjs`, whose box wrote while a cold
-/// producer was on its first, slow turn.
-pub fn mailbox_due() -> bool {
-    mailbox_due_at(producer().ticks.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// [`mailbox_due`] on the turn whose tick count is `ticks`.
-fn mailbox_due_at(ticks: u64) -> bool {
-    ticks
-        .saturating_sub(FIRST_TICK)
-        .is_multiple_of(MAILBOX_EVERY)
-}
-
 /// Whether the producer should read the reconcilers this turn: none read yet, or the gauges'
 /// cadence ([`GAUGES_EVERY`]) came round. A reconciler passes every thirty seconds at the most
 /// often, so ten seconds is soon enough to say one ended, and one event carries all of them.
@@ -552,10 +519,9 @@ pub fn publish_reconcilers(view: Vec<Status>) -> bool {
 /// Say `route` is stale when `mark` differs from the last one given for it, and nothing the first
 /// time: a page that opens asks the route anyway. Returns whether it was said.
 ///
-/// **For state that nothing of skein's writes**, where no write site exists to call [`stale`] from:
-/// the boxes' mailbox, which each box's `mailbox.sh` writes into the store itself. `mark` is a
-/// cheap fingerprint the producer takes while a page is watching (`mailbox::mark`), so the one
-/// look replaces every open reader's own read of every message on a clock.
+/// **For state this process may not have written**, where no write site exists to call [`stale`]
+/// from: the repos, which the command line changes too. `mark` is a cheap fingerprint the producer
+/// takes while a page is watching (`repos::list_mark`).
 pub fn stale_when_moved(route: &'static str, mark: u64) -> bool {
     let moved = {
         let mut marks = producer().marks.lock().unwrap_or_else(|e| e.into_inner());
@@ -815,17 +781,17 @@ mod tests {
         );
     }
 
-    /// **A turn's board is the first thing a page hears from it, however slow the mailbox look and
-    /// the reconcilers' read are** (SKEIN-1523). Held as a cold producer's is, with no board yet,
-    /// so the board goes as a snapshot; the two slow parts are fakes that do not return until the
-    /// test lets them, and the snapshot must arrive while they are still held. Only this turn's own
-    /// events are counted (its box, its Inbox row, its loop, the mailbox route), because tests that
+    /// **A turn's board is the first thing a page hears from it, however slow the reconcilers' read
+    /// is** (SKEIN-1523). Held as a cold producer's is, with no board yet, so the board goes as a
+    /// snapshot; the slow part is a fake that does not return until the test lets it, and the
+    /// snapshot must arrive while it is still held. Only this turn's own
+    /// events are counted (its box, its Inbox row, its loop), because tests that
     /// send on the shared channel without [`board_lock`] can be heard in between.
     ///
-    /// What would make it fail: [`finish_turn`] publishing the board after the mailbox look or the
-    /// reconcilers' read (no snapshot while they are held).
+    /// What would make it fail: [`finish_turn`] publishing the board after the reconcilers' read (no
+    /// snapshot while it is held).
     #[test]
-    fn a_turn_says_its_board_first_however_slow_the_mailbox_and_the_reconcilers_are() {
+    fn a_turn_says_its_board_first_however_slow_the_reconcilers_are() {
         let _board = board_lock();
         *producer().latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let (_opening, mut rest) = subscribe();
@@ -834,7 +800,6 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (let_mailbox, mailbox_held) = std::sync::mpsc::channel::<()>();
         let (let_loops, loops_held) = std::sync::mpsc::channel::<()>();
         let row = crate::queue::box_row(&view("first-turn-inbox", "waiting"));
         let inbox: &'static mut InboxBuild = Box::leak(Box::default());
@@ -843,10 +808,6 @@ mod tests {
             inbox,
             true,
             move |_: &[BoxView]| vec![row],
-            Some(move || {
-                let _ = mailbox_held.recv();
-                7
-            }),
             Some(move || {
                 let _ = loops_held.recv();
                 vec![loop_status("first-turn-loop", 1)]
@@ -860,7 +821,6 @@ mod tests {
             Tick::Reconcilers { reconcilers } => {
                 reconcilers.iter().any(|r| r.name == "first-turn-loop")
             }
-            Tick::Stale { route } => route == "/api/mailbox",
             _ => false,
         };
         let first = rt.block_on(async {
@@ -872,13 +832,12 @@ mod tests {
                 }
             }
         });
-        let _ = let_mailbox.send(());
         let _ = let_loops.send(());
         rt.block_on(turn).unwrap();
         assert!(
             matches!(&first, Some(Tick::Snapshot { boxes }) if boxes.iter().any(|b| b.name == "first-turn")),
-            "the first thing this turn said, with the mailbox look and the reconcilers' read held, \
-             was not its board's snapshot: {first:?}"
+            "the first thing this turn said, with the reconcilers' read held, was \
+             not its board's snapshot: {first:?}"
         );
     }
 
@@ -926,9 +885,9 @@ mod tests {
                 }
             })
         };
-        let none = || (None::<fn() -> u64>, None::<fn() -> Vec<Status>>);
+        let none = || None::<fn() -> Vec<Status>>;
         let mut inbox = InboxBuild::default();
-        let (mail, loops) = none();
+        let loops = none();
         let held = move |views: &[BoxView]| {
             let _ = inbox_held.recv_timeout(std::time::Duration::from_secs(60));
             rows(views)
@@ -937,7 +896,7 @@ mod tests {
         // On a thread of its own, so an Inbox waited for in the turn is a failed assertion below
         // and not a test that hangs.
         let turn = rt.spawn(async move {
-            finish_turn(first, &mut inbox, true, held, mail, loops).await;
+            finish_turn(first, &mut inbox, true, held, loops).await;
             inbox
         });
         assert_eq!(
@@ -946,10 +905,10 @@ mod tests {
             "the row was not heard while the Inbox was being built"
         );
         let second = vec![view("slow-inbox", "waiting")];
-        let (mail, loops) = none();
+        let loops = none();
         let turn = rt.spawn(async move {
             let mut inbox = turn.await.unwrap();
-            finish_turn(second, &mut inbox, true, rows, mail, loops).await;
+            finish_turn(second, &mut inbox, true, rows, loops).await;
             inbox
         });
         assert_eq!(
@@ -965,9 +924,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         // Not due itself: the turn before it was, and found one out.
-        let (mail, loops) = none();
+        let loops = none();
         let third = vec![view("slow-inbox", "waiting")];
-        rt.block_on(finish_turn(third, &mut inbox, false, rows, mail, loops));
+        rt.block_on(finish_turn(third, &mut inbox, false, rows, loops));
         assert_eq!(
             hear().as_deref(),
             Some("inbox waiting"),
@@ -984,9 +943,9 @@ mod tests {
             let _ = inbox_held.recv_timeout(std::time::Duration::from_secs(60));
             rows(views)
         };
-        let (mail, loops) = none();
+        let loops = none();
         let fourth = vec![view("slow-inbox", "working")];
-        rt.block_on(finish_turn(fourth, &mut inbox, true, held, mail, loops));
+        rt.block_on(finish_turn(fourth, &mut inbox, true, held, loops));
         assert_eq!(hear().as_deref(), Some("board working"));
         let (let_checks, checks_held) = std::sync::mpsc::channel::<()>();
         rt.spawn(async move {
@@ -1006,33 +965,6 @@ mod tests {
             hear().as_deref(),
             Some("inbox with what it found"),
             "what a check found waited for the next turn"
-        );
-    }
-
-    /// **The producer looks at the mailbox on its first turn, then every [`MAILBOX_EVERY`]
-    /// turns** (SKEIN-1523). The first look is the baseline ([`stale_when_moved`] is silent on it),
-    /// so a look taken a turn late counts whatever a box wrote in between as already seen, and the
-    /// page never asks for it: `tests/ui/next-mailbox.mjs` found that, with a box that wrote while
-    /// a cold producer was on its first, slow turn. The turns are counted from [`FIRST_TICK`], the
-    /// count the producer starts at.
-    ///
-    /// What would make it fail: the look gated on `ticks.is_multiple_of(MAILBOX_EVERY)`, as it
-    /// first was (the first turn, tick 1, is skipped), or a cadence other than [`MAILBOX_EVERY`].
-    #[test]
-    fn the_mailbox_is_looked_at_on_the_producer_s_first_turn_and_every_second_after() {
-        let turns: Vec<bool> = (0..3 * MAILBOX_EVERY)
-            .map(|turn| mailbox_due_at(FIRST_TICK + turn))
-            .collect();
-        let want: Vec<bool> = (0..3 * MAILBOX_EVERY)
-            .map(|turn| turn % MAILBOX_EVERY == 0)
-            .collect();
-        assert_eq!(
-            turns, want,
-            "the producer's turns from its first, and whether each looks at the mailbox"
-        );
-        assert!(
-            turns[0],
-            "the first turn takes no look, so its baseline is late"
         );
     }
 
@@ -1138,13 +1070,13 @@ mod tests {
     /// The minute in [`BEHIND`]'s comment, driven through the real emitters: forty boxes, one of
     /// which says something new every turn; an Inbox row that changes every turn; the jobs list
     /// moving every turn; a look at the paired machines every fifth turn and a hello from one with
-    /// no address every fifth, offset; the gauges changing at every reading, a reconciler's pass
-    /// ending at every look and mail at every look; and two box creates ending. Every eight turns of that must
+    /// no address every fifth, offset; the gauges changing at every reading, and a reconciler's
+    /// pass ending at every look; and two box creates ending. Every eight turns of that must
     /// fit, or a reader that paused for sixteen seconds is told it fell behind on an ordinary
     /// afternoon. Only this test's events are counted, by their box and route names, since the
     /// channel is the process's and the tests beside this one publish on it too.
     ///
-    /// Made to fail by: `BEHIND` back at 32 (the busiest window is thirty-eight); `publish` sending a
+    /// Made to fail by: `BEHIND` back at 32 (the busiest window is thirty-four); `publish` sending a
     /// whole snapshot per box rather than one change for all of them (forty a turn).
     #[test]
     fn a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind() {
@@ -1157,7 +1089,6 @@ mod tests {
             Tick::Queue { waiting, .. } => waiting.iter().any(|r| r.name.starts_with("busy-")),
             Tick::Stale { route } => {
                 route == "/api/fleet/jobs"
-                    || route == "/api/busy-mailbox"
                     || route == "/api/machine/peers"
                     || route.starts_with("/api/acts/create-busy-")
             }
@@ -1187,9 +1118,6 @@ mod tests {
             if turn % GAUGES_EVERY as usize == 0 {
                 publish_gauges(gauges_reading("busy-gauges", turn as i64));
                 publish_reconcilers(vec![loop_status("busy-loop", turn)]);
-            }
-            if turn % MAILBOX_EVERY as usize == 0 {
-                stale_when_moved("/api/busy-mailbox", turn as u64);
             }
             let mut heard = 0;
             loop {
@@ -1372,8 +1300,7 @@ mod tests {
     }
 
     /// **A route nothing of skein's writes is named on the stream when its mark moves, and only
-    /// then** (SKEIN-1523): the mailbox reader's five-second read is gone, so this is how an open
-    /// reader learns a box wrote. Made to fail by: the first mark said (a page that just opened is
+    /// then** (SKEIN-1523): it is how an open page learns the command line added a repo. Made to fail by: the first mark said (a page that just opened is
     /// told to read again what it is reading); a mark compared with nothing (every look said); a
     /// moved mark not said.
     #[test]

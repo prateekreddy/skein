@@ -226,11 +226,6 @@ const BROWSER_SUITES: &[&str] = &[
     // file and set up under the open identity with the key nowhere on the page, and the App's line
     // giving its install link and noticing the install without a reload (SKEIN-1683).
     "next-appsetup",
-    // The mailbox at /next, read only: opened from the palette, every message newest first across
-    // the store and a box's own inbox, skein's deliveries told apart from a box's unchecked claim,
-    // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
-    // read said, and no reading after it closes (SKEIN-1726).
-    "next-mailbox",
     // Typing on /next while the stream redraws the page under it: a repo's setting and an Inbox
     // answer keep their text, focus and caret as boxes and questions arrive, an answer typed for
     // one question never lands in another's, and a focused select is not rebuilt (SKEIN-2030).

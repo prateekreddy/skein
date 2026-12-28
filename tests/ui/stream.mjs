@@ -12,8 +12,7 @@
 //   `palCommands`, SKEIN-1943);
 // - a `gauges` redraws the rail's gauges, and a `reconcilers` the Fleet page's list of the loops
 //   skein runs, each in its own words;
-// - a `stale` asks the route it names and nothing else, a route the page does not show nothing, and
-//   `/api/mailbox` only while its reader is open;
+// - a `stale` asks the route it names and nothing else, and a route the page does not show nothing;
 // - the heartbeat asks for nothing, nor does a minute of the clock; `behind` asks everything the
 //   stream would have said;
 // - the pip says live on open and reconnecting on an error, and the stream is opened again on a
@@ -40,8 +39,6 @@
 // - the `gauges` listener left out of `follow`: "the gauges are drawn from the event".
 // - the `reconcilers` listener left out: "the loops skein runs are drawn from the event, each with
 //   how its last pass went in its own words".
-// - the `/api/mailbox` entry gone from `NX_STALE`: "a stale mailbox is read again while its reader
-//   is open"; reading whether or not it is open: "… and not while it is closed".
 // - `loadBoxes` taking its answer without `boardOver`, or without the ticket: "a list asked for before
 //   a change and answered after it leaves the change standing".
 // - `boardAfter` not ageing a held row: "a row the change did not carry keeps ageing".
@@ -289,24 +286,6 @@ await check("the loops skein runs are drawn from the event, each with how its la
 console.log("\nwhat a stale route asks");
 // Off Fleet, which asks the jobs on a timer of its own while it is on screen (fleet.js's `loadFleet`).
 await page.locator("#nav-inbox").click();
-await check("a stale mailbox is read again while its reader is open", async () => {
-  await page.keyboard.press("Control+k");
-  await page.keyboard.type("Read the mailbox");
-  await page.keyboard.press("Enter");
-  if (!(await until(page, async () => page.locator("#mailbox [role=dialog]").isVisible()))) throw new Error("the mailbox reader did not open");
-  await page.waitForLoadState("networkidle").catch(() => {});
-  mark = page.reads.length;
-  send("stale", { event: "stale", route: "/api/mailbox" });
-  if (!(await until(page, async () => counted(page, mark, "/api/mailbox") === 1))) throw new Error(`read ${counted(page, mark, "/api/mailbox")} times`);
-});
-await check("… and not while it is closed", async () => {
-  await page.keyboard.press("Escape");
-  if (!(await until(page, async () => !(await page.locator("#mailbox [role=dialog]").isVisible())))) throw new Error("the reader stayed open");
-  mark = page.reads.length;
-  send("stale", { event: "stale", route: "/api/mailbox" });
-  await page.waitForTimeout(800);
-  if (counted(page, mark, "/api/mailbox")) throw new Error("the mailbox was read with its reader closed");
-});
 await check("a stale route is asked again, and only a route the page shows", async () => {
   mark = page.reads.length;
   send("stale", { event: "stale", route: "/api/fleet/jobs" });
@@ -368,7 +347,7 @@ await check("the heartbeat asks for nothing, nor does a minute of the clock", as
   for (let i = 0; i < 6; i++) send("alive");
   await page.clock.runFor(60_000);
   await page.waitForTimeout(800);
-  const asked = readsSince(page, mark, [...STREAMED, "/api/fleet/jobs", "/api/mailbox", "/api/update"]);
+  const asked = readsSince(page, mark, [...STREAMED, "/api/fleet/jobs", "/api/update"]);
   if (asked.length) throw new Error(`it read ${asked}`);
 });
 await check("ticks missed: everything the stream carries or names is asked again", async () => {

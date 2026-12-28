@@ -2500,8 +2500,7 @@ fn destroyed(n: &Name) -> bool {
 /// One tick over the whole fleet: a file for every box that has a state directory and is not
 /// [`destroyed`].
 ///
-/// The state directories are the list, as they are for the owner's inbox (`mailbox::load_mailbox`):
-/// a box whose file skein can put there is a box whose launcher binds it back read-only. A box that
+/// The state directories are the list: a box whose file skein can put there is a box whose launcher binds it back read-only. A box that
 /// is gone is in the list for the other boxes' view of their repo, and nothing is worked out for it or
 /// written into its directory (SKEIN-2151). A stopped
 /// box still gets its disk figures; its cgroup is gone, so its memory and process bands stay where

@@ -525,11 +525,6 @@ pub(super) async fn api_inbox_visit() -> Answer<serde_json::Value> {
     .await
 }
 
-/// All cross-box messages, newest first.
-pub(super) async fn api_mailbox() -> Answer<Vec<skein::mailbox::ShownMessage>> {
-    blocking(skein::mailbox::load_shown_mailbox).await.map(Json)
-}
-
 #[derive(Deserialize, Default)]
 pub(super) struct RestartAgentReq {
     #[serde(default)]

@@ -145,18 +145,14 @@ fn start_producing() {
             }
             let inbox_due = skein::stream::queue_due(moved);
             let gauges = skein::stream::gauges_due();
-            // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
-            // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
-            let mailbox = skein::stream::mailbox_due().then_some(skein::mailbox::mark);
             // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
             let reconcilers =
                 skein::stream::reconcilers_due().then_some(|| skein::reconcile::registry().view());
             // The board, then the Inbox from the same read (`who_needs_you_from`), which is not
-            // waited for, then the mailbox look and the reconcilers: nothing slow goes ahead of the
-            // picture a page is waiting for.
+            // waited for, then the reconcilers: nothing slow goes ahead of the picture a page is
+            // waiting for.
             let build = skein::queue::who_needs_you_from;
-            skein::stream::finish_turn(views, &mut inbox, inbox_due, build, mailbox, reconcilers)
-                .await;
+            skein::stream::finish_turn(views, &mut inbox, inbox_due, build, reconcilers).await;
             // The rail's gauges, off this turn rather than in it: the machine's figures are an
             // `sbx exec` behind a gate, and the first, cold one waits on it (up to twenty seconds
             // on an unwell sandbox), which the board must not. One reading at a time; a turn that

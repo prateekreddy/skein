@@ -18,8 +18,7 @@ use super::*;
 /// step this exercises and a call to the library function cannot.
 ///
 /// Two routes, and they were not wrong the same way. (The review queue's `archive` and `snooze`,
-/// and sending to the mailbox, were three more until they went, SKEIN-1735; the mailbox's reader
-/// keeps its own sender tests in `src/mailbox.rs`.) `tracking` reaches a library function that
+/// and sending to the mailbox, were three more until they went, SKEIN-1735.) `tracking` reaches a library function that
 /// builds a path out of a box name that no caller had validated. `POST /api/repos` minted a repo id straight into a directory name.
 #[test]
 fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {

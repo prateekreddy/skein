@@ -1,7 +1,7 @@
 // ---------- the dialog layer: what every popup does as a dialog (SKEIN-1773) ----------
 //
-// The page has seven popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
-// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`), Bring it back and Delete the
+// The page has six popups over it: the palette (`#pal`), Add a repo (`#addrepo`),
+// a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`), Bring it back and Delete the
 // copy here once it has moved (`#rpmvbox`), and the agent's sign-in (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
 // once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
 // remembering five things: patched one popup at a time, each patch covers only what its author
@@ -22,8 +22,8 @@
 //   the transcript search ask, so "/" does not reach the rail filter behind a popup.
 // * **Focus goes in, stays in, survives a redraw, and comes back.** In, to the first field (or the
 //   close button, or the card), unless the opener already put it inside. Tab and Shift+Tab cycle
-//   inside the popup. A popup redrawn by `innerHTML` (Remove when its repo page re-reads, the
-//   mailbox every five seconds) replaces the element that had the focus; the one standing in its
+//   inside the popup. A popup redrawn by `innerHTML` (Remove when its repo page
+//   re-reads) replaces the element that had the focus; the one standing in its
 //   place, by id or by position, gets it back with its caret. On close, the focus returns to where
 //   it was before the popup opened, unless something has taken it since.
 // * **The card is a named modal dialog**: `aria-modal="true"`, set here at every draw, since each
@@ -33,7 +33,6 @@
 const DLG_LIST = [
   ["pal", () => closePalette()],
   ["addrepo", () => closeAddRepo()],
-  ["mailbox", () => closeMailboxReader()],
   ["rprmbox", () => closeRepoRemove()],
   ["rpmovebox", () => closeRepoMove()],
   ["rpmvbox", () => closeRepoMoveBox()],
