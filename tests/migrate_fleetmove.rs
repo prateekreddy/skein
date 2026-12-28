@@ -137,7 +137,7 @@ impl Move {
         let docker = common::docker_stand_in(
             bin.join("docker"),
             "case \"$1 $2\" in\n\"volume ls\") ;;\n\"image ls\") ;;\n\
-             \"system df\") echo '{}' ;;\n\"ps -aq\") ;;\n*) not_told ;;\nesac",
+             *) not_told ;;\nesac",
         );
         let mv = Move {
             _docker: docker,

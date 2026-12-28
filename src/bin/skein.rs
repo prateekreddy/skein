@@ -158,10 +158,6 @@ fn main() {
         "announce" => cmd_announce(),
         "migrate" => {
             match rest.first().map(String::as_str) {
-                Some("plan") if rest.len() == 1 => {
-                    skein::volume::migrate_plan().map(|report| println!("{report}"))
-                }
-                Some("plan") => Err("usage: skein migrate plan   (takes no arguments)".into()),
                 Some("send") => cmd_migrate_send(&rest[1..]),
                 Some("receive") => cmd_migrate_receive(&rest[1..]),
                 Some("rollback") => cmd_migrate_rollback(&rest[1..]),
@@ -170,7 +166,7 @@ fn main() {
                 Some("unseal") => skein::volume::migrate_unseal_command(&rest[1..])
                     .map(|report| println!("{report}")),
                 _ => Err(
-                    "usage: skein migrate plan | send | receive | rollback | seal | unseal   \
+                    "usage: skein migrate send | receive | rollback | seal | unseal   \
                      (skein --help says what each one does)"
                         .into(),
                 ),

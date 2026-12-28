@@ -959,16 +959,12 @@ depends_on = ["boxfile", "config", "place", "readagain", "repos", "state", "util
 # `apiauth`: a restored volume gets a new cockpit token through the module that owns its path, because a backup never carries the old one and the take-over page needs a signed-in session.
 # `repos`, `kit`, `tracking` for moving one repo (SKEIN-1746/1747): the repo's row, `archive_for_move` and `repo_for_box` pick what is packed and record it archived; `kit::repo_cache_dir` names the cache left behind; `tracking::load_connections` matches the tracker connection by gateway on import.
 # `gitgate` for `identity_on_arrival` (SKEIN-1751): a repo moved here is given the identity here that reaches it, chosen as an add chooses one, since the identity it had there never travels. `gitgate` reads nothing of `volume`, so no cycle.
-#
-# `place` for `place_records`, the one reader of every box's placement record: the migrate plan
-# sizes each placed box's carry from it, and it moved from `fleet` to `place` so every reader of
-# the directory says what it could not read (SKEIN-360).
 # `state` for where a box's placement record and declared state are, which a move counts, carries
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
 # `boxfile` for `Beneath`, the held directory a job's files go into a box's checkout through.
 # `boxgit` for what a checkout ignores, and its git config rewritten when a volume moves.
 # `reports` for where a box's reports are and which of them move with it (SKEIN-2047).
-depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "place", "reports", "repos", "secret", "state", "tracking", "util"]
+depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "reports", "repos", "secret", "state", "tracking", "util"]
 
 [current.operation]
 # `signal`, and only for names: `BoxLifecycle` declares which remembered answers a box's start,

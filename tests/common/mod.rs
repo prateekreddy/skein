@@ -458,7 +458,6 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `python3` because the take-over tests run the real doorway.
     ("migrate_fence", &[PYTHON3]),
     ("migrate_fleetmove", &[BWRAP, GIT, JQ]),
-    ("migrate_plan", &[BWRAP, GIT, MODE_BITS]),
     ("migrate_rehearsal", &[BWRAP, GIT]),
     ("mail_provenance", &[JQ, FLOCK, GIT]),
     // A moved box's checkout is a real repository with a worktree (SKEIN-1746, SKEIN-1747).
@@ -498,8 +497,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
 /// by `skein::util::test_disk` in place of the real `df` (SKEIN-1632).
 ///
 /// A fixture's paths are temp directories on the real disk, so without this a spawned skein reads
-/// the free space of whatever machine runs the suite: at 85-91% the migrate plan said "does not
-/// fit" and `migrate send`'s 10 GB floor refused, and two binaries skipped through a refusal no
+/// the free space of whatever machine runs the suite: at 85-91% `migrate send`'s
+/// 10 GB floor refused, and two binaries skipped through a refusal no
 /// requirement declares. 1 TB with about half of it free is past every line skein draws — the 85%
 /// disk check and the 10 GB floor alike — so no verdict depends on the machine. A test about a
 /// FULL disk pins its own figures instead.

@@ -40,7 +40,6 @@ pub use carry::{
     move_plan, move_refusal, moves_dir, outgoing_bundle, receive_repo_file, send_repo_sealed,
     sweep_moves, BoxPart, MovePlan, Part, WRONG_PASSPHRASE,
 };
-pub use plan::migrate_plan;
 pub use receive::{migrate_receive, migrate_receive_here};
 pub use repo::{
     import_refusal, only_here, receive_repo, receive_repo_once, repo_boxes, repo_in_bundle,
