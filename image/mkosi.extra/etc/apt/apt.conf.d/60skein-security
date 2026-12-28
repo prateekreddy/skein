@@ -19,7 +19,7 @@ APT::Periodic::Enable "0";
 // A file of /etc that was changed here stays as it is, rather than keeping the update out: nobody is
 // there to be asked.
 Dpkg::Options { "--force-confdef"; "--force-confold"; };
-// How long an apt that finds another at work waits for it, for a package a box asked for while an
-// update is going in, and for the update the other way round. Inside src/package-install.sh's bound
-// of 180 s, with time left to install.
+// How long an apt-get that finds another at work waits for it: for a package a box asked for while an
+// update is going in. Inside src/package-install.sh's bound of 180 s, with time left to install.
+// unattended-upgrades itself does not wait, and its run is made again an hour later.
 DPkg::Lock::Timeout "60";

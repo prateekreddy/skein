@@ -49,6 +49,7 @@ same() { [ -n "$1" ] && [ "$1" = "$2" ] || { echo "it was $1, and is $2"; false;
 check "agent's dockerd is the one that was running" same "$docker" "$(dockerd)"
 check "the kernel's package is as the image has it" same "$kernels" "$(kernels)"
 check "what waits for a restart is written for skein" runuser -u agent -- test -r "$run/restart"
+echo "# upgraded: $(grep -c ' upgrade ' /var/log/dpkg.log)"
 echo "# waiting for a restart: $(tr '\n' ' ' <"$run/restart")"
 
 # ---- an archive of the test's own ----------------------------------------------------------------
@@ -82,14 +83,14 @@ print("held", flush=True)
 time.sleep(25)' >"$A/lock" &
 lock=$!
 until [ -s "$A/lock" ]; do sleep 0.1; done
-systemctl start --no-block "$U"
-sleep 20
-waits() { systemctl is-active "$U" | grep -qx activating && kill -0 "$lock" && is skein-ci-held "installed 1"; }
-check "while another install has apt's lock, the update waits" waits
+check "while another install has apt's lock, the run ends" refused
+check "with nothing changed" is skein-ci-held "installed 1"
+check "while that install still had the lock" kill -0 "$lock"
+later() { systemctl show -p SubState --value "$U" | grep -x auto-restart; }
+check "and is to be made again by itself" later
 wait "$lock"
-i=0
-while [ "$(systemctl is-active "$U")" = activating ] && [ "$i" -lt 120 ]; do i=$((i + 1)); sleep 1; done
-check "and goes in once that is done" is skein-ci-held "installed 2"
+check "the next run works" update
+check "and puts the update in" is skein-ci-held "installed 2"
 check "its service is not restarted by it" same "$held" "$(pid_of skein-ci-held.service)"
 check "and is said to run the old version until a restart" grep -qx skein-ci-held "$run/restart"
 check "a package of another archive is left as it was" is skein-ci-other "installed 1"
@@ -101,7 +102,7 @@ from two
 check "an update cut off part way fails the run" refused
 half() { case $(version skein-ci-cut) in "installed "*) version skein-ci-cut; false ;; esac; }
 check "and leaves the package half installed" half
-check "the next run works" update
+check "the run after it works" update
 check "and has finished it" is skein-ci-cut "installed 2"
 
 kill "$web"

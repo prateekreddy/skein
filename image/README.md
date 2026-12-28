@@ -443,9 +443,10 @@ still maps a file that has been replaced), and the Inbox says so, with the comma
 VM. A Python or shell program that has read its old source is not found that way. After a week with no
 good run the Inbox says that too, with the last thing the failed run said.
 
-**It keeps out of the way of other installs.** Both sides wait a minute for apt's lock
-(`DPkg::Lock::Timeout`). A run that failed is tried again an hour later, and starts by finishing what
-one that was cut off left (`dpkg --configure -a`). A file of `/etc` that was changed here is kept.
+**It keeps out of the way of other installs.** A run that finds apt's lock taken, by a package a box
+asked for, ends there. A run that failed is made again an hour later, and starts by finishing what one
+that was cut off left (`dpkg --configure -a`). The other way round, an install waits a minute for the
+update (`DPkg::Lock::Timeout`). A file of `/etc` that was changed here is kept.
 
 `krunboot/ci/security.sh` checks this in the booted VM: against Debian's archive as it is that day, and
 against archives of the test's own for a service that must keep running, a package of another archive, a

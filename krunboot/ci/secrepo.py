@@ -23,12 +23,16 @@ Description=boot test: a service that holds work
 
 [Service]
 ExecStart=/usr/lib/skein-ci/held 100000
+
+[Install]
+WantedBy=multi-user.target
 """
 
 # What debhelper puts in a package with a service, by hand: a new version asks for a restart.
 SERVICE_POSTINST = """#!/bin/sh
 set -e
 systemctl daemon-reload
+systemctl enable -q skein-ci-held.service
 if [ -n "$2" ]; then act=restart; else act=start; fi
 deb-systemd-invoke $act skein-ci-held.service || true
 """
