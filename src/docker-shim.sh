@@ -100,7 +100,7 @@ container_owners() {
 # Whose the containers matching the filter `$1` are, in `owner`: this box when they are all its own,
 # otherwise another box that has one, or nobody when skein cannot tell. Fails when there are none.
 # With `$2`, only those made from that very image: docker's `ancestor` also finds the containers of
-# every image built on it.
+# an image committed on it.
 owner_by_containers() {
   ids=''
   for id in $(ask ps -a -q --filter "$1" 2>/dev/null </dev/null); do ids="$ids $(q "$id")"; done

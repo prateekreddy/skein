@@ -478,16 +478,11 @@ fn a_box_removes_its_own_volume_network_and_image_and_not_anothers() {
     real.passes(b, &["rm", "-f", &used]);
     real.passes(b, &["rmi", &theirs]);
 
-    // One that another box's image is built on, with a container of that.
-    let upper = real.tree(b).join("img");
-    std::fs::create_dir_all(&upper).unwrap();
-    std::fs::write(
-        upper.join("Dockerfile"),
-        format!("FROM {own}\nRUN touch /upper\n"),
-    )
-    .unwrap();
+    // One that another box's image was committed on, with a container of that.
     real.builds(&own);
-    real.passes(b, &["build", "-q", "-t", &theirs, upper.to_str().unwrap()]);
+    real.passes(b, &["run", "--name", &used, &own, "touch", "/upper"]);
+    real.passes(b, &["commit", &used, &theirs]);
+    real.passes(b, &["rm", &used]);
     real.passes(
         b,
         &[
