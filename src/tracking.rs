@@ -2452,10 +2452,17 @@ pub(crate) fn revocation_outcome(body: &str) -> Result<(), String> {
     }
 }
 
-/// The agent the cockpit posts as, at a box's gateway. The gateway keys a token on its agent's
-/// name and minting one rotates it, so this is a name no box can have: a box name never starts
-/// with a dot (`util::valid_name`), and the gateway keeps the dot (its `agentName`).
-pub const ANSWERS_AGENT: &str = ".skein-answers";
+/// What the agent the cockpit posts as is called, before this skein's id ([`answers_agent`]). The
+/// gateway keys a token on its agent's name and minting one rotates it, so this is a name no box can
+/// have: a box name never starts with a dot (`util::valid_name`), and the gateway keeps the dot (its
+/// `agentName`).
+const ANSWERS_AGENT: &str = ".skein-answers";
+
+/// The agent this skein's cockpit posts as, at a box's gateway: with this skein's id, as a box's has
+/// ([`agent_of`]), so two machines that post at once each have a token of their own (SKEIN-2196).
+fn answers_agent() -> Result<String, String> {
+    Ok(format!("{ANSWERS_AGENT}.{}", names_here()?.id))
+}
 
 /// Post `html` as a comment on tracker item `item` (such as `SKEIN-12`), through the gateway box
 /// `box_name` claims work through, in its repo's project (SKEIN-1375).
@@ -2489,7 +2496,8 @@ pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), Str
         };
         format!("the {id} repo {what}. Choose one under Plane project on the {id} repo's page")
     })?;
-    let minted = sync_mint_token(ANSWERS_AGENT, Some(&project), &conn)?;
+    let agent = answers_agent()?;
+    let minted = sync_mint_token(&agent, Some(&project), &conn)?;
     let token = crate::secret::Secret::new(minted.token);
     let posted = call_tool(
         &conn,
@@ -2502,7 +2510,7 @@ pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), Str
             "comment_html": html,
         }),
     );
-    if let Err(why) = revoke_at(ANSWERS_AGENT, &conn, true) {
+    if let Err(why) = revoke_at(&agent, &conn, true) {
         // Minting the same name again rotates it, so a token left here lasts until the next answer.
         eprintln!("skein: the token minted to post on {item} was not revoked: {why}");
     }
@@ -6044,6 +6052,8 @@ exit 0
         over: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// While set, a revocation is refused as one too many.
         busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The agent another machine mints for and revokes while a tool call here is on its way.
+        meanwhile: std::sync::Arc<std::sync::Mutex<Option<String>>>,
         serving: Option<std::thread::JoinHandle<()>>,
     }
 
@@ -6070,6 +6080,8 @@ exit 0
             let (tokens, heard, stop) = (live.clone(), asked.clone(), over.clone());
             let busy = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
             let refuses = busy.clone();
+            let meanwhile = std::sync::Arc::<std::sync::Mutex<Option<String>>>::default();
+            let elsewhere = meanwhile.clone();
             let serving = std::thread::spawn(move || {
                 let mut given = 0;
                 while !stop.load(Ordering::SeqCst) {
@@ -6120,6 +6132,18 @@ exit 0
                                 serde_json::json!({ "error": "NOT_FOUND", "message": "no such agent" })
                             }
                         },
+                        _ if line == "POST /v1/tools/call" => {
+                            if let Some(agent) = elsewhere.lock().unwrap().take() {
+                                tokens.insert(agent.clone(), "skein-test-fake-theirs".into());
+                                tokens.remove(&agent);
+                            }
+                            let live = |t: &String| text.contains(&format!("Bearer {t}\r\n"));
+                            match tokens.values().any(live) {
+                                true => serde_json::json!({ "content": [] }),
+                                false => serde_json::json!({ "error": "UNAUTHENTICATED",
+                                    "message": "Unknown or revoked agent token" }),
+                            }
+                        }
                         _ => serde_json::json!({ "error": "NO_ROUTE", "message": line }),
                     }
                     .to_string();
@@ -6136,6 +6160,7 @@ exit 0
                 asked,
                 over,
                 busy,
+                meanwhile,
                 serving: Some(serving),
             }
         }
@@ -6832,10 +6857,11 @@ exit 0
         let asked = seen.join().unwrap();
         assert_eq!(posted, Ok(()), "{asked:#?}");
         assert_eq!(asked.len(), 3, "{asked:#?}");
+        let agent = answers_agent().unwrap();
         assert!(
             asked[0].starts_with("POST /v1/agent-tokens ")
                 && asked[0].contains("Authorization: Bearer skein-test-plane-secret")
-                && asked[0].contains(r#""agent":".skein-answers""#)
+                && asked[0].contains(&format!(r#""agent":"{agent}""#))
                 && asked[0].contains(PROJECT),
             "not minted as the answers agent with the Plane token: {}",
             asked[0]
@@ -6855,11 +6881,40 @@ exit 0
                 "comment_html": "<p>keep &amp; drop</p>"}}),
         );
         assert!(
-            asked[2].starts_with("DELETE /v1/agent-tokens/.skein-answers ")
+            asked[2].starts_with(&format!("DELETE /v1/agent-tokens/{agent} "))
                 && asked[2].contains("Authorization: Bearer skein-test-plane-secret"),
             "the minted token was not revoked: {}",
             asked[2]
         );
+    }
+
+    /// **Two machines that post an answer at once each post theirs** (SKEIN-2196): the token one mints
+    /// for it is not the other's to replace or revoke.
+    ///
+    /// What would make it fail: the answers agent called the same on both, so the other machine's
+    /// revocation retires the token this one's comment is sent with.
+    #[test]
+    fn two_machines_that_post_an_answer_at_once_each_post_theirs() {
+        let _g = env_lock();
+        let mut env = env_pins();
+        let gateway = StandIn::new();
+        let port = gateway.url.rsplit(':').next().unwrap().parse().unwrap();
+        let (here, there) = (tempdir(), tempdir());
+        for home in [&here, &there] {
+            env.set("SKEIN_HOME", home);
+            env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+            tracked_box(port);
+        }
+        let post = || comment_on_item("web-main", "SKEIN-12", "<p>x</p>");
+        assert_eq!(post(), Ok(()));
+        let asked = gateway.asked();
+        let theirs = asked[2].strip_prefix("DELETE /v1/agent-tokens/").unwrap();
+
+        env.set("SKEIN_HOME", &here);
+        env.set("SKEIN_FLEET_ROOT", here.join("fleet"));
+        *gateway.meanwhile.lock().unwrap() = Some(theirs.to_string());
+        assert_eq!(post(), Ok(()), "the other machine took this one's token");
+        assert_eq!(live(&gateway), Vec::<String>::new(), "a token was left");
     }
 
     /// **A tool's refusal is a failure, in the gateway's words, and the token is still revoked.**
@@ -6886,7 +6941,11 @@ exit 0
         let asked = seen.join().unwrap();
         assert_eq!(posted, Err("NOT_FOUND: no item SKEIN-12".to_string()));
         assert!(
-            asked.len() == 3 && asked[2].starts_with("DELETE /v1/agent-tokens/.skein-answers "),
+            asked.len() == 3
+                && asked[2].starts_with(&format!(
+                    "DELETE /v1/agent-tokens/{} ",
+                    answers_agent().unwrap()
+                )),
             "{asked:#?}"
         );
     }

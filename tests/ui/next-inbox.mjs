@@ -430,7 +430,9 @@ await check("the answer is posted on the question's tracker item, and the page s
   if (!(await until(async () => { const t = await line(); return t.startsWith("Sent to alpha-main:") && t.includes("Posted on SKEIN-42."); }))) {
     throw new Error(`the sent line: ${JSON.stringify(await line())}`);
   }
-  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) {
+  const { agent } = JSON.parse(gatewayAsked.find(r => r.method === "POST" && r.url === "/v1/agent-tokens").body);
+  if (!/^\.skein-answers\.[0-9a-f]{8}$/.test(agent)) throw new Error(`posted as ${agent}`);
+  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === `/v1/agent-tokens/${agent}`)) {
     throw new Error("the route answered before the token was revoked");
   }
 });
