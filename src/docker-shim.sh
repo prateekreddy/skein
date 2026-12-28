@@ -99,9 +99,15 @@ container_owners() {
 
 # Whose the containers matching the filter `$1` are, in `owner`: this box when they are all its own,
 # otherwise another box that has one, or nobody when skein cannot tell. Fails when there are none.
+# With `$2`, only those made from that very image: docker's `ancestor` also finds the containers of
+# every image built on it.
 owner_by_containers() {
   ids=''
   for id in $(ask ps -a -q --filter "$1" 2>/dev/null </dev/null); do ids="$ids $(q "$id")"; done
+  if [ -n "$ids" ] && [ -n "${2-}" ]; then
+    ids=$(eval "ask container inspect --format '{{.ID}} {{.Image}}' $ids" 2>/dev/null </dev/null |
+      while read -r id from; do [ "$from" = "$2" ] && printf ' %s' "$(q "$id")"; done)
+  fi
   [ -n "$ids" ] || return 1
   owner=$skein_box
   while IFS='|' read -r name box; do
@@ -142,12 +148,18 @@ network_owner() {
 }
 # An image carries no label of skein's, since it can be pushed and a box's name would go with it. It
 # is this box's when a name the box gave or pulled leads to it, unless another box's container is
-# made from it.
+# made from it. Of an image with more names, which two boxes that build the same thing share, only
+# the name goes, so a name of this box's is enough.
 image_owner() {
-  image=$(about image "$1" '{{.ID}}') || return 1
+  image=$(about image "$1" '{{.ID}} {{len .RepoTags}}') || return 1
   owner=''
   [ -n "$image" ] || return 0
-  owner_by_containers "ancestor=$image" && [ -n "$owner" ] && return 0
+  if [ "${image#* }" -gt 1 ] && grep -Fxqs -e "$1" "$notes/images"; then
+    owner=$skein_box
+    return 0
+  fi
+  image=${image%% *}
+  owner_by_containers "ancestor=$image" "$image" && [ -n "$owner" ] && return 0
   mine=''
   while IFS= read -r name; do [ -n "$name" ] && mine="$mine $(q "$name")"; done <<NAMES
 $(cat "$notes/images" 2>/dev/null)
@@ -356,13 +368,27 @@ case "$verb" in
         [ "$piped" = 1 ] || config=$(project --profile '*' config 2>/dev/null </dev/null) || config=''
         ;;
     esac
-    # Its volumes, as `<key> <name>`; with `$1` 1, only those that are a name and nothing else. An
-    # external one is not the project's.
+    # Its volumes, as `<key> <name>`; with `$1`, which is services, only those that one of them mounts
+    # and that are a name and nothing else. An external one is not the project's.
     project_volumes() {
-      printf '%s\n' "$config" | awk -v bare="$1" '
-        function said() { if (key != "" && name != "" && !external && !(bare && more)) print key, name }
+      printf '%s\n' "$config" | services="$1" awk '
+        BEGIN { some = split(ENVIRON["services"], list); for (i in list) on[list[i]] = 1 }
+        function said() {
+          if (key != "" && name != "" && !external && (!some || (!more && used[key]))) print key, name
+        }
+        /^services:/ { in_services = 1; next }
+        /^[^ ]/ { in_services = 0 }
+        in_services && /^  [^ ]/ { service = $1; sub(/:$/, "", service); gsub(/"/, "", service); next }
+        in_services && /^      - type: / { volume = ($3 == "volume"); next }
+        in_services && volume && /^        source: / {
+          gsub(/"/, "", $2)
+          if (on[service]) used[$2] = 1
+          volume = 0
+          next
+        }
+        in_services { next }
         /^[^ ]/ { said(); key = ""; in_volumes = ($0 == "volumes:"); next }
-        in_volumes && /^  [^ ]/ { said(); key = $1; sub(/:$/, "", key); name = ""; more = 0; external = 0; next }
+        in_volumes && /^  [^ ]/ { said(); key = $1; sub(/:$/, "", key); gsub(/"/, "", key); name = ""; more = 0; external = 0; next }
         in_volumes && /^    name: / { name = $2; gsub(/"/, "", name); next }
         in_volumes && /^    external: true/ { external = 1 }
         in_volumes { more = 1 }
@@ -382,7 +408,7 @@ case "$verb" in
           gone=''
           for volume in $(
             {
-              project_volumes 0 | cut -d' ' -f2
+              project_volumes '' | cut -d' ' -f2
               [ -z "$proj" ] ||
                 ask volume ls -q --filter "label=com.docker.compose.project=$proj" 2>/dev/null </dev/null
             } | sort -u
@@ -415,12 +441,20 @@ case "$verb" in
       case "$sub" in
         up | create | run | scale | watch)
           proj=$(printf '%s\n' "$config" | sed -n 's/^name: *//p' | tr -d '"')
+          # Compose makes only what the services it runs mount: those of the profiles that are on,
+          # and one named in the command whatever its profile. A word there that names none is no loss.
+          services=$(project config --services 2>/dev/null </dev/null)
+          at=0
+          for arg in "$@"; do
+            at=$((at + 1))
+            [ "$at" -gt "$sub_at" ] && services="$services $arg"
+          done
           while read -r key volume; do
             [ -n "$volume" ] && [ -n "$proj" ] || continue
             label_volume "$volume" --label "com.docker.compose.project=$proj" \
               --label "com.docker.compose.volume=$key"
           done <<VOLUMES
-$(project_volumes 1)
+$(project_volumes "- $services")
 VOLUMES
           ;;
       esac

@@ -1208,7 +1208,12 @@ thing() {
       for n in $names; do
         line=$(grep "^$n|" "$file") || { rc=1; continue; }
         case "$file" in
-          */images) printf 'id-%s\n' "$n" ;;
+          */images)
+            case "$*" in
+              *RepoTags*) printf 'id-%s 1\n' "$n" ;;
+              *) printf 'id-%s\n' "$n" ;;
+            esac
+            ;;
           */volumes) printf 'made-%s\n' "$line" | cut -d'|' -f1,2 ;;
           *) printf '%s\n' "$line" | cut -d'|' -f1,2 ;;
         esac
@@ -1275,6 +1280,10 @@ case "$1" in
           grep -q "^$v|" "$state/volumes" && printf '%s\n' "$v"
         done
       done
+      exit 0 ;;
+    *'{{.ID}} {{.Image}}'*)
+      names_of "$@"
+      for n in $names; do printf '%s %s\n' "$n" "$(grep "^$n|id-" "$state/uses" | cut -d'|' -f2)"; done
       exit 0 ;;
     esac
     rc=0
@@ -1368,6 +1377,10 @@ case "$1" in
         IFS=$old_ifs
         [ -n "$first" ] || exit 1
         [ "${1-}" = -q ] && exit 0
+        [ "${1-}" = --services ] && {
+          awk '/^[^ ]/ { on = /^services:/ } on && /^  [^ ]/ { sub(/:$/, ""); print $1 }' "$first"
+          exit 0
+        }
         [ "${1-}" = --images ] && { sed -n 's/^    image: //p' "$first"; exit 0; }
         printf 'name: %s\n' "$proj"
         cat "$first"
@@ -1850,13 +1863,15 @@ exit 0
     /// second `down -v` here is a slip a box can make.
     ///
     /// What would make it fail: the volume not labelled at `up`; made without compose's own labels,
-    /// so compose warns of it; `down -v` judged only by its containers; or a volume not noted
+    /// so compose warns of it; one made that no service mounts; `down -v` judged only by its containers; or a volume not noted
     /// before its last container goes.
     #[test]
     fn compose_down_with_volumes_keeps_to_the_boxs_own_data() {
         let (a, b) = (TwoBoxes::A, TwoBoxes::B);
         let fleet = TwoBoxes::new();
-        let file = "services:\n  db:\n    image: postgres\nvolumes:\n  data:\n    name: stack_data\n  \
+        let file = "services:\n  db:\n    image: postgres\n    volumes:\n      - type: volume\n        \
+                    source: data\n      - type: volume\n        source: tuned\n\
+                    volumes:\n  data:\n    name: stack_data\n  spare:\n    name: stack_spare\n  \
                     old:\n    name: stack_old\n  far:\n    name: far\n    external: true\n  tuned:\n    \
                     name: tuned\n    driver_opts:\n      type: nfs\n";
         fleet.write("fleet/web-a/tree/compose.yaml", file);

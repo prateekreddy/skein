@@ -175,16 +175,17 @@ impl Real {
     /// An image with a file at `/x/seed`, built by box A with the name `tag`.
     fn builds(&self, tag: &str) {
         let at = self.tree(&self.a).join("img");
-        write_image(&at);
+        write_image(&at, &self.prefix);
         self.passes(&self.a, &["build", "-q", "-t", tag, at.to_str().unwrap()]);
     }
 }
 
-fn write_image(at: &Path) {
+/// `what` is in the image, so one test's is not another's under a second name.
+fn write_image(at: &Path, what: &str) {
     std::fs::create_dir_all(at).unwrap();
     std::fs::write(
         at.join("Dockerfile"),
-        format!("FROM {IMAGE}\nRUN mkdir /x && echo seeded > /x/seed\n"),
+        format!("FROM {IMAGE}\nRUN mkdir /x && echo seeded > /x/seed && echo {what} > /what\n"),
     )
     .unwrap();
 }
@@ -410,7 +411,9 @@ fn a_box_removes_its_own_volume_network_and_image_and_not_anothers() {
     let container = format!("{p}-c");
     real.asks(&["volume", "create", &volume]);
     real.asks(&["network", "create", &network]);
-    real.asks(&["tag", IMAGE, &image]);
+    let nobodys = real.tree(a).join("nobodys");
+    write_image(&nobodys, &image);
+    real.asks(&["build", "-q", "-t", &image, nobodys.to_str().unwrap()]);
     real.builds(&format!("{p}-own"));
     let own = format!("{p}-own");
     let mount = format!("{volume}:/data");
@@ -451,6 +454,49 @@ fn a_box_removes_its_own_volume_network_and_image_and_not_anothers() {
         real.passes(a, &["rmi", name]);
         assert!(!real.there("image", name));
     }
+
+    // One image under a name of each box's: only the name goes, whoever's container is made from it.
+    let context = real.tree(a).join("img");
+    let theirs = format!("{p}-theirs");
+    real.builds(&own);
+    real.passes(
+        b,
+        &["build", "-q", "-t", &theirs, context.to_str().unwrap()],
+    );
+    let id = |name: &str| real.asks(&["image", "inspect", "--format", "{{.ID}}", name]);
+    assert_eq!(id(&own), id(&theirs), "the two builds made two images");
+    let used = format!("{p}-used");
+    real.passes(
+        b,
+        &[
+            "run", "-d", "--init", "--name", &used, &theirs, "sleep", "600",
+        ],
+    );
+    real.refused(a, &["rmi", &theirs], &format!("(box {b})"));
+    real.passes(a, &["rmi", &own]);
+    assert!(real.there("image", &theirs) && !real.there("image", &own));
+    real.passes(b, &["rm", "-f", &used]);
+    real.passes(b, &["rmi", &theirs]);
+
+    // One that another box's image is built on, with a container of that.
+    let upper = real.tree(b).join("img");
+    std::fs::create_dir_all(&upper).unwrap();
+    std::fs::write(
+        upper.join("Dockerfile"),
+        format!("FROM {own}\nRUN touch /upper\n"),
+    )
+    .unwrap();
+    real.builds(&own);
+    real.passes(b, &["build", "-q", "-t", &theirs, upper.to_str().unwrap()]);
+    real.passes(
+        b,
+        &[
+            "run", "-d", "--init", "--name", &used, &theirs, "sleep", "600",
+        ],
+    );
+    real.passes(a, &["rmi", &own]);
+    assert!(!real.there("image", &own));
+
     let hello = "hello-world:latest";
     if !real.there("image", hello) {
         real.passes(a, &["pull", "-q", hello]);
@@ -483,7 +529,7 @@ fn a_compose_file_with_settings_profiles_and_a_build_works() {
     std::fs::write(device.join("given"), "from the device\n").unwrap();
     let outside = format!("{p}-outside");
     real.asks(&["volume", "create", &outside]);
-    write_image(&real.tree(a).join("img"));
+    write_image(&real.tree(a).join("img"), p);
     let stack = real.stack(&format!(
         "services:\n  \
            db:\n    image: {IMAGE}\n    command: sleep 600\n    init: true\n    \
@@ -534,4 +580,12 @@ fn a_compose_file_with_settings_profiles_and_a_build_works() {
         );
     }
     assert!(device.join("given").exists());
+
+    // A service whose profile is off, named in the command.
+    let spare = format!("{p}_spare");
+    stack.passes(a, &["run", "--rm", "-T", "extra", "touch", "/spare/x"]);
+    assert_eq!(&real.label("volume", &spare), a);
+    real.refused(b, &["volume", "rm", &spare], &format!("(box {a})"));
+    stack.passes(a, &["--profile", "more", "down", "-v"]);
+    assert_eq!(held(), [outside]);
 }
