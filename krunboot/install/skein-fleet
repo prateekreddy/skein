@@ -12,7 +12,8 @@
 #   skein-fleet resize [--cpus N] [--memory MIB] [--disk GIB]   a disk only grows, never shrinks
 #   skein-fleet update [--release-url URL]    fetch a newer release and restart on it; later updates
 #                                             fetch from URL too
-#   skein-fleet rollback                      go back to the release before the last update
+#   skein-fleet rollback                      go back to the release before the last update, and to
+#                                             the address that one came from
 #   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
 #   skein-fleet migrate [--sandbox NAME]      move an sbx fleet onto this one; the sandbox is stopped, and kept
 #   skein-fleet migrate --back [--sandbox NAME]   move the fleet back to that sbx sandbox
@@ -158,8 +159,8 @@ set_setting() {
     say "$1 is now $2 in $settings"
 }
 
-# Later updates fetch from where this release came from, a test version's from its own address, until
-# another is given.
+# Later updates fetch from where the release in use came from, a test version's from its own address,
+# until another is given. Each release has its address beside it, in `.from`, for a rollback to it.
 keep_url() {
     if [ ! -f "$settings" ] || grep -qxF ": \"\${SKEIN_FLEET_RELEASE_URL:=$1}\"" "$settings"; then return 0; fi
     set_setting SKEIN_FLEET_RELEASE_URL "$1"
@@ -978,6 +979,7 @@ cmd_install() {
     fi
     host_setup "$rel"
     if [ -f "$settings" ]; then keep_url "$SKEIN_FLEET_RELEASE_URL"; else write_settings; fi
+    echo "$SKEIN_FLEET_RELEASE_URL" > "$rel/.from"
     use_release "$rel"
     linger
     case ":$PATH:" in
@@ -1061,6 +1063,7 @@ cmd_update() {
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
     # Once it has answered with a release, so that a mistyped one is not kept.
     if [ -n "$given" ]; then keep_url "$SKEIN_FLEET_RELEASE_URL"; fi
+    echo "$SKEIN_FLEET_RELEASE_URL" > "$rel/.from"
     undo_cut
     old=$(readlink "$current")
     if [ "$rel" = "$old" ] && [ ! -e "$updating" ]; then
@@ -1099,6 +1102,8 @@ cmd_rollback() {
     cmd_stop
     host_setup "$back"
     use_release "$back"
+    # One from before addresses were noted has none, and the setting stays.
+    if [ -s "$back/.from" ]; then keep_url "$(cat "$back/.from")"; fi
     run sh "$current/skein-fleet" service
     if [ "$cut" = update ]; then
         say "the update that was cut short is undone: the release is $(name_of "$back"), as before it"

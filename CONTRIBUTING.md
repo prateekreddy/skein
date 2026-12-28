@@ -739,7 +739,8 @@ reason: every local run of the gates would pay for it.
 a suffix, `v0.3.0-rc.1`, is a test version: its release is marked a prerelease, so no install fetches
 it but from its own `install.sh`, at `releases/download/v0.3.0-rc.1/install.sh`, and that install goes
 on fetching from there until `skein-fleet update` is given another `--release-url`, or another release's
-`install.sh` is run over it. That one is then the address later updates fetch from.
+`install.sh` is run over it. That one is then the address later updates fetch from; `skein-fleet rollback` brings back the address
+of the release it goes to.
 `.github/workflows/release.yml` then runs the whole of `ci.yml` on the tagged commit — the tag push
 does not also run it separately — and only if that is green does it build `skein` and
 `skein-server` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, run each one's
