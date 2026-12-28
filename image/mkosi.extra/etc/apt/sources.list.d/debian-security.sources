@@ -1,0 +1,7 @@
+# Debian's security archive, in a file of its own because skein-security.service asks this one and no
+# other when it installs security updates by itself. Everything else apt does reads it as well.
+Types: deb
+URIs: http://deb.debian.org/debian-security
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg

@@ -101,8 +101,11 @@ incus launch skein-fleet <name> -c security.nesting=true
   more than a second off, as it is after the host has slept, and powers off when told to.
 - **Volumes grown at boot** (`skein-grow.service`): `skein-fleet resize --disk` makes a volume's
   file larger while the VM is off, and this grows each mounted volume's ext4 to its disk.
-- **apt sources:** Debian's live mirror for trixie, trixie-updates and trixie-security
-  (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`), not the build's snapshot.
+- **apt sources:** Debian's live mirror for trixie and trixie-updates
+  (`mkosi.extra/etc/apt/sources.list.d/trixie.sources`) and trixie-security
+  (`debian-security.sources` beside it), not the build's snapshot.
+- **Debian's security updates**, installed once a day by Debian's own `unattended-upgrades`
+  (below, "Security updates").
 
 ## sudo
 
@@ -413,6 +416,44 @@ across restarts, systemd ignores the device lines, and the four `fstab` volumes 
 attached at the same paths. An Incus image update there is Incus's own rebuild of the container,
 after which the substrate step installs the approved packages again.
 
+## Security updates
+
+A VM stays up for months and its image is of the day it was built, so holes are closed in two ways
+(SKEIN-2187), and neither does for the other:
+
+- **Every package but the kernel is updated in the running VM.** `skein-security.timer` starts
+  `skein-security.service` a quarter of an hour after each boot and then once a day. It fetches the
+  list of `debian-security.sources` alone, checked by apt against Debian's own keys, and
+  `unattended-upgrades` installs what is newer there: only packages whose archive says it is Debian's
+  security archive (`apt.conf.d/60skein-security`). What it installed is on `skein-root`, so it is there
+  at the next boot. A new image starts without it, and the first run after that boot puts it back.
+- **The kernel comes with a release of skein.** The VMM boots `skein-fleet.vmlinuz`, a file of the
+  release on the host, so a kernel that apt installed in the VM would never run, and `linux-image-*` is
+  left out. A release built with a newer `Snapshot=` brings the fixed one, `skein-fleet update` boots
+  it, and the page says when there is such a release (`src/update/released.rs`).
+
+An image fetched for every fix would restart the VM, and end what runs in the boxes, each time Debian
+fixes a library.
+
+**Nothing is restarted by it.** `skein-security.service` sets `SKEIN_SECURITY_UPDATE`, and with that
+`/usr/sbin/policy-rc.d` answers no to every package script that asks to start, stop or restart a
+service; for an install somebody asked for it answers yes. What was running then keeps the old version.
+After each run `security-said` writes to `/run/skein-security` which packages that is so for (a program
+still maps a file that has been replaced), and the Inbox says so, with the command that restarts the
+VM. A Python or shell program that has read its old source is not found that way. After a week with no
+good run the Inbox says that too, with the last thing the failed run said.
+
+**It keeps out of the way of other installs.** Both sides wait a minute for apt's lock
+(`DPkg::Lock::Timeout`). A run that failed is tried again an hour later, and starts by finishing what
+one that was cut off left (`dpkg --configure -a`). A file of `/etc` that was changed here is kept.
+
+`krunboot/ci/security.sh` checks this in the booted VM: against Debian's archive as it is that day, and
+against archives of the test's own for a service that must keep running, a package of another archive, a
+kernel, a wrong key, a lock that is held and a run that is cut off.
+
+What Debian fixes only in a point release of trixie, and not in its security archive, comes with skein's
+releases.
+
 ## Reproducibility
 
 Five pins, all in `mkosi.conf` and `build.sh`:
@@ -457,7 +498,7 @@ incus exec <instance> -- sh -s < image/probe.sh
 ## Not yet here
 
 - The rest of the image pipeline the design (SKEIN-1993) asks for: syft, grype and cosign over
-  the outputs, and a rebuild on every Debian security advisory.
+  the outputs, and a rebuild by itself when Debian fixes the kernel ("Security updates").
 - dm-verity over the root (see above for what it takes).
 - A boot under Apple's hypervisor. `krunboot.yml` boots the image under KVM on GitHub's x86_64
   runner (SKEIN-1999); the arm64 image has not been booted, since GitHub's arm64 runners have no

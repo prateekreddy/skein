@@ -41,6 +41,13 @@ if [ "${PHASE:-1}" = 2 ]; then
   check persist-2.txt "the package boot 1 installed is still installed" sh -c 'dpkg -s hello | grep -qx "Status: install ok installed" && hello'
   check persist-2.txt "the file boot 1 wrote to /etc is still there" \
     sh -c "[ \"\$(cat /etc/skein-ci-boot1)\" = \"\$(cat $C/port-token)\" ]"
+  if [ "$SECURITY" = 1 ]; then
+    # The service runs the new version now, so nothing of it waits for a restart any more.
+    check persist-2.txt "the security update boot 1 installed is still installed" \
+      sh -c '[ "$(dpkg-query -W -f="\${Version}" skein-ci-held)" = 2 ]'
+    check persist-2.txt "and no longer waits for a restart" \
+      sh -c 'systemctl start skein-ci-held && /usr/lib/skein/security-said && ! grep -x skein-ci-held /run/skein-security/restart'
+  fi
   echo "guest: boot 2 done"
   touch "$C/flags/guest-done"
   exit 0
@@ -212,6 +219,9 @@ check clock.txt "a clock an hour behind is the host's again within 40 s" \
 # ---- something for the second boot to find on the root ------------------------------------------
 check persist.txt "apt-get installs hello" sh -c 'apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q hello'
 check persist.txt "a file can be written to /etc" sh -c "cp $C/port-token /etc/skein-ci-boot1"
+
+# ---- Debian's security updates --------------------------------------------------------------------
+[ "$SECURITY" = 0 ] || sh "$C/security.sh" "$C/secrepo" >"$C/out/security.txt" 2>&1
 
 # ---- the escape suite, with the network on ------------------------------------------------------
 # vmmjail's own suite, against the share as the VMM exports it: it mounts the tag again, itself, at

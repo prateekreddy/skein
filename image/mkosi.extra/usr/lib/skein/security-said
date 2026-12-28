@@ -1,0 +1,40 @@
+#!/bin/sh
+# What skein's page says of the security updates, written after each run of skein-security.service
+# (its ExecStopPost) for skein's server, which may not look into every process itself:
+#   /run/skein-security/restart   the packages whose old version a running program still uses, one a
+#                                 line; empty when none is. A restart of the VM empties /run.
+#   /run/skein-security/failed    there once runs have failed for a week: the day of the last good
+#                                 one, and then the last thing the failed one said.
+set -u
+export LC_ALL=C
+run=/run/skein-security
+done=/var/lib/skein-security/done
+mkdir -p "$run" "${done%/*}"
+
+# A file that was replaced while a program had it open is `(deleted)` in that program's maps. Only the
+# VM's own root counts, by its device: a container's /usr is not this one's. Nor does /usr/local,
+# which no package of Debian's writes.
+root=$(awk '$5 == "/" { d = $3 } END { print d }' /proc/self/mountinfo)
+root=$(printf '%02x:%02x' "${root%:*}" "${root#*:}")
+cat /proc/[0-9]*/maps 2>/dev/null |
+  awk -v root="$root" '$4 == root && $NF == "(deleted)" && $6 ~ "^/usr/" && $6 !~ "^/usr/local/" { print $6 }' |
+  sort -u |
+  while read -r file; do
+    # A file the new version no longer has is named itself.
+    of=$(dpkg-query -S "$file" 2>/dev/null | head -n 1)
+    if [ -n "$of" ]; then echo "${of%%[:,]*}"; else echo "${file##*/}"; fi
+  done | sort -u > "$run/restart.new"
+mv "$run/restart.new" "$run/restart"
+
+# From the first try on where none has worked yet.
+[ -e "$done" ] || touch "$done"
+if [ "${SERVICE_RESULT:-}" = success ]; then
+  touch "$done"
+  rm -f "$run/failed"
+elif [ -n "$(find "$done" -mtime +6)" ]; then
+  {
+    date -r "$done" +%F
+    journalctl --quiet --no-pager -o cat "_SYSTEMD_INVOCATION_ID=${INVOCATION_ID:-none}" | grep . | tail -n 1
+  } > "$run/failed.new"
+  mv "$run/failed.new" "$run/failed"
+fi
