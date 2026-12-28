@@ -116,7 +116,6 @@ fn no_health_fault_tells_the_person_to_run_a_skein_command() {
                 name: "libnss3".into(),
                 why: "E: Unable to locate package libnss3".into(),
             }],
-            std::path::Path::new("/skein/substrate.json"),
         ),
     ));
     for (disk, images) in [(57_000, 0), (0, 48_000)] {

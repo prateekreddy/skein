@@ -76,17 +76,14 @@ pub fn repairs_health() -> HealthCheck {
     // about the repair it ran, which is the one the record says too.
     let last = heal.is_none().then(last_start);
     let check = repairs_from(heal.as_ref(), last.as_ref(), &crate::dockerd::snapshot());
-    // state-paths: named in what the person reads
-    let approved = crate::state::home::substrate(&crate::config::skein_home());
-    with_packages(check, &crate::fleet::packages_not_installed(), &approved)
+    with_packages(check, &crate::fleet::packages_not_installed())
 }
 
 /// `check`, and a fault as well for the approved packages the last box start could not install:
-/// each by name, with what apt or npm said of it, and `approved`, the file that lists them.
+/// each by name, with what apt or npm said of it.
 pub(crate) fn with_packages(
     check: HealthCheck,
     failed: &[crate::fleet::NotInstalled],
-    approved: &Path,
 ) -> HealthCheck {
     if failed.is_empty() {
         return check;
@@ -100,11 +97,9 @@ pub(crate) fn with_packages(
         "When a box last started, skein tried to install the packages you approved, and could not \
          install: {named}. Boxes start without them."
     );
-    let fix = format!(
-        "nothing needs restarting: the next box start tries again. To stop skein trying one, take \
-         its name out of {}",
-        approved.display()
-    );
+    let fix =
+        "nothing needs restarting: the next box start tries again. To stop skein trying one, \
+               remove it under Settings, System packages";
     let cost =
         "a box that needs one of these packages does not have it, and each box start spends \
                 time trying it again";

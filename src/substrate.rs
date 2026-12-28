@@ -1241,6 +1241,47 @@ pub struct Manifest {
     pub apt: Vec<String>,
     #[serde(default)]
     pub npm: Vec<String>,
+    /// Who asked for each, and when it was approved. A package approved before this was kept has
+    /// none, and nothing but the page in Settings reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
+}
+
+/// Which boxes asked for an approved package, and when the owner last approved it.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    pub kind: String,
+    pub name: String,
+    pub boxes: Vec<String>,
+    /// RFC 3339.
+    pub at: String,
+}
+
+impl Manifest {
+    fn list(&mut self, kind: &str) -> &mut Vec<String> {
+        match kind {
+            "npm" => &mut self.npm,
+            _ => &mut self.apt,
+        }
+    }
+
+    /// Note that `req`'s box asked for package `name`, and when `req` was approved.
+    fn note(&mut self, req: &Request, name: &str) {
+        let held = |a: &Asked| a.kind == req.kind && a.name == name;
+        let i = self.asked.iter().position(held).unwrap_or_else(|| {
+            self.asked.push(Asked {
+                kind: req.kind.clone(),
+                name: name.into(),
+                ..Default::default()
+            });
+            self.asked.len() - 1
+        });
+        let a = &mut self.asked[i];
+        if !a.boxes.contains(&req.box_name) {
+            a.boxes.push(req.box_name.clone());
+        }
+        a.at = std::mem::take(&mut a.at).max(req.decided.clone());
+    }
 }
 
 /// Fold a request into the manifest, keeping it sorted and duplicate-free.
@@ -1253,17 +1294,16 @@ pub fn merged(mut m: Manifest, req: &Request) -> Manifest {
     if req.kind != "apt" && req.kind != "npm" {
         return m;
     }
-    let list = if req.kind == "npm" {
-        &mut m.npm
-    } else {
-        &mut m.apt
-    };
     for p in &req.packages {
-        if package_is_nameable(&req.kind, p) && !list.contains(p) {
-            list.push(p.clone());
+        if !package_is_nameable(&req.kind, p) {
+            continue;
         }
+        if !m.list(&req.kind).contains(p) {
+            m.list(&req.kind).push(p.clone());
+        }
+        m.note(req, p);
     }
-    list.sort();
+    m.list(&req.kind).sort();
     m
 }
 
@@ -1314,6 +1354,111 @@ pub fn approved_packages() -> (Vec<String>, Vec<String>) {
             .collect()
     };
     (keep("apt", m.apt), keep("npm", m.npm))
+}
+
+/// The apt packages skein installs for itself, whoever approved them: `builds` and `later` in
+/// `bootstrap.sh`, which hold those of the script `fleet::ensure_substrate` runs. Taking an approval
+/// of one back would change nothing, so the approved list leaves them out.
+const SKEINS_OWN: [&str; 6] = ["build-essential", "curl", "git", "jq", "python3", "tmux"];
+
+/// One package the owner approved, as Settings lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Approved {
+    /// `apt` or `npm`.
+    pub kind: String,
+    pub name: String,
+    /// The boxes that asked for it. Empty for one approved before that was kept, whose request
+    /// went with its box. It is installed for every box, whichever asked.
+    pub boxes: Vec<String>,
+    /// When it was approved, RFC 3339; empty as `boxes` is.
+    pub at: String,
+    /// What apt or npm said when a box start last could not install it; empty while it is installed.
+    pub not_installed: String,
+}
+
+/// **The packages the owner approved, which skein installs again in a rebuilt sandbox**
+/// (SKEIN-2183), less the ones skein needs itself. `Err` when the list cannot be read, so the page
+/// never says there are none.
+pub fn approved() -> Result<Vec<Approved>, String> {
+    let m: Manifest = crate::util::read_json_or_why(&manifest_path())?.unwrap_or_default();
+    let failed = crate::fleet::packages_not_installed();
+    let past = decisions();
+    let names = |kind: &'static str, list: &[String]| -> Vec<(&'static str, String)> {
+        list.iter().map(|p| (kind, p.clone())).collect()
+    };
+    Ok(names("apt", &m.apt)
+        .into_iter()
+        .chain(names("npm", &m.npm))
+        .filter(|(kind, p)| *kind != "apt" || !SKEINS_OWN.contains(&p.as_str()))
+        .map(|(kind, name)| {
+            let kept = m.asked.iter().find(|a| a.kind == kind && a.name == name);
+            let asked = kept.cloned().unwrap_or_else(|| {
+                // Approved before the list kept who asked: the requests themselves say, until their
+                // box is deleted.
+                let mut found = Manifest::default();
+                let of = |r: &&Request| {
+                    r.state == "installed"
+                        && r.remember
+                        && r.kind == kind
+                        && r.packages.contains(&name)
+                };
+                past.iter().filter(of).for_each(|r| found.note(r, &name));
+                found.asked.pop().unwrap_or_default()
+            });
+            Approved {
+                not_installed: failed
+                    .iter()
+                    .find(|f| f.kind == kind && f.name == name)
+                    .map(|f| f.why.clone())
+                    .unwrap_or_default(),
+                kind: kind.into(),
+                name,
+                boxes: asked.boxes,
+                at: asked.at,
+            }
+        })
+        .collect())
+}
+
+/// Every decision skein keeps on a package request, of every box.
+fn decisions() -> Vec<Request> {
+    let root = crate::state::home::substrate_dir(&crate::config::skein_home());
+    crate::outbox::box_dirs(&root)
+        .iter()
+        .flat_map(|name| crate::mailbox::records::<Request>("substrate", name))
+        .collect()
+}
+
+/// **Take back the owner's approval of one package** (SKEIN-2183), so no later start and no rebuilt
+/// sandbox installs it. Nothing is uninstalled: every box shares the one install, and another may be
+/// using it.
+///
+/// Refused while a request for it that will be kept is approved and not installed yet: that install
+/// ends by putting the package back in the list ([`record`]). The requests are read under the
+/// list's lock, so an install that ends meanwhile is seen either there or in the list.
+pub fn forget_approved(kind: &str, name: &str) -> Result<(), String> {
+    crate::state::locks::update_json(&manifest_path(), |m: &mut Manifest| {
+        let coming = |r: &Request| {
+            r.state == "approved"
+                && r.remember
+                && r.kind == kind
+                && r.packages.iter().any(|p| p == name)
+        };
+        if let Some(r) = decisions().into_iter().find(coming) {
+            return Err(format!(
+                "{name} is being installed for {} now. Remove it once that is done.",
+                r.box_name
+            ));
+        }
+        if !matches!(kind, "apt" | "npm") || !m.list(kind).iter().any(|p| p == name) {
+            return Err(format!(
+                "{name} is not in the list of packages you approved."
+            ));
+        }
+        m.list(kind).retain(|p| p != name);
+        m.asked.retain(|a| a.kind != kind || a.name != name);
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -2677,6 +2822,126 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// **A package whose approval the owner takes back is not installed by the next start or a
+    /// rebuilt sandbox, and the others still are** (SKEIN-2183): what each start installs from is
+    /// `approved_packages`, read back here. The list names who asked for each and when, leaves out
+    /// what skein needs itself, and says which could not be installed.
+    ///
+    /// What would make it fail: `forget_approved` leaving the name in the list a start reads;
+    /// `approved` listing jq; `merged` not noting who asked, or `forget_approved` keeping the note,
+    /// so an approval given again names the box of the one taken back.
+    #[test]
+    fn a_package_taken_back_is_not_installed_again() {
+        let (_g, home, _env, _crossing, _installs) = counting_installs("0");
+        let ask = |id: &str, kind: &str, packages: &[&str]| Request {
+            id: id.into(),
+            ..req(kind, packages)
+        };
+        for (n, r) in [
+            ask("20261228-110000-1", "apt", &["figlet", "jq"]),
+            ask("20261228-110000-2", "apt", &["libnss3"]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            decided(r, true, true).expect("decided");
+            install("skein-fleet", "web-main", &r.id).unwrap_or_else(|e| panic!("{n}: {e}"));
+        }
+        std::fs::write(
+            crate::state::home::substrate_failed(&home),
+            r#"[{"kind":"apt","name":"libnss3","why":"E: Unable to locate package libnss3"}]"#,
+        )
+        .unwrap();
+        let listed = approved().expect("read");
+        let seen: Vec<_> = listed
+            .iter()
+            .map(|a| (a.name.as_str(), a.boxes.join(" "), a.not_installed.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("figlet", "web-main".to_string(), ""),
+                (
+                    "libnss3",
+                    "web-main".to_string(),
+                    "E: Unable to locate package libnss3"
+                ),
+            ]
+        );
+        assert_eq!(
+            Some(&listed[0].at),
+            decision("web-main", "20261228-110000-1")
+                .map(|d| d.decided)
+                .as_ref()
+        );
+
+        forget_approved("apt", "figlet").expect("removed");
+        assert_eq!(approved_packages().0, ["jq", "libnss3"]);
+        let why = forget_approved("apt", "figlet").expect_err("removed twice");
+        assert_eq!(why, "figlet is not in the list of packages you approved.");
+
+        let again = Request {
+            box_name: "web-two".into(),
+            ..ask("20261228-110000-3", "apt", &["figlet"])
+        };
+        record(&again).unwrap();
+        let back = approved().unwrap();
+        assert_eq!(back[0].boxes, ["web-two"], "{back:?}");
+    }
+
+    /// **A package approved and not installed yet cannot be taken back until it is** (SKEIN-2183):
+    /// its install would put it in the list again after the page said it was gone.
+    ///
+    /// What would make it fail: `forget_approved` not reading the requests: the package is removed,
+    /// and is in the list once the second request's install ends.
+    #[test]
+    fn a_package_being_installed_is_not_taken_back() {
+        let (_g, _home, _env, _crossing, _installs) = counting_installs("0");
+        for id in ["20261228-120000-1", "20261228-120000-2"] {
+            let r = Request {
+                id: id.into(),
+                ..req("apt", &["figlet"])
+            };
+            // Decided one after the other, so the second is not answered with the first.
+            decided(&r, true, true).expect("decided");
+            if id.ends_with('1') {
+                install("skein-fleet", "web-main", id).expect("installed");
+            }
+        }
+        let why = forget_approved("apt", "figlet").expect_err("removed while it was installed");
+        assert_eq!(
+            why,
+            "figlet is being installed for web-main now. Remove it once that is done."
+        );
+        install("skein-fleet", "web-main", "20261228-120000-2").expect("installed");
+        forget_approved("apt", "figlet").expect("removed");
+        assert!(approved_packages().0.is_empty());
+    }
+
+    /// **A list approved before it kept who asked says so from the requests, and one that cannot be
+    /// read is an error, never an empty list** (SKEIN-2183).
+    ///
+    /// What would make it fail: `approved` not reading the past decisions (no box is named), or
+    /// reading the list by [`manifest`] (it answers no packages).
+    #[test]
+    fn an_older_list_names_who_asked_and_an_unreadable_one_is_an_error() {
+        let (_g, _home, _env, _crossing, _installs) = counting_installs("0");
+        let r = Request {
+            id: "20261228-130000-1".into(),
+            ..req("apt", &["figlet"])
+        };
+        decided(&r, true, true).expect("decided");
+        install("skein-fleet", "web-main", &r.id).expect("installed");
+        std::fs::write(manifest_path(), r#"{"apt":["figlet","libold1"],"npm":[]}"#).unwrap();
+        let listed = approved().expect("read");
+        let boxes: Vec<_> = listed.iter().map(|a| a.boxes.join(" ")).collect();
+        assert_eq!(boxes, ["web-main", ""]);
+
+        std::fs::write(manifest_path(), "{").unwrap();
+        let why = approved().expect_err("an unreadable list was said to be empty");
+        assert!(why.contains("substrate.json"), "{why}");
     }
 
     /// **One approval is not how a fleet forgets the packages it already approved** (SKEIN-359).

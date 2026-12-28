@@ -567,6 +567,8 @@ fn routes() -> Router {
         )
         .route("/api/machine/doorstep", get(api_machine_doorstep))
         .route("/api/fleet/substrate", get(api_substrate))
+        .route("/api/fleet/packages", get(api_packages))
+        .route("/api/fleet/packages/remove", post(api_package_remove))
         .route("/api/fleet/browsers", get(api_browsers))
         .route("/api/fleet/versions", get(api_versions))
         // Every unattended loop on the reconciler registry, with its last run and result.

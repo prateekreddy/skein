@@ -249,6 +249,10 @@ const BROWSER_SUITES: &[&str] = &[
     // a refused browser limit said, Apply waiting for a save on its way, the plugin switch's own
     // sentence, and a reload that comes back to the page (SKEIN-1729).
     "next-fleetset",
+    // Settings → System packages: each approved package with who asked, when and whether it is
+    // installed, Remove asked in the row and then gone from the list on disk, and a list that
+    // cannot be read said (SKEIN-2183).
+    "next-packages",
     // Settings → Other machines at /next, with two servers: the switch turned on, its line pasted on
     // the other, both listed with which way works, the switch off and what stops (SKEIN-2087); and
     // Forget asked in the page, kept, then done, with the record and secret gone from disk
