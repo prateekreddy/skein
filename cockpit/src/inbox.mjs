@@ -266,20 +266,21 @@ export function inboxIsNew(item, at, since) {
 }
 
 // What the line at the foot of the Inbox says once something was sent: where it went, the words or
-// the answer, and for words when the box reads them. `box` is the box's row and `limited` whether a
-// Claude limit is used up, which holds a message until it resets (`fullest`, src/plugin/hooks/limit.ts).
-export function inboxSentSays(name, said, { words = false, box = null, posted = "", limited = false } = {}) {
+// the answer, and for words when the box reads them. `box` is the box's row and `resets` when a
+// used-up Claude limit resets, which holds a message until then (`fullest`, src/plugin/hooks/limit.ts),
+// or "" while none is used up.
+export function inboxSentSays(name, said, { words = false, box = null, posted = "", resets = "" } = {}) {
   const line = inboxPlain(said);
   const what = line.length > 140 ? `${line.slice(0, 139)}…` : line;
-  return { to: `Sent to ${name}:`, what, when: words ? inboxReadWhen(box, limited) : posted ? `Posted on ${posted}.` : "" };
+  return { to: `Sent to ${name}:`, what, when: words ? inboxReadWhen(box, resets) : posted ? `Posted on ${posted}.` : "" };
 }
-function inboxReadWhen(box, limited) {
+function inboxReadWhen(box, resets) {
   const state = (box && box.state) || "";
   if (["needs-input", "error", "not-started"].includes(state)) return "It reads this once it goes on.";
   if (state === "waiting") {
     // A session started before the last update reads its messages, but is not woken by one.
     if ((box.stale || []).some(k => k === "kit" || k === "launcher")) return "It reads this with your next message in its terminal: it started before the last update.";
-    return limited ? "It reads this once your Claude limit resets." : "It reads this within a few seconds.";
+    return resets ? `It reads this when your Claude limit resets, at ${resets}.` : "It reads this within a few seconds.";
   }
   if (["working", "compacting", "live", "running"].includes(state)) return "It reads this when its turn ends.";
   if (state === "not-reporting") return "It has stopped reporting, so it may not read this until it is restarted.";

@@ -66,6 +66,10 @@
 //   taken by `mailbox.sh wake`, which prints it and then marks `seenBy`, all under the mailbox lock
 //   that `inbox` and `stop-check` take mail under, so whichever runs first has it and the others find
 //   it seen, and a session that ends before the script has printed it leaves it unread (SKEIN-2092); that mark lives in the message itself, so a reload finds it too.
+// * **What a used-up limit holds is said** (SKEIN-2191). After each look, `tellHeld` counts what the
+//   limit is holding, takes and marks none of it, and gives the count to the attention signal, for the
+//   cockpit to show: whose each message is and until when, never its words. CI is not in it: while
+//   held it is not asked about, so whether a result waits is not known.
 // * **One writer per box.** Only the box's interactive session wakes, as only it writes the
 //   attention signal (attention.ts, "One writer"): a `claude -p` inside the box loads this plugin
 //   too and must not start turns of its own. One poller per session, on the clock, and one look at
@@ -77,7 +81,17 @@
 import type { EngineInterface, SessionStartInput, Timer, TurnCompleteInput, TurnStartInput } from 'claude-code'
 
 import { finished as ciFinished, onStart as ciStart, onTurnComplete as ciTurnComplete, onTurnStart as ciTurnStart } from './ci'
-import { PACE_PERCENT, fullest, isFresh, onTurnComplete as limitTurnComplete, onTurnStart as limitTurnStart, reset as limitReset } from './limit'
+import {
+  PACE_PERCENT,
+  freshUntil,
+  fullest,
+  isFresh,
+  onTurnComplete as limitTurnComplete,
+  onTurnStart as limitTurnStart,
+  reset as limitReset,
+  spentUntil,
+} from './limit'
+import { onHeldMail } from './attention'
 
 type Engine = EngineInterface
 
@@ -93,6 +107,9 @@ export const WOKEN_KEY = 'wake.woken'
  * turn-boundary hooks will find these marked and say nothing, so this is the only copy (SKEIN-1551).
  */
 export const UNTOLD_KEY = 'wake.untold'
+
+/** The turn-boundary hooks' record of what they delivered from the owner's inbox, in `$HOME`. */
+const SEEN_FILE = '.skein-mail-seen'
 
 /** The woken-for names kept: far more than one box is ever asked. */
 const KEEP = 200
@@ -123,12 +140,16 @@ export const REWRITTEN_KIND = 'rewritten'
  * has it (SKEIN-2085). */
 export const OWNER_WORDS_KIND = 'message'
 
+/** The most boxes named in what is said to wait; the rest are counted. */
+export const HELD_BOXES = 10
+
 /** The most of one message's body `mailbox.sh wake` gives; it says when it cut one. */
 export const MAIL_CAP = 2048
 
 let poller: Timer | null = null
 let isBusy = false
 let isLooking = false
+let isTelling = false
 // Set at the session's start; a reload keeps the session it was, and `-p` never reloads.
 let isWatched = false
 
@@ -167,7 +188,10 @@ export async function onTurnComplete($: Engine, e: TurnCompleteInput): Promise<v
 function start($: Engine): void {
   if (!isWatched || poller !== null) return
   poller = $.clock.every(POLL_MS, () => {
-    void tick($).catch(() => {})
+    void tick($)
+      .catch(() => {})
+      .then(() => tellHeld($))
+      .catch(() => {})
   })
 }
 
@@ -222,6 +246,42 @@ export async function tick($: Engine): Promise<void> {
 }
 
 /**
+ * Tells the attention signal what a used-up limit holds from this idle box, or that it holds nothing.
+ * Apart from the look, which never waits for it, and it takes nothing: when a message is delivered does
+ * not depend on this. The owner's own are held only while the reading is fresh, so they are counted
+ * only then, with when that ends if it is before the reset.
+ */
+async function tellHeld($: Engine): Promise<void> {
+  if (isBusy || isTelling) return
+  isTelling = true
+  try {
+    const until = await spentUntil($)
+    if (until === null) return await onHeldMail($, null)
+    const isHeld = await isFresh($)
+    const own = await undelivered($)
+    const yours = isHeld ? own.filter(m => m.isTheirs).length : 0
+    const skein = own.filter(m => !m.isTheirs).length
+    const by = new Map<string, number>()
+    for (const name of await senders($)) by.set(name, (by.get(name) ?? 0) + 1)
+    const boxes = [...by].map(([name, n]) => ({ name, n }))
+    const others = boxes.splice(HELD_BOXES).reduce((sum, b) => sum + b.n, 0)
+    const isTriedFirst = yours > 0 && (until === '' || freshUntil() < Date.parse(until))
+    const tried = isTriedFirst ? new Date(freshUntil()).toISOString() : ''
+    const isAny = yours + skein + boxes.length > 0
+    await onHeldMail($, isAny ? { until, tried, yours, skein, boxes, others } : null)
+  } finally {
+    isTelling = false
+  }
+}
+
+/** Who sent each unread message in the shared mailbox, as each names itself; none is marked. */
+async function senders($: Engine): Promise<string[]> {
+  const ran = await $.process.run(['bash', `${$.plugin.root}/probe/mailbox.sh`, 'senders'], { timeoutMs: 10_000 })
+
+  return ran.exitCode === 0 ? ran.stdout.split('\n').filter(l => l !== '') : []
+}
+
+/**
  * The notice of a restart to come, or that one was called off (`signals/notice.json`,
  * `state::notice::Told`), recorded as told: an idle session is given one only while something runs in
  * its background. Its record is the command hooks' own (`bin/skein-resources`), so each of them and
@@ -255,44 +315,55 @@ export function timeLeft(secs: number): string {
   return `${Math.round(secs / 60)} minutes`
 }
 
-/**
- * The inbox lines that wake (the head of this file) neither path has delivered, given to `keep` and
- * then marked delivered; given up again (`keep` with none) if they cannot be marked. Kept first, so
- * that an ending between the two tells them twice and never loses them. With `onlyTheirs`, only what
- * the owner answered or wrote: skein's own refusals and notes stay where they are.
- */
-async function ownerAnswers($: Engine, onlyTheirs: boolean, keep: (lines: string[]) => Promise<void>): Promise<void> {
+/** An owner inbox line that wakes: its file's name, what the agent is told, and whether the owner
+ * answered or wrote it, and not skein. */
+type Waiting = { name: string; line: string; isTheirs: boolean }
+
+/** The inbox lines that wake (the head of this file) neither path has delivered; it marks none. */
+async function undelivered($: Engine): Promise<Waiting[]> {
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
   const box = (await $.env.get('SKEIN_BOX')) ?? ''
   const home = (await $.env.get('HOME')) ?? ''
-  if (state === '' || box === '' || home === '') return
+  if (state === '' || box === '' || home === '') return []
 
   const inbox = `${state}/inbox`
   let names: string[]
   try {
     names = (await $.fs.list(inbox)).filter(f => f.kind === 'file' && f.name.endsWith('.json')).map(f => f.name)
   } catch {
-    return
+    return []
   }
   names.sort()
-  const seenFile = `${home}/.skein-mail-seen`
-  const seen = new Set(await lines($, seenFile))
+  const seen = new Set(await lines($, `${home}/${SEEN_FILE}`))
   const woken = new Set(await strings($, WOKEN_KEY))
 
-  const found: { name: string; line: string }[] = []
+  const found: Waiting[] = []
   for (const name of names) {
     if (seen.has(name) || woken.has(name)) continue
     const told = await answer($, `${inbox}/${name}`, box)
-    if (told !== null && (told.isTheirs || !onlyTheirs)) found.push({ name, line: told.line })
+    if (told !== null) found.push({ name, ...told })
   }
+
+  return found
+}
+
+/**
+ * The lines of [`undelivered`], given to `keep` and then marked delivered; given up again (`keep`
+ * with none) if they cannot be marked. Kept first, so that an ending between the two tells them twice
+ * and never loses them. With `onlyTheirs`, only what the owner answered or wrote: skein's own
+ * refusals and notes stay where they are.
+ */
+async function ownerAnswers($: Engine, onlyTheirs: boolean, keep: (lines: string[]) => Promise<void>): Promise<void> {
+  const found = (await undelivered($)).filter(m => m.isTheirs || !onlyTheirs)
   if (found.length === 0) return
 
   // Marked delivered before the prompt is submitted: the woken turn's own UserPromptSubmit runs
   // `mailbox.sh inbox`, which must find it delivered. A mark that cannot be made wakes nothing.
   const ids = found.map(f => f.name)
   await keep(found.map(f => f.line))
+  const seenFile = `${(await $.env.get('HOME')) ?? ''}/${SEEN_FILE}`
   if (!(await markDelivered($, seenFile, ids))) return keep([])
-  await $.store.set(WOKEN_KEY, [...woken, ...ids].slice(-KEEP))
+  await $.store.set(WOKEN_KEY, [...(await strings($, WOKEN_KEY)), ...ids].slice(-KEEP))
 }
 
 /**

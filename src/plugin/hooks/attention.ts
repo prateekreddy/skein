@@ -19,7 +19,7 @@
 // heartbeat. The state alone cannot say the last: a background subagent runs on after the main
 // loop's turn ends, and the state then reads `waiting`. `watchers` is what else the engine held in
 // the background when the main loop last stopped, which does not hold a restart back and which the
-// resumed agent is told of.
+// resumed agent is told of. `mail` is what the wake holds for a used-up limit (`onHeldMail`).
 //
 // One writer: the box's interactive session alone. A `claude -p` run inside the box loads the same
 // plugin, and turn state keyed by box but written by every session is the bug that once wrote
@@ -42,7 +42,7 @@ import type {
   TurnStartInput,
 } from 'claude-code'
 
-import type { SkeinAttention, SkeinAttentionHeart, SkeinAttentionLimit, SkeinAttentionState, SkeinWatcher } from '../types'
+import type { SkeinAttention, SkeinAttentionHeart, SkeinAttentionLimit, SkeinAttentionState, SkeinHeldMail, SkeinWatcher } from '../types'
 import { pluginVersion } from './identity'
 
 /** How often the file is rewritten while nothing happens. The cockpit trusts it for three of these. */
@@ -163,6 +163,7 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     marks: {},
     watchers: [],
     workflows: 0,
+    mail: null,
   }
   await inTurn(async () => {
     await update($, attention, () => started)
@@ -313,6 +314,18 @@ export async function onStop($: EngineInterface, e: ClassicHookInputs['Stop']): 
       ? null
       : { ...was, watchers, workflows },
   )
+}
+
+/**
+ * What a used-up limit holds from the box, as the wake finds it at each look (wake.ts), or null.
+ * Written only when it differs, and never over a turn: a turn's start delivers what waits.
+ */
+export function onHeldMail($: EngineInterface, mail: SkeinHeldMail | null): Promise<void> {
+  return change($, was => {
+    const now = TURN_OVER.includes(was.state) ? mail : null
+
+    return JSON.stringify(was.mail ?? null) === JSON.stringify(now) ? null : { ...was, mail: now }
+  })
 }
 
 /** The session's usage moved: a rate-limit window that crossed a mark is written. */
@@ -470,7 +483,7 @@ function moved(
   state: SkeinAttentionState,
   fields: Partial<Pick<SkeinAttention, 'detail' | 'stop' | 'prompt' | 'asking' | 'asked'>>,
 ): SkeinAttention {
-  return { ...was, ...fields, state, at: '' }
+  return { ...was, ...fields, state, at: '', mail: TURN_OVER.includes(state) ? (was.mail ?? null) : null }
 }
 
 // Applies `fn` to what this session holds and writes the file when it changed anything. Nothing
@@ -526,6 +539,7 @@ async function write($: EngineInterface, held: SkeinAttention, seen: string): Pr
       subagents: await running($, held.workflows),
     },
     watchers: held.watchers,
+    mail: held.mail ?? null,
     // Which heartbeat this is, for whoever finds the file stale: when it was started, by which
     // event, and why if not by the session's start (`unarmed`: this environment had none;
     // `silent`: it had one that stopped). `arms` counts them in this environment. Nothing reads it.

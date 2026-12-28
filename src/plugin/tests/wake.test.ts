@@ -13,7 +13,7 @@
 
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
-import type { MockClock } from 'claude-code/testing'
+import type { Engine, MockClock } from 'claude-code/testing'
 
 const NOW = Date.parse('2026-11-02T12:00:00Z')
 const BOX = 'web-main'
@@ -46,6 +46,10 @@ type Box = {
   onMail: () => void
   /** Run once names have been appended to a delivered record. */
   onMark: () => void
+  /** Where `box-self.sh` says the box's reports are; empty for a session it does not place. */
+  reports: string
+  /** How many times `mod.json` was written. */
+  signals: number
 }
 
 /** An answer as `mailbox::send_answer` and `send_question_answer` write it into an owner inbox: the
@@ -88,9 +92,18 @@ function wakeStandIn(b: Box): string {
   return out.map(l => `${l}\n`).join('')
 }
 
+/** What `mailbox.sh senders` prints, a name each, marking nothing. The script's own is held by
+ * `mailbox_unread_counts_without_marking` in `src/mailbox.rs`. */
+const unreadFrom = (b: Box): string[] =>
+  [...b.files.keys()]
+    .filter(p => p.startsWith(`${MAILBOX}/`))
+    .map(p => JSON.parse(b.files.get(p) ?? '{}') as { from: string; to: string; seenBy: string[] })
+    .filter(m => m.to === BOX && !m.seenBy.includes(BOX))
+    .map(m => m.from)
+
 /** The engine beneath the plugin. `live`, in place of `store`, is a store the test can read at any moment. */
 function engine(on: On, store: Record<string, unknown> = {}, live?: Record<string, unknown>): Box {
-  const b: Box = { clock: mock.clock(on, { now: NOW }), files: new Map(), submitted: [], listed: [], wakeRuns: 0, refuse: 0, fail: 0, windows: [], onMail: () => {}, onMark: () => {} }
+  const b: Box = { clock: mock.clock(on, { now: NOW }), files: new Map(), submitted: [], listed: [], wakeRuns: 0, refuse: 0, fail: 0, windows: [], onMail: () => {}, onMark: () => {}, reports: '', signals: 0 }
   mock.env(on, { HOME, SKEIN_BOX: BOX, SKEIN_STATE: STATE })
   if (live === undefined) mock.store(on, store)
   else {
@@ -117,6 +130,7 @@ function engine(on: On, store: Record<string, unknown> = {}, live?: Record<strin
   })
   on('fs.write', (_, e) => {
     b.files.set(e.path, e.text)
+    if (e.path === `${b.reports}/mod.json`) b.signals += 1
 
     return { value: undefined }
   })
@@ -135,6 +149,9 @@ function engine(on: On, store: Record<string, unknown> = {}, live?: Record<strin
 
       return { value: { exitCode: 0, stdout: wakeStandIn(b), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    const answers = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (argv[1]?.endsWith('/probe/mailbox.sh') && argv[2] === 'senders') return answers(unreadFrom(b).map(n => `${n}\n`).join(''))
+    if (argv[3] === 'skein-attention' && b.reports !== '') return answers(`${BOX}\n${b.reports}\n`)
     const ok = argv[0] === 'sh' && argv[3] === 'skein-wake'
     if (ok) b.files.set(argv[4] ?? '', (b.files.get(argv[4] ?? '') ?? '') + argv.slice(5).map(id => `${id}\n`).join(''))
     if (ok) b.onMark()
@@ -491,6 +508,85 @@ test('an old reading of a spent limit holds back what boxes and skein say, and n
   await b.clock.advance(TICK)
   expect(b.submitted.length).toBe(3)
   for (const held of ['mail from api-main', 'the rewrite changes nothing', 'refused your question q-2']) expect(b.submitted[2]).toContain(held)
+})
+
+const REPORTS = '/boxes/.skein/reports/web-main'
+const iso = (ms: number) => new Date(ms).toISOString()
+/** What `mod.json` says waits. */
+const heldMail = (b: Box) => (JSON.parse(b.files.get(`${REPORTS}/mod.json`) ?? '{}') as { mail?: unknown }).mail
+/** A box in skein's fleet whose last turn, just over, ended on a window that resets in `resetsIn` ms. */
+async function spent($: Engine, b: Box, resetsIn: number): Promise<void> {
+  b.reports = REPORTS
+  await $.session.start(START)
+  await $.turn.start({ text: 'work', turnId: 't1' })
+  b.windows = [
+    { kind: 'five_hour', percentUsed: 100, resetsAt: iso(NOW + resetsIn) },
+    { kind: 'seven_day', percentUsed: 95, resetsAt: iso(NOW + 4 * 86_400_000) },
+  ]
+  await $.turn.complete({ ...TURN_END, reason: 'error' } as never)
+}
+const wrote = (body: string) => JSON.stringify({ from: 'skein', to: BOX, branch: '', kind: 'message', body })
+
+// SKEIN-2191. What would make it fail: what waits not said, said with a message's words in it, taken or
+// marked by the saying of it, written again while nothing changes, or left up once it is delivered.
+test('what a used-up limit holds is said, by whose it is, until it is delivered', async ($, on) => {
+  const b = engine(on)
+  await spent($, b, 3 * 60_000)
+  expect(heldMail(b)).toBe(null)
+  b.files.set(`${INBOX}/1-skein.json`, wrote('SECRET words'))
+  b.files.set(`${INBOX}/2-skein.json`, owner({ request: 'q-2', queue: 'question', state: 'refused', why: 'too long' }))
+  b.files.set(`${MAILBOX}/1.json`, boxMail('api-auth', 'SECRET mail'))
+  b.files.set(`${MAILBOX}/2.json`, boxMail('api-auth', 'more'))
+
+  await b.clock.advance(TICK)
+  // The reset comes before the reading is old, so the owner's own wait for it too.
+  const held = { until: iso(NOW + 3 * 60_000), tried: '', yours: 1, skein: 1, boxes: [{ name: 'api-auth', n: 2 }], others: 0 }
+  expect(heldMail(b)).toEqual(held)
+  expect(b.files.get(`${REPORTS}/mod.json`)).not.toContain('SECRET')
+  expect([b.submitted.length, b.wakeRuns, b.files.has(SEEN)]).toEqual([0, 0, false])
+
+  // Three looks more are two beats of the file and nothing else.
+  const before = b.signals
+  await b.clock.advance(60_000)
+  expect(b.signals - before).toBe(2)
+  expect(heldMail(b)).toEqual(held)
+
+  await b.clock.advance(2 * 60_000)
+  expect(b.submitted.length).toBe(1)
+  for (const words of ['SECRET words', 'SECRET mail', 'more', 'refused your question q-2']) expect(b.submitted[0]).toContain(words)
+  await b.clock.advance(TICK)
+  expect(heldMail(b)).toBe(null)
+})
+
+// What would make it fail: the owner's own said to wait for a reset days away, when they are taken once
+// the reading is old; or still said to wait after they were.
+test("the owner's own are said to be taken when the reading is old, and what boxes sent goes on waiting", async ($, on) => {
+  const b = engine(on)
+  await spent($, b, 86_400_000)
+  b.files.set(`${INBOX}/1-skein.json`, wrote('go on'))
+  b.files.set(`${MAILBOX}/1.json`, boxMail('api-auth', 'merged'))
+  const until = iso(NOW + 86_400_000)
+
+  await b.clock.advance(TICK)
+  expect(heldMail(b)).toEqual({ until, tried: iso(NOW + 5 * 60_000), yours: 1, skein: 0, boxes: [{ name: 'api-auth', n: 1 }], others: 0 })
+  await b.clock.advance(5 * 60_000)
+  expect(b.submitted).toEqual(['skein: the owner wrote to you from the Inbox: go on'])
+  expect(heldMail(b)).toEqual({ until, tried: '', yours: 0, skein: 0, boxes: [{ name: 'api-auth', n: 1 }], others: 0 })
+})
+
+// What would make it fail: a line left up over a turn someone typed, whose start delivers what waits; a
+// reset the engine gives no time for made up; or a flood of senders written out in full.
+test('a typed prompt ends what is said to wait, and many senders are counted past the first ten', async ($, on) => {
+  const b = engine(on)
+  await spent($, b, 86_400_000)
+  b.windows = [{ kind: 'five_hour', percentUsed: 100 }]
+  for (let n = 10; n < 24; n++) b.files.set(`${MAILBOX}/${n}.json`, boxMail(`box-${n}`, 'hello'))
+
+  await b.clock.advance(TICK)
+  const held = heldMail(b) as { until: string; boxes: unknown[]; others: number }
+  expect([held.until, held.boxes.length, held.others]).toEqual(['', 10, 4])
+  await $.turn.start({ text: 'carry on', turnId: 't2' })
+  expect(heldMail(b)).toBe(null)
 })
 
 // What would make it fail: a refusal of what the box filed left to the next prompt (the agent waits

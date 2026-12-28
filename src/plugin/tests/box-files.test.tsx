@@ -75,6 +75,7 @@ function engine(on: On): Box {
       const file = argv[4] ?? ''
       b.files.set(file, (b.files.get(file) ?? '') + argv.slice(5).map(id => `${id}\n`).join(''))
     } else if (argv[1]?.endsWith('/bin/skein-mcp')) stdout = JSON.stringify({ result: { requests: [] }, said: '' })
+    else if (argv[2] === 'senders') stdout = 'api-auth\n'
     else if (argv.some(a => a.includes('box-self.sh'))) stdout = `${BOX}\n${REPORTS}\n`
 
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -188,6 +189,7 @@ function shape(v: unknown, at: string): string[] {
 // without the sample's, which is what skein's `EngineSignal` is held to.
 test('mod.json: the attention module writes the fields of the sample, and no others', async ($, on) => {
   const b = engine(on)
+  on('session.usage', () => ({ value: { startedAt: NOW, context: {}, rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: '2026-01-01T02:00:00.000Z' }] } as never }))
   await $.session.start(START)
   await $.turn.start({ text: 'fix the flaky board test', turnId: 't1' })
   await $.session.measure({
@@ -201,6 +203,8 @@ test('mod.json: the attention module writes the fields of the sample, and no oth
     stop_hook_active: true,
     background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'the dev server', command: 'npm run dev' }],
   } as never)
+  // The limit is used up by now, and holds a message.
+  await b.clock.advance(15_000)
 
   const wrote = shape(JSON.parse(b.files.get(`${REPORTS}/mod.json`) ?? 'null'), 'mod.json ')
   const sample = shape(BOX_FILES['mod.json'], 'mod.json ')

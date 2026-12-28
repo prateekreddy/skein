@@ -3,7 +3,7 @@
 process.env.TZ = "UTC";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { limAgo, limGauge, limWhen } from "../src/limits.mjs";
+import { limAgo, limAt, limGauge, limHeldSays, limUsedUpTill, limWhen } from "../src/limits.mjs";
 
 // Thursday 2026-12-10 06:00:00 UTC.
 const NOW = Date.UTC(2026, 11, 10, 6, 0, 0) / 1000;
@@ -65,4 +65,38 @@ test("times and ages read as a person would say them", () => {
   assert.equal(limWhen(NOW + 86399, NOW), "05:59");
   assert.equal(limWhen(NOW + 86400, NOW), "Fri");
   assert.deepEqual([30, 600, 7200, 3 * 86400].map(limAgo), ["just now", "10 min ago", "2 h ago", "3 days ago"]);
+});
+
+// What would make it fail: a limit with room called used up, the sooner of two resets given, or a reset
+// in another day with no day.
+test("when a used-up limit resets is the later of the two, with its day when that is not today's", () => {
+  const spent = { ...reading.five_hour, used_percentage: 100 };
+  assert.equal(limUsedUpTill(reading, NOW), "");
+  assert.equal(limUsedUpTill(null, NOW), "");
+  assert.equal(limUsedUpTill({ ...reading, five_hour: spent }, NOW), "09:20");
+  assert.equal(limUsedUpTill({ five_hour: spent, seven_day: { ...reading.seven_day, used_percentage: 100 } }, NOW), "07:00 on Fri");
+  assert.equal(limUsedUpTill({ five_hour: { ...spent, resets_at: NOW - 1 }, seven_day: null }, NOW), "", "it has reset");
+  assert.equal(limAt(NOW + 86400, NOW), "06:00 on Fri");
+});
+
+// SKEIN-2191. What would make it fail: a message counted wrong or laid to another, a time made up where
+// the box gives none, the owner's own said to wait for a reset they are taken before, a line past its
+// reset, or one for a box that does not say.
+test("what waits for a box says how many, until when and whose", () => {
+  const at = secs => new Date((NOW + secs) * 1000).toISOString();
+  const says = more => limHeldSays({ until: at(8 * 3600 + 20 * 60), tried: "", yours: 0, skein: 0, boxes: [], others: 0, ...more }, NOW);
+  const auth = { name: "api-auth", n: 1 };
+  assert.equal(says({ yours: 1, boxes: [auth] }), "2 messages wait until 14:20: yours, and one from api-auth.");
+  assert.equal(says({ yours: 1 }), "1 message waits until 14:20: yours.");
+  assert.equal(says({ yours: 2 }), "2 messages wait until 14:20: yours.");
+  assert.equal(says({ yours: 2, skein: 1, boxes: [auth, { name: "web", n: 3 }], others: 4 }),
+    "11 messages wait until 14:20: 2 of yours, one from api-auth, 3 from web, 4 from other boxes, and one from skein.");
+  assert.equal(says({ others: 1 }), "1 message waits until 14:20: one from another box.");
+  assert.equal(says({ yours: 1, boxes: [auth], until: at(3 * 86400), tried: at(240) }),
+    "2 messages wait until 06:00 on Sun: yours, and one from api-auth. The box tries yours at 06:04, in case the limit is gone by then.");
+  assert.equal(says({ boxes: [auth], until: "" }), "1 message waits until your Claude limit resets: one from api-auth.");
+  assert.equal(says({ yours: 1, until: at(-1) }), "");
+  assert.equal(says({ yours: 1, tried: at(-1) }), "1 message waits until 14:20: yours.", "a try that has passed is not said");
+  assert.equal(says({}), "");
+  assert.equal(limHeldSays(undefined, NOW), "");
 });

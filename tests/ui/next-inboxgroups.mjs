@@ -290,6 +290,34 @@ await check("a box whose session has ended opens with what starts it again, said
   if (said.split("Its session has ended: open the box's terminal to start it again.").length !== 2) throw new Error(said);
 });
 
+console.log("\nheld for a used-up limit");
+// SKEIN-2191. What would make this fail: the sent line without the reset's time; what the box holds not
+// said on its item or on its page, or a name of it read as markup; a line made up for a box that says
+// nothing; or one left up once the box has read them.
+await check("what a used-up limit holds is said with when it resets, on the item and on the box, until it is read", async () => {
+  const at = secs => { const d = new Date((Date.now() + secs * 1000)); return { iso: d.toISOString(), secs: Math.floor(d / 1000), says: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }; };
+  const reset = at(2 * 3600), early = at(4 * MIN);
+  await page.route("**/api/fleet/claude-limits", r => r.fulfill(json({ five_hour: { used_percentage: 100, resets_at: reset.secs, from_box: "web-search", read_at: reset.secs - 7200 }, seven_day: null })));
+  await until(() => page.evaluate(() => !!NX.limits));
+  await row("mobile-push").click();
+  same(await detail.locator(".idfact", { hasText: "Waiting" }).count(), 0, "for a box that says nothing");
+  await page.evaluate(() => openBox("mobile-push"));
+  same(await page.locator("#boxdetail").count(), 0, "on its page");
+  const held = mail => { boxes = boxes.map(b => (b.name === "mobile-push" ? { ...b, held_mail: mail } : b)); return page.evaluate(() => loadBoxes()); };
+  await held({ until: reset.iso, tried: early.iso, yours: 1, skein: 0, boxes: [{ name: "<i>api</i>", n: 1 }], others: 0 });
+  const says = `2 messages wait until ${reset.says}: yours, and one from <i>api</i>. The box tries yours at ${early.says}, in case the limit is gone by then.`;
+  if (!(await until(async () => (await page.locator("#boxdetail").count()) === 1))) throw new Error("the box's page says nothing");
+  same(await page.locator("#boxdetail").innerText(), says, "the box's page");
+  await page.evaluate(() => go("inbox"));
+  await row("mobile-push").click();
+  same(await detail.locator(".idfact", { hasText: "Waiting" }).locator(".v").innerText(), says, "its item");
+  await held(undefined);
+  if (!(await until(async () => (await detail.locator(".idfact", { hasText: "Waiting" }).count()) === 0))) throw new Error("still said once they are read");
+  await page.locator("#inboxreply").fill("Go on");
+  await detail.locator("[data-reply]").click();
+  if (!(await until(async () => (await line()) === `Sent to mobile-push: Go on It reads this when your Claude limit resets, at ${reset.says}. ×`))) throw new Error(await line());
+});
+
 console.log("\nStop");
 // What would make this fail: a working box stopped on the first press, the question without what it
 // costs, Cancel stopping it, or an idle box asked about.

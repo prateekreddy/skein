@@ -135,8 +135,9 @@ export const BOX_BLOCKED = {
 // whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 // A box in `error` or `ended` says its row's headline, which carries the reason and the step, and
 // one held by a dialog on its screen says which and that its Agent tab answers it (`BOX_BLOCKED`).
-// `asked` is whether the Inbox holds something of it that needs you, said of a box that works on.
-export function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false }) {
+// `asked` is whether the Inbox holds something of it that needs you, said of a box that works on, and
+// `held` what a used-up Claude limit keeps waiting for it (`limHeldSays`).
+export function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false, held = "" }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
@@ -152,6 +153,7 @@ export function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = fals
   } else if (box && Object.hasOwn(BOX_BLOCKED, box.blocked_kind || "")) {
     lines.push(BOX_BLOCKED[box.blocked_kind]);
   }
+  if (held) lines.push(held);
   // A running box whose last start or relaunch brought it up and then failed, at provisioning or
   // after (SKEIN-1922): its state is its own, and the row's `failure` and `start` say what it is
   // without. Only the whole box's start runs that step, so Restart is that (`boxRestartPlan`).

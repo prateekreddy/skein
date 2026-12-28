@@ -968,7 +968,7 @@ test("the sent line says where it went, what went, and when a message is read", 
   assert.equal(inboxSentSays("web-one", "Yes", { posted: "SKEIN-1" }).when, "Posted on SKEIN-1.");
   assert.equal(when({ state: "waiting" }), "It reads this within a few seconds.");
   assert.match(when({ state: "waiting", stale: ["kit"] }), /^It reads this with your next message in its terminal/);
-  assert.match(when({ state: "waiting" }, { limited: true }), /limit resets/);
+  assert.equal(when({ state: "waiting" }, { resets: "14:20" }), "It reads this when your Claude limit resets, at 14:20.");
   assert.equal(when({ state: "working" }), "It reads this when its turn ends.");
   assert.match(when({ state: "stale" }), /not running/);
   // A box in no list read so far, or one skein cannot tell about, is not said to be stopped.

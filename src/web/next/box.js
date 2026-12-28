@@ -46,7 +46,8 @@ function renderBoxHead() {
     renderBoxTabs();
     return;
   }
-  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot, asked: inboxAsking(NX.queue).includes(b.name) });
+  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot, asked: inboxAsking(NX.queue).includes(b.name),
+    held: limHeldSays(b.held_mail, Date.now() / 1000) });
   const rs = boxRestartPlan(b, groupOf, loginRestartAlso(b.name, NX.health));
   const mine = boxRestarts.get(name) || null;
   // The header is drawn afresh on every change the fleet reports, so the focus inside it (the

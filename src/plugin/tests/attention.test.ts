@@ -129,6 +129,8 @@ test('an interactive session in a box says it is at the prompt, with the mod\'s 
     // The facts an unattended restart is decided on: nothing runs, nothing is asked.
     turn: { complete: true, asks: 0, subagents: 0 },
     watchers: [],
+    // No used-up limit holds a message.
+    mail: null,
     // Which heartbeat the file beats on: the one this start began.
     heart: { since: '2026-10-30T12:00:00.000Z', by: 'session.start', why: '', arms: 1 },
   })
