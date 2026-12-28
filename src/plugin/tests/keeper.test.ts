@@ -637,6 +637,31 @@ test('the same thing asked of the owner again is the ask that waits, sent if it 
   expect(await retract()).toMatch(/^asked the owner/)
 })
 
+// SKEIN-2184. What would make it fail: `fold` not reading the `withdraw` record: p-1 is listed as
+// waiting, filed again, and the same thing asked again is taken for the ask that waits.
+test('an ask the box took back is listed and filed no more, and can be asked again', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  compactor(on)
+  const ask = (id: string, text: string) => line({ op: 'propose', id, change: 'add', scope: 'repo', text, at: '2026-10-25T00:00:00Z' })
+  w.files.set(
+    OWN_RULES,
+    ask('p-1', 'run clippy before pushing') +
+      ask('p-2', 'keep lanes small') +
+      line({ op: 'withdraw', proposal: 'p-1', at: '2026-10-25T00:01:00Z' }),
+  )
+
+  await start($)
+  expect([...filed(w).keys()]).toEqual(['p-2.json'])
+  const kept = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(kept).toContain('- p-2: ')
+  expect(kept).not.toContain('- p-1: ')
+
+  const again = await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'run clippy before pushing', scope: 'repo' })
+  expect(String(again.result)).toMatch(/^asked the owner/)
+  expect(filed(w).size).toBe(2)
+})
+
 // Watched: with `askDir` ignoring a missing SKEIN_BOX, the ask was filed under `requests//rule`.
 test('outside a box skein launched, an ask is kept in the log and filed nowhere', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })

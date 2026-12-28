@@ -18,7 +18,9 @@
 //     `remember_rule` and `change_rule` tools and `/skein-rule`; `~/.local/state` is the box's own
 //     and outlives a restart (`src/box-session.sh`). `fold` replays the box's first and the
 //     owner's last, as `src/box_rules.rs` does: a rule the owner has touched is the owner's, and
-//     the box changes it only by asking (`propose`), which the owner answers in the cockpit.
+//     the box changes it only by asking (`propose`), which the owner answers in the cockpit. The
+//     box takes a waiting ask back with `skein_withdraw`, which skein-mcp records here as `withdraw`
+//     (SKEIN-2184) and files in the outbox; the owner's answer, when there is one, stands over it.
 //     The owner's record also carries the rules the owner set for the whole repo (scope `repo`)
 //     and for every box in every repo (scope `person`, SKEIN-1525): the host copies them in.
 //   - each ask is also filed where the host reads it without entering the box (SKEIN-1664): a
@@ -457,7 +459,7 @@ export type Ask = {
   scope: string
   reason: string
   /** `refused` when skein would not take the filed ask (SKEIN-1913), so the owner never saw it. */
-  state: 'waiting' | 'accepted' | 'declined' | 'refused'
+  state: 'waiting' | 'accepted' | 'declined' | 'withdrawn' | 'refused'
   /** skein's reason, for a refused ask. */
   why?: string
 }
@@ -499,6 +501,10 @@ export function fold(own: RuleRecord[], owner: RuleRecord[]): Rules {
       rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active', at })
     } else if (r.op === 'propose' && id.startsWith('p-') && asks.every(p => p.id !== id)) {
       asks.push({ id, change: r.change ?? '', ids: r.ids ?? [], text, scope: r.scope === 'repo' || r.scope === 'person' ? r.scope : 'box', reason: r.reason ?? '', state: 'waiting' })
+    } else if (r.op === 'withdraw') {
+      // The owner's records are replayed after this, so an answer stands over it.
+      const ask = asks.find(p => p.id === r.proposal)
+      if (ask !== undefined) ask.state = 'withdrawn'
     }
   }
   for (const r of owner) {

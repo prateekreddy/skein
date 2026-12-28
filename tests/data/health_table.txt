@@ -187,7 +187,7 @@ repairs = unsatisfied: When skein's server last started (at <when>, by pid 1, a 
 ok = false for 13
 == an approved package did not install
 repairs = unsatisfied: When a box last started, skein tried to install the packages you approved, and could not install: figlet from apt (no such package). Boxes start without them.
-    clears: nothing needs restarting: the next box start tries again. To stop skein trying one, take its name out of <dir>/skein/substrate.json
+    clears: nothing needs restarting: the next box start tries again. To stop skein trying one, remove it under Settings, System packages
     costs: a box that needs one of these packages does not have it, and each box start spends time trying it again
     inbox: same words
     doctor: ✗ same words

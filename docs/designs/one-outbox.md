@@ -352,7 +352,7 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
 |---|---|---|---|
 | `question` | `answered`, `dismissed`, `refused` | the same three | `received`, `withdrawn`, `superseded` |
 | `disk` | `approved`, `denied`, `refused` | the same three | `received`, `withdrawn`, `superseded` |
-| `rule` | `approved`, `denied`, `refused` | none | `received` |
+| `rule` | `approved`, `denied`, `refused` | none | `received`, `withdrawn` |
 | `permission` | none | none | every state, and only the plugin reads it |
 | `package` | `granted`, `installed`, `not-installed`, `denied`, `refused` | `installed`, `not-installed`, `denied`, `refused` | `received`, `withdrawn`, `superseded` |
 | `write` | `granted`, `denied`, `refused`, the owner's `revoked` | `granted`, `denied`, `refused` | `received`, `withdrawn`, `superseded`, a `revoked` the box's withdrawal made |
@@ -384,12 +384,15 @@ Why each kind is where it is:
   very ones this is about, would not carry it. Skipping answers older than the session's start
   would leave unwoken the agent whose session was resumed or restarted while it waited, and that
   agent is the one the wake is for; an unread answer is unread whatever its age.
-* **A rule ask cannot be withdrawn.** skein refuses the withdrawal in the `withdraw` queue: "a rule
-  ask cannot be taken back" (`box_rules::judge`). The ask is a `propose` record in the box's own
-  log too, and nothing in that log takes one back: only the owner's accept or decline ends it, in
-  `box_rules::fold` and in the keeper's copy of it. The keeper folds that log
-  and lists the ask after every compaction as not yet answered. A withdrawal skein took would clear
-  the Inbox's card and the Rules tab's while the keeper went on showing the ask as waiting.
+* **A rule ask is withdrawn in two places** (SKEIN-2184). The ask is a `propose` record in the
+  box's own log as well as an envelope, and the keeper lists the box's asks from that log. So
+  `skein_withdraw` appends `{"op": "withdraw", "proposal": <id>}` to the log and then files the
+  `withdraw` envelope. `box_rules::fold` and the keeper's copy of it both read the record as ending
+  a waiting ask, and replay the owner's records after it, so an answer stands over it. The envelope
+  clears the Inbox's card and the Rules tab's. An ask the owner answered is not taken back:
+  `box_rules::judge` refuses the withdrawal, naming the answer. The answer is written under the
+  lock withdrawals are copied under, so of the two the first wins (§4). A plugin from before this
+  refuses the withdrawal itself and writes no record, and skips one it finds in the log.
 * **A rule ask's answers are mail and wake nothing.** The agent does not wait on one:
   `remember_rule` and `change_rule` return at once, saying the rule stands as it is until the owner
   accepts. Mail tells the agent of the owner's answer, and `skein_requests` lists the ask with it.
@@ -547,9 +550,9 @@ every other kind's envelope uncopied for the next full pass (`outbox::Take::NotM
 files through `hooks/outbox.ts`, which renames an envelope into place whole. A prompt the owner
 answered here needs no withdrawal, so the plugin files one only when the call returns or the turn
 ends first, and a session's start withdraws what an earlier session left unsettled. A withdrawal
-of a rule ask is refused: nothing in a box's log takes an ask back. The inbox answers are
+of a rule ask was refused until SKEIN-2184 (§2.7). The inbox answers are
 `permission` `received | granted | denied | withdrawn | refused` and `rule`
-`received | approved | denied | refused`; the box's `mailbox.sh` does not hand a prompt's answer
+`received | approved | denied | withdrawn | refused`; the box's `mailbox.sh` does not hand a prompt's answer
 to the agent, since the plugin reads it where it waits. A running box started before this slice
 keeps its plugin and its binds: `permask::carry_old_prompts` files each prompt it finds in the old
 drop-box into the outbox, leaves the old file for the old plugin to wait on, and files the

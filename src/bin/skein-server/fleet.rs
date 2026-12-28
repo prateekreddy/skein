@@ -22,6 +22,30 @@ pub(super) async fn api_substrate() -> Answer<Vec<skein::substrate::Request>> {
     blocking(skein::substrate::fleet_requests).await.map(Json)
 }
 
+/// The packages the owner approved, for Settings, System packages (SKEIN-2183).
+pub(super) async fn api_packages() -> Answer<Vec<skein::substrate::Approved>> {
+    answered(failed, skein::substrate::approved).await
+}
+
+/// One approved package, as the page names it.
+#[derive(serde::Deserialize)]
+pub(super) struct PackageReq {
+    kind: String,
+    name: String,
+}
+
+/// Take back the approval of one package. In a body, since an npm name can hold a slash. Answers
+/// the list as it then is.
+pub(super) async fn api_package_remove(
+    Json(p): Json<PackageReq>,
+) -> Answer<Vec<skein::substrate::Approved>> {
+    answered(conflict, move || {
+        skein::substrate::forget_approved(&p.kind, &p.name)?;
+        skein::substrate::approved()
+    })
+    .await
+}
+
 /// The fleet's shared Playwright browsers: each entry's size, the boxes that link it, and whether
 /// requests are waiting for room (SKEIN-1341).
 pub(super) async fn api_browsers() -> Answer<skein::fleet::browsers::StoreView> {

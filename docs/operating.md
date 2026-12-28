@@ -497,7 +497,10 @@ cockpit's Inbox lists it, and the fleet's owner approves or denies it there. **A
 `~/.skein/substrate.json` on the **host** so a rebuilt sandbox reinstalls it; **Approve once**
 installs it now without recording it. A recorded package that cannot be installed when a box starts
 does not stop the others or the box: the health report names it and says what apt or npm said, and
-the next box start tries it again. Identical asks collapse into one
+the next box start tries it again. **Settings, System packages** lists what is recorded: which boxes
+asked, when you approved it, and whether it is installed. **Remove** there takes the approval back.
+It uninstalls nothing, since every box shares the one install: the package stays until the sandbox
+is made again, and is not installed after that unless you approve it again. Identical asks collapse into one
 decision however many boxes make them, or however often an agent retries.
 
 This is a chokepoint and an audit trail, not a security boundary: what is approved is installed for
