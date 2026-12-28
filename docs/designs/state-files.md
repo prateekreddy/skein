@@ -91,6 +91,7 @@ path. A path with no row stays and the move's report names it.
 | `home/update.log` | - | stays | - | - |
 | `home/update.done` | - | stays | - | - |
 | `home/update.run` | - | stays | - | - |
+| `home/released.json` | - | stays | - | - |
 | `home/fleet-kit` | - | stays | - | - |
 | `home/moves` | - | stays | - | - |
 | `home/.skein-unsealed` | - | stays | - | - |
@@ -158,6 +159,7 @@ which takes the lock beside the file.
 | `disk-announced.json` | `Said` | `announce` |
 | `usage.json`, `usage-digests.json` | `Stored`; a `DigestHeader`, then a `FileDigest` a line | `usage` |
 | `update.log`, `update.done`, `update.run` | text | `update` |
+| `released.json` | `Kept` | `update` |
 | `first-tasks/<name>` | text | `sandbox` |
 | `server.log` | text | skein-server; `fleet::server` and the health page read it |
 | `gitconfig` | git's own configuration | `gitgate::mint`, `repos`, `fleet::declared`, skein-server's settings |

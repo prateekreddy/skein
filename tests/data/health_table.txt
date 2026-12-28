@@ -26,6 +26,8 @@ agent_trust = satisfied: no box is waiting at Claude Code's folder-trust questio
     doctor: ✓ same words
 agent_login = satisfied: no box is waiting at Claude Code's sign-in screen
     doctor: ✓ same words
+security_updates = satisfied: skein installs none here: this sandbox is not made from skein's own image
+    doctor: ✓ same words
 ok = true for 13
 == git is not installed
 git = satisfied: available
