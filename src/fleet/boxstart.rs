@@ -3077,6 +3077,8 @@ mod tests {
         // Three containers: one made in `web-main`, one of a box named as the nested box is, and an
         // unlabelled one compose started in `web-main`'s checkout.
         let stub = r#"#!/bin/sh
+# None of them has a volume.
+case "$*" in *.Mounts*) exit ;; esac
 case "$1 $2" in
   "container inspect")
     for c in "$@"; do

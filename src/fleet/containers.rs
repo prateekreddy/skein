@@ -1167,7 +1167,9 @@ mod tests {
     }
 
     /// A fake docker daemon and CLI in one, for the shim to stand in front of. What the daemon holds
-    /// is `state/containers`, one line per container: `name|label|working_dir|project|state`. Every call
+    /// is `state/containers`, one line per container: `name|label|working_dir|project|state`, and
+    /// `state/volumes`, `state/networks` and `state/images`, one line each: `name|label|project`, with
+    /// `state/uses` saying which container uses which (`container|name`). Every call
     /// that reaches it is a line of `state/log`, so a refusal is told from a pass by what is NOT
     /// there.
     ///
@@ -1184,6 +1186,64 @@ printf '%s\n' "$*" >>"$state/log"
 while :; do
   case "$1" in -H | --host | -c | --context) shift 2 ;; -*) shift ;; *) break ;; esac
 done
+touch "$state/volumes" "$state/networks" "$state/images" "$state/uses"
+# What is after `--format`, thrown away, and the names into `$names`.
+names_of() {
+  names=''
+  while [ $# -gt 0 ]; do
+    case "$1" in --format | --label) shift 2 ;; -*) shift ;; *) names="$names $1"; shift ;; esac
+  done
+}
+# `<verb> <args>` on the lines of `$state/$1`: a volume, a network or an image.
+thing() {
+  file=$state/$1
+  verb=$2
+  shift 2
+  case "$verb" in
+    inspect)
+      rc=0
+      names_of "$@"
+      # One that is there and is not said in the form asked for.
+      case "$*" in --format*\ unsaid) return 1 ;; esac
+      for n in $names; do
+        line=$(grep "^$n|" "$file") || { rc=1; continue; }
+        case "$file" in
+          */images) printf 'id-%s\n' "$n" ;;
+          */volumes) printf 'made-%s\n' "$line" | cut -d'|' -f1,2 ;;
+          *) printf '%s\n' "$line" | cut -d'|' -f1,2 ;;
+        esac
+      done
+      return "$rc"
+      ;;
+    create)
+      label=''
+      proj=''
+      for a in "$@"; do
+        case "$a" in
+          skein.box=*) label=${a#*=} ;;
+          com.docker.compose.project=*) proj=${a#*=} ;;
+        esac
+      done
+      names_of "$@"
+      for n in $names; do
+        grep -q "^$n|" "$file" || printf '%s|%s|%s\n' "$n" "$label" "$proj" >>"$file"
+      done
+      ;;
+    ls)
+      for a in "$@"; do case "$a" in label=*project=*) proj=${a##*=} ;; esac; done
+      grep "|$proj\$" "$file" | cut -d'|' -f1
+      ;;
+    rm | remove)
+      names_of "$@"
+      for n in $names; do
+        grep -v "^$n|" "$file" >"$state/kept"
+        cat "$state/kept" >"$file"
+      done
+      ;;
+    *) not_told ;;
+  esac
+  return 0
+}
 drop() { grep -v "$1" "$state/containers" >"$state/kept"; cat "$state/kept" >"$state/containers"; }
 # Set the last field of the lines matching $1 to $2.
 mark() {
@@ -1191,11 +1251,32 @@ mark() {
   cat "$state/kept" >"$state/containers"
 }
 case "$1" in
+  volume | network | image)
+    if [ "$2" != prune ]; then
+      kind=$1
+      shift
+      thing "${kind}s" "$@"
+      exit
+    fi
+    ;;
+  rmi) shift; thing images rm "$@"; exit ;;
+  pull | build | tag) for a in "$@"; do :; done; [ "$1" = build ] && a=$3; thing images create "$a"; exit ;;
+esac
+case "$1" in
   container) shift ;;
 esac
 case "$1" in
   inspect)
     shift
+    case "$*" in *.Mounts*)
+      names_of "$@"
+      for n in $names; do
+        for v in $(grep "^$n|" "$state/uses" | cut -d'|' -f2); do
+          grep -q "^$v|" "$state/volumes" && printf '%s\n' "$v"
+        done
+      done
+      exit 0 ;;
+    esac
     rc=0
     skip=0
     for n in "$@"; do
@@ -1214,7 +1295,18 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         -a | -aq) all=1; shift ;;
-        --filter) want=${2#label=}; shift 2 ;;
+        --filter)
+          case "$2" in
+            label=*) want=${2#label=} ;;
+            *)
+              for c in $(sed -n "s/|${2#*=}\$//p" "$state/uses"); do
+                grep -q "^$c|" "$state/containers" && printf '%s\n' "$c"
+              done
+              exit 0
+              ;;
+          esac
+          shift 2
+          ;;
         *) shift ;;
       esac
     done
@@ -1276,6 +1368,8 @@ case "$1" in
         IFS=$old_ifs
         [ -n "$first" ] || exit 1
         [ "${1-}" = -q ] && exit 0
+        [ "${1-}" = --images ] && { sed -n 's/^    image: //p' "$first"; exit 0; }
+        printf 'name: %s\n' "$proj"
         cat "$first"
         ;;
       ps) grep "|$proj|[a-z]*\$" "$state/containers" | cut -d'|' -f1 ;;
@@ -1349,8 +1443,13 @@ exit 0
 
         /// A container the daemon already holds, as a line of `state/containers`.
         fn holds(&self, line: &str) {
-            let path = self.dir.join("state/containers");
-            let mut all = std::fs::read_to_string(&path).unwrap();
+            self.has("containers", line);
+        }
+
+        /// One more line of `state/<kind>`.
+        fn has(&self, kind: &str, line: &str) {
+            let path = self.dir.join("state").join(kind);
+            let mut all = std::fs::read_to_string(&path).unwrap_or_default();
             all.push_str(line);
             all.push('\n');
             std::fs::write(path, all).unwrap();
@@ -1584,6 +1683,234 @@ exit 0
             String::from_utf8_lossy(&own.stderr)
         );
         assert_eq!(destructive(&fleet.reached()), vec!["rm -f old-db-1"]);
+    }
+
+    /// The calls that change something, of those that reached the daemon.
+    fn changes(fleet: &TwoBoxes) -> Vec<String> {
+        let asks = |w: &str| matches!(w, "inspect" | "ps" | "config" | "ls");
+        let reached = fleet.reached().into_iter();
+        reached.filter(|l| !l.split(' ').any(asks)).collect()
+    }
+
+    /// `docker <args>` in `name` is refused, nothing it would change reaches the daemon, and the
+    /// refusal says `whose` and ends with the line to run once the person agrees.
+    fn refused(fleet: &TwoBoxes, name: &str, args: &[&str], whose: &[&str]) {
+        let out = fleet.docker(name, ".", &[], args);
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let line = args.join(" ");
+        assert!(!out.status.success(), "{name} was let run `docker {line}`");
+        for whose in whose {
+            assert!(said.contains(whose), "`docker {line}` in {name}: {said}");
+        }
+        assert!(
+            said.contains(&format!("\n  SKEIN_DOCKER_ANY_BOX=1 docker {line}\n")),
+            "{said}"
+        );
+        assert_eq!(changes(fleet), Vec::<String>::new(), "`docker {line}`");
+    }
+
+    /// `docker <args>` in `name` runs, says nothing of its own, and reaches the daemon.
+    fn passes(fleet: &TwoBoxes, name: &str, env: &[(&str, &str)], args: &[&str]) {
+        let out = fleet.docker(name, ".", env, args);
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        let line = args.join(" ");
+        assert!(out.status.success(), "`docker {line}` in {name}: {said}");
+        assert_eq!(changes(fleet).last(), Some(&line), "{said}");
+    }
+
+    /// **One box's Docker commands stay off another box's volumes, networks and images**
+    /// (SKEIN-2138), whose data an agent could otherwise delete without knowing whose it was. Each
+    /// is told by its label, or by the containers that use it, and one nobody can be named for is
+    /// refused with that said. So is one docker has and does not describe in the form asked for.
+    ///
+    /// What would make it fail: `volume rm`, `network rm` or `rmi` passed straight through; the
+    /// containers not asked; an object of no known box let go, or refused without saying so; or
+    /// the box's own refused.
+    #[test]
+    fn a_box_cannot_remove_another_boxs_volume_network_or_image() {
+        let fleet = TwoBoxes::new();
+        let (a, b) = (TwoBoxes::A, TwoBoxes::B);
+        fleet.holds("pg|web-a|||exited");
+        for (kind, rm, id) in [
+            ("volumes", &["volume", "rm"][..], ""),
+            ("volumes", &["volume", "remove", "-f"][..], ""),
+            ("networks", &["network", "rm"][..], ""),
+            ("images", &["rmi", "-f"][..], "id-"),
+            ("images", &["image", "rm"][..], "id-"),
+        ] {
+            let with = |names: &[&'static str]| -> Vec<&'static str> {
+                rm.iter().chain(names).copied().collect()
+            };
+            for state in [kind, "uses"] {
+                std::fs::write(fleet.dir.join("state").join(state), "").unwrap();
+            }
+            fleet.has(kind, "used||");
+            fleet.has("uses", &format!("pg|{id}used"));
+            fleet.has(kind, "unsaid||");
+            fleet.has(kind, "stray||");
+            refused(
+                &fleet,
+                b,
+                &with(&["used", "stray", "unsaid"]),
+                &[
+                    &format!("some of these {kind} are not this box's (api-b)"),
+                    "\n  used (box web-a)\n",
+                    "\n  stray (no box: skein cannot tell whose it is)\n",
+                    "\n  unsaid (no box: skein cannot tell whose it is)\n",
+                ],
+            );
+            // Its own, one docker does not know, and another's once the person agreed.
+            passes(&fleet, a, &[], &with(&["used"]));
+            passes(&fleet, b, &[], &with(&["never-was"]));
+            let agreed = [("SKEIN_DOCKER_ANY_BOX", "1")];
+            passes(&fleet, b, &agreed, &with(&["stray"]));
+        }
+    }
+
+    /// **What a box makes says it is that box's, so it removes it with no extra step** and another
+    /// box is told whose it is: a volume or network it creates, a volume `docker run` makes for a
+    /// container, though `--rm` leaves no container behind, and an image it builds, pulls or tags.
+    ///
+    /// What would make it fail: the label missing from any of the ways a volume is made, or put on
+    /// one that was already there; a volume made of a word of the container's own command, or of a
+    /// folder; or an image's name not noted.
+    #[test]
+    fn what_a_box_makes_it_can_remove() {
+        let fleet = TwoBoxes::new();
+        let (a, b) = (TwoBoxes::A, TwoBoxes::B);
+        for args in [
+            &["volume", "create", "made"][..],
+            &["network", "create", "net"][..],
+            &[
+                "run", "--rm", "-v", "cache:/c", "img", "sh", "-v", "word:/x",
+            ][..],
+            &[
+                "run",
+                "-itv",
+                "short:/c",
+                "-e",
+                "X=1",
+                "--volume=long:/l:ro",
+                "img",
+            ][..],
+            &[
+                "run",
+                "--name",
+                "n",
+                "--mount",
+                "type=volume,source=mnt,target=/m",
+                "img",
+            ][..],
+            &[
+                "run",
+                "-v",
+                "/srv:/s",
+                "-v",
+                "./here:/h",
+                "--mount",
+                "type=bind,src=x,dst=/y",
+                "img",
+            ][..],
+            &["run", "--volume-driver", "nfs", "-v", "far:/f", "img"][..],
+        ] {
+            // The stand-in has no `run`, which is after what is judged here.
+            fleet.docker(a, ".", &[], args);
+        }
+        std::fs::remove_file(fleet.dir.join("docker.real.not-told")).unwrap();
+        let held =
+            |kind: &str| std::fs::read_to_string(fleet.dir.join("state").join(kind)).unwrap();
+        assert_eq!(
+            held("volumes"),
+            "made|web-a|\ncache|web-a|\nshort|web-a|\nlong|web-a|\nmnt|web-a|\n"
+        );
+        assert_eq!(held("networks"), "net|web-a|\n");
+        fleet.reached();
+        refused(
+            &fleet,
+            b,
+            &["volume", "rm", "cache"],
+            &["cache (box web-a)"],
+        );
+        refused(&fleet, b, &["network", "rm", "net"], &["net (box web-a)"]);
+        passes(&fleet, a, &[], &["volume", "rm", "made", "cache", "mnt"]);
+        passes(&fleet, a, &[], &["network", "rm", "net"]);
+
+        passes(&fleet, a, &[], &["build", "-t", "built", "."]);
+        passes(&fleet, a, &[], &["pull", "pulled"]);
+        passes(&fleet, a, &[], &["tag", "built", "tagged"]);
+        for image in ["built", "pulled", "tagged"] {
+            refused(&fleet, b, &["rmi", image], &["(no box: skein cannot tell"]);
+            passes(&fleet, a, &[], &["rmi", image]);
+        }
+    }
+
+    /// **`docker compose down -v` removes a box's own stack with its data, and not another's**: also
+    /// after a plain `down`, which leaves no container to tell whose the volume is, and for a volume
+    /// made before skein labelled them. Two checkouts of one repo have the same project name, so the
+    /// second `down -v` here is a slip a box can make.
+    ///
+    /// What would make it fail: the volume not labelled at `up`; made without compose's own labels,
+    /// so compose warns of it; `down -v` judged only by its containers; or a volume not noted
+    /// before its last container goes.
+    #[test]
+    fn compose_down_with_volumes_keeps_to_the_boxs_own_data() {
+        let (a, b) = (TwoBoxes::A, TwoBoxes::B);
+        let fleet = TwoBoxes::new();
+        let file = "services:\n  db:\n    image: postgres\nvolumes:\n  data:\n    name: stack_data\n  \
+                    old:\n    name: stack_old\n  far:\n    name: far\n    external: true\n  tuned:\n    \
+                    name: tuned\n    driver_opts:\n      type: nfs\n";
+        fleet.write("fleet/web-a/tree/compose.yaml", file);
+        let at = fleet.dir.join("fleet/web-a/tree/compose.yaml");
+        let compose = |rest: &[&'static str]| -> Vec<String> {
+            let named = ["compose", "-f", at.to_str().unwrap(), "-p", "stack"];
+            named.iter().chain(rest).map(|s| s.to_string()).collect()
+        };
+        let run = |name: &str, rest: &[&'static str]| {
+            let args = compose(rest);
+            fleet.docker(
+                name,
+                ".",
+                &[],
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        };
+        // One from before, which only its container tells of, and one of nobody's outside the project.
+        fleet.has("volumes", "stack_old||stack");
+        fleet.has("volumes", "far||");
+        fleet.has("uses", "stack-db-1|stack_old");
+        let up = run(a, &["up", "-d"]);
+        assert!(up.status.success() && up.stderr.is_empty(), "{up:?}");
+        let made: Vec<String> = changes(&fleet);
+        assert_eq!(
+            made[0],
+            "volume create --label skein.box=web-a --label com.docker.compose.project=stack \
+             --label com.docker.compose.volume=data stack_data"
+        );
+        assert_eq!(made.len(), 2, "more than one volume was made: {made:?}");
+
+        let down = run(a, &["down"]);
+        assert!(down.status.success(), "{down:?}");
+        fleet.reached();
+        assert_eq!(fleet.labels().len(), 0, "the containers are gone");
+
+        let args = compose(&["down", "-v"]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        refused(
+            &fleet,
+            b,
+            &args,
+            &["stack_data (box web-a)", "stack_old (no box"],
+        );
+        refused(
+            &fleet,
+            b,
+            &["compose", "-p", "stack", "down", "--volumes"],
+            &["stack_data (box web-a)"],
+        );
+        passes(&fleet, a, &[], &args);
+        passes(&fleet, a, &[], &["volume", "rm", "stack_old", "stack_data"]);
+        // The external one was never the stack's.
+        refused(&fleet, a, &["volume", "rm", "far"], &["far (no box"]);
     }
 
     /// **A prune reaches every box, so it asks first** (SKEIN-1520 (c)). Refused unless the caller
