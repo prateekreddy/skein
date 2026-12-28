@@ -18,20 +18,10 @@ Use GitHub's private vulnerability reporting: the **Security** tab of this repos
 **Report a vulnerability**. It opens a private advisory that only the maintainer can see, it needs
 no key exchange and no mailbox, and it becomes the record and eventually the published advisory.
 
-> **[OWNER DECISION — placeholder, do not publish as-is]**
->
-> Two things in this file need the maintainer's answer before this repository goes public:
->
-> 1. **A fallback contact**, or a deliberate decision to have none. GitHub advisories require the
->    reporter to have a GitHub account; some researchers will not. If there is to be an address
->    here, the maintainer chooses it — no address has been invented for this file.
-> 2. **The response times below are placeholders** and commit nobody to anything until the
->    maintainer replaces or removes them.
-
 ### What to send
 
-The more of this you have, the faster it gets fixed — but send it before you have all of it rather
-than sitting on it:
+The more of this you have, the easier it is to look into, but send it before you have all of it
+rather than sitting on it:
 
 * what the boundary was that you crossed, in one sentence;
 * the smallest reproduction you have, and which side you ran it from — inside a box, from the
@@ -43,18 +33,10 @@ than sitting on it:
 
 ### What to expect
 
-> **[PLACEHOLDER — awaiting the maintainer's decision. These numbers are a proposal, not a
-> promise.]**
->
-> * an acknowledgement within **3 working days**;
-> * an assessment — in scope or not, and how severe — within **10 working days**;
-> * a fix, or a written plan with dates, within **90 days** of the assessment;
-> * credit in the advisory under whatever name you choose, unless you ask us not to.
-
-skein is maintained by one person. That is the reason to say what you can expect rather than let
-you guess, and the reason not to promise a 24-hour turnaround that would not be kept.
-
-Please give the fix a chance to ship before publishing. There is no bug bounty.
+Nothing is promised: no answer, no fix, and no date for either. skein is provided "as is", without
+warranty of any kind, as its licences ([MIT](LICENSE-MIT) and [Apache 2.0](LICENSE-APACHE)) say, and
+running it is at your own risk.
+Reports are read and are welcome. There is no bug bounty.
 
 ## What counts as a vulnerability
 
@@ -217,12 +199,9 @@ Not because they do not matter, but because they are the product rather than a d
 * **Missing hardening with no demonstrated path to impact** — a header that could be stricter, an
   algorithm that could be newer. Show what it lets somebody do.
 
-If you are unsure which side of the line something falls on, report it. Sorting that out is our
-job, not yours.
+If you are unsure which side of the line something falls on, report it privately all the same.
 
-## What we will do
+## How a fix is made
 
-Fixes land with a test that fails without them, because this project does not accept a fix on the
-argument that it looks right — see [`CONTRIBUTING.md`](CONTRIBUTING.md) on proving a test can fail.
-Where a fix changes what a box may reach, the design documents change with it, and the advisory
-says so.
+A fix lands with a test that fails without it: see [`CONTRIBUTING.md`](CONTRIBUTING.md) on proving
+a test can fail. Where a fix changes what a box may reach, the design documents change with it.
