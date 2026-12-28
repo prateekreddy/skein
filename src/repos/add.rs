@@ -561,7 +561,8 @@ mod tests {
     }
 
     /// **A repo refused for want of an id, or for a kept mirror git would not repoint, says what to
-    /// do next, in full** (SKEIN-752): the address, the dialog's Name in skein, or `--id`; and the repoint is the command that failed, run by hand.
+    /// do next, in full** (SKEIN-752): the address, the dialog's Name in skein, or `--id`; and
+    /// the repoint is the command that failed, run by hand.
     /// What would make it fail: either sentence going back to "could not derive a repo id — pass
     /// one explicitly" or to no step at all, or `add_repo` refusing an address with no last part
     /// with any other words, or after writing anything.

@@ -9,5 +9,5 @@ export function keptAddress(text) {
   const host = "(?:localhost|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+)";
   const plain = new RegExp(`^(?:https?|git)://${host}(?::\\d{0,5})?(?:/[^\\s?#]*)?$`, "i");
   const ssh = new RegExp(`^(?:ssh://(?:[\\w.-]+@)?${host}(?::\\d{0,5})?(?:/[^\\s?#]*)?|git@${host}:[^\\s?#]*)$`, "i");
-  return plain.test(t) || ssh.test(t) ? t : "";
+  return plain.test(t) || ssh.test(t) ? String(text) : "";
 }

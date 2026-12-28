@@ -47,9 +47,8 @@ window.addEventListener("input", e => {
 }, true);
 
 // Fields holding words the page put in them: after a reload, or in place of a field a redraw took
-// away. A browser says `change` only
-// for what was typed since the field got the focus, so leaving one of these, or Enter in it, says it
-// here: a field that saves on change then saves it.
+// away. A browser says `change` only for what was typed since the field got the focus, so leaving one
+// of these, or Enter in it, says it here: a field that saves on change then saves it.
 const TW_BACK = new WeakSet();
 window.addEventListener("change", e => { TW_BACK.delete(e.target); }, true);
 const twSaysChange = e => {
