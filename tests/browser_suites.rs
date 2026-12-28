@@ -199,7 +199,7 @@ const BROWSER_SUITES: &[&str] = &[
     // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog
-    // listing an identity's repos, adding one, and carrying on after a failed clone without making
+    // listing an identity's repos, each by its whole name at 390 px, adding one, and carrying on after a failed clone without making
     // the repository twice (SKEIN-1604, SKEIN-1603); and a repo that lives only on this machine
     // added through the real route: its master copy's guards, the same name refused in the route's
     // words, a one-time copy the server records, and two adds in a row each sent once (SKEIN-1674,
