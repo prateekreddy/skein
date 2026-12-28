@@ -997,8 +997,8 @@ depends_on = ["boxfile"]
 # and `SKEIN_SOURCE_REF` resolve to, and `build_script_for_update` — which is `bootstrap.sh` itself
 # rather than a second copy of it, so an upgrade cannot drift from an install. `github` for the one
 # API call. `health` for `BUILD_REVISION`, the stamp `build.rs` puts in the binary. `config` for
-# `skein_home`, where the log goes. Not `place`: which sandbox to build in is named by the caller,
-# so this module never has to ask where it is.
+# `skein_home`, where the log goes. Which sandbox to build in is named by the caller,
+# so a build never has to ask where it is.
 #
 # **No `gitgate`, and that is the point of the token being a parameter.** The credential belongs to
 # whoever already has a policy about credentials — the server — and an `update` that fetched its own
@@ -1011,7 +1011,9 @@ depends_on = ["boxfile"]
 # cockpit's Update pane re-reads then instead of asking every second until it has (SKEIN-1523).
 # `state` for one type: `Available::release` is `state::release::Shown`, what the Update pane is
 # told about skein's own release (SKEIN-1516).
-depends_on = ["config", "fleet", "github", "health", "secret", "state", "stream", "util"]
+# `reconcile` and `place` for the line about a newer release (SKEIN-2187): the loop that asks once a
+# day, and which machine this is, whose record has the command that updates it.
+depends_on = ["config", "fleet", "github", "health", "place", "reconcile", "secret", "state", "stream", "util"]
 
 [current.warden_client]
 # docs/decisions/five-nouns-replace-the-primitives.md calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the

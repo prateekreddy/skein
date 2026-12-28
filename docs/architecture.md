@@ -181,6 +181,7 @@ the pass ends.
 | `unowned` (`fleet::reconcile_unowned`) | what still runs and belongs to no box reported, the empty cgroups of deleted boxes removed |
 | `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
 | `usage`, hourly | the fleet's usage |
+| `releases` (`update::released::watch`), hourly, asking at most once a day | the latest release of skein, for the page's line |
 | `versions`, `rollout-restarts` (`state::versions::reconcile`), `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
 | `restarts` (`fleet::restarts::pass`, carrying out `state::notice::step`), every two seconds | each box of "Restart them all" told, and restarted once it is idle or due, three at a time |
 | `fleet-owner` (`fence::beat`), its own thread, every five seconds | this server still the owner of the volume, or stopped |

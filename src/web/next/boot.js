@@ -191,6 +191,7 @@ const NX_STALE = {
   "/api/repos": () => loadRepos(),
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
+  "/api/update/release": () => loadRelease(),
   "/api/machine/peers": () => fsPeersAgain(),
   "/api/machine/let-in": () => omLetInAgain(),
   "/api/restarts": () => loadRestarts(),
@@ -386,4 +387,5 @@ document.getElementById("addrepobtn").addEventListener("click", () => openAddRep
 loadRepos();
 loadJobs();
 loadRestarts();
+loadRelease();
 follow();

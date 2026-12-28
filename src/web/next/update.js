@@ -29,6 +29,7 @@ const UPD = {
   ask: null,        // the confirmation open in a version row: { act, c, k, e }
   busy: "",         // the version row whose press is in flight
   said: null,       // what the last version press said: { tone, text }
+  released: null,   // the newer release there is, as `updReleased` says it
   oldKey: "",       // the server-new-boxes-old line as last drawn, so a new box list redraws only on a change
 };
 const updShown = () => settingShown("update");
@@ -60,6 +61,17 @@ async function loadUpdate(again) {
   // A build already going when the pane opens (a reload during one, or a second tab): pick it up
   // rather than offering a button that would be refused.
   if (UPD.state && UPD.state.running && !UPD.tail) tailUpdate();
+}
+
+// The line about a newer release (SKEIN-2187): in the pane, and beside Settings and its Update page so
+// that it is seen without opening either. Read once at the start and when the stream says it changed;
+// one that cannot be read says nothing.
+async function loadRelease() {
+  const said = await ask("/api/update/release").catch(() => null);
+  if (!said) return;
+  UPD.released = updReleased(said);
+  for (const id of ["settingsnote", "updatenote"]) document.getElementById(id).textContent = UPD.released ? UPD.released.note : "";
+  drawUpdate();
 }
 
 async function loadVersions() {
@@ -99,6 +111,7 @@ function drawUpdate() {
   const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;
   redraw(updEl, head + `<div class="updbody">`
     + (UPD.error ? `<div class="updnote bad" id="updunread">${esc(`Could not read the update state again: ${UPD.error}. What is below is as it was last read.`)}</div>` : "")
+    + updReleasedHtml()
     + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
     + (fell ? `<div class="updnote warn" id="updfellback"><span id="updfellbackline">${esc(fell.text)}</span>`
       + (fell.why ? `<span class="dim">${esc(fell.why)}</span>` : "") + `</div>` : "")
@@ -130,6 +143,13 @@ function drawUpdate() {
   // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
   const now = updEl.querySelector("#updlog");
   if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;
+}
+
+function updReleasedHtml() {
+  const o = UPD.released;
+  if (!o) return "";
+  return `<div class="updnote warn" id="updreleased"><span id="updreleasedline">${esc(o.text)}</span>`
+    + (o.cmd ? `<pre class="updlog" id="updreleasedcmd">${esc(o.cmd)}</pre><span>${copyButton(o.cmd)}</span><span class="dim">${esc(o.ends)}</span>` : "") + `</div>`;
 }
 
 // Roll back, or Roll forward after one (SKEIN-1877): a button, its confirmation drawn in its place,

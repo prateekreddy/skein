@@ -37,7 +37,8 @@ const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
   SETTING_PAGES.forEach((p, i) => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "navi"; b.dataset.setting = p.key;
-    b.innerHTML = `<span class="t">${esc(p.label)}</span>`;
+    b.innerHTML = `<span class="t">${esc(p.label)}</span>`
+      + (p.key === "update" ? `<span class="dim" id="updatenote" style="font-size:11px"></span>` : "");
     nav.appendChild(b);
     const body = document.createElement("div");
     body.className = "setbody"; body.id = p.body; body.hidden = i > 0;

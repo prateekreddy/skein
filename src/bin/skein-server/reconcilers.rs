@@ -431,6 +431,8 @@ pub(super) fn start_reconcilers() {
         skein::reconcile::start(registry, Unowned),
         skein::reconcile::start(registry, Tokens),
         skein::reconcile::start(registry, DiskAsks),
+        // Which release of skein is the latest, for the page's line (SKEIN-2187).
+        skein::reconcile::start(registry, skein::update::released::watch()),
         // Each box's inbox, given back any answer skein's records hold and it lacks, and each
         // box's outbox, copied as it is filed, each new request answered `received` or `refused`
         // (SKEIN-1517).

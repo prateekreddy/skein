@@ -46,6 +46,8 @@
 //! that comes back after the swap resumes where it stopped, which is the behaviour the reconnect
 //! needs and the one a socket cannot give.
 
+pub mod released;
+
 use crate::fleet::skein_source_path;
 use crate::util::sh_quote;
 use std::time::{Duration, Instant};

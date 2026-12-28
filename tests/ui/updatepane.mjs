@@ -39,6 +39,9 @@ function makeFixture() {
   fs.writeFileSync(path.join(root, "home", "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "home", "config.json"), JSON.stringify({}));
   fs.writeFileSync(path.join(root, "home", "repos.json"), "[]");
+  // GitHub was asked for the latest release just now, so the server does not ask in this suite, and
+  // what it said is newer than any build that runs it.
+  fs.writeFileSync(path.join(root, "home", "released.json"), JSON.stringify({ asked: Math.floor(Date.now() / 1000), tag: "v999.0.0" }));
   return { root };
 }
 
@@ -111,11 +114,42 @@ await page.click('.setnav [data-setting="update"]');
 
 // --- it is a pane somebody can reach, and it is on screen -----------------------------------------
 {
-  const nav = await page.$$eval(".setnav [data-setting]", els => els.map(e => e.textContent.trim()));
+  const nav = await page.$$eval(".setnav [data-setting] .t", els => els.map(e => e.textContent.trim()));
   check("Update is one of the settings pages", nav.includes("Update"), true);
   check("and it is actually on screen, not merely in the DOM", await onScreen("#update #updverdict"), true);
   check("and the palette reaches it too",
     await page.evaluate(() => palCommands().some(c => c.label === "Update skein" && c.meta === "Settings")), true);
+}
+
+// --- a newer release is said, and is gone once it is not newer -----------------------------------------
+//
+// Fails if the notes are drawn only with the pane open, if the page does not read `/api/update/release`
+// again when the stream names it, or if the VM's command loses its Copy.
+{
+  await page.waitForSelector("#updreleased", { timeout: 5000 }).catch(() => {});
+  const notes = () => page.evaluate(() => ["settingsnote", "updatenote"].map(id => document.getElementById(id).textContent));
+  check("a newer release is said beside Settings and beside Update", await notes(), ["999.0.0 is out", "999.0.0 is out"]);
+  check("and in the pane, on screen", await onScreen("#updreleased"), true);
+  check("with the page's own button, where skein is in no VM of its own",
+    [await textOf("#updreleasedline"), await page.locator("#updreleasedcmd").count()],
+    ["skein 999.0.0 is out. Press Update skein, below, to get it.", 0]);
+  let said = { version: "999.0.0", skein: true, machine: "skein-fleet update" };
+  await page.route("**/api/update/release", r => r.fulfill({ json: said }));
+  await page.evaluate(() => NX_STALE["/api/update/release"]());
+  await until(() => !!document.getElementById("updreleasedcmd"), null, "the VM's update is offered");
+  check("the VM's update is the host's command, to copy",
+    [await textOf("#updreleasedcmd"), await page.getAttribute("#updreleased [data-copy]", "data-copy")], ["skein-fleet update", "skein-fleet update"]);
+  for (const [name, width, height] of [["1440", 1440, 900], ["390", 390, 844]]) {
+    await page.setViewportSize({ width, height });
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(`at ${name}px it is on screen and nothing is wider than the page`, [await onScreen("#updreleased"), over], [true, 0]);
+  }
+  await page.setViewportSize({ width: 1400, height: 900 });
+  said = { version: "", skein: false, machine: null };
+  await page.evaluate(() => NX_STALE["/api/update/release"]());
+  await until(() => !document.getElementById("updreleased"), null, "the line goes");
+  check("once nothing is older, nothing is said", [await notes(), await page.locator("#updreleased").count()], [["", ""], 0]);
+  await page.unroute("**/api/update/release");
 }
 
 // --- the remote arrives LATE, and the pane has to notice -------------------------------------------

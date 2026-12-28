@@ -98,6 +98,9 @@ pub struct Way {
     pub exec: Option<fn(fleet: &str, command: &str) -> String>,
     /// The host command that stops it and starts it again. Everything running in it ends.
     pub restart: fn(fleet: &str) -> String,
+    /// The host command that updates the machine itself to skein's latest release and restarts it, or
+    /// `None` where it is no part of a release.
+    pub update: Option<&'static str>,
     /// The host command that says whether it is running.
     pub status: &'static str,
     /// How a directory of the host's outside skein's home is made visible in it, as a sentence, or
@@ -137,6 +140,7 @@ pub static SBX: Way = Way {
     restart: |fleet| {
         format!("sbx stop {fleet} && sbx run -d --name {fleet} --kit \"$HOME/.skein/fleet-kit\"")
     },
+    update: None,
     status: "sbx ls",
     show_dir: None,
     github_unreached: |fleet| Blocked {
@@ -226,6 +230,7 @@ pub static INCUS: Way = Way {
         )
     }),
     restart: |_| format!("incus restart {}", incus_container()),
+    update: None,
     status: "incus list",
     show_dir: Some(|dir| {
         format!(
@@ -289,6 +294,7 @@ pub static OWN_VM: Way = Way {
     remake: None,
     exec: None,
     restart: |_| "skein-fleet stop && skein-fleet start".into(),
+    update: Some("skein-fleet update"),
     status: "skein-fleet status",
     show_dir: Some(|dir| {
         format!(
@@ -515,6 +521,7 @@ mod tests {
         };
         for way in WAYS {
             let mut lines = vec![way.status.to_string(), (way.restart)("a-fleet")];
+            lines.extend(way.update.map(String::from));
             lines.extend(way.resize.map(|f| f(&size)));
             lines.extend(way.exec.map(|f| f("a-fleet", "docker ps")));
             lines.extend(way.gh_token.as_ref().map(|s| (s.set)("a-fleet")));
@@ -589,6 +596,7 @@ mod tests {
             vm_resize(&Size::default()),
             (OWN_VM.restart)(""),
             OWN_VM.status.to_string(),
+            OWN_VM.update.unwrap().to_string(),
             (OWN_VM.github_unreached)("").fix,
         ]
         .join(" ; ");
@@ -606,7 +614,7 @@ mod tests {
                 words[i + 1]
             );
         }
-        assert_eq!(verbs, 6, "{said}");
+        assert_eq!(verbs, 7, "{said}");
         for flag in words.iter().filter(|w| w.starts_with("--")) {
             assert!(
                 resize.contains(&format!(" {flag}) ")),

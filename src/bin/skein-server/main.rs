@@ -663,6 +663,7 @@ fn routes() -> Router {
         .route("/api/events", get(api_events))
         // Settings -> Update (SKEIN-1037); `restart` POSTs SKEIN-1029's press, GETs the holder.
         .route("/api/update", get(api_update))
+        .route("/api/update/release", get(api_update_release))
         .route("/api/update/start", post(api_update_start))
         .route("/api/update/log", get(api_update_log))
         .route("/api/update/cancel", post(api_update_cancel))
