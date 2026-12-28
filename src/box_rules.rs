@@ -52,8 +52,9 @@ const OWN_READ_CAP: usize = 256 * 1024;
 /// `op` is one of `add`, `edit`, `retract`, `merge` (a new rule `id` that replaces every rule in
 /// `ids`), `propose` (the box asking: `change` is add/edit/retract/merge/widen, `ids` what it is
 /// about, and for a widen `scope` the reach asked for)
-/// and `decline` (the owner saying no to `proposal`). An owner's record carried out for a proposal
-/// names it in `proposal`, which is the accept.
+/// and `decline` (the owner saying no to `proposal`), or in the box's own log `withdraw` (the box
+/// taking back its ask `proposal`, SKEIN-2184). An owner's record carried out for a proposal names it
+/// in `proposal`, which is the accept.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Record {
     pub op: String,
@@ -126,7 +127,7 @@ pub struct Proposal {
     pub scope: String,
     pub reason: String,
     pub at: String,
-    /// `waiting`, `accepted` or `declined`.
+    /// `waiting`, `accepted`, `declined`, or `withdrawn` by the box before the owner answered.
     pub state: String,
 }
 
@@ -271,6 +272,12 @@ pub fn fold(own: &[Record], owner: &[Record]) -> (Vec<Rule>, Vec<Proposal>) {
                     at: r.at.clone(),
                     state: "waiting".into(),
                 });
+            }
+            // The owner's records are replayed after this, so an answer stands over it.
+            "withdraw" => {
+                if let Some(p) = asks.iter_mut().find(|p| p.id == r.proposal) {
+                    p.state = "withdrawn".into();
+                }
             }
             _ => {}
         }
@@ -651,10 +658,11 @@ pub const ASK_SHAPE: &str = "rule-ask-1";
 pub const KIND: &str = "rule";
 
 /// A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
-/// when the owner accepted it and `denied` when they declined it.
+/// when the owner accepted it, `denied` when they declined it, and `withdrawn` when the box took it
+/// back before either.
 pub static QUEUE: crate::mailbox::Queue = crate::mailbox::Queue {
     name: KIND,
-    states: &["received", "approved", "denied", "refused"],
+    states: &["received", "approved", "denied", "withdrawn", "refused"],
     sentence,
 };
 
@@ -667,6 +675,9 @@ fn sentence(a: &crate::mailbox::Answers) -> String {
         }
         "approved" => format!("rule ask {id}, accepted by the owner"),
         "denied" => format!("rule ask {id}, declined by the owner"),
+        "withdrawn" => {
+            format!("rule ask {id}, withdrawn: you took it back before the owner answered")
+        }
         _ => format!("rule ask {id}, refused: {}", reason(a)),
     }
 }
@@ -698,6 +709,9 @@ pub(crate) struct Filed {
     /// owner's record does not hold, which is one the box set and the owner has not touched.
     #[serde(default)]
     pub before: Vec<Seen>,
+    /// When skein took the box's withdrawal of it ([`crate::outbox::ended`]). Never the envelope's.
+    #[serde(skip)]
+    pub withdrawn: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -745,16 +759,25 @@ pub struct RuleAsk {
     /// The texts the rules in `proposal.ids` have now. A rule the box no longer has is left out,
     /// so an edit of one reads as having nothing before it rather than a made-up text.
     pub before: Vec<String>,
-    /// When the owner answered it, as the owner's record dates the answer; empty while it waits.
+    /// When the owner answered it, as the owner's record dates the answer, or when skein took the
+    /// box's withdrawal of it; empty while it waits.
     pub decided: String,
 }
 
 /// One box's filed asks, against the owner's record of it. Pure.
 ///
-/// The state is the owner's record's: the asks are replayed as `propose` records with it, by
-/// [`fold`], as if they were the box's own log. A rule's text before is the owner's record's when
+/// The state is the owner's record's: the asks are replayed as `propose` records with it, and each
+/// one the box took back as a `withdraw`, by [`fold`], as if they were the box's own log. A rule's text before is the owner's record's when
 /// it holds the rule, the owner's word being the last; else the box's.
 pub(crate) fn rule_asks(box_name: &str, filed: Vec<Filed>, owner: &[Record]) -> Vec<RuleAsk> {
+    let taken_back = filed.iter().filter_map(|f| {
+        Some(Record {
+            op: "withdraw".into(),
+            proposal: f.id.clone(),
+            at: f.withdrawn.clone()?,
+            ..Default::default()
+        })
+    });
     let asked: Vec<Record> = filed
         .iter()
         .map(|f| Record {
@@ -768,16 +791,14 @@ pub(crate) fn rule_asks(box_name: &str, filed: Vec<Filed>, owner: &[Record]) -> 
             at: f.at.clone(),
             ..Default::default()
         })
+        .chain(taken_back)
         .collect();
     let (rules, proposals) = fold(&asked, owner);
     let mut out: Vec<RuleAsk> = proposals
         .into_iter()
         .map(|p| {
-            let seen = filed
-                .iter()
-                .find(|f| f.id == p.id)
-                .map(|f| f.before.as_slice())
-                .unwrap_or_default();
+            let ask = filed.iter().find(|f| f.id == p.id);
+            let seen = ask.map(|f| f.before.as_slice()).unwrap_or_default();
             let before = p
                 .ids
                 .iter()
@@ -795,6 +816,7 @@ pub(crate) fn rule_asks(box_name: &str, filed: Vec<Filed>, owner: &[Record]) -> 
                 .collect();
             let decided = match p.state.as_str() {
                 "waiting" => String::new(),
+                "withdrawn" => ask.and_then(|f| f.withdrawn.clone()).unwrap_or_default(),
                 _ => owner
                     .iter()
                     .find(|r| r.proposal == p.id)
@@ -853,24 +875,50 @@ pub(crate) fn ask_of(env: &crate::outbox::Envelope) -> Result<Filed, crate::outb
     Ok(f)
 }
 
-/// **The judge of a rule envelope** (SKEIN-1517, slice 5): taken when it reads as an ask. A
-/// withdrawal of a rule ask is refused: an ask is the box's `propose` record, which the owner
-/// answers, and nothing in a box's log takes one back.
+/// **The judge of a rule envelope, or of a withdrawal of one** (SKEIN-1517, slice 5; SKEIN-2184),
+/// under the box's copy lock.
+///
+/// An ask is taken when it reads as one. A withdrawal is taken while the ask still waits, and
+/// refused, naming what became of it, once the owner answered it or the box took it back already.
+/// The owner's answer is written under the same lock ([`change_box_rules`]), so of the two the first
+/// wins.
 pub fn judge(
-    _box_name: &str,
+    box_name: &str,
     env: &crate::outbox::Envelope,
 ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
-    if env.kind == crate::outbox::WITHDRAW {
-        return Err(crate::outbox::Refusal {
-            queue: crate::outbox::WITHDRAW.into(),
-            why: format!(
-                "a rule ask cannot be taken back: {} waits for the owner, who accepts or declines \
-                 it in the Rules tab",
-                env.withdraws.as_deref().unwrap_or_default()
-            ),
-        });
+    use crate::outbox::Take;
+    if env.kind != crate::outbox::WITHDRAW {
+        return ask_of(env).map(|_| Take::New);
     }
-    ask_of(env).map(|_| crate::outbox::Take::New)
+    let refused = |why: String| crate::outbox::Refusal {
+        queue: crate::outbox::WITHDRAW.into(),
+        why,
+    };
+    let target = env.withdraws.as_deref().unwrap_or_default();
+    let name =
+        Name::new(box_name).ok_or_else(|| refused(format!("unusable box name {box_name:?}")))?;
+    let owner = try_read_owner(&name).map_err(|e| {
+        refused(format!(
+            "skein could not read whether the owner has answered rule ask {target} ({e}), so it \
+             still stands; withdraw it again later"
+        ))
+    })?;
+    if let Some(r) = answer_in(&owner, target) {
+        return Err(refused(format!(
+            "rule ask {target} was already {} at {}, before skein read your withdrawal; an answered \
+             rule ask cannot be taken back",
+            said(&r),
+            crate::mailbox::stamp_of(&r.at)
+        )));
+    }
+    match crate::outbox::ended(box_name, target) {
+        Some(e) if e.by != env.id => Err(refused(format!(
+            "rule ask {target} was already withdrawn by {} at {}",
+            e.by,
+            crate::mailbox::stamp_of(&e.at)
+        ))),
+        _ => Ok(Take::EndsWhatItNames),
+    }
 }
 
 /// The owner's record that answers ask `id`, when there is one: its accept or its decline.
@@ -882,25 +930,46 @@ fn answer_in(owner: &[Record], id: &str) -> Option<Record> {
 /// `declined`, and when.
 pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
     let r = answer_in(&read_owner(&Name::new(box_name)?), id)?;
-    let said = match r.op.as_str() {
-        "decline" => "declined",
-        _ => "accepted",
-    };
     Some(crate::mailbox::answered_first(
-        box_name, "rule ask", said, &r.at,
+        box_name,
+        "rule ask",
+        said(&r),
+        &r.at,
     ))
 }
 
-/// When a rule envelope's ask has its final answer: when the owner accepted or declined it.
+/// What the owner's record `r`, the answer to an ask, says became of it.
+fn said(r: &Record) -> &'static str {
+    match r.op.as_str() {
+        "decline" => "declined",
+        _ => "accepted",
+    }
+}
+
+/// What the owner's answer to ask `id` is refused with when the box took the ask back first.
+fn refuse_if_withdrawn(name: &Name, id: &str) -> Result<(), String> {
+    match crate::outbox::ended(name.as_str(), id) {
+        Some(e) => Err(format!(
+            "{name} withdrew this ask at {}. Nothing was changed.",
+            crate::mailbox::stamp_of(&e.at)
+        )),
+        None => Ok(()),
+    }
+}
+
+/// When a rule envelope's ask has its final answer: when the owner accepted or declined it, or when
+/// the box withdrew it.
 pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
     (env.kind == KIND).then_some(())?;
     let name = Name::new(box_name)?;
-    answer_in(&read_owner(&name), &env.id).map(|r| r.at)
+    answer_in(&read_owner(&name), &env.id)
+        .map(|r| r.at)
+        .or_else(|| crate::outbox::ended(box_name, &env.id).map(|e| e.at))
 }
 
 /// The answer this box's inbox should hold for each rule ask skein copied from it, each with when
 /// (SKEIN-1517, slice 5): `approved` or `denied` once the owner accepted or declined it, as the
-/// owner's record says, and `received` until then.
+/// owner's record says, `withdrawn` once the box took it back, and `received` until then.
 pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
     let owner = read_owner(box_name);
     crate::outbox::copied(box_name.as_str())
@@ -908,20 +977,25 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
         .filter(|c| ask_of(&c.envelope).is_ok())
         .map(|c| {
             let id = c.envelope.id;
-            let (state, at) = match answer_in(&owner, &id) {
-                Some(r) if r.op == "decline" => ("denied", r.at),
-                Some(r) => ("approved", r.at),
-                None => ("received", c.copied),
+            let ended = crate::outbox::ended(box_name.as_str(), &id);
+            let (state, by, at) = match (answer_in(&owner, &id), ended) {
+                (Some(r), _) if r.op == "decline" => ("denied", None, r.at),
+                (Some(r), _) => ("approved", None, r.at),
+                (None, Some(e)) => ("withdrawn", Some(e.by), e.at),
+                (None, None) => ("received", None, c.copied),
             };
             (
-                crate::mailbox::answers_to(KIND, &id, state),
+                crate::mailbox::Answers {
+                    by,
+                    ..crate::mailbox::answers_to(KIND, &id, state)
+                },
                 crate::mailbox::stamp_of(&at),
             )
         })
         .collect()
 }
 
-/// Copy what is new in every outbox, rule asks alone; every other envelope is left for the pass that judges every kind
+/// Copy what is new in every outbox, rule asks and their withdrawals alone; every other envelope is left for the pass that judges every kind
 /// (`inbox::copy_box`). For the Inbox, so an ask filed since skein's last pass is shown now. Each
 /// box whose outbox could not be copied, with why.
 fn copy_every_box() -> Vec<(String, String)> {
@@ -934,17 +1008,21 @@ fn copy_every_box() -> Vec<(String, String)> {
     unread
 }
 
-/// Copy what is new in one box's outbox, rule asks alone.
+/// Copy what is new in one box's outbox, rule asks and their withdrawals alone.
 fn copy_asks(name: &Name) -> Result<(), String> {
     let n = name.as_str();
     crate::outbox::copy_kind(name, KIND, |env| judge(n, env)).map(|_| ())
 }
 
-/// Every usable ask skein copied from this box.
+/// Every usable ask skein copied from this box, each with when the box took it back.
 fn filed_asks(name: &Name) -> Vec<Filed> {
     crate::outbox::copied(name.as_str())
         .iter()
         .filter_map(|c| ask_of(&c.envelope).ok())
+        .map(|f| Filed {
+            withdrawn: crate::outbox::ended(name.as_str(), &f.id).map(|e| e.at),
+            ..f
+        })
         .collect()
 }
 
@@ -1234,7 +1312,11 @@ pub(crate) static WHILE_ANSWERING: std::sync::Mutex<
 /// **An ask is answered as it was shown** (docs/decisions/the-approving-side-keeps-the-bytes.md):
 /// from skein's copy of it, whether or not the box runs. An accept is refused, and the ask left
 /// waiting, when the box's own record says something else by then ([`still_as_shown`]). A decline
-/// changes no rule, so it always goes through.
+/// changes no rule, so it goes through whatever that record says.
+///
+/// An answer is written under the lock the box's withdrawals are copied under
+/// (`outbox::with_requests_lock`), so of an answer and a withdrawal the first wins and the other is
+/// refused (SKEIN-2184).
 pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
     known_box(name)?;
     let _ = catch_up(name);
@@ -1251,6 +1333,10 @@ fn change_against(
     let (rules, in_box) = fold(own.as_ref().map(|o| o.0.as_slice()).unwrap_or(&[]), &owner);
     let shown = copied_asks(name, &owner);
     let asks: Vec<Proposal> = shown.iter().map(|a| a.proposal.clone()).collect();
+    let answering = matches!(c.action.as_str(), "accept" | "decline");
+    if answering {
+        refuse_if_withdrawn(name, &c.id)?;
+    }
     let repo = repo_of(name)?;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let planned =
@@ -1274,21 +1360,28 @@ fn change_against(
     if let Some(hook) = WHILE_ANSWERING.lock().unwrap().clone() {
         hook();
     }
-    crate::state::locks::hold(&lock_path(), || {
-        // **An ask is answered once** (SKEIN-1564). The plan above read the ask as waiting before
-        // this lock was taken, so two answers sent together both read it so, and both appended:
-        // two accepts added the rule twice. The answer is read again here, under the lock every
-        // append is made under, and the second is refused with what the first said. The record
-        // is an append-only log rather than one file per answer, so the lock, not an exclusive
-        // create, is what orders them.
-        if matches!(c.action.as_str(), "accept" | "decline")
-            && answer_in(&read_owner(name), &c.id).is_some()
-        {
-            return Err(first_answer(name.as_str(), &c.id)
-                .unwrap_or_else(|| format!("rule ask {} already has an answer", c.id)));
-        }
-        write_records(&planned, repo.as_deref(), Some(name))
-    })?;
+    let write = || {
+        crate::state::locks::hold(&lock_path(), || {
+            // **An ask is answered once** (SKEIN-1564). The plan above read the ask as waiting before
+            // this lock was taken, so two answers sent together both read it so, and both appended:
+            // two accepts added the rule twice. The answer is read again here, under the lock every
+            // append is made under, and the second is refused with what the first said. The record
+            // is an append-only log rather than one file per answer, so the lock, not an exclusive
+            // create, is what orders them.
+            if answering && answer_in(&read_owner(name), &c.id).is_some() {
+                return Err(first_answer(name.as_str(), &c.id)
+                    .unwrap_or_else(|| format!("rule ask {} already has an answer", c.id)));
+            }
+            write_records(&planned, repo.as_deref(), Some(name))
+        })
+    };
+    match answering {
+        true => crate::outbox::with_requests_lock(name, || {
+            refuse_if_withdrawn(name, &c.id)?;
+            write()
+        })?,
+        false => write()?,
+    }
     let owner = read_owner(name);
     let asks = copied_asks(name, &owner);
     Ok(match own {
@@ -2148,6 +2241,165 @@ mod tests {
                 && refused.ends_with(": accepted. Yours came second, so it changed nothing."),
             "{refused}"
         );
+    }
+
+    /// Skein home, a fleet root and `web-two`, a box with the outbox files `put` writes.
+    fn asking_box() -> (
+        crate::testutil::TempDir,
+        crate::testutil::TempDir,
+        crate::testutil::EnvPins,
+        Name,
+    ) {
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let name = Name::new("web-two").unwrap();
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
+        std::fs::create_dir_all(state).unwrap();
+        (home, fleet, env, name)
+    }
+
+    fn file_ask(name: &Name, id: &str) {
+        let ask = serde_json::json!({
+            "schema": 1, "id": id, "kind": KIND, "at": "2026-12-28T12:00:00Z",
+            "body": {"change": "add", "text": "lint before pushing", "scope": "box"},
+        });
+        crate::outbox::file_for(name, id, ask.to_string().as_bytes()).unwrap();
+    }
+
+    fn file_withdrawal(name: &Name, wid: &str, of: &str) {
+        let w = serde_json::json!({"schema": 1, "id": wid, "kind": crate::outbox::WITHDRAW,
+                                   "at": "2026-12-28T12:01:00Z", "withdraws": of});
+        crate::outbox::file_for(name, wid, w.to_string().as_bytes()).unwrap();
+    }
+
+    fn answer(action: &str, id: &str) -> Change {
+        Change {
+            action: action.into(),
+            id: id.into(),
+            ..Default::default()
+        }
+    }
+
+    /// What the box is told of request `id`: its answer's state, and what ended it.
+    fn told(name: &Name, id: &str) -> Option<(String, Option<String>)> {
+        recorded_answers(name)
+            .into_iter()
+            .find(|(a, _)| a.request == id)
+            .map(|(a, _)| (a.state, a.by))
+    }
+
+    /// **A box takes back a rule ask that waits, and not one the owner answered** (SKEIN-2184). The
+    /// waiting one reads `withdrawn` to the Inbox and to the box, and an accept of it is refused and
+    /// adds nothing; the answered one keeps its answer, and the withdrawal is refused, naming it.
+    ///
+    /// What would make it fail: `judge` refusing every withdrawal (the first stays `waiting`), or
+    /// taking one of an answered ask (nothing is refused); `filed_asks` not reading the end (the
+    /// first is still on a card); `recorded_answers` not reading it (it reads `received`).
+    #[test]
+    fn a_waiting_rule_ask_is_withdrawn_and_an_answered_one_is_not() {
+        let _lock = crate::testutil::env_lock();
+        let (_home, _fleet, _env, name) = asking_box();
+        file_ask(&name, "p-1");
+        file_withdrawal(&name, "x-1", "p-1");
+        let state = |id: &str| {
+            fleet_rule_asks()
+                .0
+                .into_iter()
+                .find(|a| a.proposal.id == id)
+                .map(|a| a.proposal.state)
+        };
+        assert_eq!(state("p-1").as_deref(), Some("withdrawn"));
+        assert_eq!(
+            told(&name, "p-1"),
+            Some(("withdrawn".into(), Some("x-1".into())))
+        );
+        let refused = change_box_rules(&name, &answer("accept", "p-1"))
+            .expect_err("a withdrawn ask was accepted");
+        assert!(
+            refused.starts_with("web-two withdrew this ask at "),
+            "{refused}"
+        );
+        assert!(
+            read_owner(&name).is_empty(),
+            "the refused accept was written"
+        );
+
+        file_ask(&name, "p-2");
+        change_box_rules(&name, &answer("decline", "p-2")).expect("declined");
+        file_withdrawal(&name, "x-2", "p-2");
+        assert_eq!(state("p-2").as_deref(), Some("declined"));
+        assert_eq!(told(&name, "p-2"), Some(("denied".into(), None)));
+        let (_, why, _) = crate::outbox::refused(name.as_str())
+            .into_iter()
+            .find(|(id, _, _)| id == "x-2")
+            .expect("the late withdrawal was taken");
+        assert_eq!(why.queue, crate::outbox::WITHDRAW);
+        assert!(
+            why.why.starts_with("rule ask p-2 was already declined at ")
+                && why
+                    .why
+                    .ends_with("an answered rule ask cannot be taken back"),
+            "{}",
+            why.why
+        );
+    }
+
+    /// **Of the owner's answer and a withdrawal at the same moment, the first written wins**
+    /// (SKEIN-2184). The withdrawal here is copied after the accept has read the ask as waiting and
+    /// before it writes, so the accept is refused and no rule is added.
+    ///
+    /// What would make it fail: `change_against` not reading the end again under the copy lock: the
+    /// rule is added, and the ask is both withdrawn and accepted.
+    #[test]
+    fn a_withdrawal_that_lands_while_the_owner_accepts_wins() {
+        let _lock = crate::testutil::env_lock();
+        let (_home, _fleet, _env, name) = asking_box();
+        file_ask(&name, "p-1");
+        assert_eq!(fleet_rule_asks().0.len(), 1, "the ask was not filed");
+        let taking = name.clone();
+        *WHILE_ANSWERING.lock().unwrap() = Some(std::sync::Arc::new(move || {
+            file_withdrawal(&taking, "x-1", "p-1");
+            copy_asks(&taking).unwrap();
+        }));
+        let accepted = change_box_rules(&name, &answer("accept", "p-1"));
+        *WHILE_ANSWERING.lock().unwrap() = None;
+        let refused = accepted.expect_err("an ask withdrawn first was accepted");
+        assert!(
+            refused.starts_with("web-two withdrew this ask at "),
+            "{refused}"
+        );
+        assert!(read_owner(&name).is_empty(), "the rule was added");
+        assert_eq!(
+            told(&name, "p-1").map(|t| t.0).as_deref(),
+            Some("withdrawn")
+        );
+    }
+
+    /// **A `withdraw` in the box's own log ends its ask, and the owner's answer stands over it**
+    /// (SKEIN-2184), as the keeper's copy of [`fold`] has it (`keeper.test.ts`).
+    ///
+    /// What would make it fail: `fold` not reading `withdraw`, or reading it after the owner's
+    /// records.
+    #[test]
+    fn a_withdraw_record_ends_an_ask_the_owner_has_not_answered() {
+        let own = parse_log(
+            r#"{"op":"propose","id":"p-1","change":"add","text":"one","at":"t1"}
+{"op":"propose","id":"p-2","change":"add","text":"two","at":"t1"}
+{"op":"withdraw","proposal":"p-1","at":"t2"}
+{"op":"withdraw","proposal":"p-2","at":"t2"}
+{"op":"withdraw","proposal":"p-none","at":"t2"}"#,
+        );
+        let owner = parse_log(r#"{"op":"decline","proposal":"p-2","at":"t3"}"#);
+        let (rules, asks) = fold(&own, &owner);
+        assert!(rules.is_empty(), "{rules:?}");
+        let states: Vec<_> = asks
+            .iter()
+            .map(|p| (p.id.as_str(), p.state.as_str()))
+            .collect();
+        assert_eq!(states, [("p-1", "withdrawn"), ("p-2", "declined")]);
     }
 
     #[test]

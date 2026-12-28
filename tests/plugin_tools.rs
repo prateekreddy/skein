@@ -2013,23 +2013,44 @@ fn a_withdrawal_of_a_question_skein_refused_is_refused_with_its_why() {
     assert_eq!(left, ["q-1.json"], "a withdrawal was written");
 }
 
-/// **`skein_withdraw` refuses, up front, an ask about a standing rule, which skein takes none of
-/// back** (`box_rules::judge`, SKEIN-2167), rather than say its card leaves the Inbox.
+/// **`skein_withdraw` takes back an ask about a standing rule in both places it is kept**
+/// (SKEIN-2184): a `withdraw` envelope in the outbox, and a record in the box's own rules log, on a
+/// line of its own even after one left unended, that the host's fold reads.
 ///
-/// What would make it fail: the withdrawal written into the outbox.
+/// What would make it fail: the tool refusing a rule ask; the record not written, written onto the
+/// end of the unended line, or in a shape `box_rules::fold` does not read.
 #[test]
-fn a_withdrawal_of_a_rule_ask_is_refused_at_once() {
+fn a_withdrawal_of_a_rule_ask_is_filed_and_kept_in_the_rules_log() {
     let b = Box_::new("skein-tools-it-withdraw-rule");
+    *b.home.borrow_mut() = Some(b.at("home"));
     b.file(
         "example",
         json!({"schema": 1, "id": "p-1", "kind": "rule", "at": "2026-12-27T10:00:00Z",
                "body": {"change": "add", "text": "no pushes on Friday"}}),
     );
-    let (got, said) = b.call_said("example", "skein_withdraw", json!({"id": "p-1"}));
-    assert_eq!(got["error"], "rule-asks-stand", "{got}");
-    assert!(said.contains("Nothing was withdrawn"), "{said}");
-    let left = fs::read_dir(b.at("fleet/.skein/outbox/example")).unwrap();
-    assert_eq!(left.count(), 1, "a withdrawal was written");
+    let log = "home/.local/state/skein/rules.jsonl";
+    b.put(
+        log,
+        &json!({"op": "propose", "id": "p-1", "change": "add", "scope": "repo",
+                "text": "no pushes on Friday", "at": "2026-12-27T10:00:00Z"})
+        .to_string(),
+    );
+    let got = b.call("example", "skein_withdraw", json!({"id": "p-1"}));
+    assert_eq!(got["withdraws"], "p-1", "{got}");
+    let wid = got["id"].as_str().unwrap();
+    let filed = fs::read_to_string(b.at(&format!("fleet/.skein/outbox/example/{wid}.json")));
+    let filed: Value = serde_json::from_str(&filed.expect("no withdrawal was filed")).unwrap();
+    assert_eq!(
+        (&filed["kind"], &filed["withdraws"]),
+        (&json!("withdraw"), &json!("p-1"))
+    );
+    let own = skein::box_rules::parse_log(&fs::read_to_string(b.at(log)).unwrap());
+    let (_, asks) = skein::box_rules::fold(&own, &[]);
+    let states: Vec<_> = asks
+        .iter()
+        .map(|p| (p.id.as_str(), p.state.as_str()))
+        .collect();
+    assert_eq!(states, [("p-1", "withdrawn")], "{own:?}");
 }
 
 /// **A measure that was asked for is no error where skein has written no signal file** (SKEIN-2167).

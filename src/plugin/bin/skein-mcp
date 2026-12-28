@@ -1689,7 +1689,7 @@ STATES = {
     "write": ("received", "granted", "denied", "revoked", "withdrawn", "superseded", "refused"),
     "disk": ("received", "approved", "denied", "covered", "withdrawn", "superseded", "refused"),
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
-    "rule": ("received", "approved", "denied", "refused"),
+    "rule": ("received", "approved", "denied", "withdrawn", "refused"),
     "restart": ("received", "granted", "withdrawn", "superseded", "refused"),
     "measure": ("received", "granted", "refused"),
     "more-time": ("received", "granted", "refused"),
@@ -2450,11 +2450,37 @@ def write_envelope(d, rid, envelope):
     return True
 
 
+def log_rule_withdrawal(rid, at):
+    """Record in the box's own rules log that it took back rule ask `rid` (SKEIN-2184): None, or why
+    it could not be.
+
+    `{"op": "withdraw", "proposal": rid}`, which `fold` in keeper.ts and in src/box_rules.rs reads. A
+    plugin from before it skips an op it does not know. Appended on a line of its own, never a
+    rewrite, as keeper.ts's `appendOwn` writes the same file.
+    """
+    path = os.path.join(os.environ.get("HOME", ""), ".local", "state", "skein", "rules.jsonl")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "ab+") as f:
+            end = f.seek(0, os.SEEK_END)
+            if end:
+                f.seek(end - 1)
+            cut = end and f.read(1) != b"\n"
+            line = json.dumps({"op": "withdraw", "proposal": rid, "at": at}).encode() + b"\n"
+            f.write((b"\n" if cut else b"") + line)
+    except OSError as e:
+        return str(e)
+    return None
+
+
 def withdraw(args):
     """Take back one of this box's requests (SKEIN-1517): a `withdraw` envelope in the outbox.
 
     Never a deletion: a file gone from the outbox looks exactly like one lost by accident, and skein
-    has its own copy anyway. An ask about a standing rule is refused here: skein takes none back. skein takes the withdrawal while the request still waits, and its
+    has its own copy anyway. An ask about a standing rule is taken back in the box's own rules log too
+    (`log_rule_withdrawal`), which the keeper lists its asks from.
+
+    skein takes the withdrawal while the request still waits, and its
     answer then reads `withdrawn`; a request already decided keeps its decision, and the withdrawal
     is answered `refused` saying what it was decided as, except a granted write, whose grant the
     withdrawal gives back: it then reads `revoked`. Either way `skein_requests` says. A request
@@ -2516,14 +2542,6 @@ def withdraw(args):
             {"error": "no-such-request", "id": rid},
             "skein: you have no request %s to withdraw. skein_requests lists yours." % rid,
         )
-    # A rule ask is in the box's own log, which nothing takes back, and skein refuses a withdrawal of
-    # one (`box_rules::judge`), so the box is told now (SKEIN-2167).
-    if target.get("kind") == "rule":
-        return reply(
-            {"error": "rule-asks-stand", "id": rid},
-            "skein: %s asks the owner about a standing rule, and such an ask cannot be taken back: it "
-            "stays in the owner's Inbox until they accept or decline it. Nothing was withdrawn." % rid,
-        )
     for _ in range(20):
         wid = "x-" + os.urandom(4).hex()
         if wid not in filed:
@@ -2531,6 +2549,15 @@ def withdraw(args):
     else:
         return {"error": "not-recorded", "queue": outbox}
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    # The log before the envelope: the other way round, a log that cannot be written would leave the
+    # keeper listing an ask skein has taken back.
+    if target.get("kind") == "rule":
+        why = log_rule_withdrawal(rid, at)
+        if why:
+            return reply(
+                {"error": "not-recorded", "id": rid, "why": why},
+                "skein: %s was not withdrawn: this box's rules log could not be written (%s)." % (rid, why),
+            )
     if not write_envelope(outbox, wid, {"schema": 1, "id": wid, "kind": "withdraw", "at": at, "withdraws": rid}):
         return {"error": "not-recorded", "queue": outbox}
     return reply(
@@ -3005,8 +3032,7 @@ TOOLS = [
         "name": "skein_withdraw",
         "description": "Take back one of your own requests by its id, such as a question that no "
         "longer matters. If the owner has not answered it yet, it leaves their Inbox and reads "
-        "withdrawn; if they already have, their answer stands. skein_requests says which. An ask about a standing rule cannot be "
-        "taken back.",
+        "withdrawn; if they already have, their answer stands. skein_requests says which.",
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}},
