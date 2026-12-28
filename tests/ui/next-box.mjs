@@ -1290,7 +1290,7 @@ await check("a box that is not up says beside Restart and beside Stop why they a
     ["stale", "It is not running, so there is nothing to restart. Opening its Agent or Shell tab starts it again, as it was left.",
       "It is not running, so there is nothing to stop. Opening its Agent or Shell tab starts it again, as it was left."],
     ["starting", "It is still starting, so there is nothing to restart yet. Restart comes back once it is up.",
-      "It is still starting, so there is nothing to stop yet. Stop comes back once it is up."],
+      "It is still starting. Stop ends the start and leaves the box stopped, to start again or delete."],
     ["failed", "Its last start failed, so nothing is running to restart. Opening its Agent or Shell tab starts it again.",
       "Its last start failed, so nothing is running to stop. Opening its Agent or Shell tab starts it again."],
   ];
@@ -1304,7 +1304,7 @@ await check("a box that is not up says beside Restart and beside Stop why they a
         + `beside Stop ${JSON.stringify(await text("#bsstopwhen"))}`);
     }
     if (await page.locator("#boxrestartbtn").isEnabled()) throw new Error(`${state}: Restart is enabled`);
-    if (await page.locator("#bsstop").isEnabled()) throw new Error(`${state}: Stop is enabled`);
+    if ((await page.locator("#bsstop").isEnabled()) !== (state === "starting")) throw new Error(`${state}: Stop is ${state === "starting" ? "disabled" : "enabled"}`);
     if ((await page.locator("#boxrestartbtn").getAttribute("title")) !== restart) throw new Error(`${state}: Restart's tooltip is ${await page.locator("#boxrestartbtn").getAttribute("title")}`);
   }
   rowOver = { agent: "claude", state: "not-reporting", engine_seen: new Date(Date.now() - 7 * 60000).toISOString() };
@@ -1312,6 +1312,37 @@ await check("a box that is not up says beside Restart and beside Stop why they a
   if (!(await until(async () => (await page.locator("#bsstop").isEnabled()) && (await page.locator("#boxrestartbtn").isEnabled()))))
     throw new Error(`a box up with its agent quiet: Stop ${await page.locator("#bsstop").isEnabled()}, Restart ${await page.locator("#boxrestartbtn").isEnabled()}`);
   if (await page.locator("#boxrestartwhy").count()) throw new Error(`a box that is up says ${JSON.stringify(await text("#boxrestartwhy"))}`);
+  rowOver = null;
+  await page.evaluate(() => loadBoxes());
+  await page.locator("#boxsetbtn").click();
+});
+
+// SKEIN-2066, SKEIN-2180: a first start is stopped by one press, and the box it leaves, which was
+// never made, is deleted with the folder that is named first. What would make it fail: Stop held back
+// or asking about an agent there is none of; what it says keeping a checkout there may not be; or the
+// folder not named, or said to go when skein leaves it.
+await check("a box that is still starting is stopped, and its delete names the folder that goes with it", async () => {
+  const before = stops.length;
+  rowOver = { agent: "claude", state: "starting", start: CLONE };
+  await page.evaluate(() => loadBoxes());
+  if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+  await until(() => page.locator("#bsstop").isEnabled());
+  await page.locator("#bsstop").click();
+  if (!(await until(async () => (await text("#bsendsaid")) === "Stopped. You can start it again, or delete it."))) throw new Error(`the panel says ${JSON.stringify(await text("#bsendsaid"))}`);
+  if (stops.length !== before + 1) throw new Error(`${stops.length - before} stops were sent`);
+  const folder = "/boxes/alpha-main";
+  loss = { known: true, commits: 0, changes: 2, stashes: 0, from: "checkout", folder };
+  rowOver = { agent: "claude", state: "stale", unmade: true };
+  await page.evaluate(() => loadBoxes());
+  await openDelete();
+  if (await page.locator("#bsrecheck").count()) await page.locator("#bsrecheck").click();
+  if (!(await until(async () => (await page.locator("#bslossfolder").count()) && (await text("#bslossfolder")) === `Its folder ${folder} is removed with it.`))) throw new Error(`the panel says ${await text("#bsend")}`);
+  if (!(await text("#bslosssays")).includes("2 uncommitted changes")) throw new Error(`it says ${await text("#bslosssays")}`);
+  loss = { known: true, commits: 0, changes: 0, stashes: 0, from: "kept", folder };
+  await page.locator("#bsrecheck").click();
+  if (!(await until(async () => (await page.locator("#bslosssays").count()) && (await text("#bslosssays")).includes(`The folder ${folder} is left as it is`)))) throw new Error(`the panel says ${await text("#bsend")}`);
+  if (await page.locator("#bslossfolder").count()) throw new Error("a folder that stays is said to go");
+  await page.locator("#bsdel").click();
   rowOver = null;
   await page.evaluate(() => loadBoxes());
   await page.locator("#boxsetbtn").click();
