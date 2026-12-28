@@ -323,6 +323,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the removal of what gone boxes left stopped: {e}"),
     }
+    // Before anything is wired up or revoked: which boxes hold a tracker token of the old name.
+    if let Ok(Err(why)) = tokio::task::spawn_blocking(skein::tracking::settle_agent_names).await {
+        eprintln!("skein: no box can be wired up to its tracker yet: {why}");
+    }
     // Tracker tokens departed boxes left unrevoked, queued for the `revocations` reconciler
     // (SKEIN-1351). A no-op once none is left.
     match tokio::task::spawn_blocking(|| {

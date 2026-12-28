@@ -271,16 +271,25 @@ line of archived repos says where each went, from the same reading of the record
 mac-studio on 11 Dec", "moving to mac-studio", "waiting to start" for one moved here, and "moving by
 file" for a move by file, whose path is too long for it (SKEIN-1778).
 
-**The boxes' tracker tokens** (SKEIN-2169). A gateway names a token by its agent, which is the box's
-name, so a box wired up on the target takes over the token its copy here had, and a revocation from
-here after that would retire the one in use there. So the source revokes its boxes' tokens once, as it
-records the arrival and before it answers the code that lets the target start
-(`tracking::revoke_for_arrival`), and from then on asks the gateway nothing about them: not when the
-copy is deleted, not on a retry, not on a tracking change. A token it could not revoke then, or one of
-a move an earlier skein recorded, stays as it is and is named with the arrival and again when the copy
-is deleted, to be revoked by hand if the box is not wired up on the target. A copy brought back holds
-no token skein knows of, and its boxes are wired up again; the target writes the same of each box it
-imports, so deleting one there that was never wired up asks nothing either.
+**The boxes' tracker tokens** (SKEIN-2169, SKEIN-2188). A gateway names a token by its agent, and
+minting a name again or revoking it takes whichever token has it. The agent skein names is the box's
+name and eight random hex digits of this skein (`tracking::agent_of`, `$SKEIN_HOME/tracking-names`),
+which go with a move of the whole skein and never with a repo, so a box wired up on the target has a
+token of its own and nothing done here touches it. The source revokes its boxes' tokens as it records
+the arrival and before it answers the code that lets the target start (`tracking::revoke_for_arrival`),
+and tries again later what it could not revoke then.
+
+A token given before names had the digits is named by the box alone, and stays what its box holds
+until the box is wired up again: then the new one is put in the box first, and the old one revoked.
+It is revoked by its own name too when the box is deleted, moved or set to another tracker. The box on
+the target may be using that name, so once the arrival is recorded the source asks the gateway nothing
+about it (`tracking::moved_away`): not when the copy is deleted, not on a retry, not on a tracking
+change. One it could not revoke by then, or one of a move an earlier skein recorded, stays as it is
+and is named with the arrival and again when the copy is deleted, to be revoked by hand if the box is
+not wired up on the target.
+
+A copy brought back holds no token skein knows of, and its boxes are wired up again; the target writes
+the same of each box it imports, so deleting one there that was never wired up asks nothing either.
 
 ### Moving the current boxes and repos to this version
 
