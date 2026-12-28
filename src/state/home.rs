@@ -37,6 +37,8 @@ home_files! {
     connections = "connections.json", Goes, ".connections.json.lock";
     /// Agent tokens still to be revoked at the connection that minted them: `tracking-revocations`.
     tracking_revocations = "tracking-revocations", Stays("work-tracking tokens still to be withdrawn, which are secrets"), ".tracking-revocations.lock";
+    /// What skein's agents are called at a tracker: `tracking-names`.
+    tracking_names = "tracking-names", Goes, ".tracking-names.lock";
     /// The entry each component's new boxes start on: `versions.json`.
     versions = "versions.json", Goes, ".versions.json.lock";
     /// The boxes being restarted onto this build, and each one's notice: `restarts.json`.
@@ -287,6 +289,7 @@ mod tests {
             (at(identities(home)), "identities.json"),
             (at(connections(home)), "connections.json"),
             (at(tracking_revocations(home)), "tracking-revocations"),
+            (at(tracking_names(home)), "tracking-names"),
             (at(versions(home)), "versions.json"),
             (at(pauses(home)), "pauses.json"),
             (at(ci(home)), "ci.json"),

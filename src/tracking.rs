@@ -401,15 +401,28 @@ fn box_minted_path(name: &str) -> Option<PathBuf> {
     valid_name(name).then(|| crate::state::boxes::tracking_minted(&skein_home(), name))
 }
 
-/// The id of the connection that minted the token this box holds, when skein minted one, refusing
-/// while the record is there and cannot be read: taken as "no token", the one the box holds would
-/// never be revoked, and the record naming its tracker would be written over or removed.
-fn minted_or_why(name: &str) -> Result<Option<String>, String> {
+/// Where a box's token was minted and the agent it was minted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Minted {
+    connection: String,
+    agent: String,
+}
+
+/// What a box's token was minted as, when skein minted one: the connection's id and, on the next
+/// line, the agent, left out for one named by its box alone. Refused while the record is there and
+/// cannot be read: taken as "no token", the one the box holds would never be revoked, and the record
+/// naming its tracker would be written over or removed.
+fn minted_or_why(name: &str) -> Result<Option<Minted>, String> {
     let Some(path) = box_minted_path(name) else {
         return Ok(None);
     };
     match fs::read_to_string(&path) {
-        Ok(s) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+        Ok(s) => {
+            let mut lines = s.trim().lines().map(|line| line.trim().to_string());
+            let connection = lines.next().unwrap_or_default();
+            let agent = lines.next().unwrap_or_else(|| name.to_string());
+            Ok((!connection.is_empty()).then_some(Minted { connection, agent }))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!(
             "skein cannot read which tracker gave {name} its work-tracking token ({}: {e})",
@@ -419,7 +432,7 @@ fn minted_or_why(name: &str) -> Result<Option<String>, String> {
 }
 
 /// [`minted_or_why`] for a change that is refused while it fails, saying so.
-fn minted_to_change(name: &str) -> Result<Option<String>, String> {
+fn minted_to_change(name: &str) -> Result<Option<Minted>, String> {
     minted_or_why(name).map_err(|why| {
         format!(
             "{why}, so it could not revoke that token. Nothing is changed; make that file readable \
@@ -428,16 +441,27 @@ fn minted_to_change(name: &str) -> Result<Option<String>, String> {
     })
 }
 
-fn record_minted(name: &str, connection: &str) -> Result<(), String> {
+fn record_minted(name: &str, connection: &str, agent: &str) -> Result<(), String> {
+    if agent == name {
+        return write_minted(name, connection);
+    }
+    write_minted(name, &format!("{connection}\n{agent}"))
+}
+
+fn write_minted(name: &str, text: &str) -> Result<(), String> {
     let path = box_minted_path(name).ok_or_else(|| format!("unusable box name {name:?}"))?;
     let dir = path.parent().ok_or("no parent directory")?;
     fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    write_atomic(&path, dir, connection.as_bytes())
+    write_atomic(&path, dir, text.as_bytes())
 }
 
-fn forget_minted(name: &str) {
+/// Forget the record of the token `name` was given as `agent`, which is revoked or queued.
+fn forget_minted(name: &str, agent: &str) {
     if let Some(path) = box_minted_path(name) {
         let _ = fs::remove_file(path);
+    }
+    if agent == name {
+        no_old_name(name);
     }
 }
 
@@ -450,9 +474,10 @@ const HOLDS_NONE: &str = "\n";
 /// with a repo moved from another machine, where its name may be in use, or whose token was dealt
 /// with when its repo moved away.
 pub(crate) fn record_holds_none(name: &str) {
-    if let Err(why) = record_minted(name, HOLDS_NONE) {
+    if let Err(why) = write_minted(name, HOLDS_NONE) {
         eprintln!("skein: could not note that {name} holds no work-tracking token: {why}");
     }
+    no_old_name(name);
 }
 
 /// Whether [`record_holds_none`] was the last word on `name`. A file a crash left empty is not.
@@ -460,6 +485,125 @@ fn recorded_as_none(name: &str) -> bool {
     box_minted_path(name)
         .and_then(|path| fs::read_to_string(path).ok())
         .is_some_and(|text| text == HOLDS_NONE)
+}
+
+/// The longest agent name the gateway takes (its `agent` field); it cuts one there too.
+const AGENT_MAX: usize = 40;
+
+/// What skein's agents are called at a gateway (SKEIN-2188): `$SKEIN_HOME/tracking-names`.
+///
+/// A gateway names a token by its agent under the Plane token's account, minting a name again
+/// replaces its token, and revoking one asks nothing else. So two machines of one person that both
+/// named a token by its box alone took each other's.
+struct AgentNames {
+    /// This skein's part of every name: random, saying nothing of the machine or the person. It is
+    /// in the home and goes with a move of the whole skein, which `fence::fleet_id_here` does not:
+    /// a new sandbox makes a new one of those.
+    id: String,
+    /// The boxes there were when the id was made that may hold a token named by the box alone.
+    old: Vec<String>,
+}
+
+/// The names, `None` before the first was made: no agent has the id in its name then.
+fn agent_names() -> Result<Option<AgentNames>, String> {
+    let path = crate::state::home::tracking_names(&skein_home());
+    let refuse = |why: &str| crate::state::locks::unreadable_refusal(&path, why);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(refuse(&e.to_string())),
+    };
+    let mut lines = text.lines().map(str::to_string);
+    let id = lines
+        .next()
+        .filter(|id| id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| refuse("its first line is not an id"))?;
+    Ok(Some(AgentNames {
+        id,
+        old: lines.collect(),
+    }))
+}
+
+fn write_agent_names(names: &AgentNames) -> Result<(), String> {
+    let path = crate::state::home::tracking_names(&skein_home());
+    let dir = path.parent().ok_or("no parent directory")?;
+    fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let mut text = format!("{}\n", names.id);
+    for name in &names.old {
+        text.push_str(&format!("{name}\n"));
+    }
+    write_atomic(&path, dir, text.as_bytes())
+}
+
+/// The names, made the first time they are asked for: at the server's start, or by a wiring before
+/// it. The boxes that may hold a token of the old name are noted with the id, so each is retired by
+/// that name, and no box made later ever is.
+pub fn settle_agent_names() -> Result<(), String> {
+    names_here().map(drop)
+}
+
+fn names_here() -> Result<AgentNames, String> {
+    if let Some(names) = agent_names()? {
+        return Ok(names);
+    }
+    crate::state::locks::hold(&crate::state::locks::tracking_names(&skein_home()), || {
+        if let Some(names) = agent_names()? {
+            return Ok(names);
+        }
+        let mut old = boxes_kept()?;
+        old.retain(|name| {
+            valid_name(name)
+                && match minted_or_why(name) {
+                    Ok(None) => {
+                        !recorded_as_none(name) && !matches!(connection_for_box(name), Ok(None))
+                    }
+                    _ => true,
+                }
+        });
+        let names = AgentNames {
+            id: format!("{:08x}", crate::util::unguessable() as u32),
+            old,
+        };
+        write_agent_names(&names)?;
+        Ok(names)
+    })
+}
+
+/// Box `name` holds no token named by the box alone any more.
+fn no_old_name(name: &str) {
+    let listed = |names: &AgentNames| names.old.iter().any(|old| old == name);
+    if !agent_names().is_ok_and(|names| names.as_ref().is_some_and(listed)) {
+        return;
+    }
+    let lock = crate::state::locks::tracking_names(&skein_home());
+    let done = crate::state::locks::hold(&lock, || {
+        let Some(mut names) = agent_names()? else {
+            return Ok(());
+        };
+        names.old.retain(|old| old != name);
+        write_agent_names(&names)
+    });
+    if let Err(why) = done {
+        eprintln!("skein: could not note that {name}'s old work-tracking token is gone: {why}");
+    }
+}
+
+/// The agent box `name` is at a gateway: the box's name, then this skein's id. A name too long for
+/// that, or one the gateway would write otherwise, is cut and told apart by a hash of the whole.
+fn agent_of(name: &str, id: &str) -> String {
+    let plain = format!("{name}.{id}");
+    if plain.len() <= AGENT_MAX && plain == plain.to_lowercase() && valid_name(&plain) {
+        return plain;
+    }
+    let mut hash = crate::util::Sha256::new();
+    hash.update(name.as_bytes());
+    let hash: String = hash.finish()[..4]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let room = AGENT_MAX - hash.len() - id.len() - 2;
+    let start: String = name.to_lowercase().chars().take(room).collect();
+    format!("{start}-{hash}.{id}")
 }
 
 /// Every box skein keeps something for, by name and sorted. `Err` when they cannot be listed, which
@@ -494,7 +638,7 @@ fn boxes_kept() -> Result<Vec<String>, String> {
 fn boxes_holding_tokens_from(connection: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for name in boxes_kept().map_err(|why| format!("{why}, so nothing is changed. Try again"))? {
-        if minted_to_change(&name)?.as_deref() == Some(connection) {
+        if minted_to_change(&name)?.is_some_and(|m| m.connection == connection) {
             names.push(name);
         }
     }
@@ -530,8 +674,8 @@ fn refuse_a_moved_gateway(now: &SyncConnection, url: &str) -> Result<(), String>
     names.extend(
         pending_revocations()?
             .into_iter()
-            .filter(|(_, at)| *at == now.id)
-            .map(|(name, _)| name),
+            .filter(|left| left.connection == now.id)
+            .map(|left| left.name),
     );
     names.sort();
     names.dedup();
@@ -557,18 +701,28 @@ pub fn forget_connection_token(id: &str) -> Result<Option<String>, String> {
 }
 
 /// Where skein keeps the revocations that a tracking change (SKEIN-1333) or a destroy (SKEIN-1351)
-/// could not make, one `<box> <connection>` per line. Host-only: in `$SKEIN_HOME` itself, which no box is given, and
+/// could not make, one `<box> <connection> <agent>` per line, the agent left out for a token named by
+/// its box alone. Host-only: in `$SKEIN_HOME` itself, which no box is given, and
 /// not under `boxes/<name>/`, so a box destroyed meanwhile does not take its pending revocation
 /// with it.
 fn pending_revocations_path() -> PathBuf {
     crate::state::home::tracking_revocations(&crate::config::skein_home())
 }
 
-/// Every revocation still waiting, as `(box, connection)`, in the order they were queued.
+/// A token still to be revoked: the box it was given, the connection that minted it, and the agent it
+/// was minted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub name: String,
+    pub connection: String,
+    pub agent: String,
+}
+
+/// Every revocation still waiting, in the order they were queued.
 ///
 /// `Err` when the file is there and cannot be read, a line that is not an entry included: each entry
 /// is a token still live at its tracker, and one dropped here is never revoked.
-pub fn pending_revocations() -> Result<Vec<(String, String)>, String> {
+pub fn pending_revocations() -> Result<Vec<Waiting>, String> {
     let path = pending_revocations_path();
     let refuse = |why: &str| crate::state::locks::unreadable_refusal(&path, why);
     let text = match fs::read_to_string(&path) {
@@ -581,22 +735,38 @@ pub fn pending_revocations() -> Result<Vec<(String, String)>, String> {
         .enumerate()
         .filter(|(_, l)| !l.is_empty())
         .map(|(n, l)| {
-            l.split_once(' ')
-                .filter(|(b, c)| valid_name(b) && valid_connection_id(c))
-                .map(|(b, c)| (b.to_string(), c.to_string()))
-                .ok_or_else(|| refuse(&format!("line {} is not a box and a connection", n + 1)))
+            let (name, connection, agent) = match l.split(' ').collect::<Vec<_>>()[..] {
+                [name, connection] => (name, connection, name),
+                [name, connection, agent] => (name, connection, agent),
+                _ => ("", "", ""),
+            };
+            if !valid_name(name) || !valid_connection_id(connection) || !valid_name(agent) {
+                return Err(refuse(&format!(
+                    "line {} is not a box, a connection and an agent",
+                    n + 1
+                )));
+            }
+            Ok(waiting(name, connection, agent))
         })
         .collect()
 }
 
+fn waiting(name: &str, connection: &str, agent: &str) -> Waiting {
+    Waiting {
+        name: name.to_string(),
+        connection: connection.to_string(),
+        agent: agent.to_string(),
+    }
+}
+
 /// Change the pending list under its lock, and write it back.
-fn update_pending<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> Result<T, String> {
+fn update_pending<T>(f: impl FnOnce(&mut Vec<Waiting>) -> T) -> Result<T, String> {
     update_pending_then(f, || ())
 }
 
 /// [`update_pending`], with `then` run once the list is written and before the lock is let go.
 fn update_pending_then<T>(
-    f: impl FnOnce(&mut Vec<(String, String)>) -> T,
+    f: impl FnOnce(&mut Vec<Waiting>) -> T,
     then: impl FnOnce(),
 ) -> Result<T, String> {
     let path = pending_revocations_path();
@@ -606,55 +776,73 @@ fn update_pending_then<T>(
     crate::state::locks::hold(&lock, || {
         let mut list = pending_revocations()?;
         let out = f(&mut list);
-        let body: String = list.iter().map(|(b, c)| format!("{b} {c}\n")).collect();
+        let line = |w: &Waiting| match w.agent == w.name {
+            true => format!("{} {}\n", w.name, w.connection),
+            false => format!("{} {} {}\n", w.name, w.connection, w.agent),
+        };
+        let body: String = list.iter().map(line).collect();
         write_atomic(&path, &dir, body.as_bytes())?;
         then();
         Ok(out)
     })
 }
 
-/// Queue the token `connection` gave `name` for revocation, once, and forget the box's record of it.
+/// Queue the token `connection` gave `name` as `agent` for revocation, once, and forget the box's
+/// record of it.
 ///
 /// Both under the queue's lock (SKEIN-2065): a retry drops an entry whose box still has the record,
 /// so one that ran between the two would leave the token in neither. The record is kept when the
 /// queue cannot be written.
-fn queue_revocation(name: &str, connection: &str) -> Result<(), String> {
+fn queue_revocation(name: &str, connection: &str, agent: &str) -> Result<(), String> {
+    queue_then(name, connection, agent, || forget_minted(name, agent))
+}
+
+/// Queue a token for revocation, once, with `then` as [`update_pending_then`] runs it.
+fn queue_then(
+    name: &str,
+    connection: &str,
+    agent: &str,
+    then: impl FnOnce(),
+) -> Result<(), String> {
     update_pending_then(
         |list| {
-            let entry = (name.to_string(), connection.to_string());
+            let entry = waiting(name, connection, agent);
             if !list.contains(&entry) {
                 list.push(entry);
             }
         },
-        || forget_minted(name),
+        then,
     )
 }
 
-fn drop_pending(name: &str, connection: &str) -> Result<(), String> {
-    update_pending(|list| list.retain(|(b, c)| !(b == name && c == connection)))
+fn drop_pending(name: &str, connection: &str, agent: &str) -> Result<(), String> {
+    let entry = waiting(name, connection, agent);
+    update_pending(|list| list.retain(|w| *w != entry))
 }
 
-/// Whether the token `connection` gave `name` is still in the queue. A queue that cannot be read is
-/// one nothing has been taken from.
-fn still_waiting(name: &str, connection: &str) -> bool {
+/// Whether the token `connection` gave `name` as `agent` is still in the queue. A queue that cannot
+/// be read is one nothing has been taken from.
+fn still_waiting(name: &str, connection: &str, agent: &str) -> bool {
     pending_revocations().map_or(true, |list| {
-        list.iter().any(|(b, c)| b == name && c == connection)
+        list.contains(&waiting(name, connection, agent))
     })
 }
 
-/// Whether `name` holds a token on record from `connection`.
-fn holds_from(name: &str, connection: &str) -> bool {
-    minted_or_why(name).is_ok_and(|at| at.as_deref() == Some(connection))
-}
-
-/// [`drop_pending`] for a box that holds a token from `connection` again, which is asked under the
-/// lock: the record may be of the very token being queued ([`queue_revocation`]).
-fn drop_pending_if_held(name: &str, connection: &str) -> Result<(), String> {
+/// [`drop_pending`] for a box that holds a token of that agent from that connection again, which is
+/// asked under the lock: the record may be of the very token being queued ([`queue_revocation`]).
+fn drop_pending_if_held(entry: &Waiting) -> Result<(), String> {
     update_pending(|list| {
-        if holds_from(name, connection) {
-            list.retain(|(b, c)| !(b == name && c == connection));
+        if minted_or_why(&entry.name).is_ok_and(|held| held.is_some_and(|m| entry.is(&m))) {
+            list.retain(|w| w != entry);
         }
     })
+}
+
+impl Waiting {
+    /// Whether `held`, a token this entry's box holds, is at the name this entry would revoke.
+    fn is(&self, held: &Minted) -> bool {
+        self.connection == held.connection && self.agent == held.agent
+    }
 }
 
 /// Try every pending revocation once, and say which went through. Run on a tick by the server.
@@ -669,24 +857,22 @@ fn drop_pending_if_held(name: &str, connection: &str) -> Result<(), String> {
 ///   person revoked it by hand, so the entry is dropped.
 ///
 /// Neither the box nor its repo is needed: an entry names the box's agent and the connection, which
-/// holds the gateway and the Plane token. An entry for a box that holds a token from that same connection
-/// again (it was wired up there since) is dropped untried, because the gateway names a token by
+/// holds the gateway and the Plane token. An entry for a box that holds a token of that agent from that
+/// same connection again (it was wired up there since) is dropped untried, because the gateway names a token by
 /// its agent, and the revocation would retire the token the box is using now. One for a box whose
 /// record cannot be read is left for a later pass, for the same reason. `Err` while the queue cannot
 /// be read.
 ///
-/// One for a box whose repo has moved to another machine is left, and never tried: the box there may
-/// be using that agent ([`moved_away`]). A gateway that did not answer is asked nothing more in this
+/// One named by its box alone, whose repo has moved to another machine, is left, and never tried: the
+/// box there may be using that agent ([`moved_away`]). A gateway that did not answer is asked nothing more in this
 /// pass ([`Silent`]).
 pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut refused = std::collections::BTreeSet::new();
     let mut silent = Silent::default();
-    for (name, connection) in pending_revocations()? {
+    for entry in pending_revocations()? {
         // Not beside a wiring of the box, whose record says it was given a newer token.
-        let done = alone_with_token(&name, || {
-            retry_one(&name, &connection, &mut refused, &mut silent)
-        });
+        let done = alone_with_token(&entry.name, || retry_one(&entry, &mut refused, &mut silent));
         said.extend(done);
     }
     *lock_refused() = refused;
@@ -696,18 +882,22 @@ pub fn retry_pending_revocations() -> Result<Vec<String>, String> {
 /// Try one pending revocation for [`retry_pending_revocations`]: what to say of it once it is off the
 /// queue. A connection whose Plane token is refused is added to `refused`, and not asked again.
 fn retry_one(
-    name: &str,
-    connection: &str,
+    entry: &Waiting,
     refused: &mut std::collections::BTreeSet<String>,
     silent: &mut Silent,
 ) -> Option<String> {
+    let Waiting {
+        name,
+        connection,
+        agent,
+    } = entry;
     // The pass listed the queue before it was alone with the box: a wiring since has settled this
     // entry, and its token would be the one revoked.
-    if !still_waiting(name, connection) || moved_away(name) != Ok(false) {
+    if !still_waiting(name, connection, agent) || moved_away(name, agent) != Ok(false) {
         return None;
     }
-    if minted_or_why(name).ok()?.as_deref() == Some(connection) {
-        let _ = drop_pending_if_held(name, connection);
+    if minted_or_why(name).ok()?.is_some_and(|m| entry.is(&m)) {
+        let _ = drop_pending_if_held(entry);
         return None;
     }
     // A list that cannot be read leaves the entry waiting, as a tracker that does not answer does.
@@ -715,11 +905,11 @@ fn retry_one(
     if refused.contains(connection) {
         return None;
     }
-    let done = match silent.revoke_at(name, &conn, true) {
+    let done = match silent.revoke_at(agent, &conn, true) {
         Ok(()) => format!("revoked the work-tracking token {connection} gave {name}, on a retry"),
         Err(NotRevoked::NoSuchAgent(_)) => format!(
             "stopped trying to revoke the work-tracking token {connection} gave {name}: that \
-             tracker has no active agent {name} under the connection's Plane token"
+             tracker has no active agent {agent} under the connection's Plane token"
         ),
         Err(NotRevoked::TokenRefused(_)) => {
             refused.insert(connection.to_string());
@@ -727,7 +917,7 @@ fn retry_one(
         }
         Err(NotRevoked::NoAnswer(_) | NotRevoked::NotNow(_)) => return None,
     };
-    drop_pending(name, connection).ok().map(|()| done)
+    drop_pending(name, connection, agent).ok().map(|()| done)
 }
 
 /// The connections whose own Plane token the tracker refused on the last retry. Kept in the server's
@@ -743,8 +933,10 @@ fn lock_refused() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<S
 pub struct RefusedRevocations {
     pub connection: String,
     pub label: String,
-    /// The boxes the tokens were minted for, which are their agents' names at the tracker.
+    /// The boxes the tokens were minted for.
     pub boxes: Vec<String>,
+    /// The agents they are at the tracker.
+    pub agents: Vec<String>,
 }
 
 /// What only the person can move on: one entry per connection whose Plane token was refused on the
@@ -763,15 +955,16 @@ pub fn refused_revocations() -> Vec<RefusedRevocations> {
         .into_iter()
         .filter(|c| refused.contains(&c.id))
         .filter_map(|c| {
-            let boxes: Vec<String> = pending
+            let (boxes, agents): (Vec<String>, Vec<String>) = pending
                 .iter()
-                .filter(|(_, at)| *at == c.id)
-                .map(|(name, _)| name.clone())
-                .collect();
+                .filter(|w| w.connection == c.id)
+                .map(|w| (w.name.clone(), w.agent.clone()))
+                .unzip();
             (!boxes.is_empty()).then_some(RefusedRevocations {
                 connection: c.id,
                 label: c.label,
                 boxes,
+                agents,
             })
         })
         .collect()
@@ -791,11 +984,14 @@ pub fn queue_departed_tokens(departed: &[String]) -> Vec<String> {
     for name in departed {
         let queued = match minted_or_why(name) {
             Ok(None) => continue,
-            Ok(Some(at)) if connection_is_gone(&at) => Err(format!(
-                "it is from the {at} connection, which skein no longer has. Revoke the agent {name} \
+            Ok(Some(Minted {
+                connection: at,
+                agent,
+            })) if connection_is_gone(&at) => Err(format!(
+                "it is from the {at} connection, which skein no longer has. Revoke the agent {agent} \
                  at that tracker by hand"
             )),
-            Ok(Some(at)) => queue_revocation(name, &at).map(|()| at),
+            Ok(Some(m)) => queue_revocation(name, &m.connection, &m.agent).map(|()| m.connection),
             Err(why) => Err(why),
         };
         said.push(match queued {
@@ -823,6 +1019,8 @@ pub(crate) struct LeftToken {
     /// skein has a record of minting it. Without one the token is a guess from the box's current
     /// connection, made for a box wired up before skein kept the record.
     recorded: bool,
+    /// Its agent at the tracker.
+    agent: String,
     why: NotRevoked,
 }
 
@@ -833,9 +1031,10 @@ impl LeftToken {
         let LeftToken {
             connection,
             recorded,
+            agent,
             why,
         } = self;
-        let by_hand = format!("revoke the agent {name} at that tracker by hand");
+        let by_hand = format!("revoke the agent {agent} at that tracker by hand");
         let could_not = format!("its work-tracking token could not be revoked ({why})");
         let Some(at) = connection else {
             return Some(format!(
@@ -843,12 +1042,12 @@ impl LeftToken {
             ));
         };
         // Settled meanwhile by a retry, or by the wiring of a new box of the name.
-        let entry = (name.to_string(), at.clone());
+        let entry = waiting(name, &at, &agent);
         if queued.is_ok() && pending_revocations().is_ok_and(|list| !list.contains(&entry)) {
             return None;
         }
         if let NotRevoked::NoSuchAgent(_) = why {
-            settled(name, &at, &queued);
+            settled(name, &at, &agent, &queued);
             // A box never wired up had no token: nothing is left, and nothing to say.
             return recorded.then(|| {
                 format!(
@@ -923,11 +1122,18 @@ impl Silent {
     }
 }
 
-/// **Whether box `name`'s repo has moved to another machine and arrived there** (SKEIN-2169), from
-/// when on nothing of the box's is revoked here. The gateway names a token by its agent, which is the
-/// box's name, so the box there, wired up under the same account, holds the token a revocation from
-/// here would retire. `Err` while the repo list cannot be read, and then nothing is asked either.
-fn moved_away(name: &str) -> Result<bool, String> {
+/// **Whether the token of `agent`, given to box `name`, may be one the box has on another machine**
+/// (SKEIN-2169): its repo has moved there and arrived, and the token is named by the box alone. The
+/// gateway names a token by its agent, so the box there, wired up under the same account by a skein
+/// that named it so, holds the token a revocation from here would retire, and none is made. A name
+/// with this skein's id in it is no other machine's ([`agent_of`]). `Err` while the repo list cannot
+/// be read, and then nothing is asked either.
+fn moved_away(name: &str, agent: &str) -> Result<bool, String> {
+    Ok(agent == name && repo_moved(name)?)
+}
+
+/// Whether box `name`'s repo has moved to another machine and arrived there.
+fn repo_moved(name: &str) -> Result<bool, String> {
     Ok(repo_for_box(name)?
         .and_then(|repo| repo.moving)
         .is_some_and(|on| on.arrived))
@@ -937,7 +1143,7 @@ fn moved_away(name: &str) -> Result<bool, String> {
 /// the queue.
 fn boxes_with_tokens(repo: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
-    let queued = pending_revocations()?.into_iter().map(|(name, _)| name);
+    let queued = pending_revocations()?.into_iter().map(|w| w.name);
     for name in boxes_kept()?.into_iter().chain(queued) {
         if repo_for_box(&name)?.is_some_and(|r| r.id == repo) {
             names.push(name);
@@ -962,8 +1168,9 @@ fn held_by_moved(name: &str) -> Result<Option<HeldToken>, LeftToken> {
 
 /// **Revoke what the boxes of `repo` hold, as its arrival on another machine is recorded** and
 /// before that machine is told (`repos::record_arrival`): none of its boxes has started there, so
-/// none has a token there yet. Each is asked for once. One that could not be revoked stays on record
-/// or in the queue, where nothing asks for it again ([`moved_away`]), and [`left_by_move`] names it.
+/// none has a token there yet. One that could not be revoked waits in the queue, unless it is named by
+/// its box alone: that one stays where it is noted, nothing asks for it again ([`moved_away`]), and
+/// [`left_by_move`] names it.
 pub(crate) fn revoke_for_arrival(repo: &str) {
     let names = match boxes_with_tokens(repo) {
         Ok(names) => names,
@@ -979,10 +1186,15 @@ pub(crate) fn revoke_for_arrival(repo: &str) {
 fn revoke_all_of(name: &str, silent: &mut Silent) {
     let none_left = match held_by_moved(name) {
         Ok(None) => true,
-        Ok(Some(HeldToken { conn, recorded })) => match silent.revoke_at(name, &conn, recorded) {
+        Ok(Some(HeldToken {
+            conn,
+            recorded,
+            agent,
+        })) => match silent.revoke_at(&agent, &conn, recorded) {
             Ok(()) => true,
             // No record of one and none there: it never had one.
-            Err(NotRevoked::NoSuchAgent(_)) => !recorded,
+            Err(NotRevoked::NoSuchAgent(_)) => !recorded || agent != name,
+            Err(_) if agent != name => queue_revocation(name, &conn.id, &agent).is_ok(),
             Err(_) => false,
         },
         Err(_) => false,
@@ -992,24 +1204,33 @@ fn revoke_all_of(name: &str, silent: &mut Silent) {
     }
     // Best effort: what cannot be revoked now stays queued.
     let conns = load_connections().unwrap_or_default();
-    for (_, at) in pending_revocations()
+    for Waiting {
+        connection: at,
+        agent,
+        ..
+    } in pending_revocations()
         .unwrap_or_default()
         .into_iter()
-        .filter(|(b, _)| b == name)
+        .filter(|w| w.name == name)
     {
         let Some(conn) = conns.iter().find(|c| c.id == at) else {
             continue;
         };
-        if let Ok(()) | Err(NotRevoked::NoSuchAgent(_)) = silent.revoke_at(name, conn, true) {
-            let _ = drop_pending(name, &at);
+        if let Ok(()) | Err(NotRevoked::NoSuchAgent(_)) = silent.revoke_at(&agent, conn, true) {
+            let _ = drop_pending(name, &at, &agent);
         }
     }
 }
 
-/// Whether box `name` may still hold a token given here, or have one in the queue.
+/// Whether a token given here to box `name`, and named by the box alone, may still be live: on record
+/// or in the queue. One with this skein's id in its name is revoked from here whatever moved.
 fn may_be_live(name: &str) -> bool {
-    pending_revocations().is_ok_and(|list| list.iter().any(|(b, _)| b == name))
-        || !matches!(held_by_moved(name), Ok(None))
+    pending_revocations().is_ok_and(|list| list.iter().any(|w| w.name == name && w.agent == name))
+        || match held_by_moved(name) {
+            Ok(None) => false,
+            Ok(Some(held)) => held.agent == name,
+            Err(left) => left.agent == name,
+        }
 }
 
 /// What the person has to know of the tokens of `names`, which skein leaves as they are because
@@ -1058,12 +1279,20 @@ pub fn left_by_move(repo: &str) -> Option<String> {
     (!left.is_empty()).then(|| format!("{}.", left_as_is(&left)))
 }
 
-/// Forget what skein holds of box `name`'s tokens and ask the gateway nothing, for a box whose repo
-/// moved away. Answers whether one may still be live.
+/// Forget what skein holds of box `name`'s tokens named by the box alone and ask the gateway nothing,
+/// for a box whose repo moved away. Answers whether one may still be live. A token with this skein's id
+/// in its name is queued to be revoked, and its record is kept when it cannot be.
 fn let_go(name: &str) -> bool {
     let live = may_be_live(name);
-    record_holds_none(name);
-    if let Err(why) = update_pending(|list| list.retain(|(b, _)| b != name)) {
+    let own = minted_or_why(name).ok().flatten();
+    match own.filter(|m| m.agent != name) {
+        Some(m) => match queue_revocation(name, &m.connection, &m.agent) {
+            Ok(()) => record_holds_none(name),
+            Err(why) => eprintln!("skein: {name}'s work-tracking token was not queued: {why}"),
+        },
+        None => record_holds_none(name),
+    }
+    if let Err(why) = update_pending(|list| list.retain(|w| w.name != name || w.agent != name)) {
         eprintln!("skein: {name}'s old work-tracking tokens stay queued to be revoked: {why}");
     }
     live
@@ -1072,7 +1301,9 @@ fn let_go(name: &str) -> bool {
 /// [`let_go`] for a box deleted with the copy a move left here, and what is left to say of it.
 pub(crate) fn let_go_of_deleted(name: &str) -> Option<String> {
     let live = let_go(name);
-    forget_minted(name);
+    if !matches!(minted_or_why(name), Ok(Some(_))) {
+        forget_minted(name, name);
+    }
     live.then(|| left_as_is(&[name.to_string()]))
 }
 
@@ -1128,21 +1359,18 @@ pub(crate) fn let_go_of_brought_back(repo: &str) -> Result<Option<String>, Strin
 /// that fail are dropped from the queue, and the warning names each box, so the person can revoke
 /// it by hand, which is all skein could still have done.
 fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<String>, String> {
-    let waiting: Vec<String> = pending_revocations()?
-        .into_iter()
-        .filter(|(_, c)| c == id)
-        .map(|(b, _)| b)
-        .collect();
-    if waiting.is_empty() {
+    let mut left = pending_revocations()?;
+    left.retain(|w| w.connection == id);
+    if left.is_empty() {
         return Ok(None);
     }
     let conn = connection_called(id)?;
-    let (mut names, mut whys) = (Vec::new(), Vec::new());
+    let (mut names, mut agents, mut whys) = (Vec::new(), Vec::new(), Vec::new());
     let mut silent = Silent::default();
-    for name in waiting {
-        let tried = alone_with_token(&name, || match (&conn, moved_away(&name)) {
+    for Waiting { name, agent, .. } in left {
+        let tried = alone_with_token(&name, || match (&conn, moved_away(&name, &agent)) {
             // Settled by a wiring since the queue was listed.
-            _ if !still_waiting(&name, id) => Ok(()),
+            _ if !still_waiting(&name, id, &agent) => Ok(()),
             (None, _) => Err("the connection is gone".to_string()),
             (_, Err(why)) => Err(why),
             (_, Ok(true)) => Err(
@@ -1151,15 +1379,16 @@ fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<St
                     .to_string(),
             ),
             (Some(conn), Ok(false)) => silent
-                .revoke_at(&name, conn, true)
+                .revoke_at(&agent, conn, true)
                 .map_err(|why| why.to_string()),
         });
         if let Err(why) = tried {
             whys.push(format!("{name}: {why}"));
             names.push(name);
+            agents.push(agent);
         }
     }
-    update_pending(|list| list.retain(|(_, c)| c != id))?;
+    update_pending(|list| list.retain(|w| w.connection != id))?;
     if names.is_empty() {
         return Ok(None);
     }
@@ -1171,11 +1400,11 @@ fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<St
         names.join(", "),
         whys.join("; "),
         if many { "agents" } else { "agent" },
-        names.join(", "),
+        agents.join(", "),
     )))
 }
 
-/// Revoke the token `minted` gave `name`, or queue it to be tried again (SKEIN-1333, SKEIN-1753).
+/// Revoke `minted`, the token `name` holds, or queue it to be tried again (SKEIN-1333, SKEIN-1753).
 ///
 /// `Ok(None)` when it was revoked. `Ok(Some(what))` when it was not, what became of it in words that
 /// follow "the token", and the record of it is dropped so the box no longer reads as holding it: it
@@ -1186,27 +1415,28 @@ fn settle_pending_before_forgetting(id: &str, because: &str) -> Result<Option<St
 /// order it differently.
 fn retire_minted(
     name: &str,
-    minted: &str,
+    minted: &Minted,
     unchanged: &str,
     silent: &mut Silent,
 ) -> Result<Option<String>, String> {
-    if moved_away(name).map_err(|why| format!("{why}, so {unchanged}"))? {
+    let Minted { connection, agent } = minted;
+    if moved_away(name, agent).map_err(|why| format!("{why}, so {unchanged}"))? {
         let there = if_not_wired_there(&[name.to_string()]);
         return Ok(let_go(name).then(|| format!("is left as it is, since {there}.")));
     }
     let Err(why) = revoke_held(name, silent) else {
         return Ok(None);
     };
-    queue_revocation(name, minted).map_err(|e| {
+    queue_revocation(name, connection, agent).map_err(|e| {
         format!(
-            "{name} holds a work-tracking token from {minted} that could not be revoked ({why}), \
+            "{name} holds a work-tracking token from {connection} that could not be revoked ({why}), \
              and skein could not note it to try again ({e}), so {unchanged}. Try again once that \
              tracker answers"
         )
     })?;
     Ok(Some(format!(
         "could not be revoked ({why}). skein will try again when that tracker answers; to be sure \
-         now, revoke the agent {name} there by hand."
+         now, revoke the agent {agent} there by hand."
     )))
 }
 
@@ -1233,12 +1463,12 @@ pub struct TokensRetired {
 /// record of its token cannot be read, before any is retired.
 pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRetired, String> {
     let after = after.trim();
-    let mut boxes: Vec<(String, String)> = Vec::new();
+    let mut boxes: Vec<(String, Minted)> = Vec::new();
     for name in boxes_kept()?.iter().filter_map(|name| Name::new(name)) {
         if !repo_for_box(&name)?.is_some_and(|r| r.id == repo) {
             continue;
         }
-        let Some(minted) = minted_to_change(&name)?.filter(|m| m != after) else {
+        let Some(minted) = minted_to_change(&name)?.filter(|m| m.connection != after) else {
             continue;
         };
         if box_tracking(&name)?.is_none() {
@@ -1262,7 +1492,7 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
             Some(None) => revoked.push(name),
             Some(Some(what)) => out
                 .warnings
-                .push(format!("{name}'s token from {minted} {what}")),
+                .push(format!("{name}'s token from {} {what}", minted.connection)),
         }
     }
     if !revoked.is_empty() {
@@ -1385,11 +1615,12 @@ fn change_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<Strin
             Some(chosen) => Some(chosen.trim().to_string()).filter(|c| !c.is_empty()),
             None => inherited_connection(name)?.map(|c| c.id),
         };
-        if after.as_deref() != Some(minted.as_str()) {
+        if after.as_deref() != Some(minted.connection.as_str()) {
             let unchanged = "its work tracking was not changed";
             if let Some(what) = retire_minted(name, &minted, unchanged, &mut Silent::default())? {
                 warning = Some(format!(
-                    "{name}'s work tracking is changed, but the token {minted} gave it {what}"
+                    "{name}'s work tracking is changed, but the token {} gave it {what}",
+                    minted.connection
                 ));
             }
         }
@@ -1540,7 +1771,7 @@ pub fn sync_status() -> SyncStatus {
 #[derive(Debug, Clone)]
 pub struct MintedToken {
     pub token: String,
-    /// The namespaced name the gateway gave this agent (`<owner>/<box>`).
+    /// The namespaced name the gateway gave this agent (`<owner>/<agent>`).
     pub agent: String,
 }
 
@@ -1674,20 +1905,49 @@ fn alone_with_token<T>(name: &str, f: impl FnOnce() -> T) -> T {
 
 /// Take back the token `conn` just gave `name`, which did not get into the box: revoked now, or
 /// queued to be tried again. What became of it, in words that follow why it did not get there.
-fn take_back(name: &str, conn: &SyncConnection) -> String {
-    let why = match revoke_at(name, conn, true) {
+fn take_back(name: &str, conn: &SyncConnection, agent: &str) -> String {
+    let why = match revoke_at(agent, conn, true) {
         Ok(()) | Err(NotRevoked::NoSuchAgent(_)) => {
-            forget_minted(name);
+            forget_minted(name, agent);
             return "The token minted for it is revoked".into();
         }
         Err(why) => why,
     };
     let could_not = format!("The token minted for it could not be revoked ({why})");
-    match queue_revocation(name, &conn.id) {
+    match queue_revocation(name, &conn.id, agent) {
         Ok(()) => format!("{could_not}, and skein will try again when that tracker answers"),
         Err(e) => format!(
             "{could_not}, and skein could not note it to try again ({e}). To be sure, revoke the \
-             agent {name} at that tracker by hand"
+             agent {agent} at that tracker by hand"
+        ),
+    }
+}
+
+/// Retire the token `held`, of the box's old name, once the box has its new one: revoked now, or left
+/// in the queue. What to add to the wiring's reply, when it was not revoked.
+fn retire_old_name(name: &str, held: HeldToken) -> String {
+    let HeldToken {
+        conn,
+        recorded,
+        agent,
+    } = held;
+    let Err(why) = revoke_at(&agent, &conn, recorded) else {
+        // An entry that stays is asked for again, and the tracker answers that it has none.
+        let _ = drop_pending(name, &conn.id, &agent);
+        return String::new();
+    };
+    if let NotRevoked::NoSuchAgent(_) = why {
+        let _ = drop_pending(name, &conn.id, &agent);
+        return String::new();
+    }
+    match queue_then(name, &conn.id, &agent, || ()) {
+        Ok(()) => format!(
+            ". The token it had before could not be revoked ({why}). skein will try again when that \
+             tracker answers"
+        ),
+        Err(e) => format!(
+            ". The token it had before could not be revoked ({why}), and skein could not note it to \
+             try again ({e}). To be sure, revoke the agent {agent} at that tracker by hand"
         ),
     }
 }
@@ -1725,14 +1985,17 @@ fn provision_box(name: &Name) -> Result<String, String> {
             ))
         }
     }
-    // A token given the box earlier at this gateway that is still waiting to be revoked goes
-    // first: the gateway names a token by its agent, so revoking it after the new one is minted
+    let agent = agent_of(name, &names_here()?.id);
+    // A token of this agent given the box earlier at this gateway that is still waiting to be revoked
+    // goes first: the gateway names a token by its agent, so revoking it after the new one is minted
     // would retire the new one (SKEIN-1333). At this gateway, not only by this connection: two
     // connections can name one gateway, and a revocation queued for the other would land on the
     // token minted now just the same.
-    for (_, queued) in pending_revocations()?
+    for Waiting {
+        connection: queued, ..
+    } in pending_revocations()?
         .into_iter()
-        .filter(|(b, _)| b == name.as_str())
+        .filter(|w| w.name == name.as_str() && w.agent == agent)
     {
         let Some(old) = connection_called(&queued)? else {
             continue;
@@ -1740,7 +2003,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
         if !same_gateway(&old, &conn) {
             continue;
         }
-        match revoke_at(name, &old, true) {
+        match revoke_at(&agent, &old, true) {
             // With no such agent there, no retry can land on the token minted now.
             Ok(()) | Err(NotRevoked::NoSuchAgent(_)) => {}
             Err(why) => {
@@ -1751,7 +2014,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
                 ))
             }
         }
-        drop_pending(name, &queued)?;
+        drop_pending(name, &queued, &agent)?;
     }
     // A token the box holds from ANOTHER connection is retired before this one mints (SKEIN-1753):
     // a box wired at its repo's connection, the repo moved to another, and the box wired again
@@ -1759,8 +2022,10 @@ fn provision_box(name: &Name) -> Result<String, String> {
     // first. Before the mint, for the reason above; and refused rather than queued when the old
     // connection names this gateway, since the retry would then retire the token minted now.
     let mut retired = String::new();
-    if let Some(old) = minted_to_change(name)?.filter(|m| *m != conn.id) {
-        let at_this_gateway = connection_called(&old)?.is_some_and(|c| same_gateway(&c, &conn));
+    if let Some(minted) = minted_to_change(name)?.filter(|m| m.connection != conn.id) {
+        let old = &minted.connection;
+        let at_this_gateway = minted.agent == agent
+            && connection_called(old)?.is_some_and(|c| same_gateway(&c, &conn));
         if at_this_gateway {
             sync_revoke_token(name).map_err(|why| {
                 format!(
@@ -1772,7 +2037,7 @@ fn provision_box(name: &Name) -> Result<String, String> {
             retired = format!(". The token {old} gave it before is revoked.");
         } else {
             let unchanged = "it was not wired up";
-            let what = retire_minted(name, &old, unchanged, &mut Silent::default())?;
+            let what = retire_minted(name, &minted, unchanged, &mut Silent::default())?;
             retired = format!(
                 ". The token {old} gave it before {}",
                 what.unwrap_or("is revoked.".into())
@@ -1782,7 +2047,12 @@ fn provision_box(name: &Name) -> Result<String, String> {
     let project = repo_for_box(name)?
         .map(|r| r.plane_project)
         .and_then(|p| plane_project_id(&p));
-    let minted = sync_mint_token(name, project.as_deref(), &conn)?;
+    // A token of the box's old name is not replaced by the mint. It works until the box has the new
+    // one, and is queued before the record of it is written over, so it is never in neither.
+    let old_name = held_token(name)
+        .map_err(|left| left.why.to_string())?
+        .filter(|held| held.agent != agent);
+    let minted = sync_mint_token(&agent, project.as_deref(), &conn)?;
 
     // One heredoc-free write: the shell reads the file body from its own stdin, so nothing about
     // the token appears in any argument list on either side of the boundary.
@@ -1793,15 +2063,34 @@ fn provision_box(name: &Name) -> Result<String, String> {
     // the box (SKEIN-1333): a destroy meanwhile, or a skein that dies here, leaves it known. When it
     // could not be recorded or written it is taken back at once, while no newer one can have been
     // minted under the box's name.
-    record_minted(name, &conn.id)
+    let noted = match &old_name {
+        // One skein has no record of is a guess, and is asked for once, below.
+        Some(old) if old.recorded => queue_then(name, &old.conn.id, &old.agent, || ()),
+        _ => Ok(()),
+    };
+    noted
+        .and_then(|()| record_minted(name, &conn.id, &agent))
         .and_then(|()| located(name))
         .and_then(|p| p.write(script, env_file.as_bytes(), Duration::from_secs(30)))
         .map_err(|why| {
+            let became = take_back(name, &conn, &agent);
+            // The box still has the one it had.
+            if let Some(old) = old_name.as_ref().filter(|old| old.recorded) {
+                let kept = record_minted(name, &old.conn.id, &old.agent)
+                    .and_then(|()| drop_pending(name, &old.conn.id, &old.agent));
+                if let Err(why) = kept {
+                    eprintln!("skein: {name}'s earlier work-tracking token is not kept: {why}");
+                }
+            }
             format!(
-                "{name} was not wired up: its token could not be put in the box ({why}). {}{retired}",
-                take_back(name, &conn)
+                "{name} was not wired up: its token could not be put in the box ({why}). \
+                 {became}{retired}"
             )
         })?;
+    if let Some(old) = old_name {
+        retired.push_str(&retire_old_name(name, old));
+    }
+    no_old_name(name);
 
     // Registration itself is the store installer's job, not a second copy of that logic here: it is
     // the thing that knows the runtime, and it is the same script the kit runs at startup, so a
@@ -1883,35 +2172,42 @@ pub(crate) fn sync_refresh_in_box(force: bool) -> String {
 /// Silent no-op when tracking is not configured, so a destroy stays quiet for anyone not using it.
 /// Never fatal to a destroy: refusing to finish one over a failed revocation would leave a box
 /// nobody could remove while its tracker is down ([`LeftToken::hand_on`] says what becomes of it).
-pub fn sync_revoke_token(agent: &str) -> Result<(), String> {
-    revoke_held(agent, &mut Silent::default())
+pub fn sync_revoke_token(name: &str) -> Result<(), String> {
+    revoke_held(name, &mut Silent::default())
 }
 
 /// [`sync_revoke_token`], one of several.
-fn revoke_held(agent: &str, silent: &mut Silent) -> Result<(), String> {
-    held_token(agent)
-        .and_then(|held| held.map_or(Ok(()), |held| held.revoke(agent, silent)))
+fn revoke_held(name: &str, silent: &mut Silent) -> Result<(), String> {
+    held_token(name)
+        .and_then(|held| held.map_or(Ok(()), |held| held.revoke(name, silent)))
         .map_err(|left| left.why.to_string())
 }
 
-/// The token a box holds: where it is revoked, and whether skein has a record of minting it.
+/// The token a box holds: where it is revoked, whether skein has a record of minting it, and its
+/// agent.
 #[derive(Debug)]
 pub(crate) struct HeldToken {
     conn: SyncConnection,
     recorded: bool,
+    agent: String,
 }
 
 impl HeldToken {
-    fn revoke(self, agent: &str, silent: &mut Silent) -> Result<(), LeftToken> {
-        let HeldToken { conn, recorded } = self;
+    fn revoke(self, name: &str, silent: &mut Silent) -> Result<(), LeftToken> {
+        let HeldToken {
+            conn,
+            recorded,
+            agent,
+        } = self;
         silent
-            .revoke_at(agent, &conn, recorded)
+            .revoke_at(&agent, &conn, recorded)
             .map_err(|why| LeftToken {
                 connection: Some(conn.id.clone()),
                 recorded,
+                agent: agent.clone(),
                 why,
             })?;
-        forget_minted(agent);
+        forget_minted(name, &agent);
         Ok(())
     }
 }
@@ -1926,8 +2222,8 @@ pub(crate) enum DestroyedToken {
         /// Whether it is waiting in the queue; `Ok` too when there is nothing to queue.
         queued: Result<(), String>,
     },
-    /// The box's repo moved to another machine: nothing is asked, and what is left to say
-    /// ([`moved_away`]).
+    /// The box's repo moved to another machine: nothing is asked now, and what is left to say
+    /// ([`let_go`]).
     Moved(Option<String>),
 }
 
@@ -1939,14 +2235,15 @@ pub(crate) enum DestroyedToken {
 /// leaves it to the next retry, whatever other boxes there are (SKEIN-2065), and nothing after this
 /// touches the record, which may by then be a new box's of the same name.
 pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
-    let held = match moved_away(name) {
+    let held = match repo_moved(name) {
         Ok(true) => return DestroyedToken::Moved(let_go_of_deleted(name)),
         Ok(false) => held_token(name),
         // Not asked for while skein cannot tell: a retry asks once it can.
         Err(why) => match minted_or_why(name) {
-            Ok(Some(at)) => Err(LeftToken {
-                connection: Some(at),
+            Ok(Some(minted)) => Err(LeftToken {
+                connection: Some(minted.connection),
                 recorded: true,
+                agent: minted.agent,
                 why: NotRevoked::NotNow(why),
             }),
             _ => held_token(name),
@@ -1958,16 +2255,18 @@ pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
         Ok(Some(HeldToken {
             conn,
             recorded: false,
+            ..
         })) if connection_token(&conn.id).is_none() || conn.gateway_url.trim().is_empty() => Ok(()),
-        Ok(Some(HeldToken { conn, .. })) => queue_revocation(name, &conn.id),
+        Ok(Some(HeldToken { conn, agent, .. })) => queue_revocation(name, &conn.id, agent),
         Err(LeftToken {
             connection: Some(at),
+            agent,
             ..
-        }) => queue_revocation(name, at),
+        }) => queue_revocation(name, at, agent),
         Err(_) => {
             // Kept while it cannot be read: it is the only note of which tracker to ask.
             if minted_or_why(name).is_ok() {
-                forget_minted(name);
+                forget_minted(name, name);
             }
             Ok(())
         }
@@ -1975,13 +2274,13 @@ pub(crate) fn destroyed_token(name: &str) -> DestroyedToken {
     DestroyedToken::ToRevoke { held, queued }
 }
 
-/// Nothing is left to revoke of the token `at` gave the destroyed box `name`: its entry goes, or its
+/// Nothing is left to revoke of the token `at` gave the destroyed box `name` as `agent`: its entry goes, or its
 /// record when it could not be `queued`.
-fn settled(name: &str, at: &str, queued: &Result<(), String>) {
+fn settled(name: &str, at: &str, agent: &str, queued: &Result<(), String>) {
     match queued {
         // An entry that stays is asked for again, and the tracker answers that it has none.
-        Ok(()) => drop(drop_pending(name, at)),
-        Err(_) => forget_minted(name),
+        Ok(()) => drop(drop_pending(name, at, agent)),
+        Err(_) => forget_minted(name, agent),
     }
 }
 
@@ -2007,19 +2306,24 @@ impl DestroyedToken {
     ) -> Option<String> {
         let left = match held {
             Ok(None) => return None,
-            Ok(Some(HeldToken { conn, .. }))
-                if queued.is_ok() && !still_waiting(name, &conn.id) =>
+            Ok(Some(HeldToken { conn, agent, .. }))
+                if queued.is_ok() && !still_waiting(name, &conn.id, &agent) =>
             {
                 return None
             }
-            Ok(Some(HeldToken { conn, recorded })) => match revoke_at(name, &conn, recorded) {
+            Ok(Some(HeldToken {
+                conn,
+                recorded,
+                agent,
+            })) => match revoke_at(&agent, &conn, recorded) {
                 Ok(()) => {
-                    settled(name, &conn.id, &queued);
+                    settled(name, &conn.id, &agent, &queued);
                     return None;
                 }
                 Err(why) => LeftToken {
                     connection: Some(conn.id),
                     recorded,
+                    agent,
                     why,
                 },
             },
@@ -2029,23 +2333,32 @@ impl DestroyedToken {
     }
 }
 
-/// The token `agent` holds, `None` when it holds none, or why skein cannot tell where to revoke it.
-fn held_token(agent: &str) -> Result<Option<HeldToken>, LeftToken> {
+/// The token box `name` holds, `None` when it holds none, or why skein cannot tell where to revoke it.
+///
+/// One skein has no record of has the box's name alone when the box was here before names had more
+/// ([`AgentNames`]), and is looked for under this skein's own name otherwise: never under one that may
+/// be another machine's.
+fn held_token(name: &str) -> Result<Option<HeldToken>, LeftToken> {
     // The connection that MINTED the token (SKEIN-1333): a token is only revocable at the gateway
     // that issued it, with that connection's PAT. The box's current connection is the answer only
     // for a token minted before skein recorded where, and then silence is still the answer for a
     // box that was never tracked.
-    let left = |connection, why| LeftToken {
+    let left = |connection, agent: &str, why| LeftToken {
         connection,
         recorded: true,
+        agent: agent.to_string(),
         why,
     };
-    let minted = minted_or_why(agent).map_err(|why| left(None, NotRevoked::NotNow(why)))?;
+    let cannot = |why| left(None, name, NotRevoked::NotNow(why));
+    let minted = minted_or_why(name).map_err(cannot)?;
     let conn = match &minted {
-        Some(id) => {
+        Some(Minted {
+            connection: id,
+            agent,
+        }) => {
             let list = read_connections().map_err(|why| {
                 let why = format!("skein cannot read its work-tracking connections: {why}");
-                left(Some(id.clone()), NotRevoked::NotNow(why))
+                left(Some(id.clone()), agent, NotRevoked::NotNow(why))
             })?;
             list.unwrap_or_default()
                 .into_iter()
@@ -2054,19 +2367,28 @@ fn held_token(agent: &str) -> Result<Option<HeldToken>, LeftToken> {
                     let why = format!(
                         "its token was minted at the {id} connection, which skein no longer has"
                     );
-                    left(None, NotRevoked::NotNow(why))
+                    left(None, agent, NotRevoked::NotNow(why))
                 })?
         }
-        None if recorded_as_none(agent) => return Ok(None),
-        None => match connection_for_box(agent) {
+        None if recorded_as_none(name) => return Ok(None),
+        None => match connection_for_box(name) {
             Ok(Some(conn)) => conn,
             Ok(None) => return Ok(None),
-            Err(why) => return Err(left(None, NotRevoked::NotNow(why))),
+            Err(why) => return Err(cannot(why)),
+        },
+    };
+    let recorded = minted.is_some();
+    let agent = match minted {
+        Some(minted) => minted.agent,
+        None => match agent_names().map_err(cannot)? {
+            Some(names) if !names.old.iter().any(|old| old == name) => agent_of(name, &names.id),
+            _ => name.to_string(),
         },
     };
     Ok(Some(HeldToken {
         conn,
-        recorded: minted.is_some(),
+        recorded,
+        agent,
     }))
 }
 
@@ -2242,8 +2564,35 @@ pub(crate) fn tool_outcome(body: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The records and the queue as they are for a token named by its box alone.
+    fn record_minted(name: &str, connection: &str) -> Result<(), String> {
+        super::record_minted(name, connection, name)
+    }
+
+    fn queue_revocation(name: &str, connection: &str) -> Result<(), String> {
+        super::queue_revocation(name, connection, name)
+    }
+
+    fn forget_minted(name: &str) {
+        super::forget_minted(name, name)
+    }
+
+    fn drop_pending(name: &str, connection: &str) -> Result<(), String> {
+        super::drop_pending(name, connection, name)
+    }
+
+    /// The agent a wiring here makes of box `name`.
+    fn agent_here(name: &str) -> String {
+        agent_of(name, &names_here().unwrap().id)
+    }
+
+    fn pending_revocations() -> Result<Vec<(String, String)>, String> {
+        let list = super::pending_revocations()?;
+        Ok(list.into_iter().map(|w| (w.name, w.connection)).collect())
+    }
+
     fn box_minted_at(name: &str) -> Option<String> {
-        minted_or_why(name).unwrap()
+        minted_or_why(name).unwrap().map(|m| m.connection)
     }
     use crate::kit::ensure_store;
     use crate::repos::save_repos;
@@ -5026,6 +5375,7 @@ exit 0
                 connection: "old".into(),
                 label: "Old tracker".into(),
                 boxes: vec!["gone".into()],
+                agents: vec!["gone".into()],
             }]
         );
 
@@ -5360,16 +5710,17 @@ exit 0
 
         // A and B at one gateway: its answer to the DELETE is not a revocation, so it is refused.
         drop_pending("web-worker", "a").unwrap();
+        let agent = agent_here("web-worker");
         let (port, seen) = answering_once(MINTED);
         let one = format!("http://127.0.0.1:{port}");
         moved_to("a", &one);
         moved_to("b", &one);
-        record_minted("web-worker", "a").unwrap();
+        super::record_minted("web-worker", "a", &agent).unwrap();
         let refused =
             sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
         let asked = seen.join().unwrap();
         assert!(
-            asked.starts_with("DELETE /v1/agent-tokens/web-worker "),
+            asked.starts_with(&format!("DELETE /v1/agent-tokens/{agent} ")),
             "the first thing asked was {asked:?}"
         );
         assert!(refused.contains("same gateway"), "{refused}");
@@ -5387,7 +5738,7 @@ exit 0
         // A revocation queued under A, still waiting, with B at the same gateway: it goes first,
         // and the wiring is refused when it cannot.
         forget_minted("web-worker");
-        queue_revocation("web-worker", "a").unwrap();
+        super::queue_revocation("web-worker", "a", &agent).unwrap();
         let (port, seen) = answering_once(MINTED);
         let one = format!("http://127.0.0.1:{port}");
         moved_to("a", &one);
@@ -5396,7 +5747,7 @@ exit 0
             sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
         let asked = seen.join().unwrap();
         assert!(
-            asked.starts_with("DELETE /v1/agent-tokens/web-worker "),
+            asked.starts_with(&format!("DELETE /v1/agent-tokens/{agent} ")),
             "the first thing asked was {asked:?}"
         );
         assert!(refused.contains("still waiting to be revoked"), "{refused}");
@@ -5626,14 +5977,12 @@ exit 0
             let why = sync_provision_box(&name).unwrap_err();
             let queued = pending_revocations().unwrap();
             assert_eq!(box_minted_at("web-worker"), None, "{why}");
+            let revoked = format!("DELETE /v1/agent-tokens/{}", agent_here("web-worker"));
             match answers {
                 true => {
                     assert_eq!(
                         lines_of(&seen.join().unwrap()),
-                        [
-                            "POST /v1/agent-tokens",
-                            "DELETE /v1/agent-tokens/web-worker"
-                        ],
+                        ["POST /v1/agent-tokens", &revoked],
                         "{why}"
                     );
                     assert!(why.contains("The token minted for it is revoked"), "{why}");
@@ -5675,9 +6024,9 @@ exit 0
         assert_eq!(
             lines_of(&seen.join().unwrap()),
             [
-                "POST /v1/agent-tokens",
-                "DELETE /v1/agent-tokens/web-worker",
-                "POST /v1/agent-tokens"
+                "POST /v1/agent-tokens".to_string(),
+                format!("DELETE /v1/agent-tokens/{}", agent_here("web-worker")),
+                "POST /v1/agent-tokens".to_string()
             ],
             "{said:?}"
         );
@@ -5693,6 +6042,8 @@ exit 0
         live: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// While set, a revocation is refused as one too many.
+        busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
         serving: Option<std::thread::JoinHandle<()>>,
     }
 
@@ -5717,6 +6068,8 @@ exit 0
                 std::sync::Arc<std::sync::atomic::AtomicBool>,
             )>::default();
             let (tokens, heard, stop) = (live.clone(), asked.clone(), over.clone());
+            let busy = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+            let refuses = busy.clone();
             let serving = std::thread::spawn(move || {
                 let mut given = 0;
                 while !stop.load(Ordering::SeqCst) {
@@ -5758,6 +6111,9 @@ exit 0
                             tokens.insert(agent.clone(), token.clone());
                             serde_json::json!({ "token": token, "agent": agent })
                         }
+                        Some(("DELETE", _)) if refuses.load(Ordering::SeqCst) => {
+                            serde_json::json!({ "error": "RATE_LIMITED", "message": "too many" })
+                        }
                         Some(("DELETE", agent)) => match tokens.remove(&agent[1..]) {
                             Some(_) => serde_json::json!({ "revoked": agent[1..] }),
                             None => {
@@ -5779,6 +6135,7 @@ exit 0
                 live,
                 asked,
                 over,
+                busy,
                 serving: Some(serving),
             }
         }
@@ -5944,6 +6301,285 @@ exit 0
             assert_eq!(gateway.asked(), Vec::<String>::new());
             assert_eq!(gateway.token_of("web-one"), Some(theirs));
         }
+    }
+
+    /// A machine of one person: its own home and fleet, with the running box `web-one` claiming work
+    /// at `gateway`, and [`Machine::here`] to be on it.
+    struct Machine {
+        home: TempDir,
+        fleet: TempDir,
+        _running: std::os::unix::net::UnixListener,
+    }
+
+    impl Machine {
+        fn new(env: &mut crate::testutil::EnvPins, gateway: &StandIn) -> Machine {
+            let (home, fleet) = (tempdir(), tempdir());
+            env.set("SKEIN_HOME", &home);
+            env.set("SKEIN_FLEET_ROOT", &fleet);
+            upsert_connection(Some("old"), "Old", &gateway.url, Some("skein-test-plane")).unwrap();
+            let running = running_box("web-one", &fleet, "old");
+            Machine {
+                home,
+                fleet,
+                _running: running,
+            }
+        }
+
+        fn here(&self, env: &mut crate::testutil::EnvPins) {
+            env.set("SKEIN_HOME", &self.home);
+            env.set("SKEIN_FLEET_ROOT", &self.fleet);
+        }
+    }
+
+    fn wire(name: &str) -> String {
+        sync_provision_box(&Name::new(name).unwrap()).unwrap_or_else(|e| e)
+    }
+
+    /// Each live token's agent.
+    fn live(gateway: &StandIn) -> Vec<String> {
+        gateway.live.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// **Two boxes of one name on two machines hold a token each, and nothing done with one touches
+    /// the other's** (SKEIN-2188): not its wiring, a tracking change, a revocation that waited in the
+    /// queue, or its deletion.
+    ///
+    /// What would make it fail: a box's agent named by the box alone, so the second wiring replaces
+    /// the first's token and each revocation takes the one there is.
+    #[test]
+    fn two_boxes_of_one_name_on_two_machines_never_touch_each_others_token() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let _crossing = into_the_box();
+        let mut env = env_pins();
+        let gateway = StandIn::new();
+        let first = Machine::new(&mut env, &gateway);
+        let said = wire("web-one");
+        let agent = live(&gateway).pop().expect(&said);
+        let theirs = gateway.token_of(&agent);
+        let _second = Machine::new(&mut env, &gateway);
+        let one = Name::new("web-one").unwrap();
+        type Act = fn(&Name);
+        let acts: [(&str, Act); 3] = [
+            ("a tracking change", |one| {
+                set_box_tracking(one, Some("")).unwrap();
+                set_box_tracking(one, None).unwrap();
+            }),
+            ("a retry", |one| {
+                let held = minted_or_why(one).unwrap().unwrap();
+                super::queue_revocation(one, "old", &held.agent).unwrap();
+                assert_eq!(retry_pending_revocations().unwrap().len(), 1);
+            }),
+            ("a delete", |one| {
+                assert_eq!(destroyed_token(one).revoke(one), None);
+            }),
+        ];
+        for (what, act) in acts {
+            wire("web-one");
+            assert_eq!(gateway.token_of(&agent), theirs, "a wiring before {what}");
+            assert_eq!(live(&gateway).len(), 2, "{what}: {:?}", live(&gateway));
+            act(&one);
+            assert_eq!(live(&gateway), std::slice::from_ref(&agent), "{what}");
+            assert_eq!(gateway.token_of(&agent), theirs, "{what}");
+        }
+        first.here(&mut env);
+        assert_eq!(sync_revoke_token("web-one"), Ok(()));
+        assert_eq!(live(&gateway), Vec::<String>::new());
+    }
+
+    /// **An older skein on another machine, which names a token by its box alone, cannot take the token
+    /// a box is given here**, by revoking that name or by minting it.
+    ///
+    /// What would make it fail: the token minted under the box's name alone.
+    #[test]
+    fn an_older_skein_elsewhere_does_not_take_a_boxs_token() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let _crossing = into_the_box();
+        let mut env = env_pins();
+        let gateway = StandIn::new();
+        let _here = Machine::new(&mut env, &gateway);
+        let said = wire("web-one");
+        let held: Vec<_> = live(&gateway);
+        assert_eq!(held.len(), 1, "{said}");
+        let ours = gateway.token_of(&held[0]);
+        let conn = connection_called("old").unwrap().unwrap();
+        let _ = revoke_at("web-one", &conn, true);
+        assert_eq!(gateway.token_of(&held[0]), ours, "revoked from elsewhere");
+        gateway.mint_elsewhere("web-one");
+        assert_eq!(gateway.token_of(&held[0]), ours, "replaced from elsewhere");
+    }
+
+    /// **A box wired up before its agent's name had more than the box's keeps its token until it has
+    /// one of the new name, and then the old one is revoked, or waits to be**: through the start that
+    /// makes the id, and a wiring that fails. So does one skein has no record of, and a box made
+    /// later is never asked for by the old name.
+    ///
+    /// What would make it fail: the start asking the gateway; the old token left live once the new one
+    /// is in the box; revoked, or no longer on record, when the new one did not get there; dropped
+    /// when the gateway would not revoke it; or `held_token` guessing the old name for every box.
+    #[test]
+    fn a_present_box_keeps_its_token_until_it_has_one_of_the_new_name() {
+        for recorded in [true, false] {
+            let _g = env_lock();
+            let _warden = crate::testutil::no_warden();
+            let (home, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &home);
+            env.set("SKEIN_FLEET_ROOT", &fleet);
+            let gateway = StandIn::new();
+            let port = gateway.url.rsplit(':').next().unwrap().parse().unwrap();
+            let _box = a_write_that_fails_once(&fleet, port, std::sync::mpsc::channel().0);
+            set_connection_token("old", "skein-test-plane").unwrap();
+            let old = gateway.mint_elsewhere("web-worker");
+            fs::create_dir_all(crate::state::boxes::root(&home).join("web-worker")).unwrap();
+            if recorded {
+                record_minted("web-worker", "a").unwrap();
+            }
+            gateway.asked();
+
+            settle_agent_names().unwrap();
+            assert_eq!(gateway.asked(), Vec::<String>::new());
+            let said = wire("web-worker");
+            assert!(said.contains("was not wired up"), "{said}");
+            assert_eq!(live(&gateway), ["web-worker"], "after a failed wiring");
+            assert_eq!(gateway.token_of("web-worker"), Some(old));
+            if recorded {
+                assert_eq!(box_minted_at("web-worker").as_deref(), Some("a"));
+                assert_eq!(waiting(), []);
+
+                gateway
+                    .busy
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let said = wire("web-worker");
+                assert!(said.contains("skein will try again"), "{said}");
+                gateway
+                    .busy
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(live(&gateway).len(), 2);
+                assert_eq!(retry_pending_revocations().unwrap().len(), 1);
+            } else {
+                wire("web-worker");
+            }
+            assert_eq!(live(&gateway), [agent_here("web-worker")], "{recorded}");
+            assert_eq!(waiting(), []);
+
+            fs::create_dir_all(crate::state::boxes::root(&home).join("web-later")).unwrap();
+            let theirs = gateway.mint_elsewhere("web-later");
+            assert_eq!(
+                connection_for_box("web-later")
+                    .unwrap()
+                    .map(|c| c.id)
+                    .as_deref(),
+                Some("a")
+            );
+            assert_eq!(destroyed_token("web-later").revoke("web-later"), None);
+            assert_eq!(gateway.token_of("web-later"), Some(theirs));
+        }
+    }
+
+    /// **A token with this skein's id in its name is revoked from here whatever its repo moved to**:
+    /// one the arrival could not revoke is tried again, nothing is left for the person to do, and the
+    /// box of that name there keeps its own, whichever skein gave it. The same of a copy brought back,
+    /// and of one deleted.
+    ///
+    /// What would make it fail: `moved_away` holding for every token of a moved repo, so the one given
+    /// here is left live or handed to the person; or a revocation from here asking for the box's name
+    /// alone.
+    #[test]
+    fn a_moved_boxs_old_token_is_retired_without_touching_the_one_it_has_there() {
+        for after in ["nothing", "brought back", "deleted"] {
+            let _g = env_lock();
+            let _warden = crate::testutil::no_warden();
+            let (home, fleet) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            destroyable(&mut env, &home, &fleet);
+            let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::DELETE]);
+            let gateway = StandIn::new();
+            moving_repo(&home, &fleet, &gateway, false);
+            let agent = agent_here("web-one");
+            super::record_minted("web-one", "old", &agent).unwrap();
+            gateway.mint_elsewhere(&agent);
+            moved_to("old", &format!("http://127.0.0.1:{}", nobody_listening()));
+            arrives();
+            moved_to("old", &gateway.url);
+            assert_eq!(left_by_move("web"), None);
+            let theirs = gateway.mint_elsewhere("web-one");
+            match after {
+                "brought back" => {
+                    crate::repos::bring_back("web", Some("web")).unwrap();
+                }
+                "deleted" => assert_eq!(copy_deleted(), Vec::<String>::new()),
+                _ => {}
+            }
+            assert_eq!(retry_pending_revocations().unwrap().len(), 1, "{after}");
+            assert_eq!(live(&gateway), ["web-one"], "{after}");
+            assert_eq!(gateway.token_of("web-one"), Some(theirs), "{after}");
+            assert_eq!(waiting(), [], "{after}");
+        }
+    }
+
+    /// **A skein's part of its agents' names is its own and stays the same**: over a restart, and in
+    /// the new sandbox its home moves to, where the fleet's own id is another. It is eight random hex
+    /// digits, so it says nothing of the machine or the person.
+    ///
+    /// What would make it fail: the id kept or made from what a new sandbox makes again, such as
+    /// `fence::fleet_id_here`; made afresh at each start; or one that is the same on two machines.
+    #[test]
+    fn a_skeins_part_of_an_agents_name_is_its_own_and_goes_with_its_home() {
+        let _g = env_lock();
+        let mut env = env_pins();
+        let (home, other) = (tempdir(), tempdir());
+        let mut fleets = Vec::new();
+        let mut agents = Vec::new();
+        for at in [&home, &home, &other] {
+            let fleet = tempdir();
+            env.set("SKEIN_HOME", at);
+            env.set("SKEIN_FLEET_ROOT", &fleet);
+            fleets.push(crate::fence::fleet_id_minted().unwrap());
+            settle_agent_names().unwrap();
+            agents.push(agent_here("web-one"));
+        }
+        assert_ne!(fleets[0], fleets[1], "not a new sandbox");
+        assert_eq!(agents[0], agents[1]);
+        assert_ne!(agents[1], agents[2], "two machines, one name");
+        let id = agents[0].strip_prefix("web-one.").unwrap();
+        assert!(
+            id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()),
+            "{id}"
+        );
+    }
+
+    /// **An agent's name is one the gateway takes as it is**, whatever the box is called: at most 40 of
+    /// `a-z0-9._-`. Two boxes it would call the same are told apart.
+    ///
+    /// What would make it fail: a long name sent whole, which is refused; one cut at the end, which
+    /// takes the id off; or capitals sent, which the gateway makes small.
+    #[test]
+    fn an_agents_name_is_one_the_gateway_takes_as_it_is() {
+        let long = "a-very-long-box-name-that-goes-on-and-on";
+        let names = [
+            "web-one",
+            "Web-one",
+            "web-one.",
+            long,
+            &format!("{long}-2"),
+            &"x".repeat(31),
+            &"x".repeat(128),
+        ];
+        let agents = names.map(|name| agent_of(name, "0a1b2c3d"));
+        for agent in &agents {
+            assert!(agent.len() <= 40 && valid_name(agent), "{agent}");
+            assert!(agent.ends_with(".0a1b2c3d"), "{agent}");
+            assert!(
+                agent.chars().all(|c| c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, '.' | '_' | '-')),
+                "{agent}"
+            );
+        }
+        let apart: std::collections::BTreeSet<_> = agents.iter().collect();
+        assert_eq!(apart.len(), names.len(), "{agents:?}");
     }
 
     /// **Nothing that revokes a box's token does so beside a wiring of the box** or after one it did

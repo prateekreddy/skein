@@ -731,7 +731,7 @@ fn destroy_box_inner(
 //
 // The token is per box, and what that buys is the LEASE, not Plane attribution. The gateway stores
 // the minter's Plane token against each agent, so every box provisioned from one PAT writes to Plane
-// as that human — `<owner>/<box>` is the gateway's holder string, not a Plane user. What one token
+// as that human — `<owner>/<agent>` is the gateway's holder string, not a Plane user. What one token
 // per box gives you is a distinct *holder*: with a shared token two boxes would both hold every item
 // they claimed, which is precisely the failure the gateway exists to prevent. It also makes
 // revocation per box, so retiring one box does not disarm the fleet.
@@ -1537,7 +1537,11 @@ mod tests {
         );
         assert_eq!(
             crate::tracking::pending_revocations().unwrap(),
-            ["web-asked", "web-gone"].map(|name| (name.to_string(), "old".to_string()))
+            ["web-asked", "web-gone"].map(|name| crate::tracking::Waiting {
+                name: name.into(),
+                connection: "old".into(),
+                agent: name.into(),
+            })
         );
         assert!(!record("web-gone").exists() && !record("web-asked").exists());
         assert!(record("web-main").exists() && record("web-odd").exists());

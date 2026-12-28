@@ -785,7 +785,7 @@ pub(crate) fn refused_tracker_rows(refused: Vec<crate::tracking::RefusedRevocati
     refused
         .into_iter()
         .map(|r| {
-            let boxes = and_list(&r.boxes);
+            let (boxes, names) = (and_list(&r.boxes), and_list(&r.agents));
             let (tokens, agents) = match r.boxes.len() {
                 1 => ("token", "agent"),
                 _ => ("tokens", "agents"),
@@ -808,7 +808,7 @@ pub(crate) fn refused_tracker_rows(refused: Vec<crate::tracking::RefusedRevocati
                 fix: format!(
                     "Save a new Plane token for {} in Settings → Work tracking. skein then revokes \
                      the old {tokens} by itself. If you no longer use that tracker, revoke the \
-                     {agents} {boxes} there by hand and remove the connection",
+                     {agents} {names} there by hand and remove the connection",
                     r.label
                 ),
                 if_declined: format!("The old {tokens} can still claim work at that tracker"),
@@ -1053,6 +1053,7 @@ mod tests {
             connection: "old".into(),
             label: "Old tracker".into(),
             boxes: vec!["web-a".into(), "web-b".into()],
+            agents: vec!["web-a.0a1b2c3d".into(), "web-b".into()],
         }]);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].headline.contains("web-a and web-b"), "{rows:?}");
@@ -1060,6 +1061,12 @@ mod tests {
             rows[0]
                 .fix
                 .starts_with("Save a new Plane token for Old tracker in Settings"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[0]
+                .fix
+                .contains("revoke the agents web-a.0a1b2c3d and web-b there by hand"),
             "{rows:?}"
         );
         assert_eq!(

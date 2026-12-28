@@ -68,6 +68,11 @@ pub fn tracking_revocations(home: &Path) -> Lock {
     of(home, "home/tracking-revocations", "")
 }
 
+/// The lock what skein's agents are called at a tracker is changed under: `.tracking-names.lock`.
+pub fn tracking_names(home: &Path) -> Lock {
+    of(home, "home/tracking-names", "")
+}
+
 /// The lock every change to the rules is done under: `rules/.lock`.
 pub fn rules(home: &Path) -> Lock {
     of(home, "home/rules/{}.jsonl", "")
@@ -473,6 +478,7 @@ mod tests {
             (at(connections(home)), ".connections.json.lock"),
             (at(versions(home)), ".versions.json.lock"),
             (at(tracking_revocations(home)), ".tracking-revocations.lock"),
+            (at(tracking_names(home)), ".tracking-names.lock"),
             (at(rules(home)), "rules/.lock"),
             (at(inbox(home, "web-main")), "locks/inbox/web-main.lock"),
             (at(outbox(home, "web-main")), "locks/outbox/web-main.lock"),

@@ -430,6 +430,7 @@ fn the_owners_choices_and_waiting_requests_travel() {
     let fx = fixture("choices");
     let travels = [
         "home/versions.json",
+        "home/tracking-names",
         "home/git-pair-grants.json",
         "home/launch/box-one.json",
         "home/first-tasks/box-two",

@@ -75,6 +75,7 @@ path. A path with no row stays and the move's report names it.
 | `home/identities.json` | - | goes | - | `.identities.json.lock` |
 | `home/connections.json` | - | goes | - | `.connections.json.lock` |
 | `home/tracking-revocations` | - | stays: work-tracking tokens still to be withdrawn, which are secrets | - | `.tracking-revocations.lock` |
+| `home/tracking-names` | - | goes | - | `.tracking-names.lock` |
 | `home/versions.json` | - | goes | - | `.versions.json.lock` |
 | `home/restarts.json` | - | stays: restarts under way: every box starts afresh on the new fleet | - | `.restarts.json.lock` |
 | `home/pauses.json` | - | stays | - | - |
@@ -147,6 +148,7 @@ which takes the lock beside the file.
 | File | Type | Owner |
 |---|---|---|
 | `tracking-revocations` | lines of text, one token to revoke each | `tracking` |
+| `tracking-names` | this skein's part of its agents' names, then each box that may hold a token named by the box alone | `tracking` |
 | `pauses.json` | a list of `Pause` | `jobs::pulse`: skein-server writes it, and a command reads it |
 | `ci.json` | `Watches` | `ci` |
 | `browsers.json` | a map of browser to version | `fleet::browsers` |
