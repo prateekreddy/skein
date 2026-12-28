@@ -70,11 +70,13 @@ export function lostLine(since, held, now, localStamp) {
 // The same across the top when the server answers that it is still starting: `said` is that refusal's
 // answer (`starting`, src/bin/skein-server/starting.rs), whose words say which step it is on, and
 // what to run when that step has taken too long. Or that it is stopped, with what starts it
-// (`stopped_for_owner`, src/server-doorway.py). `ends` is what that command ends in the boxes, where it
+// (`stopped_for_owner`, src/server-doorway.py), and the build kept beside it, which that page offers.
+// `ends` is what that command ends in the boxes, where it
 // ends anything. Null when it is no such answer.
 export function startingLine(said, held) {
   const again = () => `To start skein again, run this on your host${said.ends ? `. ${said.ends} The command` : ""}: ${said.command}`;
-  if (said?.stopped === true) return said.command ? `${said.error} ${again()}` : said.error;
+  const roll = said?.roll ? ` ${said.roll.forward ? "The newer build" : "The build before it"} is kept: reload this page to ${said.roll.forward ? "roll forward" : "roll back"} to it.` : "";
+  if (said?.stopped === true) return said.command ? `${said.error}${roll} ${again()}` : said.error;
   if (!said || said.starting !== true) return null;
   return `${said.error} ${held ? "What is shown is from before that. " : ""}`
     + (said.slow && said.command ? again() : "This page goes on by itself when it is ready.");

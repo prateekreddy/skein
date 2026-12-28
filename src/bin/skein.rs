@@ -58,6 +58,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(skein::apiauth::VERB) {
         skein::apiauth::run();
     }
+    // A press of Roll back on the doorway's page, for the same reason before the volume.
+    if std::env::args().nth(1).as_deref() == Some("roll-for-owner") {
+        roll_for_owner(&std::env::args().nth(2).unwrap_or_default());
+    }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
     // deadline ends the work and not the shell in front of it (SKEIN-912) — which also takes that
@@ -655,6 +659,29 @@ fn human_bytes(bytes: u64) -> String {
     } else {
         format!("{bytes:.0} B")
     }
+}
+
+/// The `roll-for-owner <release>` verb, which the doorway runs for a press of Roll back on the page it
+/// answers with while the server keeps crashing: the request on stdin, held to the fleet's token, and
+/// then what Settings' Roll back does to the links. The doorway reloads itself. One word on stdout:
+/// `no` for a request that is not the owner's, else what came of it.
+fn roll_for_owner(to: &str) -> ! {
+    use skein::fleet::{RollRefused, Rolled};
+    let mut head = Vec::new();
+    let read = std::io::Read::read_to_end(&mut std::io::stdin(), &mut head);
+    let owner =
+        read.is_ok() && skein::apiauth::change_asked_by_owner(&String::from_utf8_lossy(&head));
+    let came = match owner {
+        false => "no",
+        true => match skein::fleet::roll_releases(to) {
+            Ok(Rolled::Back) => "back",
+            Ok(Rolled::Forward) => "forward",
+            Err(RollRefused::NothingToRollTo) => "nothing",
+            Err(RollRefused::Moved) => "moved",
+        },
+    };
+    println!("{came}");
+    std::process::exit(0);
 }
 
 /// `skein remove <repo> [--confirm <repo>]` — the removal `DELETE /api/repos/:id` runs

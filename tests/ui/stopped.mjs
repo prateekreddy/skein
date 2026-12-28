@@ -6,7 +6,8 @@
 // again in the page that was open, in a new tab of that browser, and in a browser that has only the
 // link; a browser with none of these is told that it is stopped and where its owner looks. Each goes
 // on by itself once the build is mended. Then that build, which has answered, keeps crashing
-// (SKEIN-2141): the open page and a new tab say so, and both go on by themselves, with no reload asked for.
+// (SKEIN-2141): the open page and a new tab say so, and the tab's Roll back starts the build before it
+// (SKEIN-2181), on which both go on by themselves.
 //
 // What fails it: the command in the page itself or told to whoever asks; the browser's key or the
 // link's token not sent by the page (src/server-doorway.py); the open page's line saying only that
@@ -107,10 +108,28 @@ async function suite() {
     const said = await body(tab);
     return said.includes("keeps stopping") && said.includes("one: it exited with status 3.") && said.includes("start-door.sh");
   }), true);
-  put("skein-server", fs.readFileSync(works));
-  for (const [who, page] of [["the open page", open], ["the new tab", tab]]) {
-    value(`${who} goes on by itself once a try works`, await until(page, () => isIn(page), 60000), true);
+  value("which says there is no earlier build", (await body(tab)).includes("There is no earlier build to go back to."), true);
+
+  // An earlier build that works is kept beside it (SKEIN-2181): the page offers it, and the press
+  // is all it takes. The doorway reads what is kept as each page goes up, so at the next one.
+  const before = path.join(dot, "releases", "before");
+  fs.mkdirSync(before);
+  for (const name of ["skein-server", "skein"]) fs.writeFileSync(path.join(before, name), fs.readFileSync(name === "skein" ? path.join(build, name) : works), { mode: 0o755 });
+  fs.writeFileSync(path.join(before, "build"), "before0\n");
+  fs.utimesSync(path.join(before, "skein-server"), 1700000000, 1700000000);
+  fs.symlinkSync("releases/before", path.join(dot, "previous"));
+  const press = tab.getByRole("button", { name: "Roll back", exact: true });
+  value("the build before it is offered, by name", await until(tab, async () => await press.isVisible() && (await body(tab)).includes("The build before this one is kept: before0."), 30000), true);
+  if (process.env.SKEIN_UI_SHOT) for (const width of [1440, 390]) {
+    await tab.setViewportSize({ width, height: 900 });
+    await tab.screenshot({ path: `${process.env.SKEIN_UI_SHOT}/stopped-roll-${width}.png` });
   }
+  value("and the page that was open says to load it again", await until(open, async () => /build before it is kept: reload this page/.test(await open.locator("#lost").innerText())), true);
+  await press.click();
+  for (const [who, page] of [["the tab it was pressed in", tab], ["the open page", open]]) {
+    value(`${who} goes on by itself on the build before`, await until(page, () => isIn(page), 60000) || await body(page), true);
+  }
+  value("which is the one skein runs now", fs.readlinkSync(path.join(dot, "current")), "releases/before");
 }
 
 const after = (ms, then) => new Promise((resolve, reject) => setTimeout(() => then(resolve, reject), ms).unref());
@@ -121,6 +140,6 @@ try {
 }
 await Promise.race([browser.close(), after(5000, resolve => resolve())]);
 const failed = report();
-if (failed.length) console.log(`\nserver log:\n${log()}`);
+if (failed.length) console.log(`\nserver log:\n${log().split("\n").slice(-12).join("\n")}`);
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

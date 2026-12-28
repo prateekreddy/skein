@@ -378,6 +378,25 @@ pub const VERB: &str = "asked-by-owner";
 /// for the doorway, which answers in the server's place when no build starts
 /// (`src/server-doorway.py`) and has no rules of its own.
 pub fn asked_by_owner(head: &str) -> bool {
+    in_head(head, authorised_so_far)
+}
+
+/// Whether a change asked of the doorway is the owner's, by its first line and headers. The cookie
+/// alone is not enough, though it is to be told why skein is stopped: a browser sends it with a
+/// request any page made. The page's key and the token itself go in a header, which a page of
+/// another origin cannot set here.
+pub fn change_asked_by_owner(head: &str) -> bool {
+    in_head(head, |method, uri, headers| {
+        let token = crate::secret::read(&token_path()).ok().flatten();
+        token.is_some_and(|want| carries(&want, method, uri, headers))
+    })
+}
+
+/// Ask `ask` of a request given as its first line and headers; false for what is no request.
+fn in_head(
+    head: &str,
+    ask: impl FnOnce(&axum::http::Method, &axum::http::Uri, &HeaderMap) -> bool,
+) -> bool {
     let mut lines = head.lines();
     let mut first = lines.next().unwrap_or_default().split(' ');
     let (Some(method), Some(uri)) = (
@@ -395,7 +414,7 @@ pub fn asked_by_owner(head: &str) -> bool {
             headers.append(name, value);
         }
     }
-    authorised_so_far(&method, &uri, &headers)
+    ask(&method, &uri, &headers)
 }
 
 /// `skein asked-by-owner`: the request on stdin, `yes` or `no` on stdout. On stdin because a command

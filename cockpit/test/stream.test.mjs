@@ -118,4 +118,6 @@ test("a skein that is stopped is said, and to its owner with what starts it", ()
   assert.equal(startingLine({ ...said, command: "stop && start", ends: "Your boxes' work ends." }, true),
     "The cockpit is not running. To start skein again, run this on your host. Your boxes' work ends. The command: stop && start");
   assert.equal(startingLine(said, true), "The cockpit is not running.");
+  assert.equal(startingLine({ ...said, command: "x", roll: { to: "a", build: "a1", forward: false } }, true),
+    "The cockpit is not running. The build before it is kept: reload this page to roll back to it. To start skein again, run this on your host: x");
 });

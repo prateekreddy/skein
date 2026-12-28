@@ -736,6 +736,16 @@ pub(super) fn heal_with(
     run: &dyn Fn(&str) -> Result<String, String>,
     tell: &mut dyn FnMut(String),
 ) -> Result<String, String> {
+    move_with(boxes, run, tell, &crate::state::login::reconcile)
+}
+
+/// [`heal_with`], by the plan `decide` makes of the copies of each login file.
+fn move_with(
+    boxes: &[Name],
+    run: &dyn Fn(&str) -> Result<String, String>,
+    tell: &mut dyn FnMut(String),
+    decide: &dyn Fn(&[crate::state::login::Copy]) -> Option<crate::state::login::Heal>,
+) -> Result<String, String> {
     let ranks = run(&heal_logins_script(boxes))?;
     beyond_said(&ranks).into_iter().for_each(tell);
     let mut plans = Vec::new();
@@ -748,7 +758,7 @@ pub(super) fn heal_with(
             continue;
         };
         let only: Vec<_> = copies.iter().map(|(c, _)| c.clone()).collect();
-        let Some(heal) = crate::state::login::reconcile(&only) else {
+        let Some(heal) = decide(&only) else {
             continue;
         };
         let stamp_of = |path: &str| {
@@ -870,6 +880,45 @@ pub fn heal_logins() -> Result<Vec<String>, String> {
     // Boxes that could not be listed are the pass's failure, once the fleet's own copy is saved.
     boxes?;
     Ok(heal_told(&told, &fleet_root()))
+}
+
+/// **Save the login of box `name`, which is about to be deleted, as the fleet's own** when it is the
+/// only box and its login refreshed later than the fleet's ([`crate::state::login::last_of`]), in the
+/// sandbox's `$HOME` and on the host, as [`heal_logins`] does with the one it elects. `Ok` when there
+/// is nothing to save too: no login in it, one as good kept already, another box, whether or not its
+/// login works, or a visiting box, which takes no part.
+///
+/// `Err` is a login that may be the last one and is not saved, or one skein could not tell about.
+pub(crate) fn keep_login_of(name: &Name) -> Result<(), String> {
+    if !home_logins_are_ours() {
+        return Ok(());
+    }
+    let LoginBoxes { boxes, left } = login_boxes()?;
+    if boxes != [name.clone()] || !left.is_empty() {
+        return Ok(());
+    }
+    let sandbox = fleet_sandbox();
+    let going = format!("{}/home/{}", box_root(name), LOGIN_FILES[0]);
+    let last = std::cell::Cell::new(false);
+    let told = move_with(
+        &boxes,
+        &|script| sandbox_itself(&sandbox).exec(script, Duration::from_secs(60)),
+        &mut |_| {},
+        &|copies| {
+            let plan = crate::state::login::last_of(copies, &going);
+            last.set(plan.is_some());
+            plan
+        },
+    )?;
+    if !last.get() {
+        return Ok(());
+    }
+    if !told.lines().any(|line| line.starts_with("promoted\t")) {
+        return Err("it could not be written as the fleet's own".to_string());
+    }
+    heal_told(&told, &fleet_root());
+    sync_fleet_login_saving_only(&sandbox);
+    Ok(())
 }
 
 /// **What one heal tick wrote, with every box login it promoted over the fleet's copy reported to
@@ -1807,6 +1856,136 @@ mod tests {
                 && e["detail"] == format!("thing: {}", LOGIN_FILES[0])),
             "the promotion of thing's login is not in the audit log: {entries:?}"
         );
+    }
+
+    /// **Deleting the only box keeps the login that works** (SKEIN-2182): the box refreshed last, so
+    /// the fleet's own copy is one it was signed out of, and the next box starts with what the fleet
+    /// has. An older login in a box never replaces the fleet's, and neither does a box's while there is
+    /// another box, whichever login that one has. One that cannot be saved refuses the delete once, in words
+    /// with nothing of the login in them, and the delete asked for again goes on.
+    ///
+    /// What would make it fail: `sandbox::destroy_box` not saving before the teardown, or saving
+    /// whatever the box holds (`state::login::last_of`); the host's copy left as it was; or a login that
+    /// cannot be saved deleted with nothing said, or for ever in the way.
+    #[test]
+    fn deleting_the_last_box_with_the_login_that_works_keeps_it() {
+        let _g = env_lock();
+        let _warden = no_warden();
+        let now = chrono::Utc::now().timestamp_millis();
+        let login =
+            |token: &str, hours: i64| a_login(token, now + 86_400_000, now + hours * 3_600_000);
+        let (older, newer) = (
+            login("skein-test-sk-older", 1),
+            login("skein-test-sk-newer", 7),
+        );
+        // What the fleet has, the box deleted, another box; and whose login the fleet has after it.
+        for (case, fleet_has, going, other, want) in [
+            ("the newer one", &older, &newer, None, "skein-test-sk-newer"),
+            ("an older one", &newer, &older, None, "skein-test-sk-newer"),
+            (
+                "one another box has",
+                &older,
+                &newer,
+                Some(&newer),
+                "skein-test-sk-older",
+            ),
+            (
+                "one with another box beside it",
+                &older,
+                &newer,
+                Some(&older),
+                "skein-test-sk-older",
+            ),
+        ] {
+            let (volume, home) = (tempdir(), tempdir());
+            let mut env = env_pins();
+            env.set("SKEIN_HOME", &volume)
+                .set("SKEIN_FLEET_ROOT", volume.join("fleet"))
+                .set("HOME", &home)
+                .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+                .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+            std::fs::write(
+                crate::state::home::config(&volume),
+                r#"{"fleet_sandbox":"skein-fleet"}"#,
+            )
+            .unwrap();
+            let put = |at: std::path::PathBuf, body: &str| {
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, body).unwrap();
+                // One time for all, so that only what is in them tells them apart.
+                let file = std::fs::File::options().write(true).open(&at).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                    .unwrap();
+            };
+            let own = home.join(LOGIN_FILES[0]);
+            let of = |name: &str| {
+                volume
+                    .join("fleet")
+                    .join(name)
+                    .join("home")
+                    .join(LOGIN_FILES[0])
+            };
+            put(own.clone(), fleet_has);
+            put(of("thing"), going);
+            place_box("thing", crate::place::Purpose::Manual);
+            if let Some(other) = other {
+                put(of("beside"), other);
+                place_box("beside", crate::place::Purpose::Manual);
+            }
+            let name = Name::new("thing").unwrap();
+            let runs = |saves: bool| {
+                let home = home.to_path_buf();
+                crate::place::seam::install(Box::new(move |argv: &[String]| {
+                    let script = argv.last().cloned().unwrap_or_default();
+                    let script = match () {
+                        () if script.contains("SKEIN_LEFT") => "true".to_string(),
+                        () if !script.contains(LOGIN_FILES[0]) => return None,
+                        // The plan is made and the script that carries it out writes nothing.
+                        () if !saves && script.contains("home_path") => "true".to_string(),
+                        () => script,
+                    };
+                    let home = format!("HOME={}", home.display());
+                    Some(
+                        ["env", &home, "bash", "-c", &script]
+                            .map(String::from)
+                            .to_vec(),
+                    )
+                }))
+            };
+            if case == "the newer one" {
+                let _stood_in = runs(false);
+                let why =
+                    crate::sandbox::destroy_box(&name).expect_err("deleted with nothing said");
+                assert!(why.contains("Delete thing again"), "{why}");
+                assert!(!why.contains("skein-test-sk"), "{why}");
+                assert!(crate::place::shared_record("thing").is_some());
+            }
+            let _stood_in = runs(true);
+            assert_eq!(crate::sandbox::destroy_box(&name), Ok(None), "{case}");
+            let has = std::fs::read_to_string(&own).unwrap();
+            assert!(has.contains(want), "{case}: the fleet has {has}");
+            if case == "the newer one" {
+                let host = std::fs::read_to_string(fleet_home_dir().join(LOGIN_FILES[0]));
+                assert_eq!(host.ok(), Some(has), "the host's copy is not the one saved");
+            }
+        }
+        // And one that can never be saved is in the way once.
+        let volume = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &volume)
+            .set("SKEIN_FLEET_ROOT", volume.join("fleet"))
+            .set("HOME", &volume)
+            .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        std::fs::create_dir_all(volume.join("fleet")).unwrap();
+        place_box("stuck", crate::place::Purpose::Manual);
+        let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let login = argv.join(" ").contains("SKEIN_LOGIN_ROOT=");
+            Some(vec![if login { "false" } else { "true" }.into()])
+        }));
+        let stuck = Name::new("stuck").unwrap();
+        assert!(crate::sandbox::destroy_box(&stuck).is_err());
+        assert_eq!(crate::sandbox::destroy_box(&stuck), Ok(None));
     }
 
     /// **The tick never puts the host's copy back over the sandbox's** (SKEIN-349).

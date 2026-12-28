@@ -146,10 +146,6 @@ pub struct Heal {
 /// they were when the plan was made.
 pub fn reconcile(copies: &[Copy]) -> Option<Heal> {
     use std::cmp::Ordering;
-    let order = |a: &(i64, f64), b: &(i64, f64)| {
-        a.0.cmp(&b.0)
-            .then(a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
-    };
     let (top, source) = copies
         .iter()
         .filter_map(|c| c.rank.map(|r| (r, c.path.as_str())))
@@ -167,6 +163,36 @@ pub fn reconcile(copies: &[Copy]) -> Option<Heal> {
         source: source.to_string(),
         give,
     })
+}
+
+/// Which of two ranks refreshed later: the one order every election here is made in.
+fn order(a: &(i64, f64), b: &(i64, f64)) -> std::cmp::Ordering {
+    a.0.cmp(&b.0)
+        .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// **The login a box takes with it when it is deleted**: `going`'s, given to the fleet's own copy when
+/// it refreshed later than every other copy there is, by [`reconcile`]'s order. `None` when another
+/// box holds one as good, or the fleet does: nothing is lost then.
+///
+/// The one time a box's login replaces a fleet's that has not expired. The refresh that made it
+/// superseded the fleet's, and after the delete no copy of it is left to heal from
+/// (docs/decisions/login-is-judged-by-its-last-refresh.md).
+pub fn last_of(copies: &[Copy], going: &str) -> Option<Heal> {
+    let own = copies.iter().find(|c| c.path == going)?.rank?;
+    let beaten = |c: &Copy| {
+        c.rank
+            .is_none_or(|r| order(&r, &own) == std::cmp::Ordering::Less)
+    };
+    let fleet = copies.iter().find(|c| c.fleet)?;
+    copies
+        .iter()
+        .filter(|c| c.path != going)
+        .all(beaten)
+        .then(|| Heal {
+            source: going.to_string(),
+            give: vec![fleet.path.clone()],
+        })
 }
 
 #[cfg(test)]
@@ -252,5 +278,34 @@ mod tests {
             })
         );
         assert_eq!(reconcile(&[copy("/boxes/c", None, false)]), None);
+    }
+
+    /// **A deleted box's login is the fleet's only when it is the newest there is and no other box has
+    /// it.**
+    ///
+    /// What would make it fail: an older login, or one with nothing in it, given over a newer; or a
+    /// box's taken on its word while another box still holds as good a one.
+    #[test]
+    fn a_deleted_boxs_login_is_kept_only_when_it_is_the_last_of_the_newest() {
+        let last = |fleet: Rank, going: Rank, other: Rank| {
+            let copies = [
+                copy("/sandbox/fleet", fleet, true),
+                copy("/boxes/going", going, false),
+                copy("/boxes/other", other, false),
+            ];
+            last_of(&copies, "/boxes/going").map(|h| (h.source, h.give))
+        };
+        let (old, new) = (Some((1_000, 5.0)), Some((9_000, 1.0)));
+        let kept = Some((
+            "/boxes/going".to_string(),
+            vec!["/sandbox/fleet".to_string()],
+        ));
+        assert_eq!(last(old, new, None), kept);
+        assert_eq!(last(old, new, old), kept);
+        assert_eq!(last(None, old, None), kept);
+        assert_eq!(last(new, old, None), None);
+        assert_eq!(last(old, new, new), None);
+        assert_eq!(last(new, new, None), None);
+        assert_eq!(last(old, None, None), None);
     }
 }
