@@ -236,7 +236,7 @@ pub(crate) fn whose_files(id: &str) -> String {
 /// on a line of its own that the dialog draws with a Copy.
 fn under_another(repos: &[Repo], id: &str, source: &str) -> String {
     let free = free_id(repos, id, source);
-    let source = sh_quote(&url_without_userinfo(source.trim()));
+    let source = paste_word(&url_without_userinfo(source.trim()));
     let command = format!("skein add {source} --id {free}");
     match crate::fleet::on_the_host(&command) {
         Some(command) => format!(
@@ -279,8 +279,8 @@ fn shown(files: &[PathBuf]) -> String {
 /// The command that says the files under `id` are of `source`: a mirror with that `origin`, which
 /// the next fetch fills.
 fn says_whose(id: &str, source: &str) -> String {
-    let mirror = sh_quote(&mirror_path(id).to_string_lossy());
-    let origin = sh_quote(source);
+    let mirror = paste_word(&mirror_path(id).to_string_lossy());
+    let origin = paste_word(source);
     format!(
         "git init -q --bare {mirror} && git -C {mirror} config remote.origin.url {origin} && \
          git -C {mirror} config remote.origin.fetch '+refs/*:refs/*'"

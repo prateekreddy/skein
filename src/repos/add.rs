@@ -665,7 +665,7 @@ mod tests {
         .unwrap();
         assert!(
             why.ends_with(
-                "\n    sbx exec skein-fleet skein add 'https://github.com/b/tools.git' --id b-tools"
+                "\n    sbx exec skein-fleet skein add https://github.com/b/tools.git --id b-tools"
             ),
             "no whole command to copy: {why}"
         );

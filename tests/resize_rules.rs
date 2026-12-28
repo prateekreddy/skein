@@ -104,7 +104,7 @@ fn the_cli_resize_refuses_with_the_host_lines_and_asks_the_warden_nothing() {
         "the refusal does not say what was refused:\n{said}"
     );
     assert!(
-        said.contains(&format!("sbx 'rm' '-f' '{FLEET}'")) && said.contains("create it on the host"),
+        said.contains(&format!("sbx rm -f {FLEET}")) && said.contains("create it on the host"),
         "the refusal does not carry the destroy and create lines a person runs on the host:\n{said}"
     );
     assert!(

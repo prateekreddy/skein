@@ -5,7 +5,7 @@ import {
   fleetTunnelRow, fleetTunnelWaiting,
 } from "../src/fleetset.mjs";
 
-const line = "ssh '-N' '-L' '127.0.0.1:41900:127.0.0.1:7879' '-p' '22' '--' 'agent@mini-01.example.net'";
+const line = "ssh -N -L 127.0.0.1:41900:127.0.0.1:7879 -p 22 -- agent@mini-01.example.net";
 const tunnel = { command: line, why: "mini-01 is reached through SSH", if_declined: "nothing is sent there", warden_said: "the host warden is not answering" };
 
 test("a join that needs a tunnel first carries the line exactly as the server built it", () => {

@@ -926,7 +926,7 @@ await check("a refusal that gives a command shows it whole, with a Copy that cop
   await page.locator("#addrepobtn").click();
   await page.locator('#arseg [data-armode="paste"]').click();
   await page.locator("#arpaste").fill("https://git.example.com/b/tools.git");
-  const command = "sbx exec skein-fleet skein add 'https://git.example.com/b/tools.git' --id tools-2";
+  const command = "sbx exec skein-fleet skein add https://git.example.com/b/tools.git --id tools-2";
   const usual = refuseAddSays;
   refuseAddSays = `the repo id "tools" is another's.\n  It needs another id:\n    ${command}`;
   refuseAdd = 1;

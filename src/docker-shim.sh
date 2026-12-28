@@ -1,5 +1,6 @@
 # The body of the docker shim every box is given in place of `docker` (SKEIN-1518, slice 7):
-# whose container is this, and one box's Docker commands kept off another's. Why it exists, and
+# whose container, volume, network or image is this, and one box's Docker commands kept off
+# another's. Why it exists, and
 # what it is not, is said where the start builds it (`fleet::binds`).
 #
 # Not a script on its own. `skein box-start` writes each box's shim as `#!/bin/sh`, then the
@@ -16,10 +17,11 @@
 # Static, so the same bytes serve every box; `fleet::launcher_revision` hashes it with the launcher,
 # since what a box's `docker` does is part of what the box was started with.
 
-# One word as a shell would need it typed: bare when that is safe, single-quoted otherwise.
+# One word as a shell would need it typed: bare when that is safe, single-quoted otherwise. The bare
+# characters are `util::paste_word`'s, where why each one is or is not among them is said.
 q() {
   case "$1" in
-    '' | *[!A-Za-z0-9_./:=@,+%-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    '' | *[!A-Za-z0-9_./:@,+-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -69,38 +71,129 @@ typed() {
   for arg in "$@"; do printf ' %s' "$(q "$arg")"; done
 }
 
-# Refuse when any of the named containers is not this box's. `$1` is the names, quoted; the rest is
-# the command, for the line the refusal ends with. A name docker does not know is left for docker
-# to report: it is not a container, so it is nobody's.
-keep_to_this_box() {
-  [ "${SKEIN_DOCKER_ANY_BOX-}" = 1 ] && return 0
-  names=$1
-  shift
-  owners=$(eval "ask container inspect --format '{{.Name}}|{{index .Config.Labels \"skein.box\"}}|{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}' $names" 2>/dev/null </dev/null)
+# What this box keeps of what it made, for what the daemon does not say: `volumes`, a line
+# `<name>|<created>` for each volume that a container of this box's had when it was removed, and
+# `images`, the names this box has built, pulled or tagged.
+notes="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/skein/docker"
+note() {
+  grep -Fxqs -e "$2" "$notes/$1" && return 0
+  mkdir -p "$notes" 2>/dev/null && printf '%s\n' "$2" 2>/dev/null >>"$notes/$1"
+  return 0
+}
+
+# Each of the named containers and the box it belongs to, as `<name>|<box>`, with no box when skein
+# cannot tell. `$1` is the names, quoted. A name docker does not know has no line.
+container_owners() {
+  eval "ask container inspect --format '{{.Name}}|{{index .Config.Labels \"skein.box\"}}|{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}' $1" 2>/dev/null </dev/null |
+    while IFS='|' read -r name label from; do
+      [ -n "$name" ] || continue
+      [ "$label" = '<no value>' ] && label=''
+      owner=$label
+      if [ -z "$owner" ]; then
+        case "$from" in "$skein_fleet"/*) owner=${from#"$skein_fleet"/}; owner=${owner%%/*} ;; esac
+        case "$owner" in .*) owner='' ;; esac
+      fi
+      printf '%s|%s\n' "${name#/}" "$owner"
+    done
+}
+
+# Whose the containers matching the filter `$1` are, in `owner`: this box when they are all its own,
+# otherwise another box that has one, or nobody when skein cannot tell. Fails when there are none.
+# With `$2`, only those made from that very image: docker's `ancestor` also finds the containers of
+# an image committed on it.
+owner_by_containers() {
+  ids=''
+  for id in $(ask ps -a -q --filter "$1" 2>/dev/null </dev/null); do ids="$ids $(q "$id")"; done
+  if [ -n "$ids" ] && [ -n "${2-}" ]; then
+    ids=$(eval "ask container inspect --format '{{.ID}} {{.Image}}' $ids" 2>/dev/null </dev/null |
+      while read -r id from; do [ "$from" = "$2" ] && printf ' %s' "$(q "$id")"; done)
+  fi
+  [ -n "$ids" ] || return 1
+  owner=$skein_box
+  while IFS='|' read -r name box; do
+    [ "$box" = "$skein_box" ] && continue
+    owner=$box
+    [ -n "$box" ] && break
+  done <<OWNERS
+$(container_owners "$ids")
+OWNERS
+  return 0
+}
+
+# What docker says of the `$1` (volume, network, image) named `$2`, in the form `$3`: nothing when it
+# has one and does not say it so. Fails only when it has none.
+about() {
+  ask "$1" inspect --format "$3" "$2" 2>/dev/null </dev/null || ask "$1" inspect "$2" >/dev/null 2>&1 </dev/null
+}
+
+# Whose the volume, network or image `$1` is, in `owner`: empty when skein cannot tell. Each fails
+# when docker knows none of that name, which is left for docker to report.
+volume_owner() {
+  owner=$(about volume "$1" '{{.CreatedAt}}|{{index .Labels "skein.box"}}') || return 1
+  created=${owner%%|*}
+  owner=${owner#*|}
+  [ "$owner" = '<no value>' ] && owner=''
+  [ -n "$owner" ] && return 0
+  owner_by_containers "volume=$1" && return 0
+  grep -Fxqs -e "$1|$created" "$notes/volumes" && owner=$skein_box
+  return 0
+}
+network_owner() {
+  owner=$(about network "$1" '{{.ID}}|{{index .Labels "skein.box"}}') || return 1
+  id=${owner%%|*}
+  owner=${owner#*|}
+  [ "$owner" = '<no value>' ] && owner=''
+  [ -n "$owner" ] || owner_by_containers "network=${id:-$1}" || :
+  return 0
+}
+# An image carries no label of skein's, since it can be pushed and a box's name would go with it. It
+# is this box's when a name the box gave or pulled leads to it, unless another box's container is
+# made from it. Of an image with more names, which two boxes that build the same thing share, only
+# the name goes, so a name of this box's is enough.
+image_owner() {
+  image=$(about image "$1" '{{.ID}} {{len .RepoTags}}') || return 1
+  owner=''
+  [ -n "$image" ] || return 0
+  if [ "${image#* }" -gt 1 ] && grep -Fxqs -e "$1" "$notes/images"; then
+    owner=$skein_box
+    return 0
+  fi
+  image=${image%% *}
+  owner_by_containers "ancestor=$image" "$image" && [ -n "$owner" ] && return 0
+  mine=''
+  while IFS= read -r name; do [ -n "$name" ] && mine="$mine $(q "$name")"; done <<NAMES
+$(cat "$notes/images" 2>/dev/null)
+NAMES
+  [ -n "$mine" ] &&
+    eval "ask image inspect --format '{{.ID}}' $mine" 2>/dev/null </dev/null | grep -Fxq -e "$image" &&
+    owner=$skein_box
+  return 0
+}
+
+# Refuse when any of the lines `<name>|<box>` in `$2` is not this box's. `$1` is what they are, as
+# the refusal calls them; the rest is the command, for the line the refusal ends with.
+refuse_others() {
+  kind=$1
+  owners=$2
+  shift 2
   others=''
-  while IFS='|' read -r name label from; do
+  while IFS='|' read -r name owner; do
     [ -n "$name" ] || continue
-    [ "$label" = '<no value>' ] && label=''
-    owner=$label
-    if [ -z "$owner" ]; then
-      case "$from" in "$skein_fleet"/*) owner=${from#"$skein_fleet"/}; owner=${owner%%/*} ;; esac
-      case "$owner" in .*) owner='' ;; esac
-    fi
     [ "$owner" = "$skein_box" ] && continue
     if [ -n "$owner" ]; then
       others="$others
-  ${name#/} (box $owner)"
+  $name (box $owner)"
     else
       others="$others
-  ${name#/} (no box: skein cannot tell whose it is)"
+  $name (no box: skein cannot tell whose it is)"
     fi
   done <<OWNERS
 $owners
 OWNERS
   [ -n "$others" ] || return 0
   {
-    printf "skein: not run, because some of these containers are not this box's (%s):%s\n" \
-      "$skein_box" "$others"
+    printf "skein: not run, because some of these %s are not this box's (%s):%s\n" \
+      "$kind" "$skein_box" "$others"
     printf "Every box shares one Docker daemon, so this can break another box's work.\n"
     printf 'Leave them out, or ask the person first. If they agree, run:\n'
     printf '  SKEIN_DOCKER_ANY_BOX=1 %s\n' "$(typed "$@")"
@@ -108,11 +201,49 @@ OWNERS
   exit 1
 }
 
+# Refuse when any of the named containers is not this box's. `$1` is the names, quoted; the rest is
+# the command.
+keep_to_this_box() {
+  [ "${SKEIN_DOCKER_ANY_BOX-}" = 1 ] && return 0
+  owners=$(container_owners "$1")
+  shift
+  refuse_others containers "$owners" "$@"
+}
+
+# The same for volumes, networks or images: `$1` is which, one word, and `$2` the names, quoted.
+keep_objects() {
+  [ "${SKEIN_DOCKER_ANY_BOX-}" = 1 ] && return 0
+  object=$1
+  owners=$(eval "set -- $2"
+    for one in "$@"; do "${object}_owner" "$one" && printf '%s|%s\n' "$one" "$owner"; done)
+  shift 2
+  refuse_others "${object}s" "$owners" "$@"
+}
+
+# Before containers go, note the volumes of theirs that are this box's and do not say so: with the
+# containers goes the only sign of it. `$1` is the containers, quoted.
+note_volumes() {
+  for volume in $(eval "ask container inspect --format '{{range .Mounts}}{{if eq .Type \"volume\"}}{{println .Name}}{{end}}{{end}}' $1" 2>/dev/null </dev/null); do
+    volume_owner "$volume" && [ "$owner" = "$skein_box" ] && note volumes "$volume|$created"
+  done
+  return 0
+}
+
+# Make the volume `$1` with this box's label, if there is none yet: docker labels none that it makes
+# for a container. The rest is more `volume create` options.
+label_volume() {
+  volume=$1
+  shift
+  ask volume inspect "$volume" >/dev/null 2>&1 </dev/null ||
+    ask volume create --label "skein.box=$skein_box" "$@" "$volume" >/dev/null 2>&1 </dev/null || :
+}
+
 case "$verb" in
   rm | stop | kill | restart | pause | rename | update | "container rm" | "container remove" | \
     "container stop" | "container kill" | "container restart" | "container pause" | \
-    "container rename" | "container update")
-    # The containers are the words after the verb that are not options or an option's value. The
+    "container rename" | "container update" | rmi | "image rm" | "image remove" | "volume rm" | \
+    "volume remove" | "network rm" | "network remove")
+    # What it is done to are the words after the verb that are not options or an option's value. The
     # options that take a value are few here, except on `update`, where every long one does.
     names=''
     skip=0
@@ -123,13 +254,21 @@ case "$verb" in
       if [ "$skip" = 1 ]; then skip=0; continue; fi
       case "$arg" in
         --*=*) ;;
-        -t | --time | -s | --signal | -m | --memory | -c | --cpu-shares) skip=1 ;;
+        -t | --time | -s | --signal | -m | --memory | -c | --cpu-shares | --platform) skip=1 ;;
         --*) case "$verb" in *update) skip=1 ;; esac ;;
         -*) ;;
         *) names="$names $(q "$arg")" ;;
       esac
     done
-    [ -n "$names" ] && keep_to_this_box "$names" "$@"
+    if [ -n "$names" ]; then
+      case "$verb" in
+        volume*) keep_objects volume "$names" "$@" ;;
+        network*) keep_objects network "$names" "$@" ;;
+        rmi | image*) keep_objects image "$names" "$@" ;;
+        *) keep_to_this_box "$names" "$@" ;;
+      esac
+      case "$verb" in rm | "container rm" | "container remove") note_volumes "$names" ;; esac
+    fi
     exec "$skein_docker" "$@"
     ;;
   *" prune")
@@ -162,6 +301,8 @@ case "$verb" in
     files=0
     piped=0
     dir=''
+    proj=${COMPOSE_PROJECT_NAME-}
+    dry=0
     skip=''
     at=0
     for arg in "$@"; do
@@ -171,6 +312,7 @@ case "$verb" in
         case "$skip" in
           file) files=1; [ "$arg" = - ] && piped=1 ;;
           dir) dir=$arg ;;
+          proj) proj=$arg ;;
         esac
         skip=''
         continue
@@ -181,7 +323,11 @@ case "$verb" in
         -f?*) files=1 ;;
         --project-directory) skip=dir ;;
         --project-directory=*) dir=${arg#*=} ;;
-        -p | --project-name | --profile | --env-file | --ansi | --parallel | --progress) skip=other ;;
+        -p | --project-name) skip=proj ;;
+        --project-name=*) proj=${arg#*=} ;;
+        -p?*) proj=${arg#-p} ;;
+        --dry-run) dry=1 ;;
+        --profile | --env-file | --ansi | --parallel | --progress) skip=other ;;
         -*) ;;
         *) sub=$arg; sub_at=$at; break ;;
       esac
@@ -196,29 +342,134 @@ case "$verb" in
     done
     project() { eval "\"\$skein_docker\"$prefix"' "$@"'; }
 
+    # What follows the subcommand: whether the volumes and the images go too, and whether anything
+    # is done at all.
+    volumes=0
+    images=''
+    prev=''
+    at=0
+    for arg in "$@"; do
+      at=$((at + 1))
+      [ "$at" -gt "$sub_at" ] || continue
+      [ "$prev" = --rmi ] && images=$arg
+      prev=$arg
+      case "$arg" in
+        -v* | --volumes | --volumes=*) volumes=1 ;;
+        --rmi=*) images=${arg#*=} ;;
+        --dry-run | --help | -h) dry=1 ;;
+      esac
+    done
+
+    # The project as compose reads it, every profile included: `up svc` starts a service whose
+    # profile is off. Not of a file on stdin, which can be read once.
+    config=''
+    case "$sub" in
+      up | create | run | scale | watch | down)
+        [ "$piped" = 1 ] || config=$(project --profile '*' config 2>/dev/null </dev/null) || config=''
+        ;;
+    esac
+    # Its volumes, as `<key> <name>`; with `$1`, which is services, only those that one of them mounts
+    # and that are a name and nothing else. An external one is not the project's.
+    project_volumes() {
+      printf '%s\n' "$config" | services="$1" awk '
+        BEGIN { some = split(ENVIRON["services"], list); for (i in list) on[list[i]] = 1 }
+        function said() {
+          if (key != "" && name != "" && !external && (!some || (!more && used[key]))) print key, name
+        }
+        /^services:/ { in_services = 1; next }
+        /^[^ ]/ { in_services = 0 }
+        in_services && /^  [^ ]/ { service = $1; sub(/:$/, "", service); gsub(/"/, "", service); next }
+        in_services && /^      - type: / { volume = ($3 == "volume"); next }
+        in_services && volume && /^        source: / {
+          gsub(/"/, "", $2)
+          if (on[service]) used[$2] = 1
+          volume = 0
+          next
+        }
+        in_services { next }
+        /^[^ ]/ { said(); key = ""; in_volumes = ($0 == "volumes:"); next }
+        in_volumes && /^  [^ ]/ { said(); key = $1; sub(/:$/, "", key); gsub(/"/, "", key); name = ""; more = 0; external = 0; next }
+        in_volumes && /^    name: / { name = $2; gsub(/"/, "", name); next }
+        in_volumes && /^    external: true/ { external = 1 }
+        in_volumes { more = 1 }
+        END { said() }'
+    }
+
     # A command that changes a project changes every container in it, so every one of them has to
     # be this box's. compose itself says which they are.
     case "$sub" in
       up | create | scale | watch | down | rm | stop | kill | restart | pause)
-        if [ "${SKEIN_DOCKER_ANY_BOX-}" != 1 ]; then
-          names=''
-          for id in $(project ps -a -q 2>/dev/null </dev/null); do names="$names $(q "$id")"; done
-          [ -n "$names" ] && keep_to_this_box "$names" "$@"
+        names=''
+        for id in $(project ps -a -q 2>/dev/null </dev/null); do names="$names $(q "$id")"; done
+        [ -n "$names" ] && keep_to_this_box "$names" "$@"
+        # And the volumes and images it is asked to remove, whether or not a container is left.
+        if [ "$sub $volumes" = 'down 1' ] && [ "${SKEIN_DOCKER_ANY_BOX-}" != 1 ]; then
+          [ -n "$config" ] && proj=$(printf '%s\n' "$config" | sed -n 's/^name: *//p' | tr -d '"')
+          gone=''
+          for volume in $(
+            {
+              project_volumes '' | cut -d' ' -f2
+              [ -z "$proj" ] ||
+                ask volume ls -q --filter "label=com.docker.compose.project=$proj" 2>/dev/null </dev/null
+            } | sort -u
+          ); do gone="$gone $(q "$volume")"; done
+          [ -n "$gone" ] && keep_objects volume "$gone" "$@"
         fi
+        if [ "$sub" = down ] && [ -n "$images" ] && [ "${SKEIN_DOCKER_ANY_BOX-}" != 1 ]; then
+          gone=''
+          for image in $(project config --images 2>/dev/null </dev/null); do
+            # `--rmi local` leaves an image the file names.
+            [ "$images" = local ] && printf '%s\n' "$config" | grep -Fxq "    image: $image" && continue
+            gone="$gone $(q "$image")"
+          done
+          [ -n "$gone" ] && keep_objects image "$gone" "$@"
+        fi
+        case "$sub" in down | rm) [ -n "$names" ] && [ "$dry" = 0 ] && note_volumes "$names" ;; esac
         ;;
     esac
+
+    # The images it builds or pulls are this box's, and so are the volumes it makes. A volume is
+    # made here, as compose makes it, since one more compose file with a label on it would have
+    # compose offer to make a volume that is already there again, without its data. One with
+    # settings of its own is left to compose.
+    if [ "$dry" = 0 ] && [ "$piped" = 0 ]; then
+      case "$sub" in
+        up | create | run | scale | watch | build | pull)
+          for image in $(project config --images 2>/dev/null </dev/null); do note images "$image"; done
+          ;;
+      esac
+      case "$sub" in
+        up | create | run | scale | watch)
+          proj=$(printf '%s\n' "$config" | sed -n 's/^name: *//p' | tr -d '"')
+          # Compose makes only what the services it runs mount: those of the profiles that are on,
+          # and one named in the command whatever its profile. A word there that names none is no loss.
+          services=$(project config --services 2>/dev/null </dev/null)
+          at=0
+          for arg in "$@"; do
+            at=$((at + 1))
+            [ "$at" -gt "$sub_at" ] && services="$services $arg"
+          done
+          while read -r key volume; do
+            [ -n "$volume" ] && [ -n "$proj" ] || continue
+            label_volume "$volume" --label "com.docker.compose.project=$proj" \
+              --label "com.docker.compose.volume=$key"
+          done <<VOLUMES
+$(project_volumes "- $services")
+VOLUMES
+          ;;
+      esac
+    fi
 
     case "$sub" in up | create | run | scale | watch) ;; *) exec "$skein_docker" "$@" ;; esac
 
     # The label, as one more compose file. It names each service, since compose has no setting
-    # that reaches every service at once, so the services come from compose itself, every profile
-    # included: `up svc` starts a service whose profile is off. A service that sets its own
-    # cgroup_parent keeps it.
+    # that reaches every service at once, so the services come from compose itself. A service that
+    # sets its own cgroup_parent keeps it.
     labelled=''
     if [ "$piped" = 0 ]; then
       # The parent through the environment, not `-v`: awk reads escapes in a `-v` value, and a
       # rootless box's slice has one (`skein-containers-web\x2dmain.slice`).
-      body=$(project --profile '*' config 2>/dev/null </dev/null | parent="$skein_cgroup_parent" awk -v box="$skein_box" '
+      body=$(printf '%s\n' "$config" | parent="$skein_cgroup_parent" awk -v box="$skein_box" '
         /^services:/ { in_services = 1; next }
         /^[^ ]/ { in_services = 0 }
         in_services && /^  [^ ]/ { n++; name[n] = substr($0, 3); sub(/:$/, "", name[n]); next }
@@ -299,7 +550,79 @@ case "$verb" in
     fi
     exec "$skein_docker" "$@"
     ;;
-  run | create | "container run" | "container create") ;;
+  run | create | "container run" | "container create")
+    # A volume named in `-v` or `--mount` is made with this box's label. The options end at the
+    # image, so each one is read as taking a value unless it is known to take none.
+    named=''
+    plain=1
+    skip=''
+    at=0
+    for arg in "$@"; do
+      at=$((at + 1))
+      [ "$at" -gt "$verb_at" ] || continue
+      opt=''
+      if [ -n "$skip" ]; then
+        opt=$skip
+        value=$arg
+        skip=''
+      else
+        case "$arg" in
+          --*=*) opt=${arg%%=*}; value=${arg#*=} ;;
+          --help) plain=0 ;;
+          --detach | --disable-content-trust | --init | --interactive | --no-healthcheck | \
+            --oom-kill-disable | --privileged | --publish-all | --quiet | --read-only | --rm | \
+            --sig-proxy | --tty | --use-api-socket) ;;
+          --?*) skip=$arg ;;
+          --) break ;;
+          -?*)
+            # Letters that take no value, then perhaps one that does, with its value or before it.
+            opt=${arg#-}
+            while :; do case "$opt" in [ditPq]*) opt=${opt#?} ;; *) break ;; esac; done
+            value=${opt#?}
+            opt=${opt%"$value"}
+            [ -z "$opt" ] || opt=-$opt
+            [ -n "$value" ] || { skip=$opt; opt=''; }
+            ;;
+          *) break ;;
+        esac
+      fi
+      volume=''
+      case "$opt" in
+        -v | --volume) case "$value" in *:*) volume=${value%%:*} ;; esac ;;
+        --mount)
+          case ",$value," in
+            *,type=volume,*) ;;
+            *,type=*) value='' ;;
+          esac
+          case "$value" in *volume-driver=* | *volume-opt=*) value='' ;; esac
+          case ",$value" in
+            *,source=*) volume=${value#*source=} ;;
+            *,src=*) volume=${value#*src=} ;;
+          esac
+          volume=${volume%%,*}
+          ;;
+        --volume-driver) plain=0 ;;
+      esac
+      case "$volume" in '' | [!a-zA-Z0-9]* | *[!a-zA-Z0-9_.-]*) ;; *) named="$named $volume" ;; esac
+    done
+    [ "$plain" = 0 ] || for volume in $named; do label_volume "$volume"; done
+    ;;
+  "volume create" | "network create") ;;
+  build | "image build" | "buildx build" | "builder build")
+    prev=''
+    for arg in "$@"; do
+      case "$prev" in -t | --tag) note images "$arg" ;; esac
+      case "$arg" in --tag=*) note images "${arg#*=}" ;; -t?*) note images "${arg#-t}" ;; esac
+      prev=$arg
+    done
+    exec "$skein_docker" "$@"
+    ;;
+  pull | tag | "image pull" | "image tag")
+    # The name is the last word.
+    for arg in "$@"; do :; done
+    note images "$arg"
+    exec "$skein_docker" "$@"
+    ;;
   *) exec "$skein_docker" "$@" ;;
 esac
 
@@ -307,6 +630,7 @@ esac
 # somebody made on purpose, on a flag whose whole point is placement. The label still goes on: it
 # says whose the container is, which the caller's placement does not change.
 cgroup=1
+case "$verb" in volume* | network*) cgroup=0 ;; esac
 for arg in "$@"; do
   case "$arg" in --cgroup-parent | --cgroup-parent=*) cgroup=0 ;; esac
 done

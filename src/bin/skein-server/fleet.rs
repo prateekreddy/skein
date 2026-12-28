@@ -441,7 +441,7 @@ mod tests {
             .build()
             .expect("a tokio runtime for this test's body");
         for (way, mark, line, status) in [
-            ("sbx", None, "'rm' '-f'", "sbx ls"),
+            ("sbx", None, "sbx rm -f", "sbx ls"),
             (
                 "incus",
                 Some("dev/.lxc/x"),

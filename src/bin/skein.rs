@@ -1067,8 +1067,8 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     };
     if !now {
-        let args: Vec<_> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
-        refuse_over_work(id, &format!("skein send-repo {} --now", args.join(" ")))?;
+        let args = skein::util::paste_words(args);
+        refuse_over_work(id, &format!("skein send-repo {args} --now"))?;
     }
     let boxes = skein::volume::repo_boxes(id)?;
     let running = skein::fleet::may_be_running(boxes.iter().cloned());
