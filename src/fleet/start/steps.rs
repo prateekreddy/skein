@@ -26,16 +26,6 @@ impl Kind {
     }
 }
 
-/// What there is of a box whose start stopped in a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Left {
-    Nothing,
-    /// Perhaps a checkout.
-    Checkout,
-    /// The box, running.
-    Box,
-}
-
 /// One step of a start: what the board shows while it runs, and what a failed start names as the
 /// place it stopped (SKEIN-1595).
 ///
@@ -49,7 +39,8 @@ pub struct StartStep {
     /// What to do when a start stopped in it. The reason beside it says what went wrong; this says
     /// where that leaves the box, which the reason alone does not.
     pub what_to_do: &'static str,
-    pub(crate) left: Left,
+    /// Whether a start that stopped in it had brought its box up.
+    pub(crate) up: bool,
     /// Whether a restart runs it before it stops the box. Everything that can refuse a start without
     /// the box being down is in one of these, or in [`Start::admit`] before them.
     pub(crate) before_stop: bool,
@@ -65,7 +56,7 @@ static STEPS: &[StartStep] = &[
         doing: "Bringing the fleet sandbox into line and checking it can see the repo's store",
         what_to_do: "Nothing was made or changed for this box. The reason says whether the fleet \
                      sandbox would not come up or cannot see the store; fix that, then start it again.",
-        left: Left::Nothing,
+        up: false,
         before_stop: true,
         not_for: &[(
             Kind::Reopened,
@@ -80,7 +71,7 @@ static STEPS: &[StartStep] = &[
         what_to_do: "Nothing was made or changed for this box: the fleet sandbox did not answer. \
                      Start it again; if it repeats, the sandbox itself is not answering, which nothing on \
                      this box changes.",
-        left: Left::Nothing,
+        up: false,
         before_stop: true,
         not_for: &[
             (Kind::Reopened, "it clones nothing"),
@@ -93,7 +84,7 @@ static STEPS: &[StartStep] = &[
         doing: "Cloning the repo into the box",
         what_to_do: "The clone did not finish. Check that the branch exists and the repo can be \
                      reached, then start it again.",
-        left: Left::Checkout,
+        up: false,
         before_stop: false,
         not_for: &[
             (
@@ -111,7 +102,7 @@ static STEPS: &[StartStep] = &[
         key: "credentials",
         doing: "Giving the box its credentials",
         what_to_do: "The box's checkout is there. Start it again: the checkout is kept.",
-        left: Left::Checkout,
+        up: false,
         before_stop: false,
         not_for: &[(Kind::Visiting, "it is given nothing of the owner's")],
         run: credentials,
@@ -121,7 +112,7 @@ static STEPS: &[StartStep] = &[
         doing: "Starting the box's session and its isolation",
         what_to_do: "The box's checkout is there, and its session did not come up. Start it \
                      again: the checkout is kept.",
-        left: Left::Checkout,
+        up: false,
         before_stop: false,
         not_for: &[],
         run: launch,
@@ -131,7 +122,7 @@ static STEPS: &[StartStep] = &[
         doing: "Installing the kit and hooks",
         what_to_do: "The box's session came up without its kit or hooks. Start it again to \
                      provision it again; the checkout is kept.",
-        left: Left::Box,
+        up: true,
         before_stop: false,
         not_for: &[(
             Kind::Visiting,
@@ -143,7 +134,7 @@ static STEPS: &[StartStep] = &[
         key: "ready",
         doing: "Setting the box's git identity and finding its conversation",
         what_to_do: "The box's checkout is there. Start it again: the checkout is kept.",
-        left: Left::Box,
+        up: true,
         before_stop: false,
         not_for: &[
             (
@@ -172,12 +163,7 @@ pub fn start_step(key: &str) -> Option<&'static StartStep> {
 impl StartStep {
     /// Whether a start that stopped in this step had brought its box up.
     pub fn box_is_up(&self) -> bool {
-        self.left == Left::Box
-    }
-
-    /// Whether a start that stopped in this step may have left a checkout.
-    pub fn checkout_is_left(&self) -> bool {
-        self.left != Left::Nothing
+        self.up
     }
 
     /// This step as a row carries it. `failed` adds what to do.
@@ -223,6 +209,8 @@ pub(crate) struct Start<'a> {
     /// The box has been stopped, looked at and given its disk project: what follows is done to it.
     pub(in crate::fleet) settled: bool,
     pub(in crate::fleet) starting: Starting,
+    /// What was asked of the box when this start began: a stop asked since ends it.
+    pub(in crate::fleet) since: Since,
     /// Whether the board shows this start and keeps its failure: one that was asked for, and one a
     /// terminal makes of a box whose last start failed, whose reason it answers (SKEIN-2134).
     pub(in crate::fleet) shown: bool,
@@ -258,6 +246,7 @@ impl<'a> Start<'a> {
             found: None,
             settled: false,
             starting: Starting::unrecorded(),
+            since: Since::now(name),
             shown: kind.asked(),
             refresh: None,
             broker: None,
@@ -280,9 +269,20 @@ impl<'a> Start<'a> {
             Kind::Reopened => crate::operation::BoxLifecycle::Relaunch,
             _ => crate::operation::BoxLifecycle::Start,
         };
-        let out = performing(act, || self.admit().and_then(|()| self.walk()));
+        let mut out = performing(act, || self.admit().and_then(|()| self.walk()));
+        let stopped = out.is_err() && self.since.stopped();
+        if stopped {
+            out = self.end_what_it_left().and(out);
+        }
         match &out {
             Ok(()) => forget_start_failure(self.name),
+            Err(why) if stopped && *why == stopped_meanwhile(self.name) => {
+                // A start nobody is shown leaves no row either.
+                if self.shown {
+                    remember_first_start_stopped(self.name);
+                }
+                return out.map(|()| Vec::new());
+            }
             Err(why) if self.failure_is_kept() => {
                 remember_start_failure(self.name, why);
                 // After the reason, which clears any older step: a failure refused before the
@@ -300,6 +300,17 @@ impl<'a> Start<'a> {
                 .collect()),
             Err(why) => Err(self.told(why)),
         }
+    }
+
+    /// What a start that a stop ended still has to end: the session of a box it had not recorded yet,
+    /// which nothing else would find ([`end_unrecorded_session`]). A recorded box's is the stop's own
+    /// to end. Fails with [`stopped_meanwhile`] when nothing is left, whatever the start had failed
+    /// with, since a command that is ended says only that.
+    fn end_what_it_left(&self) -> Result<(), String> {
+        if self.settled && crate::place::place_recorded_at(self.name).is_none() {
+            end_unrecorded_session(&self.fleet(), self.name)?;
+        }
+        Err(stopped_meanwhile(self.name))
     }
 
     /// Whether the board is to say this start failed.
@@ -393,6 +404,9 @@ impl<'a> Start<'a> {
             if step.not_for.iter().any(|(kind, _)| *kind == self.kind) {
                 continue;
             }
+            if self.since.stopped() {
+                return Err(stopped_meanwhile(self.name));
+            }
             if !step.before_stop && !self.settled {
                 if self.found.is_none() {
                     self.stop_and_look()?;
@@ -474,7 +488,7 @@ impl<'a> Start<'a> {
     /// Wait for the refresh begun with the start, if it has not been waited for.
     fn mirrored(&mut self) -> Result<(), String> {
         match self.refresh.take() {
-            Some(refresh) => refresh.wait(self.name, &self.starting),
+            Some(refresh) => refresh.wait(self.name, &self.starting, &self.since),
             None => Ok(()),
         }
     }
@@ -562,7 +576,7 @@ fn fleet(s: &mut Start) -> Result<(), String> {
     // This refreshes the launcher and the docker config before anything starts a box under them. On
     // a sandbox that is asleep or busy it is where the first minute goes.
     eprintln!("skein: bringing {} into line with this build…", s.sandbox);
-    ensure_fleet_steps(&s.sandbox, &|words| s.starting.doing_now(name, words))?;
+    fleet_in_line(s)?;
     // The store is a HOST path used verbatim inside the sandbox, so this is the one precondition
     // worth paying a round-trip for: unreachable, every later step still "succeeds" and the box
     // comes up with no hooks and no probe — the failure this whole path is least able to see.
@@ -572,6 +586,24 @@ fn fleet(s: &mut Start) -> Result<(), String> {
         true => Ok(()),
         false => Err(store_not_seen(name, repo)),
     }
+}
+
+/// [`ensure_fleet_steps`], which is every box's and not this start's alone: a start that is stopped
+/// leaves it to finish.
+fn fleet_in_line(s: &Start) -> Result<(), String> {
+    let (says, said) = std::sync::mpsc::channel::<String>();
+    let sandbox = s.sandbox.clone();
+    let work = move || {
+        ensure_fleet_steps(&sandbox, &|words| {
+            let _ = says.send(words.to_string());
+        })
+    };
+    let doing = || {
+        for words in said.try_iter() {
+            s.starting.doing_now(s.name, &words);
+        }
+    };
+    shared("fleet-in-line", &s.since, doing, work)?
 }
 
 /// Wait for the mirror's refresh, unless nothing of this start turns on it: a box that has its
@@ -622,7 +654,9 @@ fn clone(s: &mut Start) -> Result<(), String> {
         return Ok(());
     };
     let has_tree = s.found.is_some_and(|(tree, _)| tree);
-    let source = clone_source(repo);
+    // Makes the mirror if there is none, which is the whole repo from its remote.
+    let of = repo.clone();
+    let source = shared("clone-source", &s.since, || (), move || clone_source(&of))?;
     // Every repo needs this now, not only an adopted one: the clone comes from the mirror, so
     // `git clone` sets `origin` to a path on the volume, and a box that pushed there would push
     // into skein's own mirror instead of the repo it came from.
@@ -644,11 +678,10 @@ fn clone(s: &mut Start) -> Result<(), String> {
     }
     let base = s.base(repo)?;
     let script = clone_script(name, &source, &base, s.branch, &upstream);
-    s.fleet()
-        .exec(
-            &confined_clone(name, &source, &script),
-            Duration::from_secs(600),
-        )
+    let script = confined_clone(name, &source, &script);
+    let fleet = s.fleet();
+    s.since
+        .ending(|| fleet.exec(&script, Duration::from_secs(600)))
         .map(drop)
 }
 
@@ -732,7 +765,10 @@ fn new_session(s: &mut Start) -> Result<Option<(u32, String, u64)>, String> {
     let fleet = s.fleet();
     let spec = BoxSpec::for_box(name, s.tell)?;
     let script = spec.render(name, "skein-shell", s.agent_command);
-    let said = match fleet.exec(&script, step_limit(Duration::from_secs(120))) {
+    let launched = s
+        .since
+        .ending(|| fleet.exec(&script, step_limit(Duration::from_secs(120))));
+    let said = match launched {
         Ok(said) => said,
         // Another start brought the box up since this one looked. If it is the box this start would
         // have made, that is what was asked for (SKEIN-2059), and the rest goes on as it does over a
@@ -804,8 +840,11 @@ fn provision(s: &mut Start) -> Result<(), String> {
     if s.kind.asked() && launch_spec(name).is_none() {
         write_launch_spec_for_agent(name, s.branch, &agent_for_box(name))?;
     }
-    provision_box(name, &repo.store, s.tell, &|words| {
-        s.starting.doing_now(name, words)
+    let (starting, tell) = (&s.starting, &mut *s.tell);
+    s.since.ending(|| {
+        provision_box(name, &repo.store, tell, &|words| {
+            starting.doing_now(name, words)
+        })
     })?;
     record_provisioned_kit(name, s.anchor.0, s.anchor.1, s.tell);
     Ok(())

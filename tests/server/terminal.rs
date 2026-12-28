@@ -428,6 +428,67 @@ fn a_terminal_that_waited_out_a_delete_says_so_and_stops() {
     );
 }
 
+/// **A terminal that waited while its box was stopped says so and is over** (SKEIN-2066): it starts
+/// nothing, and its pane does not try again by itself, which would start the box just stopped.
+///
+/// **What would make this fail:** the server closing it as a session that could not be restored,
+/// which its pane tries again.
+#[test]
+fn a_terminal_that_waited_out_a_stop_says_so_and_does_not_try_again() {
+    const HELD: &str = "nomatch-stopping";
+    let home = token_home("terminal-stopping");
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::create_dir_all(fleet_root_in(&home)).unwrap();
+    std::fs::write(
+        home.join("places").join(format!("{HELD}.json")),
+        serde_json::json!({
+            "sandbox": "skein-fleet",
+            "ns_pid": 2984806,
+            "home": "/home/agent",
+            "tree": fleet_root_in(&home).join(HELD).join("tree").display().to_string(),
+            "sock": fleet_root_in(&home).join(HELD).join("session.sock").display().to_string(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env_remove("SKEIN_ATTACH_CMD")
+            .env_remove("SKEIN_SHELL_CMD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    // As a stop in another process does it: the box held, and its starts told.
+    let lock = skein::state::locks::box_start(home.path(), HELD);
+    let stopping = skein::state::locks::take(&lock).unwrap();
+    let terminal = std::thread::spawn({
+        let addr = addr.clone();
+        move || terminal_says(&addr, &format!("/api/boxes/{HELD}/terminal"))
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!terminal.is_finished(), "{:?}", terminal.join());
+    let told = skein::state::starts::stop_asked(home.path(), HELD);
+    std::fs::create_dir_all(told.parent().unwrap()).unwrap();
+    std::fs::write(&told, "a stop").unwrap();
+    drop(stopping);
+
+    let (said, close) = terminal.join().unwrap();
+    assert!(
+        said.contains(&format!("{HELD} was stopped, so its start did not go on")),
+        "{said}"
+    );
+    assert!(
+        close
+            .as_ref()
+            .is_some_and(|(code, why)| *code == 4001 && why == "child-ended"),
+        "{close:?} after {said}"
+    );
+}
+
 /// **From the moment a create is taken, the board lists its box as starting and its terminal says it
 /// is being made** (SKEIN-2127): before the start has written any record, and once it has.
 ///

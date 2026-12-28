@@ -464,6 +464,14 @@ them. It first says which are idle and what each of the others has running.
 A box's own Restart and Stop never wait. `skein archive <id>` and `skein send-repo <id> <file>` name
 the boxes with work running and stop nothing, unless you add `--now`.
 
+Stop on a box that is still starting ends its start at the step it is on and leaves the box stopped,
+to start again or delete. What the start shares with other boxes' starts, such as fetching the repo's
+mirror, goes on.
+
+Delete on a box whose first start failed or was stopped removes the folder that start made, and the
+name can be used again. It first says which folder that is and what in it is not pushed. A folder
+skein has no record of making is left.
+
 ### One disk or two
 
 An sbx sandbox carries two disks: the root filesystem the boxes live on (`DOCKER_SANDBOXES_ROOT_SIZE`)

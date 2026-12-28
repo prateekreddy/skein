@@ -280,11 +280,15 @@ pub(crate) fn end_session(
 /// Nothing here is taken as its address. What is ended is found by the box's name: its cgroup, and
 /// what answers at its socket when that is shown to be the box's own ([`server_end`]).
 pub(super) fn end_unrecorded_session(fleet: &Place, name: &Name) -> Result<(), String> {
-    let nowhere = PlaceRecord {
+    end_session(fleet, name, &unrecorded(name))
+}
+
+/// What is known of where a box with no placement record runs: its socket's path, by its name.
+pub(crate) fn unrecorded(name: &Name) -> PlaceRecord {
+    PlaceRecord {
         sock: box_sock(name),
         ..Default::default()
-    };
-    end_session(fleet, name, &nowhere)
+    }
 }
 
 /// Whether the script that said `said`, a stop's or a destroy's, ended the box's session.

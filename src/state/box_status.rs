@@ -42,6 +42,8 @@ pub struct Observed {
     pub starting: bool,
     /// Why its last start failed, when it did and it has not started since.
     pub start_failure: Option<String>,
+    /// The person stopped its first start, so there is no box and nothing of it runs.
+    pub first_start_stopped: bool,
     /// That failure came at or after the step that had already brought the box up.
     pub failed_after_up: bool,
 }
@@ -130,6 +132,7 @@ pub fn derive(o: &Observed) -> Shown {
     let (mut state, mut tier) = match o.live {
         Live::Running => of_turn(&o.turn).unwrap_or_else(|| ("live".into(), 3)),
         Live::Stopped => ("stale".into(), 5),
+        Live::Unknown if o.first_start_stopped => ("stale".into(), 5),
         Live::Unknown => of_turn(&o.turn).unwrap_or_else(|| of_age(o.last_seen_secs)),
     };
     let start = if o.starting {
@@ -164,6 +167,7 @@ mod tests {
             last_seen_secs: secs,
             starting: false,
             start_failure: None,
+            first_start_stopped: false,
             failed_after_up: false,
         }
     }
@@ -243,6 +247,20 @@ mod tests {
 
         // A box that is up keeps its status; a failure after it came up is said beside it, and
         // one before is not its to show.
+        let stopped = Observed {
+            first_start_stopped: true,
+            ..seen("", Live::Unknown, None)
+        };
+        assert_eq!(
+            derive(&stopped),
+            Shown {
+                state: "stale".into(),
+                tier: 5,
+                start: Start::None
+            },
+            "a box whose first start was stopped is a stopped one"
+        );
+
         let up = Observed {
             start_failure: Some("the kit was not installed".into()),
             ..seen("working", Live::Running, None)

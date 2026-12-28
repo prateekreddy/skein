@@ -109,7 +109,7 @@ export function termEndedLine(kind) {
   return `This terminal has ended. Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to open it again; that starts the box if it is not running.`;
 }
 
-// The same for a box whose first start failed, under the server's reason for it.
+// The same for a box whose first start failed or was stopped, under the server's reason for it.
 export function termFailedLine(kind) {
   return `Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to start it again.`;
 }

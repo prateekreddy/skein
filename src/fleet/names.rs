@@ -253,7 +253,7 @@ pub fn admit_new_box(key: &str, repo: &str) -> Result<Repo, Refused> {
 /// Admit `key`'s create a second time, and hand back what the first was given: its branch and
 /// agent, from the launch spec (SKEIN-2084).
 ///
-/// Only for a box whose first start failed and that has no placement: its repo, its launch spec and
+/// Only for a box whose first start failed or was stopped and that has no placement: its repo, its launch spec and
 /// its first task are all on record, so the person who opens it is not asked for them again. A box
 /// that is placed is started from its own checkout by opening it, a start still running is not run
 /// twice, and a name with no failed start was never asked for. What a failed start left on disk is
@@ -273,9 +273,9 @@ pub fn admit_again(key: &str) -> Result<crate::state::launch::LaunchSpec, Refuse
     if start_in_progress(key) {
         return Err(Refused::Taken(format!("{key} is already starting.")));
     }
-    if start_failure_now(key).is_none() {
+    if !first_start_ended(key) {
         return Err(Refused::Bad(format!(
-            "skein has no failed start of a box called {key} to run again."
+            "skein has no failed or stopped start of a box called {key} to run again."
         )));
     }
     let repo = crate::repos::repo_for_box(key)

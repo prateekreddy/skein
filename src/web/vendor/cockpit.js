@@ -739,15 +739,20 @@ function boxIsUp(box, groupOf) {
   const state = (box && box.state) || "";
   return !!box && (state === "not-reporting" || (state !== "failed" && !["stale", "unknown"].includes(groupOf(state))));
 }
-const boxCanStop = boxIsUp;
+
+// Whether Stop has something to stop: a box that is up, or one still starting, whose start it ends
+// (SKEIN-2066).
+function boxCanStop(box, groupOf) {
+  return boxIsUp(box, groupOf) || !!box && box.state === "starting";
+}
 
 // Why Stop or Restart (`verb`: "stop" | "restart") is held back on a box that is not up, and what
-// works instead, or "" for a box that is up (SKEIN-2011). A disabled button says why beside it: the
+// works instead, or "" where it is offered (SKEIN-2011). A disabled button says why beside it: the
 // header's Restart and the panel's Stop both read this, so the two never give different reasons.
 // Opening the Agent or Shell tab is the step because the terminal route starts a box that has no
 // session (`fleet::ensure_box_session`).
 function boxNotUpWhy(box, groupOf, verb) {
-  if (!box || boxIsUp(box, groupOf)) return "";
+  if (!box || (verb === "stop" ? boxCanStop : boxIsUp)(box, groupOf)) return "";
   const state = box.state || "";
   const Verb = verb.charAt(0).toUpperCase() + verb.slice(1);
   if (state === "starting") return `It is still starting, so there is nothing to ${verb} yet. ${Verb} comes back once it is up.`;
@@ -766,6 +771,15 @@ function boxEndWait(name, busy) {
 
 // What Stop costs, which is nothing, said before it is pressed.
 const BOX_STOP_SAYS = "Stop ends everything running in it and frees its compute. Its checkout, and everything in it, stays; starting it again carries on.";
+const BOX_STOP_STARTING_SAYS = "It is still starting. Stop ends the start and leaves the box stopped, to start again or delete.";
+const boxStopSays = box => (box && box.state === "starting" ? BOX_STOP_STARTING_SAYS : BOX_STOP_SAYS);
+// What is said once it has: `box` is its row as Stop was pressed.
+const boxStopped = box => (box && box.state === "starting"
+  ? "Stopped. You can start it again, or delete it." : "Stopped. Its checkout is kept.");
+
+// Whether a box's first start did not make it, so opening it creates it again: the start failed, or
+// was stopped (`BoxView::unmade`).
+const boxNotMade = box => !!box && (box.state === "failed" || !!box.unmade);
 
 // What pressing Stop on `box` asks first, in Restart's own form (`boxRestartPlan`), or null for a box
 // with no turn to cut off, which stops at once (SKEIN-2085).
@@ -799,6 +813,10 @@ function destroyLoss(name, u) {
       button: `Delete ${name} anyway`,
     };
   }
+  if (u.from === "kept") {
+    return { tone: "none", push: false, from: "",
+      says: `${name} never started. The folder ${u.folder} is left as it is: skein has no record that it made it.`, button: `Delete ${name}` };
+  }
   if (u.from === "nothing") {
     return { tone: "none", push: false, from: "",
       says: `${name} never started, so it holds nothing: deleting it loses no work.`, button: `Delete ${name}` };
@@ -826,6 +844,12 @@ function destroyLoss(name, u) {
     says: `Deleting ${name} loses work no remote has: ${boxAnd(lost)}. It cannot be undone.`,
     button: `Delete and lose ${boxAnd(short)}`,
   };
+}
+
+// The folder that goes with a box whose create did not finish, in words, or "" for any other box
+// (SKEIN-2180).
+function destroyFolder(u) {
+  return u && u.folder && u.from !== "kept" ? `Its folder ${u.folder} is removed with it.` : "";
 }
 
 // Whether what was typed is the box's name: the delete is armed by that and nothing else. Spaces
@@ -868,7 +892,7 @@ function savedSays(file, branches) {
 
 // What the page says after a delete the server accepted, or "" when there is nothing to say. A
 // `warning` on the answer is something left for the person to do (a work-tracking token not
-// revoked, a failed start's clone left in the fleet), and the box's view is gone by then, so the
+// revoked, a folder skein did not make), and the box's view is gone by then, so the
 // sentence names the box and is drawn by the page, where it stays until closed (SKEIN-1651). A
 // delete with no warning says nothing: the box leaving the rail is the answer.
 function destroyNotice(name, answer) {
@@ -1129,9 +1153,10 @@ function firstRunInstallUrl(url) {
 // `state` is what the page has read: `{ machine, health, grants, listing, repos, boxes, skipped }`,
 // any of which may still be missing; a step whose answer has not arrived is not done.
 // Whether a box has come up at least once: its row has a checkout (`dir`), which its placement
-// record names and a start writes only once the box is running, or it is in a state no first start is.
+// record names and a start writes only once the box is running, or it is in a state no first start is. One whose first
+// start was stopped (`unmade`) has not.
 function firstRunCameUp(box) {
-  return !!box && (!!box.dir || !["starting", "failed"].includes(box.state || ""));
+  return !!box && !box.unmade && (!!box.dir || !["starting", "failed"].includes(box.state || ""));
 }
 
 function firstRunSteps(state) {
@@ -5878,7 +5903,7 @@ function termEndedLine(kind) {
   return `This terminal has ended. Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to open it again; that starts the box if it is not running.`;
 }
 
-// The same for a box whose first start failed, under the server's reason for it.
+// The same for a box whose first start failed or was stopped, under the server's reason for it.
 function termFailedLine(kind) {
   return `Press Enter, or click ${kind === "shell" ? "Shell" : "Agent"}, to start it again.`;
 }
@@ -6050,6 +6075,7 @@ function repoBoxLoss(u) {
     return { tone: "unknown", says: `Could not tell what it would lose: ${why}. Anything in it no remote has goes with it.`, loses: true };
   }
   if (u.from === "nothing") return { tone: "none", says: "It never started, so it holds nothing.", loses: false };
+  if (u.from === "kept") return { tone: "none", says: `It never started. The folder ${u.folder} is left as it is.`, loses: false };
   const lost = [
     u.commits ? `${repoCount(u.commits, "commit", "commits")} not pushed` : "",
     u.changes ? `${repoCount(u.changes, "change", "changes")} not committed` : "",

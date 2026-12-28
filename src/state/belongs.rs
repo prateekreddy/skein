@@ -123,6 +123,7 @@ pub const PARTS: &[Part] = &[
     .locked("locks/refresh/{}.lock"),
     of_box("home/boxes/{}/rules.jsonl", Goes, Goes, Deleted::Goes).locked("rules/.lock"),
     of_box("home/boxes/{}/permission", Goes, Goes, Deleted::Goes),
+    of_box("home/boxes/{}/folder", RUNNING, RUNNING, Deleted::Goes),
     // The id of a connection, which is each machine's own: the gateway it is for is told.
     of_box("home/boxes/{}/tracking", Told, Goes, Deleted::Goes),
     of_box("home/boxes/{}/inbox", REBUILT, REBUILT, Deleted::Goes).locked("locks/inbox/{}.lock"),
@@ -195,6 +196,15 @@ pub const PARTS: &[Part] = &[
         By("the start records' own"),
     )
     .locked("locks/start/{}.lock"),
+    of_box(
+        "home/starts/{}.stopped",
+        RUNNING,
+        RUNNING,
+        By("the start records' own"),
+    )
+    .locked("locks/start/{}.lock"),
+    // Written without the lock: a stop asks it of whoever holds that.
+    of_box("home/starts/{}.stop-asked", RUNNING, RUNNING, Deleted::Goes),
     of_box(
         "home/boxes/{}/claude-projects",
         Goes,
@@ -392,12 +402,15 @@ mod tests {
             boxes::signals_state("n"),
             boxes::gh_broker_route("n"),
             boxes::limits_state("n"),
+            boxes::folder("n"),
             boxes::resource_signal("n"),
             declared::of_box("n"),
             places::record("n"),
             starts::starting("n"),
             starts::step("n"),
             starts::failure("n"),
+            starts::stopped("n"),
+            starts::stop_asked("n"),
             home::first_task("n"),
             home::launch_spec("n"),
             home::gitgate_box("n"),

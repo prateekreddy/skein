@@ -117,6 +117,12 @@ pub fn limits_state(home: &Path, name: &str) -> PathBuf {
     of_box(home, name).join("limits.state")
 }
 
+/// Which folder of the fleet a start made for the box: `boxes/<name>/folder`, written by
+/// `fleet::leftover`.
+pub fn folder(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("folder")
+}
+
 /// A copy of the box saved out of the sandbox by run `run`: `boxes/<name>/<run>.tar`.
 pub fn archive(home: &Path, name: &str, run: &str) -> PathBuf {
     of_box(home, name).join(format!("{run}.tar"))

@@ -259,7 +259,7 @@ function createTerm(name, kind) {
       termTimers.set(key, setTimeout(() => { termTimers.delete(key); tryTermAgain(s); }, s.next.retryIn));
     }
     if (s.after === "child-ended") term.write(`\r\n\x1b[2m── ${termEndedLine(kind)} ──\x1b[0m\r\n`);
-    if (s.after === "wait-box" && boxNamed(name)?.state === "failed") {
+    if (s.after === "wait-box" && boxNotMade(boxNamed(name))) {
       s.saidFailed = true;
       if (s.asked) createAgain(s); else term.write(`\r\n\x1b[2m── ${termFailedLine(kind)} ──\x1b[0m\r\n`);
     }
@@ -315,7 +315,7 @@ function reconnectTerm(name, kind) {
   showBox(name);
 }
 
-// The person opened a box whose first start failed: there is no box to attach to, so its create is
+// The person opened a box whose first start failed or was stopped: there is no box to attach to, so its create is
 // sent again (`fleet::admit_again`), on the branch and with the task it was given. The pane then
 // waits for the box as any other does, and its header says which step the start is on.
 const createsAgain = new Set();   // names with that request in flight
@@ -373,7 +373,7 @@ function termWaiting(s, what) {
     // Not while the box is still starting, and once for each failure, to say its reason.
     const row = boxNamed(s.name);
     if (row?.state === "starting") s.saidFailed = false;
-    if (!row || row.state === "starting" || (row.state === "failed" && s.saidFailed)) return;
+    if (!row || row.state === "starting" || (boxNotMade(row) && s.saidFailed)) return;
   }
   const key = termKey(s.name, s.kind);
   const wait = termTryIn(termTriedAt.get(key), Date.now());

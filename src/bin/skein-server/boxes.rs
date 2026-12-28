@@ -305,9 +305,17 @@ pub(super) async fn api_transcript_search(
 /// paths and stashes, asked of a running box and read from a stopped one's checkout
 /// (`sandbox::destroy_loss`). `{"known": false, "why"}` when it cannot be read, so the page says
 /// that rather than guessing in either direction; `from` says which of the two answered, or `nothing`
-/// for a box that was never made and so holds nothing.
+/// for a box that was never made and so holds nothing, or `kept` for one whose folder skein did not
+/// make and a delete leaves. `folder` is that folder of a box whose create did not finish, null where
+/// there is none.
 pub(super) async fn api_unpushed(BoxName(name): BoxName) -> Answer<serde_json::Value> {
-    let loss = blocking(move || skein::sandbox::destroy_loss(&name)).await?;
+    let (loss, folder) = blocking(move || {
+        (
+            skein::sandbox::destroy_loss(&name),
+            skein::sandbox::left_folder(&name),
+        )
+    })
+    .await?;
     Ok(Json(match loss {
         skein::sandbox::Loss::Known { unpushed: u, from } => serde_json::json!({
             "known": true,
@@ -315,9 +323,10 @@ pub(super) async fn api_unpushed(BoxName(name): BoxName) -> Answer<serde_json::V
             "changes": u.changes,
             "stashes": u.stashes,
             "from": from.as_str(),
+            "folder": folder,
         }),
         skein::sandbox::Loss::Unknown { why } => {
-            serde_json::json!({ "known": false, "why": why })
+            serde_json::json!({ "known": false, "why": why, "folder": folder })
         }
     }))
 }
@@ -683,7 +692,7 @@ fn restart_answer(result: Result<skein::sandbox::Restarted, String>) -> Answer<s
 }
 
 /// Stop a box: halt the sandbox (frees compute; resume later via attach). Non-destructive — the box
-/// stays listed and goes stale until resumed.
+/// stays listed and goes stale until resumed. One that is still starting has its start ended.
 ///
 /// The body says who asked, for the box's row (SKEIN-2008): `{"by": "command"}` from `skein stop`,
 /// and anything else, the cockpit's empty body included, is the cockpit's Stop.
@@ -699,9 +708,14 @@ pub(super) async fn api_stop(
         Some("command") => skein::reports::StopReason::Command,
         _ => skein::reports::StopReason::Cockpit,
     };
-    blocking(move || skein::sandbox::stop_box(&name, why))
-        .await?
-        .map_err(failed)?;
+    blocking(move || {
+        skein::sandbox::stop_box_or_its_start(&name, why)?;
+        // Its create, when that is what was stopped, is over now for whoever watches it.
+        skein::act::let_go(&skein::act::creating(&name));
+        Ok::<(), String>(())
+    })
+    .await?
+    .map_err(failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

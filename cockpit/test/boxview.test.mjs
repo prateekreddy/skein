@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, boxEngineState, boxHeadState, boxPane, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, boxStopAsk, boxEndWait, boxNotUpWhy, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
+  boxCanStop, boxStopSays, boxStopped, boxNotMade, boxStopAsk, boxEndWait, boxNotUpWhy, destroyArmed, destroyFolder, destroyLoss, destroyNotice, boxRestartPlan, boxRestartOlder,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
@@ -199,18 +199,32 @@ test("the Rules tab counts the rules once read", () => {
 // gone quiet (`not-reporting`) is up, and was refused Stop as if it were stopped, because the rail's
 // groups file that state under `stale`. Fails if `not-reporting` goes back to false, or Stop and
 // Restart are offered on different boxes.
-test("Stop is offered for a box that is up, and not for a stopped one or a failed start", () => {
+// SKEIN-2066: one that is starting is offered Stop, which ends its start, and not Restart.
+test("Stop is offered for a box that is up or starting, and not for a stopped one or a failed start", () => {
   assert.equal(boxCanStop({ state: "working" }, groupOf), true);
   assert.equal(boxCanStop({ state: "idle" }, groupOf), true);
   assert.equal(boxCanStop({ state: "not-reporting" }, groupOf), true);
   assert.equal(boxCanStop({ state: "stale" }, groupOf), false);
   assert.equal(boxCanStop({ state: "unknown" }, groupOf), false);
-  assert.equal(boxCanStop({ state: "starting" }, groupOf), false);
+  assert.equal(boxCanStop({ state: "starting" }, groupOf), true);
   assert.equal(boxCanStop({ state: "failed" }, groupOf), false);
   assert.equal(boxCanStop(null, groupOf), false);
   for (const state of ["working", "idle", "waiting", "not-reporting", "stale", "unknown", "starting", "failed", "error", "ended"]) {
-    assert.equal(boxCanStop({ name: "a", state }, groupOf), boxRestartPlan({ name: "a", state }, groupOf).can, state);
+    assert.equal(boxCanStop({ name: "a", state }, groupOf), state === "starting" || boxRestartPlan({ name: "a", state }, groupOf).can, state);
   }
+  assert.equal(boxRestartPlan({ name: "a", state: "starting" }, groupOf).can, false);
+  assert.equal(boxNotUpWhy({ name: "a", state: "starting" }, groupOf, "stop"), "");
+  assert.match(boxStopSays({ state: "starting" }), /^It is still starting\. Stop ends the start/);
+  assert.match(boxStopSays({ state: "idle" }), /^Stop ends everything running in it/);
+  assert.doesNotMatch(boxStopped({ state: "starting" }), /checkout/, "a start may have been stopped before there was one");
+});
+
+// SKEIN-2066: opening a box whose first start was stopped creates it again, as for one that failed.
+test("a box whose first start failed or was stopped is not made, and a stopped one is", () => {
+  assert.equal(boxNotMade({ state: "failed" }), true);
+  assert.equal(boxNotMade({ state: "stale", unmade: true }), true);
+  assert.equal(boxNotMade({ state: "stale" }), false);
+  assert.equal(boxNotMade(null), false);
 });
 
 // SKEIN-2011: a disabled Stop or Restart says why beside it, and what works instead. Fails if any
@@ -218,7 +232,7 @@ test("Stop is offered for a box that is up, and not for a stopped one or a faile
 // step. SKEIN-2095: of a box skein cannot tell about it does not say that nothing runs.
 test("a box that is not up says why Stop and Restart are held back, and what to do instead", () => {
   for (const state of ["stale", "starting", "failed"]) {
-    for (const verb of ["stop", "restart"]) {
+    for (const verb of state === "starting" ? ["restart"] : ["stop", "restart"]) {
       const why = boxNotUpWhy({ name: "a", state }, groupOf, verb);
       assert.match(why, new RegExp(`nothing (is running )?to ${verb}`), `${state} ${verb}: ${why}`);
     }
@@ -263,6 +277,14 @@ test("Delete says what it loses, where that was read, and never reads an unknown
   const never = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "nothing" });
   assert.deepEqual([never.tone, never.push, never.from, never.says],
     ["none", false, "", "web-main never started, so it holds nothing: deleting it loses no work."]);
+  // SKEIN-2180: a create that did not finish, whose folder goes with it, or is not skein's and stays.
+  assert.equal(destroyFolder({ known: true, commits: 0, changes: 1, stashes: 0, from: "checkout", folder: "/boxes/web-main" }),
+    "Its folder /boxes/web-main is removed with it.");
+  assert.equal(destroyFolder({ known: false, why: "no HEAD", folder: "/boxes/web-main" }), "Its folder /boxes/web-main is removed with it.");
+  const kept = { known: true, commits: 0, changes: 0, stashes: 0, from: "kept", folder: "/boxes/web-main" };
+  assert.equal(destroyFolder(kept), "");
+  assert.match(destroyLoss("web-main", kept).says, /The folder \/boxes\/web-main is left as it is/);
+  for (const u of [null, undefined, { known: true, from: "box", folder: null }]) assert.equal(destroyFolder(u), "");
   const none = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "box" });
   assert.equal(none.tone, "none");
   assert.equal(none.push, false);

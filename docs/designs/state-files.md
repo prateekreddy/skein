@@ -31,6 +31,7 @@ path. A path with no row stays and the move's report names it.
 | `home/private/ghbroker/boxes/<box>` | stays: tokens and where they came from: they never travel | stays: tokens and where they came from: they never travel | goes | `locks/refresh/<box>.lock` |
 | `home/boxes/<box>/rules.jsonl` | goes | goes | goes | `rules/.lock` |
 | `home/boxes/<box>/permission` | goes | goes | goes | - |
+| `home/boxes/<box>/folder` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
 | `home/boxes/<box>/tracking` | told | goes | goes | - |
 | `home/boxes/<box>/inbox` | stays: skein fills it again from the answers that go | stays: skein fills it again from the answers that go | goes | `locks/inbox/<box>.lock` |
 | `home/gitgate/<box>` | stays: what it asked on this machine and was answered: it can ask again there | goes | goes | - |
@@ -52,6 +53,8 @@ path. A path with no row stays and the move's report names it.
 | `home/starts/<box>.starting` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
 | `home/starts/<box>.step` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
 | `home/starts/<box>.err` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
+| `home/starts/<box>.stopped` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes by the start records' own | `locks/start/<box>.lock` |
+| `home/starts/<box>.stop-asked` | stays: how it runs on this machine: its next start writes it | stays: how it runs on this machine: its next start writes it | goes | - |
 | `home/boxes/<box>/claude-projects` | goes | goes | kept: a box's conversations outlive it | - |
 | `home/boxes/<box>/repo-id` | goes | goes | kept: which repo the conversations kept beside it were for | - |
 | `home/boxes/<box>/repo-url` | stays: skein writes it when the copy a move left is deleted | goes | kept: the address of the repo the conversations kept beside it were for | - |
@@ -128,7 +131,7 @@ to lock beside it.
 | `server-started.json`, the start record | `state::server_start::StartRecord` | `state::server_start::read`, `write` | `health::repair`, which a server start calls and `skein doctor` reads through |
 | `launch/<name>.json` | `state::launch::LaunchSpec` | `state::launch::read`, `write` | `repos::boxes`, and through it the board, `fleet::start` and `sandbox` |
 | `places/<name>.json` | `state::places::PlaceRecord`, with the `BoxSpec` the box was started with | `state::places` | `place::record`, `fleet` |
-| `starts/<name>.*` | `state::starts::Starting`, plain text for `.step` and `.err` | `state::starts` | `fleet::start` |
+| `starts/<name>.*` | `state::starts::Starting`, plain text for `.step`, `.err` and `.stop-asked`, empty for `.stopped` | `state::starts` | `fleet::start` |
 | `declared/<name>/<flag>` | plain text, one value a file | `state::declared::read`, `write`, `write_once`, `clear` | `fleet::declared` |
 | `git-grants.json`, `git-pair-grants.json` | `state::access::Grant` | `state::access::read_grants`, `update_grants` | `gitgate` |
 
