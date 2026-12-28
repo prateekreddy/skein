@@ -9,6 +9,7 @@
 //! **A result is as good as its age.** A look that has not finished yet, one that fell over, and
 //! one whose last result is older than [`Look::old`] each read as that, never as well.
 
+use super::updates::UPDATES_CAN_WAIT;
 use super::*;
 use crate::fleet::Said;
 use crate::reconcile::Happened;
@@ -204,6 +205,20 @@ pub static LOOKS: &[Look] = &[
             banner: OnBanner::NotCounted(WARDEN_IS_OPTIONAL),
         }],
         look: || warden_report().into(),
+    },
+    Look {
+        name: "security-updates-check",
+        keeps: "whether Debian's security updates are in, and in use",
+        every: minutes(5),
+        old: minutes(15),
+        on: &[],
+        answers: &[Answer {
+            place: 14,
+            key: "security_updates",
+            label: "security updates",
+            banner: OnBanner::NotCounted(UPDATES_CAN_WAIT),
+        }],
+        look: || security_updates_health().into(),
     },
     Look {
         name: "repairs-check",

@@ -30,6 +30,7 @@ mod sandbox;
 #[cfg(test)]
 mod testkit;
 mod token;
+mod updates;
 mod volume;
 
 pub use agent::*;
@@ -42,3 +43,4 @@ pub use repair::*;
 pub use report::*;
 pub use sandbox::*;
 pub use token::*;
+pub use updates::*;
