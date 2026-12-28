@@ -79,13 +79,19 @@ impl Real {
         self.fleet().join(name).join("tree")
     }
 
-    fn run(&self, mut command: Command, args: &[&str]) -> Output {
+    fn run(&self, command: Command, args: &[&str]) -> Output {
+        self.run_in(&self.tree(&self.a), command, args)
+    }
+
+    fn run_in(&self, at: &Path, mut command: Command, args: &[&str]) -> Output {
         command
             .args(args)
             .env("DOCKER_HOST", SOCKET)
             .env_remove("SKEIN_DOCKER_ANY_BOX")
             .env_remove("XDG_CACHE_HOME")
-            .current_dir(self.tree(&self.a))
+            .env_remove("COMPOSE_PROJECT_NAME")
+            .env_remove("COMPOSE_ENV_FILES")
+            .current_dir(at)
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -583,4 +589,184 @@ fn a_compose_file_with_settings_profiles_and_a_build_works() {
     real.refused(b, &["volume", "rm", &spare], &format!("(box {a})"));
     stack.passes(a, &["--profile", "more", "down", "-v"]);
     assert_eq!(held(), [outside.as_str()]);
+}
+
+/// One box's folder with a compose file, whose name every box's has, and `docker compose` typed there
+/// with no name given.
+struct Folder<'a> {
+    real: &'a Real,
+    name: &'a str,
+    at: PathBuf,
+}
+
+impl<'a> Folder<'a> {
+    fn new(real: &'a Real, name: &'a str, file: &str) -> Folder<'a> {
+        let at = real.tree(name).join(format!("{}app", real.prefix));
+        std::fs::create_dir_all(at.join("sub")).unwrap();
+        std::fs::write(at.join("compose.yaml"), file).unwrap();
+        Folder { real, name, at }
+    }
+
+    /// `docker compose <args>` in `below`, with `env` as well.
+    fn typed(&self, below: &str, env: &[(&str, &str)], args: &[&str]) -> String {
+        let root = self.real.fleet().join(self.name);
+        let mut command = Command::new("sh");
+        command.arg(root.join("bin/docker")).arg("compose");
+        // The run takes the variable away first, so it is given behind that.
+        if !env.is_empty() {
+            command = Command::new("env");
+            command.args(env.iter().map(|(k, v)| format!("{k}={v}")));
+            command
+                .arg("sh")
+                .arg(root.join("bin/docker"))
+                .arg("compose");
+        }
+        command.env("HOME", root.join("home"));
+        let out = self.real.run_in(&self.at.join(below), command, args);
+        let said = said(&out);
+        assert!(
+            out.status.success() && !said.contains("skein:") && !said.contains("level=warning"),
+            "docker compose {args:?} in {}: {said}",
+            self.name
+        );
+        said
+    }
+
+    fn does(&self, args: &[&str]) -> String {
+        self.typed("", &[], args)
+    }
+
+    fn writes(&self, word: &str) {
+        let script = format!("echo {word} > /data/kept");
+        self.does(&["exec", "-T", "db", "sh", "-c", &script]);
+    }
+
+    fn reads(&self) -> String {
+        let script = "cat /data/kept 2>/dev/null || echo nothing";
+        let said = self.does(&["exec", "-T", "db", "sh", "-c", script]);
+        said.trim().to_string()
+    }
+}
+
+/// **Two boxes whose compose files are in folders of one name have a stack each** (SKEIN-2194): each
+/// box's own data, whether or not the other's stack is up, and every command finds the stack its
+/// `up` made, from the folder, from one below it and with the file named.
+///
+/// What would make it fail: compose left to name both after the folder; or a name one command works
+/// out and another does not.
+#[test]
+fn two_boxes_with_folders_of_one_name_have_a_stack_each() {
+    if !common::real_docker_allowed() {
+        return common::skip(CANNOT);
+    }
+    let _env = common::env_lock();
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
+    let real = Real::new();
+    let a = Folder::new(&real, &real.a, &one_service());
+    let b = Folder::new(&real, &real.b, &one_service());
+
+    a.does(&["up", "-d"]);
+    a.writes("first");
+    a.does(&["down"]);
+    b.does(&["up", "-d"]);
+    assert_eq!(b.reads(), "nothing", "one box was given the other's data");
+    b.writes("second");
+
+    // Both up at once, and each way of saying it reaches the box's own.
+    a.does(&["up", "-d"]);
+    assert_eq!(a.reads(), "first");
+    let file = a.at.join("compose.yaml");
+    for (below, before) in [
+        ("", &[][..]),
+        ("sub", &[][..]),
+        ("sub", &["-f", file.to_str().unwrap()][..]),
+        ("sub", &["--project-directory", ".."][..]),
+    ] {
+        let ids = a.typed(below, &[], &[before, &["ps", "-q"]].concat());
+        assert_eq!(ids, a.does(&["ps", "-q"]), "{before:?} in `{below}`");
+        assert_eq!(ids.lines().count(), 1, "{ids}");
+    }
+    assert_ne!(a.does(&["ps", "-q"]), b.does(&["ps", "-q"]));
+
+    a.does(&["down", "-v"]);
+    assert_eq!(b.reads(), "second");
+    b.does(&["down"]);
+    b.does(&["up", "-d"]);
+    assert_eq!(b.reads(), "second");
+}
+
+/// **A stack a box has under the folder's name stays its stack**, as long as a container or a volume
+/// of it is the box's, and the other box is not given it.
+///
+/// What would make it fail: the box's own name taken while the old stack is there (its data seems
+/// gone), or taken once a plain `down` has left only the volume.
+#[test]
+fn a_stack_under_the_folders_name_stays_with_its_box() {
+    if !common::real_docker_allowed() {
+        return common::skip(CANNOT);
+    }
+    let _env = common::env_lock();
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
+    let real = Real::new();
+    let a = Folder::new(&real, &real.a, &one_service());
+    let b = Folder::new(&real, &real.b, &one_service());
+    let old = format!("{}app", real.prefix);
+
+    // As compose alone starts it: no label of skein's, and the folder's name.
+    let up = real.run_in(&a.at, Command::new("docker"), &["compose", "up", "-d"]);
+    assert!(up.status.success(), "{}", said(&up));
+    let volume = format!("{old}_data");
+    assert_eq!(real.label("volume", &volume), "");
+    a.writes("before");
+    b.does(&["up", "-d"]);
+    assert_eq!(b.reads(), "nothing", "one box was given the other's data");
+    b.writes("second");
+
+    for _ in 0..2 {
+        a.does(&["up", "-d"]);
+        assert_eq!(a.reads(), "before");
+        a.does(&["down"]);
+    }
+    a.does(&["down", "-v"]);
+    assert!(!real.there("volume", &volume), "{volume} is still there");
+    assert_eq!(b.reads(), "second");
+    // With nothing left of it, the next is the box's own.
+    a.does(&["up", "-d"]);
+    assert!(!real.there("volume", &volume), "{volume} was made again");
+}
+
+/// **A name somebody chose is left alone**, though it is the folder's: with `-p`, in the
+/// environment, in `.env`, or in the file.
+///
+/// What would make it fail: the box's name put over any of them.
+#[test]
+fn a_project_name_somebody_chose_is_left_alone() {
+    if !common::real_docker_allowed() {
+        return common::skip(CANNOT);
+    }
+    let _env = common::env_lock();
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
+    let real = Real::new();
+    let a = Folder::new(&real, &real.a, &one_service());
+    let name = format!("{}app", real.prefix);
+    let named = |env: &[(&str, &str)], below: &str, args: &[&str]| {
+        let said = a.typed(below, env, &[args, &["config"]].concat());
+        said.lines().next().unwrap().to_string()
+    };
+    let chosen = format!("name: {name}");
+    assert_ne!(named(&[], "", &[]), chosen, "nobody chose one here");
+    assert_eq!(named(&[], "", &["-p", &name]), chosen);
+    assert_eq!(named(&[("COMPOSE_PROJECT_NAME", &name)], "", &[]), chosen);
+    for at in [".env", "sub/.env"] {
+        std::fs::write(a.at.join(at), format!("COMPOSE_PROJECT_NAME={name}\n")).unwrap();
+        let below = at.trim_end_matches(".env");
+        assert_eq!(named(&[], below, &[]), chosen, "{at}");
+        std::fs::remove_file(a.at.join(at)).unwrap();
+    }
+    let file = format!("name: {name}\n{}", one_service());
+    std::fs::write(a.at.join("compose.yaml"), file).unwrap();
+    assert_eq!(named(&[], "", &[]), chosen, "in the file");
 }
