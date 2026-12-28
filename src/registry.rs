@@ -234,10 +234,9 @@ mod tests {
     /// **The other half of SKEIN-551, and the half `kit::ensure_store`'s guard does not cover.**
     ///
     /// A `repos.json` entry with `"store": ""` yielded `PathBuf::from("")` here, and this list is
-    /// acted on by more than the scaffolder: `probes::ensure_probe_all` creates every entry, and
-    /// `mailbox::load_mailbox` reads `<store>/mailbox` out of each. Every one of those resolved
+    /// acted on by more than the scaffolder: `probes::ensure_probe_all` creates every entry,
     /// against whatever directory the process was standing in. Refusing inside `ensure_store` stops
-    /// the scaffold and none of the rest, which is why both changes exist.
+    /// the scaffold and not that, which is why both changes exist.
     ///
     /// The relative-but-not-empty repo is not a second case: it is the same resolution against the
     /// same cwd, reachable by a hand edit of `repos.json`.
@@ -279,7 +278,7 @@ mod tests {
             stores,
             vec![real],
             "only the store that names an absolute path may be handed to the scaffolder and the \
-             mailbox view"
+             probes"
         );
     }
 

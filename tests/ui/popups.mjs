@@ -20,8 +20,7 @@
 //
 // # A click outside
 //
-// /next's popups are the palette (`#pal`), Add a repo (`#addrepo`), the mailbox reader
-// (`#mailbox`), a repo's Remove (`#rprmbox`), Delete the copy here once it has moved (`#rpmvbox`) and
+// /next's popups are the palette (`#pal`), Add a repo (`#addrepo`), a repo's Remove (`#rprmbox`), Delete the copy here once it has moved (`#rpmvbox`) and
 // the agent's sign-in (`#loginterm`). Each but the
 // sign-in closes on a click on its backdrop. The sign-in is left out on purpose: a stray click
 // would end a login in progress.
@@ -43,8 +42,7 @@
 // row (SKEIN-1269) went with that pane. A Plane connection's Forget waits on Settings → Work
 // tracking at /next. The request popups' fields (SKEIN-1261) are the Inbox's now, whose grants and
 // package answers are fixed choices, so only a typed answer is left to keep, checked below. The
-// away digest, New box's dialog, the hover card and the mailbox's send were dropped by the review;
-// what the mailbox reader shows is `next-mailbox.mjs`'s.
+// away digest, New box's dialog, the hover card and the mailbox's send were dropped by the review.
 //
 // # How each check is made to fail
 //
@@ -55,8 +53,6 @@
 // - a capture keydown listener that focuses the terminal on Ctrl+Shift+V (the current cockpit's
 //   handler, put back): "Ctrl+Shift+V in Add a repo's field pastes into the field and sends
 //   nothing to the terminal" and "Ctrl+Shift+V in the rail filter pastes into the filter".
-// - mailbox.js closing on any click (its close-button test made `true`): "#mailbox stays open on a
-//   click inside it".
 // - dialog.js (SKEIN-1773), one break at a time or several at once where their checks are apart:
 //   a close on the release alone ("… a press inside it is released on the backdrop"), a close on
 //   the press ("… a press on the backdrop is released inside it"), the button left unasked ("… a
@@ -183,7 +179,6 @@ const activeId = () => page.evaluate(() => document.activeElement?.id || documen
 const closeEverything = () => page.evaluate(() => {
   if (pal.classList.contains("open")) closePalette();
   if (AR.open) closeAddRepo();
-  if (MB.open) closeMailboxReader();
   if (RP.rm.open) closeRepoRemove();
   if (RP.move.open) closeRepoMoveBox();
   if (LG.open) closeLogin();
@@ -298,7 +293,6 @@ console.log("\na click outside each popup");
 const POPUPS = [
   ["pal", () => openPalette()],
   ["addrepo", () => openAddRepo("paste")],
-  ["mailbox", () => openMailboxReader()],
   // From its repo page's Remove, as a person opens it.
   ["rprmbox", async () => {
     openRepo("acme");
@@ -320,7 +314,6 @@ const BACKDROP = { x: 6, y: 6 };
 // list, under a field that stays.
 const REDRAW = {
   addrepo: "renderAddRepo()",
-  mailbox: "renderMailbox()",
   rprmbox: "renderRepo()",
   rpmvbox: "RP.move.dsaid += '.', renderRepoMoveBox()",
 };
@@ -439,8 +432,7 @@ for (const [id, opener] of POPUPS) {
     });
   }
   // Fails if a popup's redraw drops the focus (dialog.js's dlgKeepFocus removed). Remove's dialog
-  // is redrawn whenever its repo page is (renderRepo, on every read of the boxes), and the mailbox
-  // every five seconds; the page's own redraw is called here so the check does not wait on a poll.
+  // is redrawn whenever its repo page is (renderRepo, on every read of the boxes); the page's own redraw is called here so the check does not wait on a poll.
   if (REDRAW[id]) {
     await check(`#${id} keeps the focus, and its caret, across a redraw`, async () => {
       await openPopup(id, opener);
@@ -499,16 +491,6 @@ await check("with no popup open, \"/\" focuses the rail filter", async () => {
   const at = await activeId();
   await page.locator("#rfilter").press("Escape");
   if (at !== "rfilter") throw new Error(`the focus went to ${at}`);
-});
-
-// Closing goes through the popup's own close, not a bare hide: the mailbox's close is the one with
-// a visible side, the reader no longer open, so the event stream's `stale /api/mailbox` reads
-// nothing for it (SKEIN-1523). Fails if the backdrop click hides it without `closeMailboxReader`.
-await check("a click outside the mailbox closes it the way its × does, so nothing reads it after", async () => {
-  await openPopup("mailbox", () => openMailboxReader());
-  await page.mouse.click(BACKDROP.x, BACKDROP.y);
-  const open = await page.evaluate(() => MB.open);
-  if (open !== false) throw new Error(`the reader still says it is open: ${open}`);
 });
 
 // The exception. Fails if the sign-in is given a backdrop close like the others.

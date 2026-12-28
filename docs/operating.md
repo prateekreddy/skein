@@ -761,7 +761,7 @@ box's journal (`journals/<box>.md`) as of its last stop, one line for each box d
 (`destroyed.jsonl`, which was the store's `history.jsonl`), import receipts (`imports/`) and the hand-off briefs an old skein left (`handoffs/`). No box sees the
 directory, so give an agent a file from it by copying it into `~/shared` or the box.
 
-What a box has spent is `skein usage`, which reads its conversations and still counts a box that was
+What a box has spent is on Settings → Cost, which reads its conversations and still counts a box that was
 destroyed. A `telemetry/<box>.jsonl` there is an older skein's own count, which nothing adds to now.
 Do not compare the two: that count took an answer once for each block of it (its text, each
 tool call), so its token totals are too high, nearly twice in the one conversation measured.
@@ -854,7 +854,7 @@ back from, and no transport to choose (`reach`, `src/place/argv.rs`).
 
 ## How it fits the sbx setup
 
-skein **reads** each repo's store, which that repo's boxes maintain (`mailbox/`), and each box's own
+skein **reads** each repo's store, which that repo's boxes maintain (its memory), and each box's own
 reports (`<fleet root>/.skein/reports/<box>/`, its registry entry among them), and **drives** `git`
 and GitHub's API. It owns no state the bootstrap owns. `sbx` is
 host-only, so skein inside the fleet runs none of it; what needs `sbx` is a line it shows a person

@@ -161,8 +161,8 @@ const BROWSER_SUITES: &[&str] = &[
     // (SKEIN-2126).
     "next-leftrunning",
     // Settings → Cost at /next: one chosen day, week, month or all time asked of `/api/usage` and
-    // every figure drawn from that answer, the owner's own week, the chart and the days as the
-    // picker, a late answer for an old choice not drawn, Refresh, and a failed answer said
+    // the table by repo and box drawn from that answer, the owner's own week, a late answer for an
+    // old choice not drawn, Refresh, and a failed answer said
     // (SKEIN-1623); and, in a second browser against the real server's reading of the fixture's
     // transcripts, Refresh reading again on every press, skein's own call by its call site, the
     // age of a stored reading, and no figure before a first read (SKEIN-837, SKEIN-847).
@@ -199,7 +199,7 @@ const BROWSER_SUITES: &[&str] = &[
     // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog
-    // listing an identity's repos, adding one, and carrying on after a failed clone without making
+    // listing an identity's repos, each by its whole name at 390 px, adding one, and carrying on after a failed clone without making
     // the repository twice (SKEIN-1604, SKEIN-1603); and a repo that lives only on this machine
     // added through the real route: its master copy's guards, the same name refused in the route's
     // words, a one-time copy the server records, and two adds in a row each sent once (SKEIN-1674,
@@ -226,11 +226,6 @@ const BROWSER_SUITES: &[&str] = &[
     // file and set up under the open identity with the key nowhere on the page, and the App's line
     // giving its install link and noticing the install without a reload (SKEIN-1683).
     "next-appsetup",
-    // The mailbox at /next, read only: opened from the palette, every message newest first across
-    // the store and a box's own inbox, skein's deliveries told apart from a box's unchecked claim,
-    // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
-    // read said, and no reading after it closes (SKEIN-1726).
-    "next-mailbox",
     // Typing on /next while the stream redraws the page under it: a repo's setting and an Inbox
     // answer keep their text, focus and caret as boxes and questions arrive, an answer typed for
     // one question never lands in another's, and a focused select is not rebuilt (SKEIN-2030).

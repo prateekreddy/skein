@@ -39,6 +39,8 @@
 //   said in the page, where it stays until it is closed, and not in a browser dialog".
 // - `addRepoRows` forgetting "Already added": "the dialog lists what the identity reaches, marks
 //   what skein has, and filters as you type".
+// - repo.css without the row's own lines under 720 px: "at 390 px each repo in the list is told by
+//   its whole name" (the fixed columns left the name no width).
 // - `addRepoBody` sending the App's id: "adding a picked repo sends its identity, and no credential
 //   for one the App reached".
 // - repo-add.js clearing `AR.made` on a failed clone: "a failed clone says why, and carrying on does
@@ -848,6 +850,20 @@ await check("the dialog lists what the identity reaches, marks what skein has, a
   const left = await page.locator("#addrepo [data-slug]").evaluateAll(els => els.map(e => e.dataset.slug));
   if (JSON.stringify(left) !== JSON.stringify(["acme/infra"])) throw new Error(`the search left ${left}`);
   await page.locator("#arq").fill("");
+});
+await check("at 390 px each repo in the list is told by its whole name", async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  try {
+    const rows = await page.locator("#addrepo [data-slug]").evaluateAll(els => els.map(e => {
+      const name = e.querySelector(".arslug"), list = document.getElementById("arlist").getBoundingClientRect();
+      const words = document.createRange();
+      words.selectNodeContents(name);
+      const w = words.getBoundingClientRect(), n = name.getBoundingClientRect();
+      const inside = o => w.left >= o.left - 1 && w.right <= o.right + 1 && w.top >= o.top - 1 && w.bottom <= o.bottom + 1;
+      return { slug: name.textContent, wide: Math.round(w.width), room: Math.round(n.width), whole: w.width > 0 && inside(n) && inside(e.getBoundingClientRect()) && w.right <= list.right };
+    }));
+    if (rows.length !== 3 || rows.some(r => !r.whole)) throw new Error(`the names are ${JSON.stringify(rows)}`);
+  } finally { await page.setViewportSize({ width: 1440, height: 900 }); }
 });
 await check("adding a picked repo sends its identity, and no credential for one the App reached, then makes and opens its first box", async () => {
   if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable with nothing picked");

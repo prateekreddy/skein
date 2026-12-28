@@ -2133,9 +2133,8 @@ impl std::fmt::Display for Name {
 /// Every disk reading skein takes is `df` on a path, and a test's paths are temp directories on the
 /// real filesystem of whatever machine runs it. So the readings were that machine's: with the
 /// fleet's shared disk at 85-91%, the disk check said "full" inside unit tests that wanted
-/// "unmeasured", a fixture server mailed a real fleet-disk warning into its fixture box, and the
-/// migrate plan said "does not fit" where its test expected "cannot say". Nothing in the code was
-/// wrong; the verdict was a reading of somebody else's free space.
+/// "unmeasured", and a fixture server mailed a real fleet-disk warning into its fixture box. Nothing
+/// in the code was wrong; the verdict was a reading of somebody else's free space.
 ///
 /// `$SKEIN_TEST_DISK` is `<total> <used> <available>`, in MiB, and when it is set every reading
 /// answers with it, about every path: [`crate::health`]'s volume disk, the fleet's own two

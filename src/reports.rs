@@ -1314,7 +1314,7 @@ mod tests {
     /// of its reports: tokens a box running an older skein's script counted are not (SKEIN-2117).
     ///
     /// **What would make it fail**: the journal appended or not filed; a file or directory made for
-    /// a box that wrote nothing; the counts filed, which are of nothing `skein usage` does not have.
+    /// a box that wrote nothing; the counts filed, which are of nothing [`crate::usage`] does not have.
     #[test]
     fn each_stop_files_the_journal_so_far() {
         use crate::state::runs;

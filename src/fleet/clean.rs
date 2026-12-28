@@ -62,7 +62,7 @@ const OLD_COPY_WINDOW: std::time::Duration = std::time::Duration::from_secs(3 * 
 /// Download caches under a box's home, and what each one is. A fixed list on purpose: a box's
 /// `~/.cache` also holds whatever its agent chose to put there — logs, patches, backups of files it
 /// was editing — measured on a live fleet, so "everything under `~/.cache`" is not regenerable.
-/// `volume::plan` counts these as a box's tool caches; a clean offers them less [`NEVER_OFFERED`].
+/// A backup leaves these out as a box's tool caches (`volume::plan`); a clean offers them less [`NEVER_OFFERED`].
 pub(crate) const DOWNLOAD_CACHES: &[&str] = &[
     ".cache/ms-playwright",
     ".cache/pip",

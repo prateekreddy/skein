@@ -614,7 +614,7 @@
   .floffer { display:flex; flex-direction:column; gap:1px; min-width:0; font-size:12px; }
   .floffer .rpcmd .mono { min-width:0; }
   .flwarn { color:var(--attn); }
-  /* ---------- Settings → Cost (screen 8, SKEIN-1623): one period drives the page ---------- */
+  /* ---------- Settings → Cost (screen 8, SKEIN-1623): one table for one period ---------- */
   .setpage { flex:1 1 auto; min-height:0; display:flex; }
   .setnav { flex:0 0 180px; display:flex; flex-direction:column; gap:2px; padding:12px 8px; border-right:1px solid var(--line); }
   .setnav .lab { padding:0 10px 6px; }
@@ -631,55 +631,17 @@
   .cfor { font-size:12px; }
   .cerr { color:var(--error); }
   .cbody.pending { opacity:.55; }
-  .cstats { display:flex; flex-wrap:wrap; border-bottom:1px solid var(--line); }
-  .cstat { flex:1 1 170px; padding:11px 16px; display:flex; flex-direction:column; gap:2px; border-right:1px solid var(--line); }
-  .cstat:last-child { border-right:0; }
-  .cstat .dim { font-size:11px; }
-  .cstat .cv { font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cstat .cn { font-size:12px; color:var(--text-2); }
-  .cwrap { display:flex; flex-wrap:wrap; }
-  .cmain { flex:999 1 420px; min-width:0; display:flex; flex-direction:column; padding-bottom:12px; }
-  .cside { flex:1 1 340px; max-width:420px; min-width:0; border-left:1px solid var(--line); display:flex; flex-direction:column; padding-bottom:12px; }
-  @media (max-width: 900px) { .cside { max-width:none; border-left:0; border-top:1px solid var(--line); } .setnav { flex-basis:120px; } }
+  .ctable { width:100%; max-width:720px; table-layout:fixed; border-collapse:collapse; margin:8px 0 12px; }
+  .ctable :is(th, td) { padding:5px 16px; font-size:12px; font-weight:400; text-align:right; white-space:nowrap; }
+  .ctable th:first-child { width:55%; text-align:left; overflow:hidden; text-overflow:ellipsis; }
+  .ctable td { font-family:var(--mono); }
+  .ctable thead th { font-size:11px; color:var(--dim); }
+  .ctable .cbox th { padding-left:32px; font-family:var(--mono); }
+  .ctable .crepo :is(th, td), .ctable .ctotal :is(th, td) { font-weight:600; }
+  .ctable .crepo > *, .ctable .ctotal > * { border-top:1px solid var(--line); }
+  @media (max-width: 900px) { .setnav { flex-basis:120px; } }
   .csub { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; padding:14px 16px 6px; }
   .csub .dim { font-size:11px; }
-  .cchart { display:flex; align-items:flex-end; gap:6px; height:140px; padding:0 16px 10px; border-bottom:1px solid var(--line); }
-  .cb { flex:1 1 0; min-width:0; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:4px;
-        border:0; background:transparent; padding:0; cursor:pointer; color:var(--dim); font-family:inherit; }
-  .cb .cbv { font-family:var(--mono); font-size:11px; }
-  .cb .cbb { width:100%; max-width:52px; border-radius:3px 3px 0 0; background:var(--border-3); }
-  .cb .cbl { font-size:11px; white-space:nowrap; }
-  .cb:hover .cbb { background:var(--text-2); }
-  .cb.on { color:var(--text); font-weight:600; }
-  .cb.on .cbb { background:var(--accent); }
-  .crow { display:flex; align-items:center; gap:10px; padding:5px 16px; width:100%; border:0; background:transparent; color:var(--text);
-          font-family:inherit; text-align:left; }
-  button.crow { cursor:pointer; }
-  button.crow:hover { background:var(--elevated); }
-  .crow .cnm { flex:0 0 120px; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cbar { flex:1 1 60px; height:6px; border-radius:3px; background:var(--border-2); overflow:hidden; display:block; }
-  .cbar i { display:block; height:100%; background:var(--working); }
-  .cbar.model i { background:var(--accent); }
-  .cnum { flex:0 0 72px; font-family:var(--mono); font-size:12px; text-align:right; white-space:nowrap; }
-  .cnum.cx { flex-basis:52px; font-size:11px; color:var(--dim); }
-  .cnum.ctok { flex-basis:96px; font-size:11px; color:var(--text-2); }
-  .cmix { flex:3 1 200px; min-width:0; font-size:11px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cbox { display:flex; flex-direction:column; gap:2px; padding:6px 16px; border-bottom:1px solid var(--line); }
-  .cboxl { display:flex; align-items:center; gap:10px; }
-  .cbn { flex:0 0 130px; font-family:var(--mono); font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cbr { flex:0 0 80px; font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cbox .cmix { flex:none; padding-left:140px; white-space:normal; }
-  .cfoot { padding:6px 16px; font-size:11px; }
-  .cline { padding:6px 16px 0; font-size:12px; color:var(--text-2); }
-  .cmixbar { display:flex; height:6px; margin:4px 16px 0; border-radius:3px; overflow:hidden; background:var(--border-2); }
-  .cmixbar i { display:block; height:100%; }
-  .cmixbar .cache_read { background:var(--working); }
-  .cmixbar .cache_write { background:var(--waiting); }
-  .cmixbar .output { background:var(--accent); }
-  .cmixbar .input { background:var(--done); }
-  .ccheck { display:flex; gap:8px; align-items:flex-start; padding:12px 16px 0; font-size:12px; color:var(--text-2); }
-  .ccheck.ok > span:first-child { color:var(--done); font-weight:700; }
-  .ccheck.bad > span:first-child { color:var(--attn); font-weight:700; }
 /* A repo's page and the add-a-repo dialog (SKEIN-1603, SKEIN-1604; screens 4, 5 and 11). */
   .rrepo .rn { cursor:pointer; }
   .rrepo .rn:hover { text-decoration:underline; }
@@ -797,6 +759,12 @@
     .rprow { grid-template-columns:minmax(100px,1fr) 90px minmax(120px,1.2fr); }
     .rpdisk, .rprow.rphead > :nth-child(4) { display:none; }
     .rpside, .arside { border-left:0; border-top:1px solid var(--line); max-width:none; }
+    /* A repo's name on a line of its own, whole, with what is said of it under it. */
+    .arrow { flex-wrap:wrap; gap:2px 10px; height:auto; padding:8px 12px; }
+    .arslug { flex-basis:calc(100% - 22px); white-space:normal; overflow-wrap:anywhere; }
+    .arvis { margin-left:22px; }
+    .arwhen { flex:1 1 0; }
+    .aracc { flex:none; }
   }
   /* Move to another machine (SKEIN-1750): what goes on the left, the five steps on the right. */
   .rpcard.mvcard { flex-basis:900px; }
@@ -3738,12 +3706,10 @@ document.getElementById("fleetby").addEventListener("click", e => {
 });
 // ---------- Settings → Cost (screen 8, SKEIN-1623) ----------
 //
-// One period, chosen with the picker or by clicking a bar or a day, and every figure on the page
-// is `/api/usage?from=&to=` for it. The all-time answer is asked for too, once, for the two things
-// that are not the period's own: the chart of periods around it and the comparison with the one
-// before. What each figure says is cockpit/src/usage.mjs (`costPeriod`, `costBars`, `costCompare`,
-// `costBoxes`, `costRepos`, `costModels`, `costDays`, `costTokenMix`, `usageSessions`); this asks and
-// draws.
+// One table, what each repo and each of its boxes spent in one period, chosen with the picker. It is
+// `/api/usage?from=&to=` for that period; the all-time answer is asked for too, once, for how far
+// back Earlier goes. What the figures and the picker say is cockpit/src/usage.mjs (`costTable`,
+// `costPeriod`); this asks and draws.
 //
 // Nothing is read on page load: the first ask is when Settings is opened, as on the current page,
 // because the first reading on a host scans every transcript.
@@ -3804,12 +3770,6 @@ function coChoose(kind, anchor) {
   loadCost(false);
 }
 
-const coBar = (pct, cls = "") => `<span class="cbar${cls ? ` ${cls}` : ""}"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></span>`;
-const coSub = (title, note = "", right = "") =>
-  `<div class="csub"><span class="lab">${esc(title)}</span>${note ? `<span class="dim">${esc(note)}</span>` : ""}<span class="grow"></span>${right}</div>`;
-const coStat = (key, title, value, note) =>
-  `<div class="cstat" data-stat="${key}"><span class="dim">${esc(title)}</span><span class="cv">${esc(value)}</span><span class="cn">${esc(note)}</span></div>`;
-
 function drawCost() {
   const sel = coSel();
   const today = coToday();
@@ -3829,7 +3789,7 @@ function drawCost() {
 
   // The picker. Later stops at the period that holds today; Earlier at the first day with spend.
   const run = costRunning(sel, today);
-  const first = CO.all && Array.isArray(CO.all.daily) ? CO.all.daily.map(d => d.day).sort()[0] : null;
+  const first = CO.all && Array.isArray(CO.all.cells) ? CO.all.cells.map(c => c.day).sort()[0] : null;
   const later = costStep(sel, 1);
   const canLater = sel.kind !== "all" && later && later.from <= today;
   const canEarlier = sel.kind !== "all" && (!first || sel.from > first);
@@ -3859,78 +3819,25 @@ function drawCost() {
   // the figures stay up dimmed and say which period they are, rather than wear the new label.
   const pending = !coSame(shown, sel);
   const t = u.totals || {};
-  const srun = costRunning(shown, today);
-  const sOne = COST_KINDS.find(k => k.kind === shown.kind).one;
-  // The period in words that end a sentence: "today", "this week", "on Wed 2 Dec", "in December 2026".
-  const inWhat = shown.kind === "all" ? "so far"
-    : srun.state === "running" ? (shown.kind === "day" ? "today" : `this ${sOne}`)
-    : `${shown.kind === "day" ? "on" : "in"} ${costLabel(shown, year)}`;
-  const spentTitle = shown.kind === "all" ? "Spent in all" : `Spent ${inWhat}`;
-  const cmp = costCompare(CO.all, shown, today);
-  const boxes = costBoxes(u, CO.all, shown, today);
-  const busiest = boxes.rows[0];
-  const mix = costTokenMix(u);
-  const stats = `<div class="cstats">`
-    + coStat("spent", spentTitle, usd(t.cost), "At list prices")
-    + (cmp ? coStat("against", cmp.title, cmp.value, cmp.note) : "")
-    + coStat("tokens", "Tokens", fmtTok(t.tokens), mix.slice(0, 3).map(m => `${m.share} ${m.label}`).join(" · "))
-    + coStat("busiest", "Busiest", busiest ? busiest.name : "—", busiest ? `${usd(busiest.cost)} · ${usagePct(busiest.cost, t.cost)} of the ${sOne || "total"}` : "No box spent anything")
-    + `</div>`;
-
-  const bars = costBars(CO.all, shown, today);
-  const topBar = Math.max(0, ...bars.map(b => b.cost));
-  const barKind = shown.kind === "all" ? "month" : shown.kind;
-  const chart = bars.length
-    ? coSub(`${COST_KINDS.find(k => k.kind === barKind).label} by ${barKind}`, `click a bar to show that ${barKind}`)
-      + `<div class="cchart" id="costchart">${bars.map(b => `<button type="button" class="cb${b.on ? " on" : ""}" data-kind="${b.kind}" data-from="${b.from}"`
-        + ` aria-label="${esc(b.long)}, ${esc(usd(b.cost))}${b.running ? ", so far" : ""}"${b.on ? ' aria-current="true"' : ""}>`
-        + `<span class="cbv">${esc(usd(b.cost).replace(/\.\d\d$/, ""))}</span>`
-        + `<span class="cbb" style="height:${topBar > 0 ? Math.max(b.cost > 0 ? 2 : 0, Math.round((b.cost / topBar) * 96)) : 0}px"></span>`
-        + `<span class="cbl">${esc(b.label)}</span></button>`).join("")}</div>`
-    : "";
-
-  const days = costDays(u, shown, today);
-  const topDay = Math.max(0, ...days.rows.map(d => d.cost));
-  const dayList = days.rows.length
-    ? coSub(`Days in this ${sOne}`, "click a day to show it alone")
-      + `<div id="costdays">${days.rows.map(d => `<button type="button" class="crow cday" data-day="${d.day}">`
-        + `<span class="cnm">${esc(d.label)}</span>${coBar(topDay > 0 ? d.pct : 0)}<span class="cnum">${esc(usd(d.cost))}</span>`
-        + `<span class="cmix">${esc(d.mix)}</span></button>`).join("")}</div>`
-      + (days.ahead ? `<div class="cfoot dim">${days.ahead === 1 ? "One day has" : `${days.ahead} days have`} not happened yet.</div>` : "")
-    : "";
-
-  const boxList = coSub("By box", inWhat)
-    + `<div id="costboxes">${boxes.rows.length ? boxes.rows.map(b => `<div class="cbox" data-box="${esc(b.name)}">`
-      + `<div class="cboxl"><span class="cbn">${esc(b.name)}</span><span class="cbr">${esc(b.repo)}</span>${coBar(b.pct)}`
-      + `<span class="cnum">${esc(usd(b.cost))}</span><span class="cnum ctok">${esc(fmtTok(b.tokens))} tokens</span></div>`
-      + `<span class="cmix">Active ${esc(b.active)} · ${esc(b.sessions)}${b.mix ? ` · ${esc(b.mix)}` : ""}</span></div>`).join("")
-      : `<div class="note">No box spent anything ${esc(inWhat)}.</div>`}</div>`
-    + (boxes.idle.length ? `<div class="cfoot dim" id="costidle">${esc(boxes.idle.join(", "))} spent nothing ${esc(inWhat)}.</div>` : "")
-    + coSub("By session", inWhat)
-    + `<div class="cline" id="costsessions">${esc(usageSessions(u.sessions, inWhat))}</div>`;
-
-  const frow = (name, pct, cost, extra, cls = "") => `<div class="crow${cls ? ` ${cls}` : ""}"><span class="cnm">${esc(name)}</span>${coBar(pct, cls)}`
-    + `<span class="cnum">${esc(cost)}</span><span class="cnum cx">${esc(extra)}</span></div>`;
-  const repos = costRepos(u);
-  const models = costModels(u);
+  const row = (cls, attr, name, r) => `<tr class="${cls}" ${attr}><th scope="row" title="${esc(name)}">${esc(name)}</th>`
+    + `<td>${esc(usd(r.cost))}</td><td>${esc(fmtTok(r.tokens))}</td></tr>`;
+  const repos = costTable(u);
+  const table = repos.length
+    ? `<table class="ctable" id="costtable"><thead><tr><th scope="col">Repo and box</th><th scope="col">Cost</th><th scope="col">Tokens</th></tr></thead>`
+      + repos.map(r => `<tbody>${row("crepo", `data-repo="${esc(r.repo)}"`, r.repo, r)}${
+        r.boxes.map(b => row("cbox", `data-box="${esc(b.box)}"`, b.box, b)).join("")}</tbody>`).join("")
+      + `<tfoot>${row("ctotal", "data-total", "Total", t)}</tfoot></table>`
+    : `<div class="note" id="costtable">No box spent anything.</div>`;
   const un = Array.isArray(u.unpriced) ? u.unpriced : [];
-  const aside = `<aside class="cside" aria-label="Cost by repo and model">`
-    + coSub("By repo", inWhat)
-    + `<div id="costrepos">${repos.length ? repos.map(r => frow(r.repo, r.pct, usd(r.cost), r.share)).join("") : `<div class="note">No repo's box spent anything.</div>`}</div>`
-    + coSub("By model", inWhat)
-    + `<div id="costmodels">${models.length ? models.map(m => frow(m.model, m.pct, m.priced ? usd(m.cost) : "no price", `${fmtTok(m.tokens)}`, "model")).join("") : `<div class="note">No model was used.</div>`}</div>`
-    + coSub("What the tokens were", inWhat)
-    + `<div class="cmixbar" id="costmix">${mix.map(m => `<i class="${m.key}" style="width:${m.width.toFixed(2)}%"></i>`).join("")}</div>`
-    + `<div class="cline">${mix.map(m => `${esc(m.share)} ${esc(m.label)}`).join(" · ")}. Nearly all of a turn's tokens are usually the conversation so far, sent again on every turn, so the cost follows how much context a turn carries and how many turns there are.</div>`
-    + (un.length
-      ? `<div class="ccheck bad" id="costprice"><span>!</span><span>${un.length === 1 ? "One model had" : `${un.length} models had`} no price, so its tokens are counted and its dollars are not: ${esc(un.map(m => `${m.model} (${fmtExact(m.tokens)} tokens)`).join(", "))}. The figures above are short by its share.</span></div>`
-      : `<div class="ccheck ok" id="costprice"><span>✓</span><span>Every model used ${esc(inWhat)} had a price, so no tokens are counted at zero.</span></div>`)
-    + `</aside>`;
+  const short = un.length
+    ? `<div class="note" id="costprice">${un.length === 1 ? "One model had" : `${un.length} models had`} no price, so its tokens are counted and its dollars are not: ${
+      esc(un.map(m => `${m.model} (${fmtExact(m.tokens)} tokens)`).join(", "))}. The figures above are short by its share.</div>`
+    : "";
 
   const showing = pending ? `<div class="note cpending" id="costpending">${CO.reading ? `Asking for ${esc(costLabel(sel, year))}. ` : ""}Below is still ${esc(costLabel(shown, year))}.</div>` : "";
   const err = CO.error ? `<div class="note cerr" id="costerr">${esc(CO.error)}</div>` : "";
   redraw(coEl, head + picker + err + showing
-    + `<div class="cbody${pending ? " pending" : ""}">${stats}<div class="cwrap"><div class="cmain">${chart}${dayList}${boxList}</div>${aside}</div></div>`);
+    + `<div class="cbody${pending ? " pending" : ""}">${table}${short}</div>`);
 }
 
 coEl.addEventListener("click", e => {
@@ -3939,11 +3846,7 @@ coEl.addEventListener("click", e => {
   if (kind) { coChoose(kind.dataset.kind, CO.anchor); return; }
   const sel = coSel();
   if (e.target.closest("#costearlier")) { coChoose(sel.kind, costStep(sel, -1).from); return; }
-  if (e.target.closest("#costlater")) { coChoose(sel.kind, costStep(sel, 1).from); return; }
-  const bar = e.target.closest("#costchart [data-from]");
-  if (bar) { coChoose(bar.dataset.kind, bar.dataset.from); return; }
-  const day = e.target.closest("#costdays [data-day]");
-  if (day) coChoose("day", day.dataset.day);
+  if (e.target.closest("#costlater")) coChoose(sel.kind, costStep(sel, 1).from);
 });
 // ---------- Settings → Fleet (SKEIN-1729, the swap's step 1 item 9) ----------
 //
@@ -10540,84 +10443,6 @@ if (memEl) {
     if (e.key === "Escape" && MM.del) { e.preventDefault(); MM.del = false; renderMemories(); }
   });
 }
-// ---------- the mailbox, read only (SKEIN-1726) ----------
-//
-// The messages boxes hand each other, and the ones skein delivered, as `GET /api/mailbox` lists
-// them: newest first, across every repo's store and every box's own inbox (src/mailbox.rs). Off the
-// main path: a dialog opened from the palette, read when it opens and again when the event stream
-// names `/api/mailbox` (`NX_STALE`, boot.js). Boxes write their messages, and the "seen by" marks,
-// into the store themselves, so no write of skein's names it: the stream's producer looks at the
-// mailbox's files every four seconds while a page is open, a `stat` of each and no read
-// (`mailbox::mark`, SKEIN-1523), and this reads them only when that look says something moved.
-// Nothing is sent from here: the page has no send or broadcast.
-//
-// What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
-// for what skein delivered, and a box's own claim, said to be unchecked, for the rest.
-const MB = { open: false, rows: undefined, err: "" };
-let mbTicket = 0;
-const mbEl = document.createElement("div");
-mbEl.id = "mailbox";
-mbEl.className = "rpover";
-mbEl.hidden = true;
-document.body.appendChild(mbEl);
-
-function mailboxCommands() {
-  return [{ sec: "Actions", label: "Read the mailbox", meta: "what boxes sent each other", run: () => openMailboxReader() }];
-}
-function openMailboxReader() {
-  MB.open = true;
-  mbEl.hidden = false;
-  renderMailbox();
-  loadMailboxReader();
-}
-function closeMailboxReader() {
-  MB.open = false;
-  mbEl.hidden = true;
-  mbEl.innerHTML = "";
-  // An answer still on its way is for a dialog that is gone.
-  mbTicket++;
-}
-async function loadMailboxReader() {
-  const ticket = ++mbTicket;
-  let rows = null, err = "";
-  try {
-    rows = mailboxRows(await ask("/api/mailbox", { line: true }));
-    if (!rows) err = "skein's answer was not a list of messages.";
-  } catch (e) { err = e.message || String(e); }
-  if (ticket !== mbTicket || !MB.open) return;
-  // A failed read keeps what was last shown, and says the read failed above it.
-  if (rows) MB.rows = rows;
-  MB.err = err;
-  renderMailbox();
-}
-function renderMailbox() {
-  if (!MB.open) return;
-  const rows = MB.rows;
-  let body;
-  if (rows === undefined && !MB.err) body = `<div class="note">reading the mailbox…</div>`;
-  else if (!rows || !rows.length) body = rows ? `<div class="note">No messages. Boxes post here when they hand work to each other.</div>` : "";
-  else {
-    body = rows.map(m => `<div class="mbmsg" style="padding:10px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:4px">`
-      + `<div class="mbhead" style="display:flex;flex-wrap:wrap;gap:8px;align-items:baseline">`
-      + `<b class="mbfrom"${m.fromYou ? "" : ` style="color:var(--waiting)"`}>${esc(m.from)}</b><span class="dim">→</span>`
-      + `<span class="mbto">${esc(m.to)}</span><span class="tag mbkind">${esc(m.kind)}</span>`
-      + (m.branch ? `<span class="mono dim mbbranch">${esc(m.branch)}</span>` : "")
-      + `<span class="grow" style="flex:1"></span><span class="dim mbat">${esc(localStamp(m.at))}</span></div>`
-      + `<div class="mbbody" style="white-space:pre-wrap;color:var(--text)">${esc(m.body)}</div>`
-      + (m.gone ? `<div class="tag bad mbgone">to a box that no longer exists</div>` : "")
-      + (m.seenBy.length ? `<div class="dim mbseen">seen by ${m.seenBy.map(esc).join(", ")}</div>` : "")
-      + `</div>`).join("");
-  }
-  const err = MB.err ? `<div class="note mberr" style="color:var(--attn)">Could not read the mailbox: ${esc(MB.err)}</div>` : "";
-  redraw(mbEl, `<div class="rpcard" role="dialog" aria-label="Mailbox">`
-    + `<div class="rpchead"><h2>Mailbox</h2><span class="dim" id="mbcount">${esc(mailboxCount(rows))}</span><span class="grow" style="flex:1"></span>`
-    + `<span class="dim">read only</span><button type="button" class="btn quiet" data-mb="close" aria-label="Close">×</button></div>`
-    + `<div class="rpcbody" id="mblist" style="gap:0">${err}${body}</div></div>`);
-}
-// A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
-mbEl.addEventListener("click", e => {
-  if (e.target.closest("[data-mb=close]")) closeMailboxReader();
-});
 // ---------- Settings → Keyboard shortcuts, and `?` (SKEIN-1727) ----------
 //
 // The keys the page acts on, rendered from `nextKeySheet` (cockpit/src/keys.mjs) with the actions
@@ -11113,7 +10938,6 @@ function palCommands() {
     { sec: "Actions", label: "New box…", meta: "n", run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
   ];
-  acts.push(...mailboxCommands());
   if (NX.place === "box" && NX.box) {
     const name = NX.box;
     acts.unshift({ sec: "Actions", label: `Close the tab for ${name}`, run: () => closeBox(name) });
@@ -11172,8 +10996,8 @@ palInput.addEventListener("keydown", e => {
 document.getElementById("palbtn").addEventListener("click", () => openPalette());
 // ---------- the dialog layer: what every popup does as a dialog (SKEIN-1773) ----------
 //
-// The page has seven popups over it: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
-// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`), Bring it back and Delete the
+// The page has six popups over it: the palette (`#pal`), Add a repo (`#addrepo`),
+// a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`), Bring it back and Delete the
 // copy here once it has moved (`#rpmvbox`), and the agent's sign-in (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
 // once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
 // remembering five things: patched one popup at a time, each patch covers only what its author
@@ -11194,8 +11018,8 @@ document.getElementById("palbtn").addEventListener("click", () => openPalette())
 //   the transcript search ask, so "/" does not reach the rail filter behind a popup.
 // * **Focus goes in, stays in, survives a redraw, and comes back.** In, to the first field (or the
 //   close button, or the card), unless the opener already put it inside. Tab and Shift+Tab cycle
-//   inside the popup. A popup redrawn by `innerHTML` (Remove when its repo page re-reads, the
-//   mailbox every five seconds) replaces the element that had the focus; the one standing in its
+//   inside the popup. A popup redrawn by `innerHTML` (Remove when its repo page
+//   re-reads) replaces the element that had the focus; the one standing in its
 //   place, by id or by position, gets it back with its caret. On close, the focus returns to where
 //   it was before the popup opened, unless something has taken it since.
 // * **The card is a named modal dialog**: `aria-modal="true"`, set here at every draw, since each
@@ -11205,7 +11029,6 @@ document.getElementById("palbtn").addEventListener("click", () => openPalette())
 const DLG_LIST = [
   ["pal", () => closePalette()],
   ["addrepo", () => closeAddRepo()],
-  ["mailbox", () => closeMailboxReader()],
   ["rprmbox", () => closeRepoRemove()],
   ["rpmovebox", () => closeRepoMove()],
   ["rpmvbox", () => closeRepoMoveBox()],
@@ -11546,8 +11369,6 @@ const NX_STALE = {
   "/api/machine/peers": () => fsPeersAgain(),
   "/api/machine/let-in": () => omLetInAgain(),
   "/api/restarts": () => loadRestarts(),
-  // The boxes wrote mail; read again only while the reader is open (mailbox.js).
-  "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },
 };
 // The routes an open dialog is waiting on (nxStaleWait), each with the set of what wakes its waits:
 // a route of its own, such as one act's, that the stream names when its answer changes (SKEIN-1938).

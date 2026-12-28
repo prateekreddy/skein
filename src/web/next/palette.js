@@ -46,7 +46,6 @@ function palCommands() {
     { sec: "Actions", label: "New box…", meta: "n", run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
   ];
-  acts.push(...mailboxCommands());
   if (NX.place === "box" && NX.box) {
     const name = NX.box;
     acts.unshift({ sec: "Actions", label: `Close the tab for ${name}`, run: () => closeBox(name) });

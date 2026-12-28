@@ -717,12 +717,7 @@ fn a_fenced_fleet_can_still_run_the_repair_commands() {
         "a fenced doctor wrote to the volume"
     );
 
-    for args in [
-        &["doctor"][..],
-        &["repoint"],
-        &["migrate", "plan"],
-        &["fleet-owner"],
-    ] {
+    for args in [&["doctor"][..], &["repoint"], &["fleet-owner"]] {
         let text = said(&v.skein(&b, args));
         assert!(
             !text.contains("does not own"),

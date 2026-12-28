@@ -108,8 +108,8 @@ fn fixture(tag: &str) -> Fixture {
         bin.join("docker"),
         &format!(
             "case \"$1 $2\" in\n\"volume ls\") printf 'pgdata\\n{ANON}\\n' ;;\n\
-             \"image ls\") printf '<none>\\tlocal-app:dev\\t2.0GB\\n' ;;\n\
-             \"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n*) not_told ;;\nesac"
+             \"image ls\") printf 'sha256:aa\\tpulled:1\\n<none>\\tlocal-app:dev\\n<none>\\t<none>:<none>\\n' ;;\n\
+             *) not_told ;;\nesac"
         ),
     );
 
@@ -765,7 +765,8 @@ fn a_token_inside_a_remote_url_refuses_the_backup() {
 }
 
 /// Fails if Docker's absence from the bundle stops being stated, by name, in the output and the
-/// manifest.
+/// manifest; if an image a registry has is named, or an untagged layer; or if a docker that failed is
+/// read as one that holds nothing.
 #[test]
 fn the_output_and_manifest_say_docker_volumes_are_not_included() {
     if !usable() {
@@ -774,7 +775,11 @@ fn the_output_and_manifest_say_docker_volumes_are_not_included() {
     let fx = fixture("docker");
     let said = fx.send();
     assert!(said.contains("Docker was NOT backed up"), "{said}");
-    assert!(said.contains("pgdata") && said.contains(ANON), "{said}");
+    assert!(
+        said.contains(&format!("not in this file: pgdata, {ANON}.")),
+        "{said}"
+    );
+    assert!(said.contains("built images: local-app:dev."), "{said}");
     let raw = fs::read(fx.bundle()).unwrap();
     let frames = frame_offsets(&raw);
     let (kind, at, length) = frames[0];
@@ -790,6 +795,18 @@ fn the_output_and_manifest_say_docker_volumes_are_not_included() {
     assert_eq!(manifest["format"], 1);
     assert!(manifest["units"].as_array().unwrap().len() >= 5);
     assert!(fx.receive().contains("Docker was NOT backed up"));
+
+    common::write_executable(
+        fx.bin.join("docker"),
+        "#!/bin/sh\necho 'cannot connect' >&2; exit 1\n",
+    );
+    let file = fx.base.join("out/no-docker.bundle");
+    let out = fx.skein(&["migrate", "send", file.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("Docker did not answer (cannot connect)"),
+        "{out:?}"
+    );
 }
 
 /// Fails if a rerun extracts a finished unit again, or if a cut file loses the units before the cut.
@@ -1491,7 +1508,7 @@ fn leaving_out_build_output_is_opt_in_and_keeps_hand_made_files() {
     assert!(thin.join(".worktrees/lane/unpushed.txt").is_file());
 }
 
-/// Fails if the backup and the plan disagree on a declared cache, or the backup drops a neighbour.
+/// Fails if a declared cache is carried by a thin backup, or the backup drops a neighbour.
 #[test]
 fn a_thin_backup_leaves_out_declared_caches_and_keeps_their_neighbours() {
     if !usable() {
@@ -1543,6 +1560,102 @@ fn a_thin_backup_leaves_out_declared_caches_and_keeps_their_neighbours() {
         fs::read(copied.join("agent-work/notes.txt")).unwrap(),
         b"keep me"
     );
+}
+
+/// Fails if any one tool cache is dropped from the list, if one is followed through a link a box
+/// planted, or if anything else in a home is taken for a cache.
+#[test]
+fn each_tool_cache_stays_behind_and_the_rest_of_a_home_goes() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("tool-caches");
+    let boxed = fx.root.join("box-one");
+    let caches = [
+        "home/.cache/ms-playwright",
+        "home/.cache/uv",
+        "home/.cache/pnpm",
+        "home/.rustup",
+        "home/.cargo/registry",
+        "home/.npm",
+        "home/.pnpm-store",
+        ".pnpm-store",
+        "pnpm-store",
+    ];
+    let kept = ["home/src", "home/runs", "home/.cargo/bin"];
+    for rel in caches.iter().chain(&kept) {
+        write(&boxed.join(rel).join("blob"), "x");
+    }
+    let linked = fx.root.join("box-two/home");
+    write(&linked.join("elsewhere/pip/blob"), "x");
+    symlink("elsewhere", linked.join(".cache")).unwrap();
+    fx.send();
+    fx.receive();
+    let copy = fx.target().join("fleet/box-one");
+    for rel in caches {
+        assert!(!copy.join(rel).exists(), "{rel} was carried");
+    }
+    for rel in kept {
+        assert!(copy.join(rel).join("blob").is_file(), "{rel} stayed behind");
+    }
+    let behind_a_link = fx
+        .target()
+        .join("fleet/box-two/home")
+        .join("elsewhere/pip/blob");
+    assert!(behind_a_link.is_file(), "a link was followed");
+}
+
+/// Fails if a cache tag's signature goes unchecked, if skein's own cache can be declared away, or if
+/// a build folder that holds a git history of its own is left behind with the rest.
+#[test]
+fn a_thin_backup_leaves_out_only_what_says_it_can_be_made_again() {
+    if !usable() {
+        return;
+    }
+    const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    let fx = fixture("thin-rules");
+    let cache = fx.root.join("box-one/home/.cache");
+    write(&cache.join("tagged/CACHEDIR.TAG"), TAG);
+    write(&cache.join("sccache/blob"), "x");
+    write(
+        &cache.join("wrong-tag/CACHEDIR.TAG"),
+        &TAG.replace("8a", "00"),
+    );
+    write(&cache.join("skein/CACHEDIR.TAG"), TAG);
+    write(&fx.root.join("no-repo/tree/target/out.bin"), "built");
+    let nested = fx.root.join("nested/tree");
+    write(&nested.join(".gitignore"), "target/\n");
+    write(&nested.join("target/deep/repo/work.txt"), "unpushed");
+    git_in(&nested, &["init", "-q"]);
+    git_in(&nested.join("target/deep/repo"), &["init", "-q"]);
+
+    let bundle = fx.bundle();
+    let bundle = bundle.to_str().unwrap();
+    let out = fx.skein(&["migrate", "send", bundle, "--leave-out-build-output"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("its tree is not a git repository"), "{said}");
+    fx.receive();
+    let fleet = fx.target().join("fleet");
+    let copied = fleet.join("box-one/home/.cache");
+    assert!(!copied.join("tagged").exists(), "a tagged cache went");
+    assert!(!copied.join("sccache").exists(), "the compiler cache went");
+    assert!(copied.join("wrong-tag").is_dir(), "the tag was not checked");
+    assert!(copied.join("skein/claude/session/notes").is_file());
+    assert!(fleet.join("no-repo/tree/target/out.bin").is_file());
+    assert!(
+        fleet
+            .join("nested/tree/target/deep/repo/work.txt")
+            .is_file(),
+        "a repository inside build output stayed behind"
+    );
+}
+
+/// Fails if `common::roomy_disk` names a variable skein does not read: every pin in these suites
+/// would then be ignored, and their verdicts would again depend on how full this machine is.
+#[test]
+fn the_pinned_disk_variable_is_the_one_skein_reads() {
+    assert_eq!(roomy_disk().0, skein::util::TEST_DISK);
 }
 
 /// Fails if a restored volume is left ownerless, so that the first fleet adopts it, if it has no

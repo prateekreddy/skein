@@ -22,8 +22,6 @@
 // - `drawCost` drawing the spent figure from the all-time answer: "the figures are the chosen
 //   period's answer".
 // - `costStep` ignoring its direction: "Earlier asks for the week before, and Later stops at today's".
-// - the chart's click reading `data-kind` as "day": "a bar of the chart is a period, and clicking it shows that period".
-// - the days list not switching kind: "a day of the week shows that day alone".
 // - `loadCost` keeping an answer whose ticket is old: "an answer for a period no longer chosen is not drawn".
 // - the old `costOwn` section drawn from a payload that still carries `own`: "skein's retired own
 //   calls are not drawn".
@@ -88,15 +86,6 @@ function answer(from, to) {
     }
   }
   const sum = f => cells.reduce((s, c) => s + f(c), 0);
-  const daily = {};
-  const boxes = {};
-  for (const c of cells) {
-    const d = daily[c.day] ||= { day: c.day, cost: 0, by_box: {} };
-    d.cost += c.cost;
-    d.by_box[c.box] = (d.by_box[c.box] || 0) + c.cost;
-    const b = boxes[c.box] ||= { box: c.box, cost: 0, tokens: 0, days: new Set(), models: {} };
-    b.cost += c.cost; b.tokens += 1000; b.days.add(c.day); b.models[c.model] = (b.models[c.model] || 0) + c.cost;
-  }
   // The retired `own` section, with a figure in every period, as a report stored before
   // SKEIN-1802 carries it: the page must not draw it, and with it here a page that did would fail
   // "skein's retired own calls are not drawn".
@@ -106,13 +95,6 @@ function answer(from, to) {
     totals: { cost: sum(c => c.cost), tokens: cells.length * 1000, input: cells.length, output: cells.length * 9,
       cache_read: cells.length * 980, cache_write: cells.length * 10, cache_write_5m: cells.length * 10, cache_write_1h: 0 },
     unpriced: [],
-    boxes: Object.values(boxes).map(b => {
-      const ds = [...b.days].sort();
-      return { ...b, days: ds.length, first: ds[0], last: ds[ds.length - 1] };
-    }).sort((a, b) => b.cost - a.cost),
-    months: [],
-    daily: Object.values(daily).sort((a, b) => a.day.localeCompare(b.day)),
-    models: [...new Set(cells.map(c => c.model))].map(m => ({ model: m, cost: sum(c => c.model === m ? c.cost : 0), tokens: 1000, priced: true })),
     notes: {},
     own: { cost: 0.75, tokens: 1000, calls: 1,
       sites: [{ site: "S9", cost: 0.75, tokens: 1000, calls: 1 }],
@@ -152,9 +134,9 @@ const until = async (f, ms = 6000) => {
   return !!(await f());
 };
 const text = sel => page.locator(sel).innerText();
-const stat = key => text(`#cost [data-stat="${key}"]`);
+const total = () => text("#costtable [data-total]");
 const settle = async () => {
-  if (!(await until(async () => !(await page.locator("#cost .cpending").count()) && await page.locator("#cost [data-stat]").count()))) {
+  if (!(await until(async () => !(await page.locator("#cost .cpending").count()) && await page.locator("#costtable").count()))) {
     throw new Error(`the page did not settle: ${JSON.stringify(await text("#cost"))}`);
   }
 };
@@ -181,22 +163,14 @@ await check("it opens on the owner's own week, which has not ended for them", as
 });
 await check("the figures are the chosen period's answer", async () => {
   // 61.25 + 12 + 30.75 + 7 — not all time's 216.
-  want(await stat("spent"), "$111.00", "Spent this week");
-  want(await stat("spent"), "Spent this week", "the spent figure");
-  // Last week, by its Sunday, is all of it: 50 + 10 + 40.
-  want(await stat("against"), "+11%", "the comparison");
-  want(await stat("against"), "Last week was $100.00.", "the comparison");
-  want(await stat("busiest"), "alpha-main", "Busiest");
-  const box = await text('#costboxes [data-box="alpha-main"]');
-  for (const w of ["alpha", "$73.25", "Active 2 of 7 days", "opus-5 $73.25"]) want(box, w, "alpha-main's row");
-  want(await text("#costrepos"), "alpha", "By repo");
-  want(await text("#costprice"), "Every model used this week had a price", "the price check");
-  const days = await page.locator("#costdays [data-day]").count();
-  if (days !== 7) throw new Error(`${days} days listed for the week, want 7`);
+  const rows = (await page.locator("#costtable tr").allInnerTexts()).map(r => r.trim().split(/\s*\t\s*/));
+  const wanted = [["Repo and box", "Cost", "Tokens"],
+    ["alpha", "$73.25", "2.0K"], ["alpha-main", "$73.25", "2.0K"],
+    ["beta", "$37.75", "2.0K"], ["beta-docs", "$37.75", "2.0K"], ["Total", "$111.00", "4.0K"]];
+  if (JSON.stringify(rows) !== JSON.stringify(wanted)) throw new Error(`the table is ${JSON.stringify(rows)}`);
+  if (await page.locator("#costprice").count()) throw new Error("a model is said to have no price, and every one had");
 });
 await check("skein's retired own calls are not drawn (SKEIN-1802)", async () => {
-  if (await page.locator("#costown").count()) throw new Error("the own-calls section is on the page");
-  if (await page.locator('#cost [data-stat="own"]').count()) throw new Error("the own-calls figure is on the page");
   const all = await text("#cost");
   if (/skein's own|summarising what a box just did|pull-request reading/.test(all)) throw new Error(`a retired figure is on the page: ${JSON.stringify(all)}`);
 });
@@ -205,43 +179,39 @@ await check("Earlier asks for the week before, and Later stops at today's", asyn
   if (!(await until(() => lastAsk() === "2026-11-30..2026-12-06"))) throw new Error(`asked ${JSON.stringify(asks)}`);
   await settle();
   want(await text("#costperiod"), "30 Nov–6 Dec", "the picker");
-  want(await stat("spent"), "$100.00", "the spent figure");
+  want(await total(), "$100.00", "the total");
   want(await text("#costfor"), "Everything below is for 30 Nov–6 Dec.", "the picker's note");
   if (await page.locator("#costlater").isDisabled()) throw new Error("Later is disabled a week before today's");
   await page.locator("#costlater").click();
   if (!(await until(() => lastAsk() === "2026-12-07..2026-12-13"))) throw new Error(`asked ${JSON.stringify(asks)}`);
   await settle();
 });
-await check("a bar of the chart is a period, and clicking it shows that period", async () => {
-  const bars = page.locator("#costchart [data-from]");
-  if (await bars.count() !== 12) throw new Error(`${await bars.count()} bars, want 12`);
-  if (await page.locator("#costchart .cb.on").getAttribute("data-from") !== "2026-12-07") throw new Error("the lit bar is not this week");
-  await page.locator('#costchart [data-from="2026-11-30"]').click();
-  if (!(await until(() => lastAsk() === "2026-11-30..2026-12-06"))) throw new Error(`asked ${JSON.stringify(asks)}`);
+await check("Day shows one day, and a day nobody spent on says so", async () => {
+  await page.locator('#costkind [data-kind="day"]').click();
+  if (!(await until(() => lastAsk() === "2026-12-07..2026-12-07"))) throw new Error(`asked ${JSON.stringify(asks)}`);
   await settle();
-  want(await text("#costperiod"), "30 Nov–6 Dec", "the picker");
-});
-await check("a day of the week shows that day alone", async () => {
-  await page.locator('#costdays [data-day="2026-12-02"]').click();
-  if (!(await until(() => lastAsk() === "2026-12-02..2026-12-02"))) throw new Error(`asked ${JSON.stringify(asks)}`);
-  await settle();
+  want(await text("#costperiod"), "Mon 7 Dec", "the picker");
+  want(await total(), "$61.25", "the total");
+  for (const day of ["2026-12-06", "2026-12-05", "2026-12-04", "2026-12-03", "2026-12-02"]) {
+    await page.locator("#costearlier").click();
+    if (!(await until(() => lastAsk() === `${day}..${day}`))) throw new Error(`asked ${JSON.stringify(asks)}`);
+    await settle();
+    if (day === "2026-12-05") want(await text("#costtable"), "No box spent anything.", "a day with no spend");
+  }
   want(await text("#costperiod"), "Wed 2 Dec", "the picker");
-  if (await page.locator('#costkind [data-kind="day"]').getAttribute("aria-pressed") !== "true") throw new Error("Day is not the chosen kind");
-  want(await stat("spent"), "$40.00", "the spent figure");
-  want(await text("#costidle"), "alpha-main spent nothing on Wed 2 Dec.", "the idle line");
+  want(await total(), "$40.00", "the total");
 });
 await check("Month asks for the month the chosen day is in, and All time is the all-time answer", async () => {
   await page.locator('#costkind [data-kind="month"]').click();
   if (!(await until(() => lastAsk() === "2026-12-01..2026-12-31"))) throw new Error(`asked ${JSON.stringify(asks)}`);
   await settle();
   want(await text("#costperiod"), "December 2026", "the picker");
-  want(await stat("spent"), "$151.00", "the spent figure");
+  want(await total(), "$151.00", "the total");
   await page.locator('#costkind [data-kind="all"]').click();
   // The all-time answer the page already holds is the answer for all time: no second ask.
   if (!(await until(async () => (await text("#costperiod")) === "All time"))) throw new Error(`the picker says ${await text("#costperiod")}`);
   await settle();
-  want(await stat("spent"), "$216.00", "the spent figure");
-  want(await stat("spent"), "Spent in all", "the spent figure");
+  want(await total(), "$216.00", "the total");
   if (await page.locator("#costearlier").count()) throw new Error("All time has an Earlier");
 });
 await check("a new kind keeps the place: Week after the 1st of December is the week holding it", async () => {
@@ -266,7 +236,7 @@ await check("an answer for a period no longer chosen is not drawn", async () => 
   // nothing redrew when it landed.
   await page.evaluate(() => drawCost());
   want(await text("#costperiod"), "30 Nov–6 Dec", "the picker");
-  want(await stat("spent"), "$100.00", "the spent figure, after the late answer for the week before");
+  want(await total(), "$100.00", "the total, after the late answer for the week before");
 });
 await check("Refresh asks for a new reading", async () => {
   await page.locator("#costrefresh").click();
@@ -357,7 +327,7 @@ const luntil = async (f, ms = 20000) => {
   for (const end = Date.now() + ms; Date.now() < end;) { if (await f().catch(() => false)) return true; await lp.waitForTimeout(80); }
   return !!(await f().catch(() => false));
 };
-const boxRow = () => lt(`#costboxes [data-box="${FIXTURE_BOX}"]`);
+const boxRow = () => lt(`#costtable [data-box="${FIXTURE_BOX}"]`);
 const onScreen = sel => lp.evaluate(s => { const el = document.querySelector(s); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }, sel);
 
 await lp.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
@@ -368,9 +338,9 @@ console.log("\nthe real server's reading");
 // transcript on every opening), or the box's row drawn from anything but the answer.
 await check("opening Settings asks once, and the reading's box is on screen with its tokens", async () => {
   await lp.locator("#nav-settings").click();
-  if (!(await luntil(async () => (await boxRow()).includes("4.4K tokens")))) throw new Error(`the page reads ${JSON.stringify(await lt("#cost").catch(() => ""))}`);
+  if (!(await luntil(async () => (await boxRow()).includes("4.4K")))) throw new Error(`the page reads ${JSON.stringify(await lt("#cost").catch(() => ""))}`);
   if (JSON.stringify(liveAsks) !== JSON.stringify([""])) throw new Error(`asked ${JSON.stringify(liveAsks)}`);
-  if (!(await onScreen(`#costboxes [data-box="${FIXTURE_BOX}"]`))) throw new Error("the box's row is in the page and not on screen");
+  if (!(await onScreen(`#costtable [data-box="${FIXTURE_BOX}"]`))) throw new Error("the box's row is in the page and not on screen");
 });
 // **What would make this fail:** `usageRead` aging the request rather than the reading's `read_at`.
 await check("a reading just taken is said to be just taken, and is not marked stale", async () => {
@@ -384,10 +354,10 @@ await check("a reading just taken is said to be just taken, and is not marked st
 await check("Refresh reads again, and so does the press after it", async () => {
   addTranscript("two");
   await lp.locator("#costrefresh").click();
-  if (!(await luntil(async () => (await boxRow()).includes("8.8K tokens")))) throw new Error(`after one press the row reads ${JSON.stringify(await boxRow())}`);
+  if (!(await luntil(async () => (await boxRow()).includes("8.8K")))) throw new Error(`after one press the row reads ${JSON.stringify(await boxRow())}`);
   addTranscript("three");
   await lp.locator("#costrefresh").click();
-  if (!(await luntil(async () => (await boxRow()).includes("13.2K tokens")))) throw new Error(`after the second press the row reads ${JSON.stringify(await boxRow())}`);
+  if (!(await luntil(async () => (await boxRow()).includes("13.2K")))) throw new Error(`after the second press the row reads ${JSON.stringify(await boxRow())}`);
   if (JSON.stringify(liveAsks) !== JSON.stringify(["", "?refresh=1", "?refresh=1"])) throw new Error(`asked ${JSON.stringify(liveAsks)}`);
 });
 // SKEIN-1802. **What would make this fail:** the reader still walking the fleet login home, whose
@@ -399,7 +369,7 @@ await check("a transcript under the fleet login home is not counted", async () =
   const body = await (await answered).json();
   if (body.totals.tokens !== 13200) throw new Error(`the reading counts ${body.totals.tokens} tokens, not the box's 13,200`);
   if ("own" in body) throw new Error(`the retired own section is served: ${JSON.stringify(body.own)}`);
-  if (!(await luntil(async () => (await lt('#cost [data-stat="tokens"]')).includes("13.2K")))) throw new Error(`the tokens read ${JSON.stringify(await lt('#cost [data-stat="tokens"]'))}`);
+  if (!(await luntil(async () => (await lt("#costtable [data-total]")).includes("13.2K")))) throw new Error(`the tokens read ${JSON.stringify(await lt("#costtable [data-total]"))}`);
 });
 // A status that reports on something other than what it names is this repository's recurring
 // defect. The stored reading is aged fifty minutes and the request made now: a sentence built from

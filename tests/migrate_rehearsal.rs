@@ -1,7 +1,7 @@
 //! A whole-skein move, rehearsed with the real `skein` binary, and killed.
 //!
-//! There is no move command yet, so this runs the sequence the existing verbs make: `migrate plan`,
-//! `send --stop`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, which is
+//! There is no move command yet, so this runs the sequence the existing verbs make:
+//! `migrate send --stop`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, which is
 //! the cutover and takes only the backup the old fleet wrote with its boxes stopped (SKEIN-1946). The rollback is
 //! `migrate rollback` on the new fleet, which sets its later work aside and gives the volume back,
 //! or, for a new fleet that cannot run it, the old fleet claiming the volume back. Both fleets
@@ -565,8 +565,7 @@ mod linux {
             bin.join("docker"),
             &format!(
                 "case \"$1 $2\" in\n\"volume ls\") printf '{DOCKER_VOLUME}\\n' ;;\n\
-                 \"image ls\") ;;\n\"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n\
-                 *) not_told ;;\nesac"
+                 \"image ls\") ;;\n*) not_told ;;\nesac"
             ),
         );
         let rig = Rig {
@@ -1096,16 +1095,11 @@ mod linux {
     // -----------------------------------------------------------------------------------------
 
     /// Fails if any step changes a byte of the work, carries a credential, loses the Docker volume's
-    /// name between the plan and the restore, or leaves the old fleet able to run after activation.
+    /// name before the restore, or leaves the old fleet able to run after activation.
     #[test]
     fn a_whole_move_arrives_identical_and_leaves_credentials_behind() {
         let Some(rig) = rig("full") else { return };
         let source = rig.source();
-
-        let plan = rig.skein(OLD, &["migrate", "plan"]);
-        assert!(plan.status.success(), "{}", said(&plan));
-        assert!(said(&plan).contains(DOCKER_VOLUME), "{}", said(&plan));
-        rig.assert_source(&source, "after the plan");
 
         let bundle = rig.bundle("full.bundle");
         rig.assert_source(&source, "after send");
@@ -1944,16 +1938,6 @@ mod linux {
             intact(&when);
             when
         };
-
-        // Plan. It only reads, so there is no change to die at, and one is the failure.
-        let plan = rig.traced(OLD, &["migrate", "plan"], None);
-        assert_eq!(plan.code, 0, "the plan: {}", plan.said);
-        assert_eq!(
-            plan.mutations, 0,
-            "the plan changed a file:\n{}",
-            plan.changed
-        );
-        intact("after the plan");
 
         // Send. A cut file is never written over, so the rerun names a new one, as the refusal says.
         let total = rig.count(OLD, &refs(&Rig::send_args(&rig.out("count.bundle"))));

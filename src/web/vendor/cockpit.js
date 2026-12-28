@@ -341,7 +341,7 @@ function ageFor(secs, sinceMs) {
 
 // A moment the server wrote as UTC (`2026-09-24T10:12:00Z`), in the reader's own time zone.
 //
-// Every request and mailbox time is drawn through this. The server's string with its `T` and `Z`
+// Every request's time is drawn through this. The server's string with its `T` and `Z`
 // cut off is UTC with nothing left on it to say so — read, naturally, as local time, and wrong by
 // the reader's whole offset (SKEIN-1264). `short` is the clock time alone, for a line that already
 // sits under a dated one. Something that is not a time comes back as it was, never as "Invalid Date".
@@ -5265,47 +5265,6 @@ function loginLive(health, runtime) {
   return !dead && Array.isArray(health.logins) && health.logins.includes(runtime);
 }
 
-// ── mailbox.mjs ──
-// The mailbox, read only (SKEIN-1726): what each message between boxes says, who it is
-// from as far as skein can tell, and who it was for. Pure: the page part (src/web/next/mailbox.js)
-// asks `GET /api/mailbox` and draws what these say. Nothing is sent from the page.
-
-// Who a message was for, in words. `broadcast`, `all-projects` and `project:<id>` are the
-// addresses `src/mailbox.rs` reads as more than one box; anything else is one box's name.
-function mailboxTo(to) {
-  if (!to) return "?";
-  if (to === "broadcast") return "every box";
-  if (to === "all-projects") return "every project";
-  if (to.startsWith("project:")) return `project ${to.slice("project:".length)}`;
-  return to;
-}
-
-// The rows to draw, in the server's order (newest first). `sender` is the server's attribution,
-// and it is shown as it came: "you" for what skein itself delivered, and a box's own claim, named
-// as unchecked, for the rest. `null` when the answer is not a list, so the page can say it could
-// not read the mailbox rather than draw an empty one.
-function mailboxRows(answer) {
-  if (!Array.isArray(answer)) return null;
-  return answer.map(m => ({
-    from: (m && m.sender) || "?",
-    fromYou: !!m && m.sender === "you",
-    to: mailboxTo(m && m.to),
-    kind: (m && m.kind) || "note",
-    branch: (m && m.branch) || "",
-    at: (m && m.ts) || "",
-    body: (m && m.body) || "",
-    gone: !!(m && m.recipientGone),
-    seenBy: (m && Array.isArray(m.seenBy) ? m.seenBy : []).filter(s => typeof s === "string" && s),
-  }));
-}
-
-// The line under the title.
-function mailboxCount(rows) {
-  if (!rows) return "";
-  if (!rows.length) return "no messages";
-  return rows.length === 1 ? "1 message" : `${rows.length} messages`;
-}
-
 // ── memories.mjs ──
 // A repo's memory files (SKEIN-1648): what the list shows, what each step of a file's
 // history says, what a delete would cost, and whether an answer is still about what is on screen.
@@ -7383,17 +7342,6 @@ function fmtTok(n) {
   return fmtExact(v);
 }
 
-// A share, at the precision the share deserves. Fresh input in this fleet is 0.0017% of all tokens,
-// and a fixed two decimals prints that as `0.00%` — which reads as "none" when the true statement
-// is "seventeen ten-thousandths of a percent", a different and much more interesting fact.
-function usagePct(part, whole) {
-  const w = Number(whole);
-  if (!w || Number.isNaN(w) || part === null || part === undefined) return "—";
-  const p = (Number(part) / w) * 100;
-  if (!Number.isFinite(p)) return "—";
-  return `${p >= 0.1 ? p.toFixed(2) : Number(p.toPrecision(2))}%`;
-}
-
 // How long ago, in words rather than in the board's glyphs.
 //
 // Deliberately NOT `ago()` from ago.mjs, and the difference is the point rather than an oversight.
@@ -7436,10 +7384,8 @@ function usageRead(readAt, fresh, nowMs) {
   return { secs, stale: old, text: old ? `${base} — over an hour old` : base };
 }
 
-// ── weeks, and which period is still running (SKEIN-1237) ────────────────────────────────────────
+// ── weeks (SKEIN-1237) ─────────────────────────────────────────────────────────────────────────
 //
-// **Weeks are derived here, from `daily`, and not served.** Each day in the payload already carries
-// its cost and its boxes, so a week is a sum of seven of them and the payload needs no new field.
 // The days are UTC dates (`utc_day` in src/usage.rs), so every week here is a UTC week too — Monday
 // 00:00 UTC to Sunday 24:00 UTC — and the pane says so, because a person west of Greenwich sees
 // their Sunday evening counted into Monday.
@@ -7472,52 +7418,11 @@ function weekLabel(start, year) {
   return `${d(a)}–${d(b)}${tail}`;
 }
 
-// The top three boxes of a `by_box` map, in words: `deep-box $871.25 · other-box $12.00`.
-const topBoxes = (byBox, e) => Object.entries(byBox || {}).sort((x, y) => y[1] - x[1]).slice(0, 3)
-  .map(([b, c]) => `${e(b)} ${usd(c)}`).join(" · ");
-
-// ── how the spend is spread across sessions (SKEIN-838) ───────────────────────────────────────────
-//
-// The payload's `sessions` (fleet-wide) and each box's `sessions`: `{ count, median, mean, p90,
-// top_share }`, every figure null when there is no session to describe (src/usage.rs,
-// `SessionStats`). A total hides this shape entirely: one long-lived session can carry nearly all
-// of a box's spend while the median session costs cents.
-//
-// **Absent and empty are both said.** A reading from a reader that predates the field has no
-// `sessions` at all, and a period with no spend has a count of 0; neither renders as nothing, and
-// neither as a zero.
-
-const sessionsOk = s => !!s && typeof s === "object" && Number.isFinite(Number(s.count));
-
-/** The fleet's session distribution as one sentence. `inWhat` ends the empty case ("this week"). */
-function usageSessions(s, inWhat) {
-  if (!sessionsOk(s)) return "This reading has no per-session figures, so it cannot show how the spend is spread across sessions.";
-  const n = Number(s.count);
-  if (n === 0) return `No session spent anything${inWhat ? ` ${inWhat}` : ""}.`;
-  if (s.top_share === null || s.top_share === undefined) {
-    return n === 1 ? "One session, but it has no cost at list prices, so there is no spread to show."
-      : `${fmtExact(n)} sessions, but none of them has a cost at list prices, so there is no spread to show.`;
-  }
-  if (n === 1) return `One session, ${usd(s.mean)}: all of the spend.`;
-  return `${fmtExact(n)} sessions. Half cost ${usd(s.median)} or less and 9 in 10 cost ${usd(s.p90)} or less; the mean is ${usd(s.mean)}. The costliest session is ${usagePct(s.top_share, 1)} of the spend.`;
-}
-
-/** A box's session distribution, short enough for the end of its row. */
-function usageBoxSessions(s) {
-  if (!sessionsOk(s)) return "no session figures";
-  const n = Number(s.count);
-  if (n === 0) return "no sessions";
-  if (n === 1) return "1 session";
-  const top = s.top_share === null || s.top_share === undefined ? "" : `, the costliest ${usagePct(s.top_share, 1)} of it`;
-  return `${fmtExact(n)} sessions, median ${usd(s.median)}${top}`;
-}
-
 // ── the cost page: one chosen period drives every figure (SKEIN-1623) ───────────────────────────
 //
 // The cost page's logic (src/web/next/cost.js draws it): a period is a day, a calendar week, a
 // month or all time; the page asks `/api/usage?from=&to=` for it and every figure on the page is
-// that answer's. Two figures are not the period's own and say so: the chart of periods around it
-// and the comparison with the period before, both summed from the all-time answer's `daily`.
+// that answer's.
 //
 // **Which period is "now" is the owner's calendar; what a day holds is UTC.** The reader dates
 // every turn by its UTC day (`utc_day` in src/usage.rs), so `from` and `to` are UTC days and the
@@ -7526,7 +7431,6 @@ function usageBoxSessions(s) {
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August",
   "September", "October", "November", "December"];
-const DOW_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /** The kinds of period the picker offers, in its order, with their words. */
 const COST_KINDS = [
@@ -7598,164 +7502,25 @@ function costRunning(p, today) {
   return { state: "running", daysIn: Math.round((dayMs(today) - dayMs(p.from)) / DAY_MS) + 1, days };
 }
 
-// The cost of the days in `daily` from `from` to `to`, inclusive: the whole bill for the span, as
-// `totals.cost` is for a period.
-const spanCost = (daily, from, to) => (Array.isArray(daily) ? daily : [])
-  .filter(d => d && d.day >= from && d.day <= to).reduce((s, d) => s + (Number(d.cost) || 0), 0);
-
-// How many bars the chart draws for each kind.
-const BARS = { day: 14, week: 12, month: 12 };
-
-/** The chart of periods, which is also the picker: the periods of the chosen kind around it, each
- *  with its cost from the all-time answer's `daily`, oldest first. It ends at the period that holds
- *  `today` unless the chosen one is further back than the chart reaches, when it ends at that one.
- *  For all time it is every month from the first with spend to today's, and a click picks a month. */
-function costBars(all, sel, today) {
-  const daily = all && Array.isArray(all.daily) ? all.daily : [];
-  if (!sel || !today) return [];
-  const kind = sel.kind === "all" ? "month" : sel.kind;
-  const now = costPeriod(kind, today);
-  let periods = [];
-  if (sel.kind === "all") {
-    const first = daily.map(d => d.day).filter(Boolean).sort()[0];
-    if (!first) return [];
-    for (let p = costPeriod("month", first); p && p.from <= now.from; p = costStep(p, 1)) periods.push(p);
-  } else {
-    let end = now;
-    let back = 0;
-    for (let p = now; p && p.from > sel.from && back < BARS[kind]; p = costStep(p, -1)) back++;
-    if (back >= BARS[kind]) end = sel;
-    for (let i = 0, p = end; i < BARS[kind] && p; i++, p = costStep(p, -1)) periods.unshift(p);
-  }
-  const short = p => {
-    const a = new Date(dayMs(p.from));
-    return kind === "month" ? MON[a.getUTCMonth()] : `${a.getUTCDate()} ${MON[a.getUTCMonth()]}`;
-  };
-  return periods.map(p => ({
-    kind, from: p.from, to: p.to, label: short(p), long: costLabel(p),
-    cost: spanCost(daily, p.from, p.to),
-    on: sel.kind !== "all" && p.from === sel.from,
-    running: costRunning(p, today).state === "running",
-  }));
-}
-
-/** The chosen period against the one before it, from the all-time answer's `daily`. While the
- *  chosen period is still running it is set against the same number of days of the one before, so
- *  a week three days in is not compared with a whole week. `null` for all time. */
-function costCompare(all, sel, today) {
-  if (!sel || sel.kind === "all") return null;
-  const daily = all && Array.isArray(all.daily) ? all.daily : [];
-  const prev = costStep(sel, -1);
-  const run = costRunning(sel, today);
-  const one = COST_KINDS.find(k => k.kind === sel.kind).one;
-  const before = sel.kind === "day" ? "the day before" : `last ${one}`;
-  const Before = before[0].toUpperCase() + before.slice(1);
-  const full = spanCost(daily, prev.from, prev.to);
-  const partial = run.state === "running" && sel.kind !== "day" && run.daysIn < run.days;
-  const cur = spanCost(daily, sel.from, partial ? dayOf(dayMs(sel.from) + (run.daysIn - 1) * DAY_MS) : sel.to);
-  const base = partial ? spanCost(daily, prev.from, dayOf(dayMs(prev.from) + (run.daysIn - 1) * DAY_MS)) : full;
-  const by = !partial ? "" : sel.kind === "week"
-    ? ` by its ${DOW_LONG[new Date(dayMs(today)).getUTCDay()]}`
-    : ` by day ${run.daysIn}`;
-  const title = `Against ${before}`;
-  if (!(base > 0)) {
-    return { title, value: "—", note: `${Before} spent nothing${by}${partial && full > 0 ? `, ${usd(full)} in full` : ""}.` };
-  }
-  const pct = Math.round(((cur - base) / base) * 100);
-  return {
-    title,
-    value: `${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct)}%`,
-    note: partial ? `${Before} was ${usd(base)}${by}, ${usd(full)} in full.` : `${Before} was ${usd(full)}.`,
-  };
-}
-
-/** The boxes that spent in the period, most expensive first: each with its repo (from the period's
- *  own cells), cost, share of the top box for the bar, tokens, the days it was active out of the
- *  period's days so far, and its models' costs in words. `idle` names the boxes the all-time
- *  answer knows that spent nothing in this period. */
-function costBoxes(cur, all, sel, today) {
-  const boxes = (cur && Array.isArray(cur.boxes) ? cur.boxes : []).slice().sort((a, b) => b.cost - a.cost);
-  const top = Math.max(0, ...boxes.map(b => Number(b.cost) || 0));
-  const repoOf = {};
-  for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {
-    if (c && c.box && c.repo && !repoOf[c.box]) repoOf[c.box] = c.repo;
-  }
-  const run = costRunning(sel, today);
-  const rows = boxes.map(b => ({
-    name: b.box,
-    repo: repoOf[b.box] || "",
-    cost: b.cost,
-    pct: top > 0 ? Math.max(1, Math.round((b.cost / top) * 100)) : 0,
-    tokens: b.tokens,
-    active: sel && sel.kind !== "all" && run.daysIn
-      ? `${fmtExact(b.days)} of ${fmtExact(run.daysIn)} day${run.daysIn === 1 ? "" : "s"}`
-      : `${fmtExact(b.days)} day${Number(b.days) === 1 ? "" : "s"}${b.first && b.last ? `, ${b.first} to ${b.last}` : ""}`,
-    mix: Object.entries(b.models || {}).sort((x, y) => y[1] - x[1]).map(([m, c]) => `${m} ${usd(c)}`).join(" · "),
-    sessions: usageBoxSessions(b.sessions),
-  }));
-  const here = new Set(rows.map(r => r.name));
-  const idle = sel && sel.kind !== "all"
-    ? (all && Array.isArray(all.boxes) ? all.boxes : []).map(b => b.box).filter(n => n && !here.has(n)).sort()
-    : [];
-  return { rows, idle };
-}
-
-/** The period's cost by repo, from its cells: a box's work is its repo's, and a box no repo claims
- *  is "no repo". */
-function costRepos(cur) {
-  const by = new Map();
+/** The period's cost by repo and box, from its cells: `[{ repo, cost, tokens, boxes: [{ box, cost,
+ *  tokens }] }]`, the most expensive repo first and the most expensive box first in each. A box no
+ *  repo claims is under "no repo". */
+function costTable(cur) {
+  const repos = new Map();
   for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {
     if (!c || !c.box) continue;
-    const k = c.repo || "";
-    by.set(k, (by.get(k) || 0) + (Number(c.cost) || 0));
+    const t = c.tokens || {};
+    const cost = Number(c.cost) || 0;
+    const tokens = [t.input, t.output, t.cache_read, t.cache_write].reduce((s, n) => s + (Number(n) || 0), 0);
+    const repo = c.repo || "no repo";
+    if (!repos.has(repo)) repos.set(repo, { repo, cost: 0, tokens: 0, boxes: new Map() });
+    const r = repos.get(repo);
+    if (!r.boxes.has(c.box)) r.boxes.set(c.box, { box: c.box, cost: 0, tokens: 0 });
+    for (const row of [r, r.boxes.get(c.box)]) { row.cost += cost; row.tokens += tokens; }
   }
-  const total = cur && cur.totals ? Number(cur.totals.cost) || 0 : 0;
-  const rows = [...by.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const top = Math.max(0, ...rows.map(r => r[1]));
-  return rows.map(([repo, cost]) => ({
-    repo: repo || "no repo", cost, share: usagePct(cost, total),
-    pct: top > 0 ? Math.max(1, Math.round((cost / top) * 100)) : 0,
-  }));
-}
-
-/** The period's models, most expensive first, each with whether it had a price. */
-function costModels(cur) {
-  const ms = (cur && Array.isArray(cur.models) ? cur.models : []).slice().sort((a, b) => b.cost - a.cost);
-  const top = Math.max(0, ...ms.map(m => Number(m.cost) || 0));
-  return ms.map(m => ({
-    model: m.model, cost: m.cost, tokens: m.tokens, priced: m.priced !== false,
-    pct: top > 0 ? Math.max(m.cost > 0 ? 1 : 0, Math.round((m.cost / top) * 100)) : 0,
-  }));
-}
-
-/** The four kinds of token in the period, as shares of all of them, largest first. */
-function costTokenMix(cur) {
-  const t = cur && cur.totals ? cur.totals : {};
-  const all = Number(t.tokens) || 0;
-  return [
-    { key: "cache_read", label: "cache reads", n: t.cache_read },
-    { key: "cache_write", label: "written to the cache", n: t.cache_write },
-    { key: "output", label: "written by the model", n: t.output },
-    { key: "input", label: "new input", n: t.input },
-  ].map(x => ({ ...x, n: Number(x.n) || 0, share: usagePct(x.n, all), width: all > 0 ? ((Number(x.n) || 0) / all) * 100 : 0 }));
-}
-
-/** The days of a week or a month, each with its cost and the boxes that drove it, from the
- *  period's own `daily`. A day with no spend is listed at $0.00 rather than left out, up to the
- *  last day that has begun; `ahead` counts the days that have not. Nothing for a day or all time. */
-function costDays(cur, sel, today) {
-  if (!sel || sel.kind === "day" || sel.kind === "all") return { rows: [], ahead: 0 };
-  const run = costRunning(sel, today);
-  const by = new Map((cur && Array.isArray(cur.daily) ? cur.daily : []).map(d => [d.day, d]));
-  const rows = [];
-  for (let i = 0; i < run.daysIn; i++) {
-    const day = dayOf(dayMs(sel.from) + i * DAY_MS);
-    const d = by.get(day) || { day, cost: 0, by_box: {} };
-    rows.push({ day, label: costLabel(costPeriod("day", day)), cost: Number(d.cost) || 0, mix: topBoxes(d.by_box, s => s) });
-  }
-  const top = Math.max(0, ...rows.map(r => r.cost));
-  for (const r of rows) r.pct = top > 0 && r.cost > 0 ? Math.max(1, Math.round((r.cost / top) * 100)) : 0;
-  return { rows, ahead: run.days - run.daysIn };
+  const dearest = name => (a, b) => b.cost - a.cost || a[name].localeCompare(b[name]);
+  return [...repos.values()].sort(dearest("repo"))
+    .map(r => ({ ...r, boxes: [...r.boxes.values()].sort(dearest("box")) }));
 }
 
 // ── waiting.mjs ──

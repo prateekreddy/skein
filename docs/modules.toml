@@ -131,9 +131,6 @@ depends_on = []
 # delivery unattended; the verb stays because it is the only way to drive it on a fleet whose server
 # is not running, which is exactly the fleet somebody is debugging.
 #
-# `usage` for `skein usage --rereads`, the offline counterfactual (SKEIN-1072): it replays the
-# transcripts `usage` already reads and calls no model, so it is a verb a person runs by hand, not
-# a route the cockpit polls.
 # `scope` for `skein scope-signals` (SKEIN-1898): every start and every crossing run this binary to
 # put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
@@ -141,7 +138,7 @@ depends_on = []
 # `help` for what `skein help` prints, kept in the library where `health`'s tests can read it.
 # `reports` for `StopReason` alone (SKEIN-2008): each verb that stops a box says which one it is,
 # for the box's launch record.
-depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "repos", "reports", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "repos", "reports", "runtime", "sandbox", "sbx", "scope", "sharedhome", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -610,15 +607,12 @@ depends_on = ["config", "fence", "place", "secret", "state", "util", "warden_cli
 # `state` for one path: `state::boxes::inbox`, which is where a box's own inbox lives. In R10 of docs/decisions/a-box-is-covered-not-enumerated.md the whole
 # mechanism is *which directory* a message was found in — the shared store's mailbox is writable
 # from inside every box, and the state directory is bound read-only into one — so the module that
-# reads mail has to be able to name the second.
-# `boxfile` for one call: a message is read with `boxfile::read_text`, because what sits under a
-# `.json` name in `mailbox/` is whatever a box put there — a link is refused, a FIFO is not waited
-# on (SKEIN-1318).
+# writes skein's own mail has to be able to name the second.
+# `boxfile` for one call: a message in an inbox is read with `boxfile::read_text`, which refuses a
+# link and does not wait on a FIFO (SKEIN-1318).
 # `config` for one path: `records` reads skein's per-box decision directories under its home, for
 # each kind's answers to the inbox (SKEIN-1517).
-# `reports` for one path, the reports directory, whose box names `mark` takes in so a recipient
-# that goes moves the mailbox's fingerprint (SKEIN-1523), without reading each box's entry.
-depends_on = ["boxfile", "config", "registry", "reports", "state", "util"]
+depends_on = ["boxfile", "config", "registry", "state", "util"]
 
 [current.inbox]
 # Each box's inbox kept equal to skein's records (SKEIN-1517). `request` for what every kind's record
@@ -962,16 +956,12 @@ depends_on = ["boxfile", "config", "place", "readagain", "repos", "state", "util
 # `apiauth`: a restored volume gets a new cockpit token through the module that owns its path, because a backup never carries the old one and the take-over page needs a signed-in session.
 # `repos`, `kit`, `tracking` for moving one repo (SKEIN-1746/1747): the repo's row, `archive_for_move` and `repo_for_box` pick what is packed and record it archived; `kit::repo_cache_dir` names the cache left behind; `tracking::load_connections` matches the tracker connection by gateway on import.
 # `gitgate` for `identity_on_arrival` (SKEIN-1751): a repo moved here is given the identity here that reaches it, chosen as an add chooses one, since the identity it had there never travels. `gitgate` reads nothing of `volume`, so no cycle.
-#
-# `place` for `place_records`, the one reader of every box's placement record: the migrate plan
-# sizes each placed box's carry from it, and it moved from `fleet` to `place` so every reader of
-# the directory says what it could not read (SKEIN-360).
 # `state` for where a box's placement record and declared state are, which a move counts, carries
 # and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
 # `boxfile` for `Beneath`, the held directory a job's files go into a box's checkout through.
 # `boxgit` for what a checkout ignores, and its git config rewritten when a volume moves.
 # `reports` for where a box's reports are and which of them move with it (SKEIN-2047).
-depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "place", "reports", "repos", "secret", "state", "tracking", "util"]
+depends_on = ["apiauth", "boxfile", "boxgit", "config", "fence", "fleet", "gitgate", "kit", "reports", "repos", "secret", "state", "tracking", "util"]
 
 [current.operation]
 # `signal`, and only for names: `BoxLifecycle` declares which remembered answers a box's start,
@@ -1080,8 +1070,7 @@ depends_on = ["config", "health", "mailbox", "reconcile", "state", "util"]
 # scan reads it (SKEIN-1841).
 # `state` for the state root and a box's `claude-projects/` path, which `state::boxes` owns, so
 # where a box's transcripts are is not restated here (SKEIN-1975).
-# `readagain` so a call that a compaction wrote again is replayed once.
-depends_on = ["boxfile", "config", "fleet", "readagain", "repos", "state", "util"]
+depends_on = ["boxfile", "config", "fleet", "repos", "state", "util"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores

@@ -106,7 +106,7 @@ box sees:
 
     journals/<box>.md      the box's `.skein/journal.md` as it was when the box last stopped
     telemetry/<box>.jsonl  tokens an older skein counted, too high and no longer added to: what a
-                           box has spent is `skein usage` (SKEIN-2117)
+                           box has spent is on Settings → Cost (SKEIN-2117)
     destroyed.jsonl        one line for each box destroyed
     imports/               what each `skein shared import` copied and skipped
     handoffs/              briefs an old skein's takeover left (SKEIN-1511)
