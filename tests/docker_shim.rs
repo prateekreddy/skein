@@ -568,7 +568,7 @@ fn a_compose_file_with_settings_profiles_and_a_build_works() {
         stack.refused(b, &with(&["down", "-v"]), &format!("{p}_data (box {a})"));
         stack.passes(a, &with(&["up", "-d"]));
         stack.passes(a, &with(&["down", "-v", "--rmi", "local"]));
-        assert_eq!(held(), [outside.clone()], "with {profile:?}");
+        assert_eq!(held(), [outside.as_str()], "with {profile:?}");
         assert!(
             !real.there("image", &format!("{p}-made")),
             "the built image"
@@ -582,5 +582,5 @@ fn a_compose_file_with_settings_profiles_and_a_build_works() {
     assert_eq!(&real.label("volume", &spare), a);
     real.refused(b, &["volume", "rm", &spare], &format!("(box {a})"));
     stack.passes(a, &["--profile", "more", "down", "-v"]);
-    assert_eq!(held(), [outside]);
+    assert_eq!(held(), [outside.as_str()]);
 }
