@@ -22,7 +22,7 @@ const IB = {
   steps: new Map(),     // item key -> { stamp, reading, steps, note }: what led up to it, as last read
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
-  typed: new TypedWords("skein.inbox.typed"), // item key -> the reply being written, kept across redraws and a reload of this tab
+  typed: typedWords("skein.inbox.typed"), // item key -> the reply being written, kept across redraws and a reload of this tab
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way

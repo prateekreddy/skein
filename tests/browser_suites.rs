@@ -235,6 +235,10 @@ const BROWSER_SUITES: &[&str] = &[
     // answer keep their text, focus and caret as boxes and questions arrive, an answer typed for
     // one question never lands in another's, and a focused select is not rebuilt (SKEIN-2030).
     "next-keeptyping",
+    // Words typed in the forms of Set up, Settings, the identities, the rules and Add a repo are
+    // there after a reload and gone once sent or cancelled, no secret is ever stored, and Settings
+    // reads its values again when the tab gets the focus (SKEIN-2186).
+    "next-typed",
     // First run at /next: five steps ticked from the server's own readings, an identity made with
     // who it commits as, the App put under it, and the GitHub step moving on by itself once a fake
     // GitHub lists an installation, asked only while that step is on screen (SKEIN-1606).

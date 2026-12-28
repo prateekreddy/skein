@@ -1423,17 +1423,19 @@ function go(place, box, asked = false) {
 // listener below keeps those, and `redraw` puts them back (`twBack`). A token, a key, a password or a
 // pairing line is never named, a password field is refused even if it is, and an address is kept only
 // where it can hold no credential (`keptAddress`, `data-keep-address` on a field).
-class TypedWords extends Map {
-  constructor(at) {
-    super();
-    this.at = at;
-    try { for (const [k, words] of JSON.parse(sessionStorage.getItem(at) || "[]")) super.set(k, words); } catch { /* a convenience */ }
+function typedWords(at) {
+  let words = new Map();
+  try { words = new Map(JSON.parse(sessionStorage.getItem(at) || "[]")); } catch { /* a convenience */ }
+  for (const change of ["set", "delete"]) {
+    words[change] = (...given) => {
+      const said = Map.prototype[change].apply(words, given);
+      try { sessionStorage.setItem(at, JSON.stringify([...words])); } catch { /* a convenience */ }
+      return said;
+    };
   }
-  set(k, words) { super.set(k, words); this.save(); return this; }
-  delete(k) { const had = super.delete(k); if (had) this.save(); return had; }
-  save() { try { sessionStorage.setItem(this.at, JSON.stringify([...this])); } catch { /* a convenience */ } }
+  return words;
 }
-const FORM_WORDS = new TypedWords("skein.forms.typed");
+const FORM_WORDS = typedWords("skein.forms.typed");
 // Said beside a field that saves on change and holds words from before a reload.
 const NOT_SAVED_YET = "What you typed here is not saved yet. Press Enter in the field to save it.";
 
@@ -1449,9 +1451,16 @@ function twKeep(f) {
   if (f.value === f.defaultValue || (f.value && !words)) FORM_WORDS.delete(twKey(f));
   else FORM_WORDS.set(twKey(f), words);
 }
-window.addEventListener("input", e => { if (e.target.dataset && e.target.dataset.keep) twKeep(e.target); }, true);
+// The fields typed in themselves, rather than given their words by the page.
+const TW_TYPED = new WeakSet();
+window.addEventListener("input", e => {
+  if (!e.target.dataset || !e.target.dataset.keep) return;
+  TW_TYPED.add(e.target);
+  twKeep(e.target);
+}, true);
 
-// Fields holding words put back, which the person has not been in since. A browser says `change` only
+// Fields holding words the page put in them: after a reload, or in place of a field a redraw took
+// away. A browser says `change` only
 // for what was typed since the field got the focus, so leaving one of these, or Enter in it, says it
 // here: a field that saves on change then saves it.
 const TW_BACK = new WeakSet();
@@ -1471,8 +1480,8 @@ function twBack(part) {
     const words = f.type === "password" ? undefined : FORM_WORDS.get(twKey(f));
     if (words === undefined) continue;
     if (words === f.defaultValue) { FORM_WORDS.delete(twKey(f)); continue; }
-    if (f.value === words) continue;
-    f.value = words;
+    if (f.value === words && TW_TYPED.has(f)) continue;
+    if (f.value !== words) f.value = words;
     TW_BACK.add(f);
   }
 }
@@ -2516,7 +2525,7 @@ const IB = {
   steps: new Map(),     // item key -> { stamp, reading, steps, note }: what led up to it, as last read
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
-  typed: new TypedWords("skein.inbox.typed"), // item key -> the reply being written, kept across redraws and a reload of this tab
+  typed: typedWords("skein.inbox.typed"), // item key -> the reply being written, kept across redraws and a reload of this tab
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
   whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way

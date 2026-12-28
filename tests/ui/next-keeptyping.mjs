@@ -285,8 +285,9 @@ const holds = async (sel, id, text) => {
 };
 const paletteOpen = () => page.evaluate(() => document.getElementById("pal").classList.contains("open"));
 // Each check here starts on a page loaded afresh, so one that leaves the palette open or a field
-// without the focus does not fail the next.
+// without the focus does not fail the next. So does no word kept over the load (typed.js).
 const afresh = async () => {
+  await page.evaluate(() => sessionStorage.clear());
   await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
   if (!(await until(async () => (await page.locator("#railbody").innerText()).includes("alpha")))) throw new Error("the page did not load");
 };
