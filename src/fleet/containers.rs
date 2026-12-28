@@ -1306,6 +1306,10 @@ case "$1" in
         -a | -aq) all=1; shift ;;
         --filter)
           case "$2" in
+            label=com.docker.compose.project=*)
+              grep "|${2##*=}|[a-z]*\$" "$state/containers" | cut -d'|' -f1
+              exit 0
+              ;;
             label=*) want=${2#label=} ;;
             *)
               for c in $(sed -n "s/|${2#*=}\$//p" "$state/uses"); do
@@ -1354,6 +1358,7 @@ case "$1" in
       case "$1" in
         -f | --file) files="$files${files:+:}$2"; shift 2 ;;
         -p | --project-name) proj=$2; shift 2 ;;
+        -p*) proj=${1#-p}; shift ;;
         --profile | --project-directory | --env-file) shift 2 ;;
         -*) shift ;;
         *) break ;;
@@ -1369,7 +1374,9 @@ case "$1" in
       d=$(dirname "$d")
     done
     first=${files%%:*}
-    [ -n "$proj" ] || proj=$(basename "$(dirname "${first:-$PWD/x}")")
+    [ -n "$proj" ] || proj=${COMPOSE_PROJECT_NAME-}
+    [ -n "$proj" ] || proj=$(sed -n 's/^name: *//p' "$first" 2>/dev/null)
+    [ -n "$proj" ] || proj=$(basename "$(cd "$(dirname "${first:-$PWD/x}")" && pwd)")
     case "$sub" in
       config)
         old_ifs=$IFS; IFS=:
@@ -1383,7 +1390,7 @@ case "$1" in
         }
         [ "${1-}" = --images ] && { sed -n 's/^    image: //p' "$first"; exit 0; }
         printf 'name: %s\n' "$proj"
-        cat "$first"
+        grep -v '^name:' "$first"
         ;;
       ps) grep "|$proj|[a-z]*\$" "$state/containers" | cut -d'|' -f1 ;;
       up | create | run)
@@ -1426,26 +1433,41 @@ exit 0
             std::fs::write(dir.join("state/containers"), "").unwrap();
             std::fs::write(dir.join("state/log"), "").unwrap();
             let docker = crate::testutil::docker_stand_in(dir.join("docker.real"), FAKE_DOCKER);
-            let block = DOCKER_SHIM_SH;
-            for name in [Self::A, Self::B] {
-                std::fs::create_dir_all(dir.join(format!("fleet/{name}/tree"))).unwrap();
-                std::fs::create_dir_all(dir.join(format!("home-{name}"))).unwrap();
-                let shim = dir.join(format!("shim-{name}"));
-                crate::testutil::write_executable(
-                    &shim,
-                    format!(
-                        "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n\
-                         skein_cgroup_parent='{}'\n{block}\n",
-                        dir.join("docker.real").display(),
-                        dir.join("fleet").display(),
-                        container_cgroup_parent_for(false, name),
-                    ),
-                );
-            }
-            TwoBoxes {
+            let fleet = TwoBoxes {
                 _docker: docker,
                 dir,
-            }
+            };
+            fleet.starts(Self::A);
+            fleet.starts(Self::B);
+            fleet
+        }
+
+        /// A box named `name`: its folders and its docker.
+        fn starts(&self, name: &str) {
+            let dir = &self.dir;
+            let block = DOCKER_SHIM_SH;
+            std::fs::create_dir_all(dir.join(format!("fleet/{name}/tree"))).unwrap();
+            std::fs::create_dir_all(dir.join(format!("home-{name}"))).unwrap();
+            let shim = dir.join(format!("shim-{name}"));
+            crate::testutil::write_executable(
+                &shim,
+                format!(
+                    "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n\
+                     skein_cgroup_parent='{}'\n{block}\n",
+                    dir.join("docker.real").display(),
+                    dir.join("fleet").display(),
+                    container_cgroup_parent_for(false, name),
+                ),
+            );
+        }
+
+        /// The project `docker compose <args>` is of, typed in box `name` at `cwd` in its checkout.
+        fn project(&self, name: &str, cwd: &str, env: &[(&str, &str)], args: &[&str]) -> String {
+            let args = [&["compose"], args, &["config"]].concat();
+            let out = self.docker(name, &format!("fleet/{name}/tree/{cwd}"), env, &args);
+            let said = String::from_utf8_lossy(&out.stdout).to_string();
+            let first = said.lines().next().unwrap_or_default();
+            first.trim_start_matches("name: ").to_string()
         }
 
         fn write(&self, path: &str, body: &str) {
@@ -1485,6 +1507,8 @@ exit 0
                 .env("FAKE_DOCKER_STATE", self.dir.join("state"))
                 .env_remove("XDG_CACHE_HOME")
                 .env_remove("COMPOSE_FILE")
+                .env_remove("COMPOSE_PROJECT_NAME")
+                .env_remove("COMPOSE_ENV_FILES")
                 .env_remove("COMPOSE_PATH_SEPARATOR")
                 .env_remove("SKEIN_DOCKER_ANY_BOX")
                 .stdin(std::process::Stdio::null());
@@ -1521,7 +1545,7 @@ exit 0
             let fleet = TwoBoxes::new();
             fleet.write(
                 "fleet/web-a/tree/deploy/compose.yaml",
-                "services:\n  db:\n    image: postgres\n  web:\n    image: nginx\n    cgroup_parent: /mine\n",
+                "name: deploy\nservices:\n  db:\n    image: postgres\n  web:\n    image: nginx\n    cgroup_parent: /mine\n",
             );
             fleet.write("fleet/web-a/tree/deploy/sub/.keep", "");
             fleet.write(
@@ -1696,6 +1720,114 @@ exit 0
             String::from_utf8_lossy(&own.stderr)
         );
         assert_eq!(destructive(&fleet.reached()), vec!["rm -f old-db-1"]);
+    }
+
+    const ONE: &str = "services:\n  db:\n    image: postgres\n";
+
+    /// **A compose project nobody named has a name only its box has** (SKEIN-2194), one compose takes,
+    /// whatever the box is called, and the same from the folder, below it and with the file named.
+    ///
+    /// What would make it fail: a name without the box's in it; two boxes whose names differ only in
+    /// what compose does not allow, or in where the box's ends and the folder's starts, given one.
+    #[test]
+    fn an_unnamed_compose_project_goes_by_a_name_only_its_box_has() {
+        let fleet = TwoBoxes::new();
+        let mut seen = std::collections::BTreeMap::new();
+        for name in ["web", "web-a", "Web-a", "web.a", "web_a", "_"] {
+            fleet.starts(name);
+            for folder in ["", "/a-tree", "/Deploy.d"] {
+                fleet.write(&format!("fleet/{name}/tree{folder}/compose.yaml"), ONE);
+                let project = fleet.project(name, folder.trim_start_matches('/'), &[], &[]);
+                let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+                assert!(project.chars().all(allowed), "{project}");
+                assert!(project.starts_with(|c: char| c != '-'), "{project}");
+                let other = seen.insert(project.clone(), (name, folder));
+                assert_eq!(other, None, "{name}{folder} is {project} too");
+            }
+        }
+        assert_eq!(fleet.project("web-a", "", &[], &[]), "web-a-tree");
+        fleet.write("fleet/web-a/tree/sub/.keep", "");
+        assert_eq!(fleet.project("web-a", "sub", &[], &[]), "web-a-tree");
+        let named = fleet.project("web-a", "sub", &[], &["-f", "../compose.yaml"]);
+        assert_eq!(named, "web-a-tree");
+    }
+
+    /// **The folder's name stays where somebody chose it, and where skein cannot see whether they
+    /// did.**
+    ///
+    /// What would make it fail: one of these not looked at, so a stack somebody named has a new name
+    /// and its data seems gone; or a setting for something else taken for a name.
+    #[test]
+    fn a_compose_project_somebody_named_keeps_the_name() {
+        let fleet = TwoBoxes::new();
+        let at = |file: &str| format!("fleet/web-a/tree/{file}");
+        let project =
+            |env: &[(&str, &str)], args: &[&str]| fleet.project(TwoBoxes::A, "", env, args);
+        fleet.write(&at("compose.yaml"), ONE);
+        fleet.write(&at("x.env"), "OTHER=1\n export COMPOSE_PROJECT_NAME=tree\n");
+        assert_eq!(project(&[], &["-p", "tree"]), "tree");
+        assert_eq!(project(&[], &["-ptree"]), "tree");
+        assert_eq!(project(&[("COMPOSE_PROJECT_NAME", "tree")], &[]), "tree");
+        assert_eq!(project(&[("COMPOSE_ENV_FILES", "x.env")], &[]), "tree");
+        assert_eq!(project(&[], &["--env-file", "x.env"]), "tree");
+        assert_eq!(project(&[], &["--env-file=x.env"]), "tree");
+
+        fleet.write(&at("over.yaml"), "name: tree\n");
+        let both = ["-f", "compose.yaml", "-f", "over.yaml"];
+        assert_eq!(project(&[], &both), "tree");
+        let both = [("COMPOSE_FILE", "compose.yaml:over.yaml")];
+        assert_eq!(project(&both, &[]), "tree");
+        fleet.write(&at(".env"), "COMPOSE_FILE=over.yaml\n");
+        assert_eq!(project(&[], &[]), "tree");
+        fleet.write(&at(".env"), "COMPOSE_PROJECT_NAME=tree\n");
+        assert_eq!(project(&[], &[]), "tree");
+        fleet.write(&at(".env"), "MY_COMPOSE_PROJECT_NAME=tree\n");
+        assert_eq!(project(&[], &[]), "web-a-tree");
+
+        fleet.write(&at("compose.yaml"), "{\n  \"name\": \"tree\"\n}\n");
+        assert_eq!(project(&[], &[]), "tree", "as JSON");
+        fleet.write(&at("compose.yaml"), "services:\n  name:\n    image: x\n");
+        assert_eq!(project(&[], &[]), "web-a-tree", "a service called name");
+    }
+
+    /// **A box's stack under the folder's name keeps it while anything of it is there**: a container
+    /// or a volume, by its label, by where it was started or by the box's notes. Another box's does
+    /// not hold the name, and one that nobody can place leaves it as compose has it.
+    ///
+    /// What would make it fail: one of those signs not read, so the box's data seems gone; or another
+    /// box's stack taken for this one's.
+    #[test]
+    fn a_boxs_stack_keeps_the_folders_name_while_anything_of_it_is_there() {
+        for (kind, line, wants) in [
+            ("containers", "tree-db-1|web-a||tree|exited", "tree"),
+            (
+                "containers",
+                "tree-db-1||FLEET/web-a/tree|tree|exited",
+                "tree",
+            ),
+            ("volumes", "tree_data|web-a|tree", "tree"),
+            ("notes", "tree_data||tree", "tree"),
+            ("containers", "tree-db-1|api-b||tree|running", "web-a-tree"),
+            ("volumes", "tree_data|api-b|tree", "web-a-tree"),
+            ("volumes", "stack_data||stack", "web-a-tree"),
+            ("volumes", "tree_data||tree", "tree"),
+        ] {
+            let fleet = TwoBoxes::new();
+            fleet.write("fleet/web-a/tree/compose.yaml", ONE);
+            let line = line.replace("FLEET", fleet.dir.join("fleet").to_str().unwrap());
+            if kind == "notes" {
+                let notes = "home-web-a/.cache/skein/docker/volumes";
+                fleet.write(notes, "tree_data|made-tree_data\n");
+                fleet.has("volumes", &line);
+            } else {
+                fleet.has(kind, &line);
+            }
+            let project = || fleet.project(TwoBoxes::A, "", &[], &[]);
+            assert_eq!(project(), wants, "{kind} {line}");
+            // Once the box has a stack under its own name, that is its stack.
+            fleet.has("volumes", "web-a-tree_data|web-a|web-a-tree");
+            assert_eq!(project(), "web-a-tree", "{kind} {line}");
+        }
     }
 
     /// The calls that change something, of those that reached the daemon.

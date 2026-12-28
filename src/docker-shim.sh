@@ -238,6 +238,40 @@ label_volume() {
     ask volume create --label "skein.box=$skein_box" "$@" "$volume" >/dev/null 2>&1 </dev/null || :
 }
 
+# Whether anything of the compose project `$1` is this box's, in `theirs`: `mine` when a container or a
+# volume of it is, `unsure` when none is and skein cannot tell whose one of them is, else empty.
+whose_project() {
+  theirs=''
+  of="label=com.docker.compose.project=$1"
+  ids=''
+  if ! found=$(ask ps -a -q --filter "$of" 2>/dev/null </dev/null); then theirs=unsure; return; fi
+  for id in $found; do ids="$ids $(q "$id")"; done
+  while IFS='|' read -r name box; do
+    [ -n "$name" ] || continue
+    [ "$box" = "$skein_box" ] && { theirs=mine; return; }
+    [ -n "$box" ] || theirs=unsure
+  done <<OWNERS
+$([ -z "$ids" ] || container_owners "$ids")
+OWNERS
+  for volume in $(ask volume ls -q --filter "$of" 2>/dev/null </dev/null); do
+    volume_owner "$volume" || continue
+    [ "$owner" = "$skein_box" ] && { theirs=mine; return; }
+    [ -n "$owner" ] || theirs=unsure
+  done
+}
+
+# The name this box's compose project in the folder `$1` goes by, in `own`. No other box's is the
+# same: only a box whose name is written as compose needs it, at its checkout, goes without the
+# number, and there the name is the box's and `tree`.
+own_project() {
+  own=$(printf '%s' "$skein_box" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//')
+  if [ "$own" = "$skein_box" ] && [ "$1" = tree ]; then
+    own=$own-tree
+  else
+    own=${own:-box}-$1-$(printf '%s' "$skein_box" | cksum | cut -d' ' -f1)
+  fi
+}
+
 case "$verb" in
   rm | stop | kill | restart | pause | rename | update | "container rm" | "container remove" | \
     "container stop" | "container kill" | "container restart" | "container pause" | \
@@ -299,6 +333,8 @@ case "$verb" in
     sub=''
     sub_at=0
     files=0
+    given=''
+    envs=''
     piped=0
     dir=''
     proj=${COMPOSE_PROJECT_NAME-}
@@ -310,7 +346,8 @@ case "$verb" in
       [ "$at" -le "$verb_at" ] && continue
       if [ -n "$skip" ]; then
         case "$skip" in
-          file) files=1; [ "$arg" = - ] && piped=1 ;;
+          file) files=1; given="$given $(q "$arg")"; [ "$arg" = - ] && piped=1 ;;
+          env) envs="$envs $(q "$arg")" ;;
           dir) dir=$arg ;;
           proj) proj=$arg ;;
         esac
@@ -319,15 +356,17 @@ case "$verb" in
       fi
       case "$arg" in
         -f | --file) skip=file ;;
-        --file=*) files=1; [ "${arg#*=}" = - ] && piped=1 ;;
-        -f?*) files=1 ;;
+        --file=*) files=1; given="$given $(q "${arg#*=}")"; [ "${arg#*=}" = - ] && piped=1 ;;
+        -f?*) files=1; given="$given $(q "${arg#-f}")"; [ "$arg" = -f- ] && piped=1 ;;
+        --env-file) skip=env ;;
+        --env-file=*) envs="$envs $(q "${arg#*=}")" ;;
         --project-directory) skip=dir ;;
         --project-directory=*) dir=${arg#*=} ;;
         -p | --project-name) skip=proj ;;
         --project-name=*) proj=${arg#*=} ;;
         -p?*) proj=${arg#-p} ;;
         --dry-run) dry=1 ;;
-        --profile | --env-file | --ansi | --parallel | --progress) skip=other ;;
+        --profile | --ansi | --parallel | --progress) skip=other ;;
         -*) ;;
         *) sub=$arg; sub_at=$at; break ;;
       esac
@@ -341,6 +380,102 @@ case "$verb" in
       prefix="$prefix $(q "$arg")"
     done
     project() { eval "\"\$skein_docker\"$prefix"' "$@"'; }
+
+    # The files compose reads when none is named: `$COMPOSE_FILE`, or the names compose looks for, in
+    # the project directory and then each directory above it, with the first override beside the first
+    # file, in the order compose's own search uses. A `.env` that sets COMPOSE_FILE is a third way,
+    # and then `list` is empty and `said` is what it says.
+    sep=${COMPOSE_PATH_SEPARATOR:-:}
+    list=''
+    said=''
+    if [ "$files" = 0 ]; then
+      list=${COMPOSE_FILE-}
+      start=${dir:-$PWD}
+      [ -n "$list" ] || said=$(sed -n 's/^[[:space:]]*COMPOSE_FILE=//p' "$start/.env" 2>/dev/null | tr -d "\"'")
+      if [ -z "$list" ] && ! grep -qs '^[[:space:]]*COMPOSE_FILE=' "$start/.env"; then
+        d=$start
+        while [ -n "$d" ]; do
+          for n in compose.yaml compose.yml docker-compose.yml docker-compose.yaml; do
+            if [ -f "$d/$n" ]; then list="$d/$n"; break 2; fi
+          done
+          case "$d" in / | .) break ;; esac
+          d=$(dirname "$d")
+        done
+        if [ -n "$list" ]; then
+          for n in compose.override.yml compose.override.yaml docker-compose.override.yml \
+            docker-compose.override.yaml; do
+            if [ -f "$d/$n" ]; then list="$list$sep$d/$n"; break; fi
+          done
+        fi
+      fi
+    fi
+
+    # The folder compose would name the project after, as compose writes it. Fails when somebody chose
+    # a name (`-p`, the environment, an env file, `name:` in a file), and when a file cannot be read
+    # here to see whether it has one: that is left to compose.
+    named_for_folder() {
+      [ -z "$proj" ] && [ -z "${COMPOSE_PROJECT_NAME-}" ] || return 1
+      if [ "$files" = 1 ]; then
+        eval "set -- $given"
+      else
+        old_ifs=$IFS
+        IFS=$sep
+        set -f
+        # shellcheck disable=SC2086 # split on the separator
+        set -- ${list:-$said}
+        set +f
+        IFS=$old_ifs
+      fi
+      [ $# -gt 0 ] || return 1
+      for file in "$@"; do
+        [ -f "$file" ] && [ -r "$file" ] || return 1
+        grep -Eq "^[\"']?name[\"']?[[:space:]]*:" "$file" && return 1
+        # One written as JSON has its name anywhere.
+        grep -q '^[[:space:]]*{' "$file" && grep -q '"name"' "$file" && return 1
+      done
+      folder=$(CDPATH='' cd -- "${dir:-$(dirname -- "$1")}" 2>/dev/null && pwd) || return 1
+      # With no file named, compose reads the `.env` where it was typed as well.
+      from=$folder
+      [ "$files" = 1 ] || from=${dir:-$PWD}
+      if [ -z "$envs" ] && [ -n "${COMPOSE_ENV_FILES-}" ]; then
+        old_ifs=$IFS
+        IFS=,
+        for file in $COMPOSE_ENV_FILES; do envs="$envs $(q "$file")"; done
+        IFS=$old_ifs
+      fi
+      eval "set -- ${envs:-$(q "$from/.env") $(q "$folder/.env")}"
+      for file in "$@"; do
+        grep -Eqs '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME[[:space:]]*[=:]' "$file" && return 1
+      done
+      folder=$(basename "$folder" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-' | sed 's/^[_-]*//')
+      [ -n "$folder" ]
+    }
+
+    # Every box's checkout is a folder called `tree`, and compose names a project, and so its volumes,
+    # after the folder: two boxes' would be one project, with one's data given to the other. So a
+    # project nobody named goes by a name of this box's own, for every subcommand, so that each finds
+    # what `up` made. A stack this box already has under the folder's name keeps it for as long as a
+    # container or a volume of it is there, since its data would seem gone. Where skein cannot tell
+    # whose what is there is, the name is left as compose has it.
+    case "$sub" in
+      '' | ls | version | help) ;;
+      *)
+        if named_for_folder; then
+          own_project "$folder"
+          whose_project "$own"
+          if [ "$theirs" != mine ]; then
+            whose_project "$folder"
+            [ -z "$theirs" ] || own=''
+          fi
+          if [ -n "$own" ]; then
+            proj=$own
+            # Not `-p`: with that compose does not read the file for some subcommands.
+            COMPOSE_PROJECT_NAME=$own
+            export COMPOSE_PROJECT_NAME
+          fi
+        fi
+        ;;
+    esac
 
     # What follows the subcommand: whether the volumes and the images go too, and whether anything
     # is done at all.
@@ -512,30 +647,8 @@ VOLUMES
           labelled=1
         fi
       else
-        # Found by compose: by `$COMPOSE_FILE`, or by the names compose looks for, in the project
-        # directory and then each directory above it, with the first override beside the first
-        # file. Naming any file turns that search off, so the search is done here and its answer
-        # named, in the order compose's own search uses. A `.env` that sets COMPOSE_FILE is a third
-        # way, read by compose alone; it is left unlabelled rather than guessed at.
-        sep=${COMPOSE_PATH_SEPARATOR:-:}
-        list=${COMPOSE_FILE-}
-        start=${dir:-$PWD}
-        if [ -z "$list" ] && ! grep -qs '^[[:space:]]*COMPOSE_FILE=' "$start/.env"; then
-          d=$start
-          while [ -n "$d" ]; do
-            for n in compose.yaml compose.yml docker-compose.yml docker-compose.yaml; do
-              if [ -f "$d/$n" ]; then list="$d/$n"; break 2; fi
-            done
-            [ "$d" = / ] && break
-            d=$(dirname "$d")
-          done
-          if [ -n "$list" ]; then
-            for n in compose.override.yml compose.override.yaml docker-compose.override.yml \
-              docker-compose.override.yaml; do
-              if [ -f "$d/$n" ]; then list="$list$sep$d/$n"; break; fi
-            done
-          fi
-        fi
+        # Found by compose: naming any file turns its search off, so the search's answer, `list`, is
+        # named. What a `.env` says is left unlabelled rather than guessed at.
         if [ -n "$list" ] &&
           COMPOSE_FILE="$list$sep$extra" project config -q >/dev/null 2>&1 </dev/null; then
           COMPOSE_FILE="$list$sep$extra"
