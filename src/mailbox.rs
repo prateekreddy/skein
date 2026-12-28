@@ -1291,6 +1291,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(run("boxB", &["unread"]), "3");
+        // Whose the shared ones are, for what the plugin says waits (SKEIN-2191): a name a line, one
+        // word each, and none of a message's words. What would make it fail: a sender's line break
+        // read as a second message, or a message marked, which `inbox` below would not deliver.
+        let forged = r#"{"from":"box X\nboxY","to":"boxB","kind":"note","body":"forged"}"#;
+        fs::write(store.join("mailbox").join("9-forged.json"), forged).unwrap();
+        assert_eq!(run("boxB", &["senders"]), "boxA\nboxA\nbox?X?boxY");
+        fs::remove_file(store.join("mailbox").join("9-forged.json")).unwrap();
+        assert_eq!(run("boxC", &["senders"]), "boxA");
         assert_eq!(run("boxB", &["unread"]), "3", "the count marked mail seen");
         let delivered = run("boxB", &["inbox"]);
         for body in ["to B", "to B again", "from the owner"] {

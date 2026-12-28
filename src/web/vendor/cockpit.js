@@ -583,8 +583,9 @@ const BOX_BLOCKED = {
 // whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 // A box in `error` or `ended` says its row's headline, which carries the reason and the step, and
 // one held by a dialog on its screen says which and that its Agent tab answers it (`BOX_BLOCKED`).
-// `asked` is whether the Inbox holds something of it that needs you, said of a box that works on.
-function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false }) {
+// `asked` is whether the Inbox holds something of it that needs you, said of a box that works on, and
+// `held` what a used-up Claude limit keeps waiting for it (`limHeldSays`).
+function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false, held = "" }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
@@ -600,6 +601,7 @@ function boxHeadState(box, now, { groupOf, labelOf, railDot, asked = false }) {
   } else if (box && Object.hasOwn(BOX_BLOCKED, box.blocked_kind || "")) {
     lines.push(BOX_BLOCKED[box.blocked_kind]);
   }
+  if (held) lines.push(held);
   // A running box whose last start or relaunch brought it up and then failed, at provisioning or
   // after (SKEIN-1922): its state is its own, and the row's `failure` and `start` say what it is
   // without. Only the whole box's start runs that step, so Restart is that (`boxRestartPlan`).
@@ -3593,20 +3595,21 @@ function inboxIsNew(item, at, since) {
 }
 
 // What the line at the foot of the Inbox says once something was sent: where it went, the words or
-// the answer, and for words when the box reads them. `box` is the box's row and `limited` whether a
-// Claude limit is used up, which holds a message until it resets (`fullest`, src/plugin/hooks/limit.ts).
-function inboxSentSays(name, said, { words = false, box = null, posted = "", limited = false } = {}) {
+// the answer, and for words when the box reads them. `box` is the box's row and `resets` when a
+// used-up Claude limit resets, which holds a message until then (`fullest`, src/plugin/hooks/limit.ts),
+// or "" while none is used up.
+function inboxSentSays(name, said, { words = false, box = null, posted = "", resets = "" } = {}) {
   const line = inboxPlain(said);
   const what = line.length > 140 ? `${line.slice(0, 139)}…` : line;
-  return { to: `Sent to ${name}:`, what, when: words ? inboxReadWhen(box, limited) : posted ? `Posted on ${posted}.` : "" };
+  return { to: `Sent to ${name}:`, what, when: words ? inboxReadWhen(box, resets) : posted ? `Posted on ${posted}.` : "" };
 }
-function inboxReadWhen(box, limited) {
+function inboxReadWhen(box, resets) {
   const state = (box && box.state) || "";
   if (["needs-input", "error", "not-started"].includes(state)) return "It reads this once it goes on.";
   if (state === "waiting") {
     // A session started before the last update reads its messages, but is not woken by one.
     if ((box.stale || []).some(k => k === "kit" || k === "launcher")) return "It reads this with your next message in its terminal: it started before the last update.";
-    return limited ? "It reads this once your Claude limit resets." : "It reads this within a few seconds.";
+    return resets ? `It reads this when your Claude limit resets, at ${resets}.` : "It reads this within a few seconds.";
   }
   if (["working", "compacting", "live", "running"].includes(state)) return "It reads this when its turn ends.";
   if (state === "not-reporting") return "It has stopped reporting, so it may not read this until it is restarted.";
@@ -4728,6 +4731,11 @@ function limClock(resetsAt) {
   return `${limTwo(d.getHours())}:${limTwo(d.getMinutes())}`;
 }
 
+// The moment a window resets, in full: its time, and its day when that is a day away or more.
+function limAt(resetsAt, nowSecs) {
+  return `${limClock(resetsAt)}${resetsAt - nowSecs >= 86400 ? ` on ${limWhen(resetsAt, nowSecs)}` : ""}`;
+}
+
 // How long ago, as a person says it.
 function limAgo(secs) {
   const s = Math.max(0, Math.round(secs));
@@ -4765,10 +4773,43 @@ function limGauge(r, which, nowSecs) {
     pct: Math.max(0, Math.min(100, win.used_percentage)),
     value: `${used}% · ${limWhen(win.resets_at, nowSecs)}`,
     age: nowSecs - win.read_at > LIM_FRESH_SECS ? limAgo(nowSecs - win.read_at) : "",
-    hint: `${used}% of the ${w.name} limit used; it resets at ${limClock(win.resets_at)}`
-      + `${win.resets_at - nowSecs >= 86400 ? ` on ${limWhen(win.resets_at, nowSecs)}` : ""} (${from}).`,
+    hint: `${used}% of the ${w.name} limit used; it resets at ${limAt(win.resets_at, nowSecs)} (${from}).`,
     none: false,
   };
+}
+
+// When a used-up Claude limit resets, as `limAt` says it: the later one when both are used up, and
+// "" when neither is. `r` is the gauges' reading.
+function limUsedUpTill(r, nowSecs) {
+  const spent = Object.keys(LIM_WINDOWS).filter(w => limGauge(r, w, nowSecs).pct >= 100).map(w => r[w].resets_at);
+  return spent.length ? limAt(Math.max(...spent), nowSecs) : "";
+}
+
+// What waits for a box while a used-up limit holds it, and until when (SKEIN-2191), or "" when
+// nothing does: "2 messages wait until 14:20: yours, and one from api-auth." `held` is the row's
+// `held_mail` (`signals::HeldMail`), which the box's own plugin counted; a box that does not say has
+// none. The owner's own can be taken before the reset (`tried`), since the limit may be gone by then,
+// so that is said too. The page escapes it.
+function limHeldSays(held, nowSecs) {
+  if (!held) return "";
+  const secs = t => (t ? Date.parse(t) / 1000 : NaN);
+  const until = secs(held.until), tried = secs(held.tried);
+  if (until <= nowSecs) return "";
+  const from = (n, who) => (n ? [`${n === 1 ? "one" : n} from ${who}`] : []);
+  const boxes = held.boxes || [];
+  const count = held.yours + held.skein + held.others + boxes.reduce((sum, b) => sum + b.n, 0);
+  if (!count) return "";
+  const whose = [
+    ...(held.yours ? [held.yours === 1 || held.yours === count ? "yours" : `${held.yours} of yours`] : []),
+    ...boxes.flatMap(b => from(b.n, b.name)),
+    ...from(held.others, held.others === 1 ? "another box" : "other boxes"),
+    ...from(held.skein, "skein"),
+  ];
+  const list = whose.length > 1 ? `${whose.slice(0, -1).join(", ")}, and ${whose[whose.length - 1]}` : whose[0];
+  const when = until ? limAt(until, nowSecs) : "your Claude limit resets";
+  const early = tried > nowSecs && limAt(tried, nowSecs) !== when
+    ? ` The box tries yours at ${limAt(tried, nowSecs)}, in case the limit is gone by then.` : "";
+  return `${count === 1 ? "1 message waits" : `${count} messages wait`} until ${when}: ${list}.${early}`;
 }
 
 // ── links.mjs ──

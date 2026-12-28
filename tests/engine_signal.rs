@@ -380,6 +380,47 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
         Idle::Idle
     );
 
+    // **What a used-up limit holds from the box is on its row** (SKEIN-2191), as its plugin counted it.
+    // What would make it fail: a line for a mod that stopped beating, for one at work, for one that says
+    // nothing (an older plugin), or past the reset; a sender's name that is no box's repeated; a
+    // report of a thousand senders carried whole; or a malformed one costing the row its state.
+    let in_secs = |secs: i64| (chrono::Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339();
+    let held = |state: &str, seen_ago: i64, mail: serde_json::Value| {
+        let mut sig = signal(state, seen_ago);
+        sig["box"] = RUNNING.into();
+        sig["mail"] = mail;
+        fs::write(own_report(RUNNING, skein::reports::ENGINE), sig.to_string()).unwrap();
+        skein::fleet::forget_fleet_liveness();
+        running_row().held_mail
+    };
+    let mail = |until: &str| {
+        serde_json::json!({ "until": until, "tried": in_secs(60), "yours": 1, "skein": 0, "others": 0,
+            "boxes": [{ "name": "api-auth", "n": 1 }, { "name": "<b>you</b> now", "n": 2 }, { "name": "skein", "n": 1 }] })
+    };
+    let said = held("error", 0, mail(&in_secs(600))).expect("what waits is on the row");
+    assert_eq!((said.yours, said.skein, said.others), (1, 0, 3));
+    assert_eq!(said.boxes.len(), 1);
+    assert_eq!(said.boxes[0].name, "api-auth");
+    assert!(!said.until.is_empty() && !said.tried.is_empty());
+    let unsaid = held("waiting", 0, mail("soon")).expect("a limit with no time to it");
+    assert_eq!(unsaid.until, "");
+    let flood: Vec<_> = (0..1000)
+        .map(|n| serde_json::json!({ "name": format!("box-{n}"), "n": 5 }))
+        .collect();
+    let flood = held("waiting", 0, serde_json::json!({ "boxes": flood })).unwrap();
+    assert_eq!((flood.boxes.len(), flood.others), (10, 999));
+    for (state, seen_ago, mail) in [
+        ("error", 300, mail(&in_secs(600))),
+        ("working", 0, mail(&in_secs(600))),
+        ("error", 0, mail(&in_secs(-5))),
+        ("error", 0, serde_json::Value::Null),
+        ("error", 0, serde_json::json!({ "yours": "many" })),
+        ("error", 0, serde_json::json!({ "yours": 0, "boxes": [] })),
+    ] {
+        assert_eq!(held(state, seen_ago, mail.clone()), None, "{state} {mail}");
+    }
+    assert_eq!(running_row().state, "error");
+
     write_running("working", 0);
     assert_eq!(
         idle(None, &skein::board::engine_state(RUNNING)),

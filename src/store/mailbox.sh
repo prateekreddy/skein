@@ -36,6 +36,7 @@
 #   mailbox.sh stop-check   # same delivery, but for the Stop hook: silent exit 0 if nothing unread,
 #                           # else prints to stderr and exit 2 (blocks the stop so it can't be missed)
 #   mailbox.sh unread       # how many `inbox` would deliver now, as one number; marks nothing
+#   mailbox.sh senders      # who sent each unread SHARED message, a name a line; marks nothing
 #   mailbox.sh wake         # this box's unread SHARED mail, one JSON line each, then marked seen: what
 #                           # skein's plugin wakes an idle session with (owner's inbox not read)
 #   mailbox.sh list         # all messages (read-only, no seen mutation)
@@ -405,6 +406,13 @@ case "$cmd" in
     mark_taken
     ;;
 
+  senders)
+    # What skein's plugin says is waiting while a used-up usage limit holds this box's wakes
+    # (wake.ts `tellHeld`): whose, never the words. Read-only and without the lock, as `unread` is.
+    mapfile -t unread < <(unread_shared)
+    [ "${#unread[@]}" -eq 0 ] || jq -r "$as_a_boxs"'.from // "?" | token | .[0:64]' "${unread[@]}" 2>/dev/null
+    ;;
+
   unread)
     # Read-only, so it takes no lock: a message marked while this counts is off by one until the
     # next count, and nothing is marked or pruned here. A count must never deliver mail
@@ -440,6 +448,6 @@ case "$cmd" in
     prune_seen "$days" 1
     ;;
 
-  *) echo "usage: mailbox.sh {send|inbox|stop-check|wake|unread|list|prune}" >&2; exit 2;;
+  *) echo "usage: mailbox.sh {send|inbox|stop-check|wake|senders|unread|list|prune}" >&2; exit 2;;
 esac
 exit 0

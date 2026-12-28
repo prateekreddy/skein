@@ -40,6 +40,11 @@ export function limClock(resetsAt) {
   return `${limTwo(d.getHours())}:${limTwo(d.getMinutes())}`;
 }
 
+// The moment a window resets, in full: its time, and its day when that is a day away or more.
+export function limAt(resetsAt, nowSecs) {
+  return `${limClock(resetsAt)}${resetsAt - nowSecs >= 86400 ? ` on ${limWhen(resetsAt, nowSecs)}` : ""}`;
+}
+
 // How long ago, as a person says it.
 export function limAgo(secs) {
   const s = Math.max(0, Math.round(secs));
@@ -77,8 +82,41 @@ export function limGauge(r, which, nowSecs) {
     pct: Math.max(0, Math.min(100, win.used_percentage)),
     value: `${used}% · ${limWhen(win.resets_at, nowSecs)}`,
     age: nowSecs - win.read_at > LIM_FRESH_SECS ? limAgo(nowSecs - win.read_at) : "",
-    hint: `${used}% of the ${w.name} limit used; it resets at ${limClock(win.resets_at)}`
-      + `${win.resets_at - nowSecs >= 86400 ? ` on ${limWhen(win.resets_at, nowSecs)}` : ""} (${from}).`,
+    hint: `${used}% of the ${w.name} limit used; it resets at ${limAt(win.resets_at, nowSecs)} (${from}).`,
     none: false,
   };
+}
+
+// When a used-up Claude limit resets, as `limAt` says it: the later one when both are used up, and
+// "" when neither is. `r` is the gauges' reading.
+export function limUsedUpTill(r, nowSecs) {
+  const spent = Object.keys(LIM_WINDOWS).filter(w => limGauge(r, w, nowSecs).pct >= 100).map(w => r[w].resets_at);
+  return spent.length ? limAt(Math.max(...spent), nowSecs) : "";
+}
+
+// What waits for a box while a used-up limit holds it, and until when (SKEIN-2191), or "" when
+// nothing does: "2 messages wait until 14:20: yours, and one from api-auth." `held` is the row's
+// `held_mail` (`signals::HeldMail`), which the box's own plugin counted; a box that does not say has
+// none. The owner's own can be taken before the reset (`tried`), since the limit may be gone by then,
+// so that is said too. The page escapes it.
+export function limHeldSays(held, nowSecs) {
+  if (!held) return "";
+  const secs = t => (t ? Date.parse(t) / 1000 : NaN);
+  const until = secs(held.until), tried = secs(held.tried);
+  if (until <= nowSecs) return "";
+  const from = (n, who) => (n ? [`${n === 1 ? "one" : n} from ${who}`] : []);
+  const boxes = held.boxes || [];
+  const count = held.yours + held.skein + held.others + boxes.reduce((sum, b) => sum + b.n, 0);
+  if (!count) return "";
+  const whose = [
+    ...(held.yours ? [held.yours === 1 || held.yours === count ? "yours" : `${held.yours} of yours`] : []),
+    ...boxes.flatMap(b => from(b.n, b.name)),
+    ...from(held.others, held.others === 1 ? "another box" : "other boxes"),
+    ...from(held.skein, "skein"),
+  ];
+  const list = whose.length > 1 ? `${whose.slice(0, -1).join(", ")}, and ${whose[whose.length - 1]}` : whose[0];
+  const when = until ? limAt(until, nowSecs) : "your Claude limit resets";
+  const early = tried > nowSecs && limAt(tried, nowSecs) !== when
+    ? ` The box tries yours at ${limAt(tried, nowSecs)}, in case the limit is gone by then.` : "";
+  return `${count === 1 ? "1 message waits" : `${count} messages wait`} until ${when}: ${list}.${early}`;
 }

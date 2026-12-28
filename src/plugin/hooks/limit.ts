@@ -75,6 +75,22 @@ export async function isFresh($: Engine): Promise<boolean> {
   return (await $.clock.now()) - readAt < READING_MS
 }
 
+/** When a reading that is fresh now stops being so, in ms. */
+export function freshUntil(): number {
+  return readAt + READING_MS
+}
+
+/** When the last of the windows at their limit resets, ISO 8601: empty when one of them does not say,
+ * null when none is at its limit. */
+export async function spentUntil($: Engine): Promise<string | null> {
+  const windows = (await $.session.usage()).rateLimits
+  const spent = current(windows, await $.clock.now()).filter(w => w.percentUsed >= 100)
+  if (spent.length === 0) return null
+  const ends = spent.map(w => Date.parse(w.resetsAt ?? ''))
+
+  return ends.every(Number.isFinite) ? new Date(Math.max(...ends)).toISOString() : ''
+}
+
 /** The line that the armed limit reset, once its time has come, forgetting it; else none. */
 export async function reset($: Engine): Promise<string[]> {
   const armed = asArmed(await $.store.get(LIMIT_KEY))

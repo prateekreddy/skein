@@ -250,6 +250,14 @@ export const BOX_FILES = {
     "limit": { "kind": "five_hour", "mark": 80, "percentUsed": 82, "resetsAt": "2026-01-01T00:00:00.000Z" },
     "turn": { "complete": true, "asks": 0, "subagents": 0 },
     "watchers": [{ "kind": "shell", "what": "npm run dev" }],
+    "mail": {
+      "until": "2026-01-01T02:00:00.000Z",
+      "tried": "2026-01-01T00:05:00.000Z",
+      "yours": 1,
+      "skein": 1,
+      "boxes": [{ "name": "api-auth", "n": 1 }],
+      "others": 0
+    },
     "heart": { "since": "2026-01-01T00:00:00.000Z", "by": "session.start", "why": "", "arms": 1 }
   }
 }

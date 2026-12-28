@@ -514,7 +514,9 @@ real login or key; the probe and its logs are in the shared notes,
   millisecond. A credit balance too low is `error: 'billing_error'`; a 429 without those headers is
   `rate_limit` with "not your usage limit". `attention.ts` writes the first into the engine
   file as `limit` (mark 100, by `onMeasure`), and the row's headline says when it resets
-  (`engine_limit_line`).
+  (`engine_limit_line`). While the wake holds messages for that limit, the file's `mail` says how many,
+  whose and until when, never their words (`tellHeld` in `wake.ts`, SKEIN-2191), and the row has it as
+  `BoxView::held_mail` (`engine_held_mail`) while the box runs and its mod beats.
 * **The trust dialog comes before any mod, and its two overrides are the agent's environment.** In
   an untrusted folder, and in a trusted one under `CLAUDE_CODE_IGNORE_PERSISTED_TRUST=1`, the
   dialog opened (default "No, exit") and the mod heard nothing, not even `session.start`; under

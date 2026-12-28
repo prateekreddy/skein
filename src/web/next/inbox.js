@@ -421,7 +421,8 @@ function renderInboxDetail(item, groups) {
   const rest = turn ? ibStepsHtml(item) : "";
   const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
     + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
-    + (b.headline && !turn && b.headline.trim() !== item.text.trim() ? ibFact("Doing", b.headline) : "") + `</div>` : "";
+    + (b.headline && !turn && b.headline.trim() !== item.text.trim() ? ibFact("Doing", b.headline) : "")
+    + ibFact("Waiting", limHeldSays(b.held_mail, Date.now() / 1000)) + `</div>` : "";
   const earlier = item.box ? inboxDecided(IB.lists).filter(d => d.box === item.box).slice(0, 3) : [];
   const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
     + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
@@ -582,7 +583,7 @@ async function ibSend(item, send, said = "", words = false) {
     const posted = (await ask(send.url, { method: send.method, json: send.body }) || {}).posted;
     const went = inboxAnswerSaid(item.box, posted);
     if (went && !went.ok) notice(went.text, "warn");
-    if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", limited: ibLimited() });
+    if (item.box && said) IB.sent = inboxSentSays(item.box, said, { words, box, posted: went && went.ok ? posted.item : "", resets: limUsedUpTill(NX.limits, Date.now() / 1000) });
     ibForgetTyped(item.key);
     // The next item takes the selection, so answering down the list is one key after another. An
     // item the person has opened since the press keeps it. The stream can take the answered item
@@ -611,9 +612,6 @@ async function ibSend(item, send, said = "", words = false) {
   if (IB.said && !ibListed(ibGroups()).some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
 }
-
-// Whether a Claude limit is used up now, which holds a message to an idle box until it resets.
-const ibLimited = () => ["five_hour", "seven_day"].some(w => limGauge(NX.limits, w, Date.now() / 1000).pct >= 100);
 
 // What was typed or picked for an item, forgotten once it has gone or has nowhere to go: from the page's
 // record and from the fields themselves, since a redraw keeps what a field holds (redraw.js).

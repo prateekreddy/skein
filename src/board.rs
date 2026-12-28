@@ -346,6 +346,11 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
                 .and_then(|l| l.resume_failed);
             let unattended = unattended_job(&state, running_jobs.get(&name));
             let jobs_unread = queue_unread && !in_a_turn(&state);
+            // Only of a running box whose own session says so: what waits for a stopped one waits for
+            // its start.
+            let held_mail = (live == Liveness::Running && status_from == StatusFrom::Engine)
+                .then(|| crate::signals::engine_held_mail(engine, said.at))
+                .flatten();
             let view = BoxView {
                 name: name.clone(),
                 state,
@@ -409,6 +414,7 @@ fn read_rows(only: Option<&BTreeSet<String>>) -> Board {
                     .get(&name)
                     .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
                 unattended_job: unattended,
+                held_mail,
                 jobs_unread,
                 resume_failed,
                 // Not while a start is under way: the row says the start's step then, and the
@@ -830,6 +836,11 @@ pub struct BoxView {
     /// says it on the row's hint line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended_job: Option<crate::jobs::Running>,
+    /// The messages a used-up usage limit holds from this box, and until when
+    /// ([`crate::signals::engine_held_mail`], SKEIN-2191). `None` when none is held, and for a box
+    /// that is not running, is in a turn, or whose plugin does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_mail: Option<crate::signals::HeldMail>,
     /// The heavy-work queue is there and skein cannot read it, so [`BoxView::unattended_job`] is
     /// `None` without meaning that no job runs. Only where that field would have spoken, with no
     /// turn of the agent on. Why, and what to do, is the jobs list's (`jobs::FleetView`).

@@ -204,6 +204,8 @@ fn skeins_types_are_the_samples() {
         "mod.json" "" skein::signals::EngineSignal,
         "mod.json" "turn" skein::signals::EngineTurn,
         "mod.json" "watchers[]" skein::signals::EngineWatcher,
+        "mod.json" "mail" skein::signals::HeldMail,
+        "mod.json" "mail.boxes[]" skein::signals::HeldFrom,
     }
     // For whoever looks at the file: the sample says so.
     wrong.retain(|w| w != "mod.json heart: the sample has it and skein does not");

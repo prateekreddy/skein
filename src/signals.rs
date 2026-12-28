@@ -474,6 +474,10 @@ pub struct EngineSignal {
     /// [`engine_limit_line`], so a malformed one costs that line and not the whole signal.
     #[serde(default)]
     pub limit: Option<serde_json::Value>,
+    /// The messages a used-up usage limit holds from the box, as `tellHeld` in wake.ts counted them, or
+    /// null. Kept as written and read only through [`engine_held_mail`], as `limit` is.
+    #[serde(default)]
+    pub mail: Option<serde_json::Value>,
 }
 
 /// [`EngineSignal::turn`]: the main loop's turn is over, how many questions are open to the
@@ -588,6 +592,86 @@ pub fn engine_agents_line(engine: &EngineRead) -> Option<String> {
         1 => "1 agent working".to_string(),
         n => format!("{n} agents working"),
     })
+}
+
+/// **The messages waiting for a box until a used-up usage limit resets** (SKEIN-2191): how many and
+/// whose, as the box's plugin counted them (`tellHeld` in wake.ts), never what they say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeldMail {
+    /// When the limit resets, RFC 3339; empty when the box could not say.
+    pub until: String,
+    /// When the box takes the owner's own, if that is sooner, RFC 3339; empty otherwise.
+    pub tried: String,
+    /// How many the owner wrote or answered.
+    pub yours: u32,
+    /// How many are skein's own notes and refusals.
+    pub skein: u32,
+    /// How many each other box sent.
+    pub boxes: Vec<HeldFrom>,
+    /// How many more came from boxes not named here.
+    pub others: u32,
+}
+
+/// One of [`HeldMail::boxes`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeldFrom {
+    pub name: String,
+    pub n: u32,
+}
+
+/// The most boxes named out of one signal, and the most messages counted from any one source.
+const HELD_BOXES: usize = 10;
+const HELD_COUNT: u32 = 999;
+
+/// [`HeldMail`] from a beating mod whose turn is over; `None` once the reset it names has come, and
+/// when nothing is held.
+///
+/// The sender's name is the sending box's own claim, so one that is no box's name, or is skein's, is
+/// counted among the others and not repeated.
+pub fn engine_held_mail(engine: &EngineRead, now: DateTime<Utc>) -> Option<HeldMail> {
+    let EngineRead::Fresh(sig) = engine else {
+        return None;
+    };
+    if !matches!(
+        sig.state.as_str(),
+        "waiting" | "interrupted" | "refused" | "error"
+    ) {
+        return None;
+    }
+    let mut held: HeldMail = serde_json::from_value(sig.mail.clone()?).ok()?;
+    let time = |said: &str| {
+        let at = DateTime::parse_from_rfc3339(said).ok()?;
+        Some(at.with_timezone(&Utc))
+    };
+    let until = time(&held.until);
+    if until.is_some_and(|at| at <= now) {
+        return None;
+    }
+    let words = |at: Option<DateTime<Utc>>| {
+        at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_default()
+    };
+    held.tried = words(time(&held.tried).filter(|at| until.is_none_or(|until| *at < until)));
+    held.until = words(until);
+    held.yours = held.yours.min(HELD_COUNT);
+    held.skein = held.skein.min(HELD_COUNT);
+    let mut boxes = Vec::new();
+    for from in std::mem::take(&mut held.boxes) {
+        let named = Name::new(&from.name).is_some() && from.name != "skein";
+        match named && from.n > 0 && boxes.len() < HELD_BOXES {
+            true => boxes.push(HeldFrom {
+                n: from.n.min(HELD_COUNT),
+                ..from
+            }),
+            false => held.others = held.others.saturating_add(from.n),
+        }
+    }
+    held.boxes = boxes;
+    held.others = held.others.min(HELD_COUNT);
+    let any = held.yours + held.skein + held.others > 0 || !held.boxes.is_empty();
+    any.then_some(held)
 }
 
 /// The line a row says for a turn the engine says ended on its usage limit (SKEIN-1703): the

@@ -448,6 +448,9 @@ test("a running box whose last start did not finish says so, and Restart is the 
   const asking = boxHeadState({ name: "a", state: "working" }, NOW, { groupOf, labelOf, railDot, asked: true });
   assert.equal(asking.detail, "It has asked you something: the Inbox has it.");
   assert.equal(head({ name: "a", state: "working" }).detail, "");
+  // What a used-up limit keeps waiting for it, after why it stopped (SKEIN-2191).
+  const held = boxHeadState({ name: "a", state: "error", headline: "Its limit resets." }, NOW, { groupOf, labelOf, railDot, held: "1 message waits." });
+  assert.equal(held.detail, "Its limit resets. 1 message waits.");
   assert.equal(head({ ...box, failure: "" }).detail, "");
   assert.equal(boxRestartPlan({ ...box, failure: "" }, groupOf).whole, false);
   assert.match(head({ ...box, state: "failed" }).word, /failed to start/);

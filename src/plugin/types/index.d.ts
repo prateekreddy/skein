@@ -137,6 +137,28 @@ export type SkeinAttention = {
   watchers: SkeinWatcher[]
   /** Workflows in flight when the main loop last stopped: work, counted with the agents. */
   workflows: number
+  /** The messages a used-up limit holds from this box, or null. Absent only in what a session held
+   * before the field existed. */
+  mail?: SkeinHeldMail | null
+}
+
+/**
+ * The messages waiting for this box while a used-up usage limit holds them (`hooks/wake.ts`,
+ * SKEIN-2191): how many and whose, never what they say.
+ */
+export type SkeinHeldMail = {
+  /** When that limit resets, ISO 8601, or empty when the engine did not say. */
+  until: string
+  /** When the owner's own are taken if that is before `until`, ISO 8601, else empty. */
+  tried: string
+  /** How many the owner wrote or answered. */
+  yours: number
+  /** How many are skein's own. */
+  skein: number
+  /** How many each other box sent, by the name it gave itself; the most `HELD_BOXES`. */
+  boxes: { name: string; n: number }[]
+  /** How many more came from boxes past those. */
+  others: number
 }
 
 /** One thing the engine ran in the background: its kind (`shell`, `monitor`) and what it is. */
