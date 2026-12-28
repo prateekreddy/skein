@@ -10,7 +10,8 @@
 #   skein-fleet wait [--timeout S] [--quiet S]   wait for the cockpit, saying what the VM is doing
 #   skein-fleet log [-n LINES]                the VM's console and its network helper's lines
 #   skein-fleet resize [--cpus N] [--memory MIB] [--disk GIB]   a disk only grows, never shrinks
-#   skein-fleet update [--release-url URL]    fetch a newer release and restart on it
+#   skein-fleet update [--release-url URL]    fetch a newer release and restart on it; later updates
+#                                             fetch from URL too
 #   skein-fleet rollback                      go back to the release before the last update
 #   skein-fleet uninstall [--delete-data]     take everything away; the data only when asked
 #   skein-fleet migrate [--sandbox NAME]      move an sbx fleet onto this one; the sandbox is stopped, and kept
@@ -155,6 +156,13 @@ set_setting() {
     mv "$settings.new" "$settings"
     eval "$1=\$2"
     say "$1 is now $2 in $settings"
+}
+
+# Later updates fetch from where this release came from, a test version's from its own address, until
+# another is given.
+keep_url() {
+    if [ ! -f "$settings" ] || grep -qxF ": \"\${SKEIN_FLEET_RELEASE_URL:=$1}\"" "$settings"; then return 0; fi
+    set_setting SKEIN_FLEET_RELEASE_URL "$1"
 }
 
 # End the command unless the VM can have these CPUs, this memory and these disks: whole numbers, within
@@ -969,7 +977,7 @@ cmd_install() {
         if [ -f "$unit" ] || [ -f "$plist" ]; then cmd_stop; fi
     fi
     host_setup "$rel"
-    [ -f "$settings" ] || write_settings
+    if [ -f "$settings" ]; then keep_url "$SKEIN_FLEET_RELEASE_URL"; else write_settings; fi
     use_release "$rel"
     linger
     case ":$PATH:" in
@@ -1043,13 +1051,16 @@ longer() { [ -f "$1" ] && [ "$(length "$1")" -gt "$2" ]; }
 
 cmd_update() {
     load_settings
+    given=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --release-url) SKEIN_FLEET_RELEASE_URL=$2; shift 2 ;;
+            --release-url) SKEIN_FLEET_RELEASE_URL=$2 given=yes; shift 2 ;;
             *) die "unknown argument $1" ;;
         esac
     done
     rel=$(fetch "$SKEIN_FLEET_RELEASE_URL")
+    # Once it has answered with a release, so that a mistyped one is not kept.
+    if [ -n "$given" ]; then keep_url "$SKEIN_FLEET_RELEASE_URL"; fi
     undo_cut
     old=$(readlink "$current")
     if [ "$rel" = "$old" ] && [ ! -e "$updating" ]; then

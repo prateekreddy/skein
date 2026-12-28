@@ -738,7 +738,8 @@ reason: every local run of the gates would pay for it.
 **Cutting a release** is pushing a `v*` tag whose version matches `version` in `Cargo.toml`. One with
 a suffix, `v0.3.0-rc.1`, is a test version: its release is marked a prerelease, so no install fetches
 it but from its own `install.sh`, at `releases/download/v0.3.0-rc.1/install.sh`, and that install goes
-on fetching from there until it is given another `--release-url`.
+on fetching from there until `skein-fleet update` is given another `--release-url`, or another release's
+`install.sh` is run over it. That one is then the address later updates fetch from.
 `.github/workflows/release.yml` then runs the whole of `ci.yml` on the tagged commit — the tag push
 does not also run it separately — and only if that is green does it build `skein` and
 `skein-server` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, run each one's
