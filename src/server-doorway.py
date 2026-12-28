@@ -86,6 +86,10 @@ says so with the same answers as above, and starts it again every `TRY_AGAIN_SEC
 stop while it does, since the server accepts on the same socket. So a cause that passes ends the
 page by itself, and a reload ends it at once.
 
+The build before may not have the fault, so the owner's page offers it (`other_build`), with the
+button Settings has. The press is Settings' request too: `skein` holds it to the fleet's token and
+moves the links (`roll_for_owner`, src/bin/skein.rs), and the doorway then reloads as for any other roll.
+
 ## A server that has stopped answering
 
 A server can hang with its process alive, and then nothing ends it and a browser waits for ever. So
@@ -792,6 +796,27 @@ STOPPED = (
 )
 
 
+def other_build(skein_dir: str):
+    """The build kept beside one that keeps crashing, as the page offers it, or None.
+
+    `forward` when it is the newer of the two, by when each was installed (`fleet::roll_releases`):
+    `previous` is that after a roll back. A newer one that has never answered is the build this one
+    replaced because it did not start, and is not offered.
+    """
+    old = release(skein_dir, "previous")
+    try:
+        now, then = (
+            os.stat(os.path.join(skein_dir, link, "skein-server")).st_mtime_ns
+            for link in ("current", "previous")
+        )
+    except OSError:
+        return None
+    if old is None or (then > now and not old[2]):
+        return None
+    build = "the build that was installed before this one" if old[0] == BEFORE_RELEASES else old[1]
+    return {"to": old[0], "build": build, "forward": then > now}
+
+
 def stopped_for_owner(skein_dir: str, failures: list, crashes: bool = False) -> dict:
     """What the owner is told: each build and why it does not run, the log, and the command."""
     if crashes:
@@ -809,6 +834,8 @@ def stopped_for_owner(skein_dir: str, failures: list, crashes: bool = False) -> 
         "log": os.path.join(os.environ.get("SKEIN_HOME", "") or "$SKEIN_HOME", "server.log"),
         "command": command,
         "ends": ends,
+        # Only a crash asks: a start that failed has tried the build before, or said there is none.
+        **({"roll": other_build(skein_dir)} if crashes else {}),
     }
 
 
@@ -820,13 +847,35 @@ STOPPED_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>skein 
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem;overflow-wrap:anywhere}
 pre{background:#eee;padding:.75rem;white-space:pre-wrap;user-select:all}@media (prefers-color-scheme:dark)
-{body{background:#111;color:#ddd}pre{background:#222}}</style></head><body>
+{body{background:#111;color:#ddd}pre{background:#222}}button{font:inherit;padding:.4rem .9rem}</style></head><body>
 <h1>skein is not running</h1><p id="said">""" + STOPPED + """</p><div id="how"></div>
 <script>
 const link = (/[?&]t=([\\w-]+)/.exec(location.search) || [])[1];
 const headers = link ? { authorization: `Bearer ${link}` } : {};
 try { const key = localStorage.getItem("skein_page"); if (key) headers["x-skein-page"] = key; } catch {}
 const el = (tag, ...inside) => { const e = document.createElement(tag); e.append(...inside); return e; };
+let drawn = "";
+function rollOffer(roll) {
+  if (!roll) return [el("p", "There is no earlier build to go back to.")];
+  const name = roll.forward ? "Roll forward" : "Roll back";
+  const press = el("button", name), came = el("p");
+  came.setAttribute("aria-live", "polite");
+  press.onclick = async () => {
+    press.disabled = true;
+    came.textContent = "Restarting…";
+    let why = "skein did not answer";
+    try {
+      const r = await fetch("/api/update/rollback", { method: "POST", body: JSON.stringify({ to: roll.to }),
+        headers: { ...headers, "content-type": "application/json" } });
+      if (r.ok) return;
+      why = (await r.json()).error || why;
+    } catch {}
+    press.disabled = false;
+    came.textContent = why;
+  };
+  return [el("p", roll.forward ? "The newer build is kept: " : "The build before this one is kept: ", el("b", roll.build),
+    `. ${name} starts it in this one's place, and keeps this one.`), press, came];
+}
 async function look() {
   let answer;
   try { answer = await fetch("/api/fleet/owner", { headers }); } catch { return; }
@@ -835,9 +884,12 @@ async function look() {
   const how = document.getElementById("how");
   document.getElementById("said").textContent = said.error;
   how.hidden = !!said.starting;
-  if (!said.command || how.childElementCount || said.starting) return;
-  how.append(
+  const now = JSON.stringify([said.builds, said.roll]);
+  if (!said.command || said.starting || drawn === now) return;
+  drawn = now;
+  how.replaceChildren(
     el("ul", ...said.builds.map(b => el("li", el("b", b.build), `: ${b.why}.`))),
+    ...("roll" in said ? rollOffer(said.roll) : []),
     el("p", "What each one printed is in ", el("code", said.log),
       ". When you have dealt with it, run this on your host to start skein again" + (said.ends ? `. ${said.ends}` : ":")),
     el("pre", said.command));
@@ -876,19 +928,74 @@ def is_owners(skein_dir: str, head: bytes) -> bool:
     return False
 
 
-def stopped_answer(skein_dir: str, head: bytes, owners: dict) -> bytes:
-    """The whole answer to one request while no build answers: `owners` to the owner's."""
+def whole(got: bytes) -> bool:
+    """Whether a request is all here: its headers, and the body they say it has."""
+    head, end, body = got.partition(b"\r\n\r\n")
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length" and value.strip().isdigit():
+            return bool(end) and len(body) >= int(value)
+    return bool(end)
+
+
+def roll(skein_dir: str, got: bytes):
+    """A press of the page's Roll back: (status, answer), or None when it is not the owner's.
+
+    `skein` decides whose it is and moves the links, in one process (`roll_for_owner`, src/bin/skein.rs). The
+    build before is asked when this one's `skein` cannot run, or is from before it could do this.
+    """
+    import json
+    import subprocess
+
+    head, _, body = got.partition(b"\r\n\r\n")
+    try:
+        to = json.loads(body)["to"]
+        assert isinstance(to, str) and "\0" not in to
+    except (ValueError, KeyError, TypeError, AssertionError):
+        to = ""
+    env = dict(os.environ, SKEIN_LISTEN_INHERITED_ONLY="1")
+    for link in ("current", "previous"):
+        try:
+            said = subprocess.run(
+                [os.path.join(skein_dir, link, "skein"), "roll-for-owner", to],
+                input=head, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=5,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if said == b"no":
+            return None
+        if said in (b"back", b"forward"):
+            return "200 OK", {"rolled": said.decode()}
+        if said == b"nothing":
+            return "409 Conflict", {"error": "Not rolled: there is no other build to go to."}
+        if said == b"moved":
+            return "409 Conflict", {
+                "error": "Not rolled: the builds changed after this page read them, so nothing was done."
+            }
+    return "500 Internal Server Error", {"error": "Not rolled: the skein command of neither build could do it."}
+
+
+def stopped_answer(skein_dir: str, got: bytes, owners: dict, state: dict) -> bytes:
+    """The whole answer to one request while no build answers: `owners` to the owner's. A roll that was
+    made is a reload."""
     import json
 
-    target = (head.split(b" ", 2) + [b"", b""])[1]
-    if target.startswith(b"/api/"):
+    head = got.split(b"\r\n\r\n", 1)[0]
+    method, target = (head.split(b" ", 2) + [b"", b""])[:2]
+    status = "503 Service Unavailable"
+    if method == b"POST" and target == b"/api/update/rollback" and owners.get("roll"):
+        kind = "application/json"
+        status, said = roll(skein_dir, got) or (status, {"error": STOPPED, "stopped": True})
+        state["reload"] = state["reload"] or "rolled" in said
+        body = json.dumps(said).encode()
+    elif target.startswith(b"/api/"):
         kind = "application/json"
         said = owners if is_owners(skein_dir, head) else {"error": STOPPED, "stopped": True}
         body = json.dumps(said).encode()
     else:
         kind, body = "text/html; charset=utf-8", STOPPED_PAGE.encode()
     return (
-        f"HTTP/1.1 503 Service Unavailable\r\nContent-Type: {kind}\r\n"
+        f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n"
         f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
         "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; "
         "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
@@ -922,11 +1029,11 @@ def serve_stopped(door: socket.socket, skein_dir: str, owners: dict, state: dict
                 try:
                     more = conn.recv(4096)
                     got += more
-                    if more and b"\r\n\r\n" not in got and len(got) < 65536:
+                    if more and not whole(got) and len(got) < 65536:
                         held[conn] = (until, got)
                         continue
                     # Smaller than a socket's send buffer, so this does not wait for the caller.
-                    conn.sendall(stopped_answer(skein_dir, got.split(b"\r\n\r\n", 1)[0], owners))
+                    conn.sendall(stopped_answer(skein_dir, got, owners, state))
                 except OSError:
                     pass
                 conn.close()

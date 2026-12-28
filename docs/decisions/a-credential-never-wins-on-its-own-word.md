@@ -2,7 +2,9 @@
 
 **Decision.** No credential is chosen on freshness it asserts about itself. The fleet's agent login
 flows down into boxes, and a box's login reaches the fleet only to heal a fleet login that is
-missing or no longer works. A box's GitHub tokens are scoped to its repo and short-lived, and git
+missing or no longer works, or when the box is deleted and its login is the newest there is, which the
+delete would otherwise lose
+([login-is-judged-by-its-last-refresh.md](login-is-judged-by-its-last-refresh.md)). A box's GitHub tokens are scoped to its repo and short-lived, and git
 and gh in a box reach GitHub directly, past the sandbox's credential-injecting proxy, so GitHub
 judges the box's own token. The agent's own login cannot be scoped, and that is stated rather than
 covered by a claim that does not hold.
@@ -20,7 +22,8 @@ account, because the sandbox's proxy terminates TLS and supplies its own.
 
 **Rules out.**
 
-- Comparing two logins by a field either file asserts.
+- Comparing two logins by a field either file asserts, to replace a fleet login that has not expired
+  while the box is there.
 - Routing a box's git or gh through the sandbox proxy for GitHub hosts.
 
 **Enforced at.** `fleet::heal_logins` and `src/fleet/login.rs`;

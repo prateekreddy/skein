@@ -40,8 +40,9 @@ pub const START: &[&str] = &[
 /// A box's session ended, and its containers stopped.
 pub const STOP: &[&str] = &[" ps -q --filter "];
 
-/// A box deleted: ended as a stop ends it, its containers removed and its files too.
-pub const DELETE: &[&str] = &["SKEIN_LEFT"];
+/// A box deleted: its login saved if it is the last that works, ended as a stop ends it, its
+/// containers removed and its files too.
+pub const DELETE: &[&str] = &["SKEIN_LOGIN_ROOT=", "SKEIN_LEFT"];
 
 /// A box's agent ended and opened again on its conversation.
 pub const REOPEN: &[&str] = &[

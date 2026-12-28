@@ -633,6 +633,33 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     gone
 }
 
+/// Save the login of `name` before it goes, when it is the last one that works
+/// ([`crate::fleet::keep_login_of`]). One that cannot be saved refuses the delete the first time, in
+/// words; asked again, the delete goes on without it.
+fn keep_login_or_say(name: &Name) -> Result<(), String> {
+    static SAID: std::sync::Mutex<Vec<Name>> = std::sync::Mutex::new(Vec::new());
+    let kept = crate::fleet::keep_login_of(name);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let before = said.iter().any(|n| n == name);
+    said.retain(|n| n != name);
+    match kept {
+        Err(why) if !before => {
+            said.push(name.clone());
+            Err(format!(
+                "skein could not save the Claude login in {name}, which may be the only one that \
+                 works: {}. Nothing was deleted. Delete {name} again to go on without it; you may \
+                 then have to sign in to Claude again",
+                why.trim().trim_end_matches('.')
+            ))
+        }
+        Err(_) => {
+            eprintln!("skein: deleting {name} though its Claude login could not be saved");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
 /// [`destroy_box`] up to the box being forgotten, for a caller holding [`crate::fleet::hold_start`]:
 /// the box's token, still to be revoked, and what is left of it that the person may want to know.
 fn destroy_box_inner(
@@ -641,6 +668,7 @@ fn destroy_box_inner(
     // **Nothing of the box is taken away before its teardown succeeds** (SKEIN-2064). A teardown can
     // be refused, and the box then goes on running and needs all it had.
     if let Some(rec) = shared_record(name) {
+        keep_login_or_say(name)?;
         // Same reasoning as stop_box, and this one REMOVES — `sbx rm -f <box>` aimed at a sandbox
         // that shares the box's name would destroy someone else's work, which is why there is no
         // longer a default that could. End its processes, then the tree: the checkout lives in the

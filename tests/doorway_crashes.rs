@@ -156,6 +156,44 @@ impl Door {
         }
     }
 
+    /// Keep a build from before this one beside it, one that does not break when this one does.
+    fn keep_the_build_before(&self) {
+        let dot = self.home.join("fleet/.skein");
+        let build = dot.join("releases/before");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("build"), "before0\n").unwrap();
+        let server = build.join("skein-server");
+        common::write_executable(&server, &SERVER.replace("/broken", "/never"));
+        let file = fs::File::options().write(true).open(&server).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_skein"), build.join("skein")).unwrap();
+        std::os::unix::fs::symlink("releases/before", dot.join("previous")).unwrap();
+    }
+
+    fn current(&self) -> PathBuf {
+        fs::read_link(self.home.join("fleet/.skein/current")).unwrap()
+    }
+
+    /// Press Roll back to `to`, with `headers`: the status and the answer. The body comes after its
+    /// headers, as a browser may send it.
+    fn press(&self, headers: &str, to: &str) -> (String, serde_json::Value) {
+        let body = serde_json::json!({ "to": to }).to_string();
+        let mut s = self.connect().unwrap();
+        let n = body.len();
+        write!(
+            s,
+            "POST /api/update/rollback HTTP/1.0\r\n{headers}Content-Length: {n}\r\n\r\n"
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        s.write_all(body.as_bytes()).unwrap();
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+        (head[9..12].into(), serde_json::from_str(body).unwrap())
+    }
+
     /// `None` until the doorway has its port.
     fn connect(&self) -> Option<TcpStream> {
         let s = TcpStream::connect(("127.0.0.1", self.port.port)).ok()?;
@@ -280,6 +318,10 @@ fn a_server_that_keeps_crashing_is_said_and_tried_until_it_works() {
     assert!(told["log"].as_str().unwrap().ends_with("server.log"));
     let said = door.said();
     assert!(said.trim_end().ends_with(command), "{said}");
+    assert!(
+        told["roll"].is_null(),
+        "an earlier build, and there is none: {told}"
+    );
     let (_, stranger) = door.ask("").unwrap();
     assert_eq!(stranger.as_object().unwrap().len(), 2, "{stranger}");
     assert_eq!(stranger["stopped"], true, "{stranger}");
@@ -288,6 +330,56 @@ fn a_server_that_keeps_crashing_is_said_and_tried_until_it_works() {
     door.until("the page after it", 3, || door.stopped());
     fs::remove_file(door.broken()).unwrap();
     door.until("the server, by itself", 10, || door.serving().is_some());
+}
+
+/// **The build before one that keeps crashing is offered to the owner, and the press does what Roll back
+/// does** (SKEIN-2181): the links change places, it is recorded as a person's, and that build serves.
+/// Should it crash too, the way back is forward.
+///
+/// What would make it fail: the build before not named; a press taken from somebody without the
+/// token, or with the cookie alone, which a browser sends for any page; one for a build the page no
+/// longer shows; the links moved with no reload; or the newer build called the earlier one.
+#[test]
+fn a_build_that_keeps_crashing_is_left_for_the_one_before_it() {
+    let door = Door::open("skein-crash-roll-it", &[]);
+    door.keep_the_build_before();
+    fs::write(door.broken(), "").unwrap();
+    door.crash();
+    door.until("the owner told", 20, || door.stopped());
+    let (_, told) = door.owner().unwrap();
+    assert_eq!(
+        told["roll"],
+        serde_json::json!({ "to": "before", "build": "before0", "forward": false })
+    );
+    let owner = format!("Authorization: Bearer {TOKEN}\r\n");
+    for (who, headers, to, status) in [
+        ("nobody", "", "before", "503"),
+        (
+            "a cookie alone",
+            &*format!("Cookie: skein_api={TOKEN}\r\n"),
+            "before",
+            "503",
+        ),
+        ("another build", &*owner, "gone", "409"),
+    ] {
+        let (got, said) = door.press(headers, to);
+        assert_eq!(got, status, "{who}: {said}");
+        assert_eq!(door.current(), PathBuf::from("releases/one"), "{who}");
+    }
+    assert_eq!(door.press(&owner, "before").0, "200", "{}", door.said());
+    door.until("the build before", 10, || door.serving().is_some());
+    assert_eq!(door.current(), PathBuf::from("releases/before"));
+    let record = fs::read_to_string(door.home.join("fleet/.skein/release-state")).unwrap();
+    assert_eq!(record, "state=rolled-back-by-person\n");
+
+    for _ in 0..3 {
+        door.until("a server to end", 10, || door.serving().is_some());
+        door.crash();
+    }
+    door.until("the owner told again", 10, || door.stopped());
+    let (_, told) = door.owner().unwrap();
+    assert_eq!(told["roll"]["to"], "one", "{told}");
+    assert_eq!(told["roll"]["forward"], true, "{told}");
 }
 
 /// **A reload ends the page at once**, however long until the next try.

@@ -32,6 +32,15 @@ part. Which boxes there are comes from skein's records, not from the directories
 `~/.claude.json` does (`oauthAccount`), but skein moves the login without that file, so it can name
 the account the box had before.
 
+**A box being deleted gives its login up when it is the last of the newest.** The working copy can be
+the one in the box that goes, and nothing is left to heal from once it has. So before a delete takes
+anything away, the box's login is saved as the fleet's own if it refreshed later than the fleet's and
+every other box's, by the same order. An older one never replaces a newer one, and nothing is saved
+while another box holds one as good. One that cannot be saved refuses the delete once, in words, and
+the delete asked for again goes on. This is the one exception to a box's login never replacing a
+fleet's that has not expired ([a-credential-never-wins-on-its-own-word.md](a-credential-never-wins-on-its-own-word.md)),
+agreed by the owner on 2026-12-28 (SKEIN-2182).
+
 **How to check a fleet without moving a token.** Compare an 8-character prefix of the sha256 of
 `claudeAiOauth.refreshToken` across the copies. More than one distinct prefix means boxes are
 orphaned, whatever the banner says. Hash that one field, never the whole file: the file also holds
@@ -52,6 +61,8 @@ hash reads a healthy fleet as orphaned.
 - `src/fleet/login.rs` — `the_two_elections_agree_on_which_login_is_best`, which asserts that
   they agree rather than what they answer.
 
+- `src/fleet/login.rs` — `keep_login_of`, a deleted box's login, by `state::login::last_of`, and
+  the test `deleting_the_last_box_with_the_login_that_works_keeps_it`.
 - `src/fleet/login.rs` — `EXPIRY_LIMIT_MS`, `login_boxes`, and the tests
   `an_expiry_no_real_token_has_wins_nothing` and `a_visiting_box_takes_no_part_in_the_fleets_login`.
 - `src/fleet/login.rs` — `login_state`, reporting's judgement: a copy whose refresh token has
