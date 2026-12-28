@@ -230,6 +230,10 @@ push is the GitHub identity it uses, set up under Settings → GitHub identities
 with **New box** on the repo's page, or ⌘K → "New box…" and the repo; it is named
 `<repo>-<two words>`, such as `app-quiet-otter`.
 
+A repo is called by the last part of its address. To give it another name in skein, as a second repo
+with the same name on GitHub needs, type it under **Name in skein** in Add a repo, or pass
+`--id <name>` to `skein add`.
+
 Removing a repo deletes its boxes and leaves its files: its mirror, memory, shared files and rules.
 Add the same repo again and it finds them. Another repo whose address ends in the same name is
 refused, as it is while the first one is still here, and the refusal gives the command that adds it

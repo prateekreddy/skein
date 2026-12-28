@@ -18,6 +18,11 @@
 // Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
 // its body and calls `showTracking` when it is chosen. Its own styles are added here.
 const TRK = { status: null, error: "", adding: false, blank: null, ask: null, said: {}, busy: "" };
+// What is kept of a card over a reload (typed.js), by its connection; "" is the blank one's. Never
+// its token.
+const TRK_KEPT = ["label", "gateway_url"];
+const trkKept = (field, id) => `tracking/${field}${id ? `/${id}` : ""}`;
+if (TRK_KEPT.some(f => FORM_WORDS.has(trkKept(f, "")))) { TRK.adding = true; TRK.blank = { id: "" }; }
 // Moved by each read as it starts and by each write as it is answered: a read answered after either
 // is older than what is on the page, and is dropped.
 let trkTicket = 0;
@@ -53,11 +58,11 @@ function trkCardHtml(c) {
   const id = c.id;
   const busy = TRK.busy === id;
   const ask = TRK.ask && TRK.ask.id === id ? TRK.ask.kind : "";
-  const said = TRK.said[id];
+  const said = TRK.said[id] || (TRK_KEPT.some(f => twUnsaved(trkKept(f, id), c[f])) ? { text: NOT_SAVED_YET, tone: "" } : null);
   return `<div class="idcred" data-conn="${esc(id)}" data-subject="${esc(id)}">`
-    + `<div class="idcl"><input type="text" data-field="label" value="${esc(c.label)}" placeholder="name this backlog" spellcheck="false" aria-label="Its name">`
+    + `<div class="idcl"><input type="text" data-field="label" data-keep="tracking/label" value="${esc(c.label)}" placeholder="name this backlog" spellcheck="false" aria-label="Its name">`
     + `<span class="idstate ${k.tone}" data-state>${esc(k.state)}</span><span class="dim mono">${esc(id)}</span></div>`
-    + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" value="${esc(c.gateway_url)}" placeholder="https://plane.example.com" spellcheck="false"></label>`
+    + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" data-keep="tracking/gateway_url" data-keep-address value="${esc(c.gateway_url)}" placeholder="https://plane.example.com" spellcheck="false"></label>`
     + `<label>Plane personal token<input type="password" data-field="token" placeholder="${esc(k.tokenHint)}" autocomplete="off" spellcheck="false"></label></div>`
     + `<span class="idsays">Used once per box, here on this machine, to mint that box its own token. No box is given this one.</span>`
     + `<div class="idacts"><span class="idsays" data-used>${esc(k.used)}</span><span class="pgrow"></span>`
@@ -78,8 +83,8 @@ const trkConn = id => ((TRK.status && TRK.status.connections) || []).find(c => c
 function trkNewHtml() {
   const said = TRK.said[""];
   return `<div class="idcred" data-conn="" data-subject="">`
-    + `<div class="idcl"><input type="text" data-field="label" placeholder="name this backlog" spellcheck="false" aria-label="Its name"><span class="idstate dim">new</span></div>`
-    + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" placeholder="https://plane.example.com" spellcheck="false"></label>`
+    + `<div class="idcl"><input type="text" data-field="label" data-keep="tracking/label" placeholder="name this backlog" spellcheck="false" aria-label="Its name"><span class="idstate dim">new</span></div>`
+    + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" data-keep="tracking/gateway_url" data-keep-address placeholder="https://plane.example.com" spellcheck="false"></label>`
     + `<label>Plane personal token<input type="password" data-field="token" placeholder="plane_api_…" autocomplete="off" spellcheck="false"></label></div>`
     + `<span class="idsays">Saved once it has a gateway URL. The token is made in Plane, under your avatar → Settings → Personal access tokens.</span>`
     + `<div class="idacts"><span class="pgrow"></span><button type="button" class="btn" data-trk="cancel-new">Cancel</button></div>`
@@ -142,6 +147,13 @@ async function trkSaveCard(to, sent, settle) {
       const card = trkEl.querySelector('[data-conn=""]');
       if (card && saved) { card.dataset.conn = saved; card.dataset.subject = saved; }
     }
+    // What was sent is kept no longer; what was typed since is, as the connection's.
+    for (const f of TRK_KEPT) {
+      const words = FORM_WORDS.get(trkKept(f, id));
+      if (words === undefined) continue;
+      FORM_WORDS.delete(trkKept(f, id));
+      if (words.trim() !== sent[f].trim()) FORM_WORDS.set(trkKept(f, saved), words);
+    }
     settle(true);
     if (saved) TRK.said[saved] = { text: body.token ? "Saved, with its token." : "Saved.", tone: "ok" };
   } catch (e) {
@@ -164,7 +176,10 @@ async function trkDrop(id, kind) {
     TRK.status = s; trkTicket++; TRK.ask = null;
     const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
     if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
-    else TRK.said.top = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
+    else {
+      TRK.said.top = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
+      for (const f of TRK_KEPT) FORM_WORDS.delete(trkKept(f, id));
+    }
   } catch (e) {
     TRK.said[id] = { text: `${kind === "forget" ? "Not forgotten" : "Not removed"}: ${e.message}`, tone: "bad" };
   }
@@ -201,7 +216,7 @@ if (trkEl) {
     if (!b) return;
     const id = b.closest("[data-conn]")?.dataset.conn || "";
     const act = b.dataset.trk;
-    if (act === "cancel-new") { TRK.adding = false; delete TRK.said[""]; drawTracking(); }
+    if (act === "cancel-new") { TRK.adding = false; for (const f of TRK_KEPT) FORM_WORDS.delete(trkKept(f, "")); delete TRK.said[""]; drawTracking(); }
     else if (act === "cancel") { TRK.ask = null; drawTracking(); }
     else if (act === "forget" || act === "remove") {
       TRK.ask = { id, kind: act, typed: "" }; delete TRK.said[id]; drawTracking();

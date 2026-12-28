@@ -52,7 +52,7 @@ function fsControl(r) {
     return `<button type="button" class="sw${r.value ? " on" : ""}" role="switch" aria-checked="${r.value}" data-fs="${r.key}" aria-label="${esc(r.label)}"><span></span></button>`;
   }
   const num = r.kind === "days" ? ` inputmode="numeric"` : "";
-  return `<input type="text" data-fs="${r.key}" value="${esc(r.value)}" placeholder="${esc(r.placeholder || "")}" spellcheck="false" autocomplete="off" aria-label="${esc(r.label)}"${num}>`;
+  return `<input type="text" data-fs="${r.key}" data-keep="settings/${r.key}" value="${esc(r.value)}" placeholder="${esc(r.placeholder || "")}" spellcheck="false" autocomplete="off" aria-label="${esc(r.label)}"${num}>`;
 }
 function fsSaidHtml(key) {
   const s = FS.said[key];
@@ -89,6 +89,10 @@ function drawFleetSet() {
     + `<span class="bswhen">Measured inside it, now.</span></div><div class="bsv"><span class="mono" id="fshas">${esc(size)}</span></div></div></div>`;
   const { groups, rows } = fleetSizeSaid(FS.plan, FLEETSET_GROUPS, fleetSetRows(FS.settings));
   const host = fleetHostLine(FS.plan);
+  // Words from before a reload, put back in a field of a page that otherwise saves as it goes.
+  for (const r of rows) {
+    if (!FS.said[r.key] && twUnsaved(`settings/${r.key}`, String(r.value))) FS.said[r.key] = { text: NOT_SAVED_YET, tone: "" };
+  }
   for (const g of groups) {
     const sub = g.key === "machine" ? fleetMachineSub(FS.machine) : g.sub;
     html += `<div class="bshead" data-group="${g.key}"><h2>${esc(g.title)}</h2>${sub ? `<span class="dim">${esc(sub)}</span>` : ""}</div><div class="bsrows">`;
@@ -133,6 +137,9 @@ function fsSave(key, raw, field) {
     try {
       FS.settings = await ask("/api/settings", { method: "POST", json: w.body });
       settle(true);
+      // A read of the settings asked before this save is older than its answer.
+      fsTicket++; omTicket++;
+      if (FORM_WORDS.get(`settings/${key}`) === raw) FORM_WORDS.delete(`settings/${key}`);
     } catch (e) {
       fsSays(key, `Not saved: ${e.message}`, "bad");
       if (e.status && key === "holds_repos") fsShowHeld(fleetHeldRepos(e.answer));

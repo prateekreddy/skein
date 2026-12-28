@@ -26,7 +26,7 @@ const OM = {
   freshFor: 30, protocol: null,
   peersRead: false,  // whether they were ever read: the first reading makes no machine new
   // `offered` is the line made here; `said` is the join's, `offerSaid` the line's.
-  pair: { offered: null, offerSaid: "", offerTone: "", said: "", tone: "", busy: false, ssh: false },
+  pair: { offered: null, offerSaid: "", offerTone: "", said: "", tone: "", busy: false, ssh: FORM_WORDS.has("machines/ssh") },
   forget: { id: "", busy: false, said: "", tone: "", tunnel: null }, // Forget on a paired machine's line; `tunnel` is fleetForgetTunnel's
 };
 let omTicket = 0;
@@ -156,7 +156,7 @@ function omLineHtml() {
     html += `<select id="omaddr" aria-label="The address in the line">`
       + l.addresses.map(r => `<option value="${esc(r.address)}"${r.address === at ? " selected" : ""}>${esc(`${r.address}, ${r.label}`)}</option>`).join("") + `</select> `;
   } else if (!l.addresses.length) {
-    html += `<input id="omaddr" value="${esc(at)}" placeholder="192.168.1.20" spellcheck="false" autocomplete="off" aria-label="This computer's address, as your other machines reach it"> `;
+    html += `<input id="omaddr" data-keep="machines/address" value="${esc(at)}" placeholder="192.168.1.20" spellcheck="false" autocomplete="off" aria-label="This computer's address, as your other machines reach it"> `;
   }
   html += `<button type="button" class="btn" id="omnew"${P.busy ? " disabled" : ""}>${made ? "Make a new line" : "Make a line"}</button></div>`;
   if (!l.addresses.length) html += `<div class="bshint dim">This computer's address, as your other machines reach it. skein cannot see it from in here.</div>`;
@@ -171,7 +171,7 @@ function omJoinHtml() {
     + `<div class="omjoin"><input id="omjoinline" placeholder="skein-pair://…" aria-label="The other machine's line" spellcheck="false" autocomplete="off">`
     + `<button type="button" class="btn" id="omjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`;
   html += `<div class="bshint"><button type="button" class="btn quiet" id="omsshopen" aria-expanded="${P.ssh}">This machine reaches it through SSH</button></div>`;
-  if (P.ssh) html += `<div class="omjoin"><input id="omssh" placeholder="ssh://user@host" aria-label="The other machine's SSH destination" spellcheck="false" autocomplete="off"></div>`
+  if (P.ssh) html += `<div class="omjoin"><input id="omssh" data-keep="machines/ssh" data-keep-address placeholder="ssh://user@host" aria-label="The other machine's SSH destination" spellcheck="false" autocomplete="off"></div>`
     + `<div class="bshint dim">Used in place of the address in the line. The switch still has to be on there.</div>`;
   return html + fsJoinTunnelHtml()
     + `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid" aria-live="polite">${esc(P.said)}</div></div>`;
@@ -294,6 +294,7 @@ async function fsPair(again = null) {
       P.said = `Paired with ${peer.name || "the other machine"}.`; P.tone = "ok";
       const now = document.getElementById("omjoinline");
       if (now && now.value.trim() === body.line) now.value = "";
+      FORM_WORDS.delete("machines/ssh");
       const v = await readJson("/api/machine/peers").catch(() => null);
       if (v) fsTakePeers(v);
     }
@@ -487,7 +488,7 @@ if (omEl) {
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
     if (e.target.closest("#omswitch")) { omTurn(!(OM.letin && OM.letin.on)); return; }
     if (e.target.closest("#omnew")) { omOffer((document.getElementById("omaddr") || {}).value || (OM.letin || {}).address || ""); return; }
-    if (e.target.closest("#omsshopen")) { OM.pair.ssh = !OM.pair.ssh; drawMachines(); return; }
+    if (e.target.closest("#omsshopen")) { OM.pair.ssh = !OM.pair.ssh; if (!OM.pair.ssh) FORM_WORDS.delete("machines/ssh"); drawMachines(); return; }
     if (e.target.closest("#omjoingo")) { fsPair(); return; }
     const forget = e.target.closest("button[data-fsforget]");
     if (forget) { Object.assign(OM.forget, { id: forget.dataset.fsforget, said: "", tone: "" }); drawMachines(); return; }

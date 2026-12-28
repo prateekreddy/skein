@@ -14,8 +14,29 @@ const rulesRead = new Map();   // box -> the last answer, for the tab's count
 const rulesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "rules";
 // What the tab is doing for the box on screen: `mode` is "", "add", "edit" (of `id`), "retract"
 // (of `id`) or "merge" (of `picked`); `draft` the text being written.
-const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, unread: "", busy: false, past: false, q: "" });
+const rulesFresh = box => ({ box, mode: "", id: "", picked: new Set(), draft: "", scope: "box", said: null, unread: "", busy: false, past: false, q: "", putBack: false });
 let RL = rulesFresh("");
+// The rule being written, kept over a reload (typed.js) until it is sent or cancelled: `at` is whose
+// rules it is among, `S` the form's state, here or on the Memory page. Nothing is stored over what is
+// kept until that was put back (`S.putBack`).
+function rulesKeep(at, S) {
+  if (!S.putBack) return;
+  if (["add", "edit", "merge"].includes(S.mode) && S.draft.trim()) {
+    FORM_WORDS.set(at, { mode: S.mode, id: S.id, draft: S.draft, scope: S.scope, picked: [...(S.picked || [])] });
+  } else FORM_WORDS.delete(at);
+}
+// Puts it back in `S`, over the rules `active` now. One that would change a rule no longer there has
+// nowhere to go.
+function rulesPutBack(at, S, active) {
+  const kept = !S.putBack && !S.mode && FORM_WORDS.get(at);
+  S.putBack = true;
+  if (!kept) return;
+  const there = new Set(active.map(r => r.id));
+  if (kept.mode === "edit" && !there.has(kept.id)) { FORM_WORDS.delete(at); return; }
+  Object.assign(S, { mode: kept.mode, id: kept.id, draft: kept.draft, scope: kept.scope });
+  if (S.picked) S.picked = new Set(kept.picked.filter(id => there.has(id)));
+}
+const rulesAt = box => `rule/box/${box}`;
 
 // Reads the box's rules. The last ones read stay when it fails, for `showRules` to draw under why.
 async function loadRules(name) {
@@ -34,6 +55,7 @@ async function showRules(name) {
   const failed = await loadRules(name);
   if (!rulesShown(name)) return;
   RL.unread = failed || "";
+  if (rulesRead.has(name)) rulesPutBack(rulesAt(name), RL, rulesLists(rulesRead.get(name)).active);
   if (failed && !rulesRead.has(name)) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
   renderRules();
 }
@@ -48,6 +70,7 @@ async function sendRuleChange(body) {
   try {
     after = await ask(`/api/boxes/${encodeURIComponent(name)}/rules`, { method: "POST", json: body, line: 300 });
   } catch (e) { err = e.message; }
+  if (after) FORM_WORDS.delete(rulesAt(name));
   if (RL.box !== name) return;
   RL.busy = false;
   if (after) {
@@ -101,6 +124,7 @@ function rulesProblem() {
 // The form's text is kept as it is typed and the pane is not redrawn under the caret: only the
 // submit button and the problem line under it are.
 function rulesFormState() {
+  rulesKeep(rulesAt(RL.box), RL);
   const go = document.getElementById("rulego");
   if (go) go.disabled = RL.busy || !rulesSubmit();
   const p = document.getElementById("ruleproblem");
@@ -177,6 +201,7 @@ function rulesPastHtml(past) {
 function renderRules() {
   const r = rulesRead.get(RL.box);
   if (!r || !rulesShown(RL.box)) return;
+  rulesKeep(rulesAt(RL.box), RL);
   const box = boxNamed(RL.box);
   const { active, past, asks } = rulesLists(r, (box && box.repo) || "");
   const shown = rulesMatch(active, RL.q);

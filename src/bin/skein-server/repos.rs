@@ -201,6 +201,7 @@ pub(super) struct AddRepoReq {
     /// no token, credential or identity: such a repo has no GitHub side for one to act on.
     #[serde(default)]
     local: Option<AddLocalReq>,
+    /// What to call it in skein; empty is the last part of its address.
     #[serde(default)]
     id: String,
     /// **Read only so that it can be refused** (SKEIN-535). Kept on the struct rather than deleted
@@ -650,6 +651,10 @@ pub(super) struct CreateGithubRepoReq {
     #[serde(default)]
     owner: String,
     name: String,
+    /// What the add is to call it in skein, sent so that a name that is taken is refused before the
+    /// repository is made; empty is its own name.
+    #[serde(default)]
+    id: String,
     #[serde(default)]
     private: bool,
 }
@@ -665,7 +670,14 @@ pub(super) async fn api_create_github_repo(
         return Err(bad(why));
     }
     answered(bad, move || {
-        skein::gitgate::create_repo(r.identity.trim(), &r.owner, r.name.trim(), r.private)
+        let called = Some(r.id.trim()).filter(|id| !id.is_empty());
+        skein::gitgate::create_repo(
+            r.identity.trim(),
+            &r.owner,
+            r.name.trim(),
+            called,
+            r.private,
+        )
     })
     .await
 }
