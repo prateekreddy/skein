@@ -432,6 +432,16 @@ A VM stays up for months and its image is of the day it was built, so holes are 
   left out. A release built with a newer `Snapshot=` brings the fixed one, `skein-fleet update` boots
   it, and the page says when there is such a release (`src/update/released.rs`).
 
+  Once a week `.github/workflows/kernel.yml` runs `kernel-check.sh`, which compares the kernel of
+  `Snapshot=` with the newest in Debian's `trixie` and `trixie-security`. When it is behind the run
+  fails, which GitHub mails, and its one line says which `Snapshot=` and `SourceDateEpoch=` to set.
+  Setting them and releasing are a person's. An archive that cannot be reached is a warning on a
+  passing run. By hand, for this snapshot or another:
+
+  ```sh
+  image/kernel-check.sh [SNAPSHOT]    # needs debian-archive-keyring; not root
+  ```
+
 An image fetched for every fix would restart the VM, and end what runs in the boxes, each time Debian
 fixes a library.
 
@@ -499,7 +509,8 @@ incus exec <instance> -- sh -s < image/probe.sh
 ## Not yet here
 
 - The rest of the image pipeline the design (SKEIN-1993) asks for: syft, grype and cosign over
-  the outputs, and a rebuild by itself when Debian fixes the kernel ("Security updates").
+  the outputs, and a rebuild by itself when Debian fixes the kernel (today a weekly check says that
+  one is due: "Security updates").
 - dm-verity over the root (see above for what it takes).
 - A boot under Apple's hypervisor. `krunboot.yml` boots the image under KVM on GitHub's x86_64
   runner (SKEIN-1999); the arm64 image has not been booted, since GitHub's arm64 runners have no
