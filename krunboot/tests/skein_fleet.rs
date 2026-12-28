@@ -943,6 +943,59 @@ fn later_updates_fetch_from_the_address_that_was_given_last() {
     asks("http://127.0.0.1:8765/install");
 }
 
+/// **A rollback brings back the address its release came from** (SKEIN-2197), and a rollback of that one
+/// the other's, so a plain update after leaving a test version does not fetch it again. That holds for
+/// an update that was cut short too. A release with no address noted leaves the setting as it is.
+///
+/// What would make it fail: the address left as the last update gave it; or emptied where none is noted.
+#[test]
+fn a_rollback_brings_back_the_address_its_release_came_from() {
+    let r = Rig::installed("addressback", "1");
+    let test = "http://127.0.0.1:8765/test";
+    let ordinary = "http://127.0.0.1:8765";
+    let saved = |url: &str, when: &str| {
+        let line = format!(": \"${{SKEIN_FLEET_RELEASE_URL:={url}}}\"");
+        let settings = r.settings();
+        assert!(settings.lines().any(|l| l == line), "{when}: {settings}");
+    };
+    let done = |args: &[&str]| {
+        let (out, said) = r.run(args);
+        assert!(out.status.success(), "{args:?}: {said}");
+        said
+    };
+    // Another address for the same release is that release's from then on.
+    done(&["update", "--release-url", ordinary]);
+    r.serve("2");
+    done(&["update", "--release-url", test]);
+    saved(test, "on the test version");
+    done(&["rollback"]);
+    saved(ordinary, "back on the first");
+    done(&["rollback"]);
+    saved(test, "forward again");
+    done(&["rollback"]);
+    let said = done(&["update"]);
+    assert!(
+        said.contains(&format!("{ordinary}/SHA256SUMS")),
+        "a plain update: {said}"
+    );
+
+    // On 2 from the ordinary address now, and an update to 3 that stops before it has started it.
+    r.serve("3");
+    let systemctl = fs::read_to_string(r.top.join("bin/systemctl")).unwrap();
+    r.script("bin/systemctl", "kill -9 $PPID; exit 1");
+    let (out, said) = r.run(&["update", "--release-url", test]);
+    assert!(!out.status.success(), "{said}");
+    saved(test, "cut short");
+    fs::write(r.top.join("bin/systemctl"), systemctl).unwrap();
+    done(&["rollback"]);
+    saved(ordinary, "the update that was cut short is undone");
+
+    done(&["update", "--release-url", test]);
+    fs::remove_file(r.data().join("releases/2/.from")).unwrap();
+    done(&["rollback"]);
+    saved(test, "none noted");
+}
+
 /// **An update to the release in use downloads only the list of hashes** (SKEIN-2112), and stops
 /// nothing; one to a release that is kept, after a rollback, goes to it without downloading it either.
 /// A release whose files are not as they were unpacked is fetched again and replaced, by an update and
