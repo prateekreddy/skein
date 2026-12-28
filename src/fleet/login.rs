@@ -1879,14 +1879,14 @@ mod tests {
         );
         // What the fleet has, the box deleted, another box; and whose login the fleet has after it.
         for (case, fleet_has, going, other, want) in [
-            ("the newer one", &older, &newer, None, "sk-newer"),
-            ("an older one", &newer, &older, None, "sk-newer"),
+            ("the newer one", &older, &newer, None, "skein-test-sk-newer"),
+            ("an older one", &newer, &older, None, "skein-test-sk-newer"),
             (
                 "one another box has",
                 &older,
                 &newer,
                 Some(&newer),
-                "sk-older",
+                "skein-test-sk-older",
             ),
         ] {
             let (volume, home) = (tempdir(), tempdir());

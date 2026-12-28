@@ -382,6 +382,29 @@ fn a_build_that_keeps_crashing_is_left_for_the_one_before_it() {
     assert_eq!(told["roll"]["forward"], true, "{told}");
 }
 
+/// **Whoever asked before the page's time was up is answered**, though the rest of what they send comes
+/// after it: it may be a press of Roll back (SKEIN-2181).
+///
+/// What would make it fail: the connections held when the time is up closed with no answer.
+#[test]
+fn a_request_under_way_when_the_page_ends_is_answered() {
+    let door = Door::open(
+        "skein-crash-late-it",
+        &[("SKEIN_DOORWAY_TRY_AGAIN_SECONDS", "3")],
+    );
+    fs::write(door.broken(), "").unwrap();
+    door.crash();
+    door.until("the owner told", 20, || door.stopped());
+    std::thread::sleep(Duration::from_millis(1800));
+    let mut s = door.connect().unwrap();
+    write!(s, "GET /api/fleet/owner HTTP/1.0\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    write!(s, "\r\n").unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    assert!(raw.starts_with("HTTP/1.1 503"), "no answer: {raw:?}");
+}
+
 /// **A reload ends the page at once**, however long until the next try.
 ///
 /// What would make it fail: the page waiting out the time between two tries.
