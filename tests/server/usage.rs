@@ -310,9 +310,12 @@ fn a_usage_reading_is_re_read_when_the_hour_is_up_and_when_the_caller_asks() {
         "?refresh=1 did not re-read the fleet, so the pane's Refresh button does nothing: {asked}"
     );
     assert_eq!(asked["totals"]["tokens"], USAGE_TOKENS_3);
+    let days = asked["cells"].as_array().unwrap().iter();
+    let months: std::collections::BTreeSet<_> =
+        days.map(|c| &c["day"].as_str().unwrap()[..7]).collect();
     assert_eq!(
-        asked["months"].as_array().map(|a| a.len()),
-        Some(2),
+        months.len(),
+        2,
         "the third transcript is in a different month from the other two, so a re-read that \
          found it must report two months: {asked}"
     );

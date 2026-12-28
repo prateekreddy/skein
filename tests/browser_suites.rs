@@ -161,8 +161,8 @@ const BROWSER_SUITES: &[&str] = &[
     // (SKEIN-2126).
     "next-leftrunning",
     // Settings → Cost at /next: one chosen day, week, month or all time asked of `/api/usage` and
-    // every figure drawn from that answer, the owner's own week, the chart and the days as the
-    // picker, a late answer for an old choice not drawn, Refresh, and a failed answer said
+    // the table by repo and box drawn from that answer, the owner's own week, a late answer for an
+    // old choice not drawn, Refresh, and a failed answer said
     // (SKEIN-1623); and, in a second browser against the real server's reading of the fixture's
     // transcripts, Refresh reading again on every press, skein's own call by its call site, the
     // age of a stored reading, and no figure before a first read (SKEIN-837, SKEIN-847).

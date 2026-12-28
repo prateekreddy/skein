@@ -48,10 +48,8 @@
 //! 10.9 MB of per-request rows first. They are two files for that reason and no other.
 //!
 //! **The 20 kB is from before [`UsageReport::cells`]** (SKEIN-1622), which put one cell per day,
-//! box and model into the report so that any period can be summed from it, and since SKEIN-838 one
-//! per session too. That grows with the fleet's days × sessions × models rather than staying a few
-//! hundred rows — the host's digests on 2026-12-14 held 653 sessions in 1,374 such combinations —
-//! and the page-load figure has not been measured again since.
+//! box and model into the report so that any period can be summed from it. That grows with the fleet's
+//! days × boxes × models, and the page-load figure has not been measured again since.
 //!
 //! # The record shape, established from the data rather than from the field names
 //!
@@ -371,96 +369,6 @@ pub struct UnpricedModel {
     pub records: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct BoxRow {
-    #[serde(rename = "box")]
-    pub name: String,
-    pub cost: f64,
-    pub tokens: u64,
-    /// Distinct days on which this box made a call.
-    pub days: u64,
-    pub first: String,
-    pub last: String,
-    /// Cost per model, for the models this box used.
-    pub models: BTreeMap<String, f64>,
-    /// How this box's spend is spread across its sessions (SKEIN-838).
-    #[serde(default)]
-    pub sessions: SessionStats,
-}
-
-/// How spend is spread across sessions: the one shape a total hides (SKEIN-838).
-///
-/// A session is one conversation with its subagents, [`session_key`]. Its cost is its turns' cost
-/// inside the report's period, priced models only, as [`Totals::cost`] is. The quantiles are of
-/// those per-session costs: `median` is the middle one, or the mean of the middle two for an even
-/// count; `p90` is the nearest rank, the cost at position ⌈0.9 × count⌉ in ascending order; and
-/// `top_share` is the costliest session's share of the sum, from 0 to 1.
-///
-/// Every figure is `None` when there is no session to describe, and `top_share` is `None` too when
-/// the sessions cost nothing between them, since a share of nothing is not a number.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct SessionStats {
-    pub count: u64,
-    pub median: Option<f64>,
-    pub mean: Option<f64>,
-    pub p90: Option<f64>,
-    pub top_share: Option<f64>,
-}
-
-impl SessionStats {
-    /// The distribution of `costs`, one per session, in any order.
-    pub fn of(mut costs: Vec<f64>) -> SessionStats {
-        let n = costs.len();
-        if n == 0 {
-            return SessionStats::default();
-        }
-        costs.sort_by(f64::total_cmp);
-        let sum: f64 = costs.iter().sum();
-        let median = if n % 2 == 1 {
-            costs[n / 2]
-        } else {
-            (costs[n / 2 - 1] + costs[n / 2]) / 2.0
-        };
-        // Nearest rank: the smallest cost at or below which at least 90% of the sessions fall.
-        let rank = (n * 9).div_ceil(10).max(1);
-        SessionStats {
-            count: n as u64,
-            median: Some(median),
-            mean: Some(sum / n as f64),
-            p90: Some(costs[rank - 1]),
-            top_share: (sum > 0.0).then(|| costs[n - 1] / sum),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MonthRow {
-    pub month: String,
-    pub cost: f64,
-    pub tokens: u64,
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DayRow {
-    pub day: String,
-    pub cost: f64,
-    pub by_box: BTreeMap<String, f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ModelRow {
-    pub model: String,
-    pub cost: f64,
-    pub tokens: u64,
-    /// False when this row's tokens are also in [`UsageReport::unpriced`] and its cost is therefore
-    /// zero because nothing knew the rate — not because the model was free.
-    pub priced: bool,
-}
-
 /// What the scan could not do, counted rather than swallowed.
 ///
 /// Every field here is a way the answer could be wrong, made visible. A reader that ignores them
@@ -511,29 +419,20 @@ pub struct UsageReport {
     pub bytes_read: u64,
     pub totals: Totals,
     pub unpriced: Vec<UnpricedModel>,
-    pub boxes: Vec<BoxRow>,
-    pub months: Vec<MonthRow>,
-    pub daily: Vec<DayRow>,
-    pub models: Vec<ModelRow>,
     pub notes: Notes,
-    /// How the period's spend is spread across every session in the fleet. Each box's own is on
-    /// its [`BoxRow`].
-    #[serde(default)]
-    pub sessions: SessionStats,
     /// The first UTC day every figure above is restricted to, `None` for no lower bound.
     #[serde(default)]
     pub from: Option<String>,
     /// The last UTC day, inclusive, `None` for no upper bound.
     #[serde(default)]
     pub to: Option<String>,
-    /// What every figure above is summed from: one cell per UTC day × box × session × model,
-    /// inside [`from`](Self::from)..=[`to`](Self::to). [`UsageReport::within`] re-derives the rest
+    /// What every figure above is summed from: one cell per UTC day × box × model, inside [`from`](Self::from)..=[`to`](Self::to). [`UsageReport::within`] re-derives the rest
     /// from these alone, so any period is a sum over them rather than a second reading.
     #[serde(default)]
     pub cells: Vec<Cell>,
 }
 
-/// One UTC day of one box's work in one session on one model (SKEIN-1622, SKEIN-838).
+/// One UTC day of one box's work on one model (SKEIN-1622).
 ///
 /// Counts, ids, names and a date; nothing here can hold text from a record.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -544,10 +443,6 @@ pub struct Cell {
     pub name: String,
     /// The repo the box belongs to, [`repo_of_box`]; `None` for a box no registered repo claims.
     pub repo: Option<String>,
-    /// The session, [`session_key`] as 16 hex digits: which cells are one session's, and nothing
-    /// more.
-    #[serde(default)]
-    pub session: String,
     pub model: String,
     /// Whether these turns paid the model's higher card, [`long_prompt`]. Always false for a
     /// model with one card; a Claude Haiku 5.5 day's turns over 100,000 prompt tokens are a cell
@@ -666,9 +561,6 @@ struct Turn {
     /// `YYYY-MM-DD`, UTC.
     day: Rc<str>,
     tokens: Tokens,
-    /// The session this turn was spent in, [`session_key`] of its transcript's path; 0 until the
-    /// caller that knows the path sets it.
-    session: u64,
 }
 
 impl Turn {
@@ -678,14 +570,8 @@ impl Turn {
     /// the last one written is the complete one. Deliberately a total order on a value rather than
     /// "whichever was read last": directory iteration order is not defined, and a rule that depends
     /// on it gives a different total on a different filesystem.
-    ///
-    /// Equal output is broken by the smaller [`Turn::session`], for the same reason: a request copied
-    /// into a second session's transcript (resuming one copies the records so far) is the same
-    /// request in two files, and which session it is filed under must not depend on read order. It
-    /// changes no token count, since the two copies are equal.
     fn supersedes(&self, other: &Turn) -> bool {
         self.tokens.output > other.tokens.output
-            || (self.tokens.output == other.tokens.output && self.session < other.session)
     }
 }
 
@@ -713,26 +599,6 @@ fn fnv1a(parts: [&str; 2]) -> u64 {
 /// partial has its own and nothing dedups at all (it read 2.07× the true token count when tried).
 fn dedup_key(message_id: &str, request_id: &str) -> u64 {
     fnv1a([message_id, request_id])
-}
-
-/// The session a transcript belongs to, hashed: the first path component under the project
-/// directory, `.jsonl` taken off.
-///
-/// That is `<session-uuid>` for both shapes in the module's tree — the conversation
-/// `<slug>/<session-uuid>.jsonl` and its subagents' `<slug>/<session-uuid>/subagents/agent-*.jsonl` —
-/// so a session's subagent spend is the session's. Read from the path rather than from a record's
-/// `sessionId` so that it needs nothing the digests do not already key on: on this box on
-/// 2026-12-14, all 252,829 assistant records carried a `sessionId` equal to that component.
-///
-/// Hashed rather than spelled: the report needs to tell sessions apart, not to
-/// name them. Never 0, which is a [`Turn`] not yet given one.
-fn session_key(projects: &Path, transcript: &Path) -> u64 {
-    let rel = transcript.strip_prefix(projects).unwrap_or(transcript);
-    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
-    let first = parts.next().unwrap_or_default();
-    let component = parts.next().unwrap_or(first);
-    let named: &str = component.strip_suffix(".jsonl").unwrap_or(&component);
-    fnv1a_bytes(FNV_OFFSET, named.as_bytes()).max(1)
 }
 
 fn num(v: Option<&serde_json::Value>) -> u64 {
@@ -811,7 +677,6 @@ fn parse_line(line: &str, notes: &mut Notes) -> Option<Turn> {
         model: model.into(),
         day: day.into(),
         tokens,
-        session: 0,
     })
 }
 
@@ -1204,7 +1069,8 @@ const CACHE_VERSION: u32 = 4;
 /// change, since a session is read from a transcript's path, so a stored 6 costs a re-sum only.
 /// 8 splits a cell by rate card, [`Cell::long_prompt`] (SKEIN-1921): a stored 7's Claude Haiku 5.5
 /// cells mix both cards and cannot be priced. The digests keep each turn's counts, so again a re-sum.
-const REPORT_VERSION: u32 = 8;
+/// 9 takes out the sessions and the sums by box, month, day and model, which no page reads (SKEIN-2192).
+const REPORT_VERSION: u32 = 9;
 
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
@@ -1354,7 +1220,6 @@ pub fn refresh() -> Result<UsageReport, String> {
                 notes.add(&digest.notes);
                 let models = shared(&mut names, &digest.models);
                 let days = shared(&mut names, &digest.days);
-                let session = session_key(&projects, &path);
                 for row in &digest.rows {
                     let (Some(model), Some(day)) =
                         (models.get(row.1 as usize), days.get(row.2 as usize))
@@ -1373,7 +1238,6 @@ pub fn refresh() -> Result<UsageReport, String> {
                             cache_write_5m: row.7,
                             cache_write_1h: row.8,
                         },
-                        session,
                     };
                     merge_turn(&mut turns, turn, &mut Notes::default());
                 }
@@ -1420,8 +1284,8 @@ fn shared(kept: &mut BTreeSet<Rc<str>>, these: &[String]) -> Vec<Rc<str>> {
         .collect()
 }
 
-/// One box's deduplicated turns, added to `cells`: day × session × model × rate card, with their
-/// full counts. The card is [`long_prompt`], decided per turn here because it is the last place a
+/// One box's deduplicated turns, added to `cells`: day × model × rate card, with their full
+/// counts. The card is [`long_prompt`], decided per turn here because it is the last place a
 /// turn's own prompt length is known.
 ///
 /// `repo_of` names the box's repo; [`refresh`] passes [`repo_of_box`].
@@ -1435,29 +1299,25 @@ fn add_cells(
         return;
     }
     let repo = repo_of(name);
-    let mut mine: BTreeMap<(&str, u64, &str, bool), (Tokens, u64)> = BTreeMap::new();
+    let mut mine: BTreeMap<(&str, &str, bool), (Tokens, u64)> = BTreeMap::new();
     for turn in turns.values() {
         let long = long_prompt(&turn.model, &turn.tokens);
-        let (tokens, count) = mine
-            .entry((&turn.day, turn.session, &turn.model, long))
-            .or_default();
+        let (tokens, count) = mine.entry((&turn.day, &turn.model, long)).or_default();
         tokens.add(&turn.tokens);
         *count += 1;
     }
     cells.extend(
-        mine.into_iter().map(
-            |((day, session, model, long_prompt), (tokens, turns))| Cell {
+        mine.into_iter()
+            .map(|((day, model, long_prompt), (tokens, turns))| Cell {
                 day: day.to_string(),
                 name: name.to_string(),
                 repo: repo.clone(),
-                session: format!("{session:016x}"),
                 model: model.to_string(),
                 long_prompt,
                 tokens,
                 turns,
                 ..Default::default()
-            },
-        ),
+            }),
     );
 }
 
@@ -1504,27 +1364,24 @@ fn aggregate(
 /// cells inside `period`, which is only written down here.
 fn summarise(mut cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     let mut totals = Totals::default();
-    // Model -> (tokens, requests, cost): the cost summed over its cells, since one model's cells
-    // can be priced at two cards.
-    let mut by_model: BTreeMap<String, (Tokens, u64, f64)> = BTreeMap::new();
-    let mut by_month: BTreeMap<String, (Tokens, f64)> = BTreeMap::new();
-    let mut by_day: BTreeMap<String, DayRow> = BTreeMap::new();
-    let mut by_box: BTreeMap<String, (BoxRow, Tokens, BTreeMap<String, ()>)> = BTreeMap::new();
-    // Box -> session -> its cost in the period.
-    let mut by_session: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+    let mut unpriced: BTreeMap<String, UnpricedModel> = BTreeMap::new();
 
     for cell in &mut cells {
         let price = price_of(&cell.model, cell.long_prompt);
         cell.cost = price.map(|p| cell.tokens.cost(&p)).unwrap_or(0.0);
-        let (cost, t) = (cell.cost, cell.tokens);
-        let entry = by_model.entry(cell.model.clone()).or_default();
-        entry.0.add(&t);
-        entry.1 += cell.turns;
-        entry.2 += cost;
-        let month = by_month.entry(cell.day[..7].to_string()).or_default();
-        month.0.add(&t);
-        month.1 += cost;
-        totals.cost += cost;
+        let t = cell.tokens;
+        if price.is_none() {
+            let model = &cell.model;
+            let entry = unpriced
+                .entry(model.clone())
+                .or_insert_with(|| UnpricedModel {
+                    model: model.clone(),
+                    ..Default::default()
+                });
+            entry.tokens += t.total();
+            entry.records += cell.turns;
+        }
+        totals.cost += cell.cost;
         totals.input += t.input;
         totals.output += t.output;
         totals.cache_read += t.cache_read;
@@ -1532,88 +1389,10 @@ fn summarise(mut cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
         totals.cache_write_5m += t.cache_write_5m;
         totals.cache_write_1h += t.cache_write_1h;
         totals.tokens += t.total();
-        let day = by_day.entry(cell.day.clone()).or_insert_with(|| DayRow {
-            day: cell.day.clone(),
-            ..Default::default()
-        });
-        day.cost += cost;
-        let name = &cell.name;
-        *day.by_box.entry(name.clone()).or_default() += cost;
-        let (row, tokens, days) = by_box.entry(name.clone()).or_insert_with(|| {
-            let row = BoxRow {
-                name: name.clone(),
-                ..Default::default()
-            };
-            (row, Tokens::default(), BTreeMap::new())
-        });
-        row.cost += cost;
-        *row.models.entry(cell.model.clone()).or_default() += cost;
-        *by_session
-            .entry(name.clone())
-            .or_default()
-            .entry(cell.session.clone())
-            .or_default() += cost;
-        tokens.add(&t);
-        days.insert(cell.day.clone(), ());
     }
 
-    let mut boxes: Vec<BoxRow> = by_box
-        .into_values()
-        .map(|(mut row, tokens, days)| {
-            let mine = by_session.get(&row.name);
-            row.sessions = SessionStats::of(
-                mine.map(|s| s.values().copied().collect())
-                    .unwrap_or_default(),
-            );
-            row.tokens = tokens.total();
-            row.days = days.len() as u64;
-            row.first = days.keys().next().cloned().unwrap_or_default();
-            row.last = days.keys().next_back().cloned().unwrap_or_default();
-            row
-        })
-        .collect();
-    boxes.sort_by(|a, b| b.cost.total_cmp(&a.cost));
-
-    let mut unpriced = Vec::new();
-    let mut models = Vec::new();
-    for (model, (tokens, records, cost)) in &by_model {
-        match price_of(model, false) {
-            Some(_) => models.push(ModelRow {
-                model: model.clone(),
-                cost: *cost,
-                tokens: tokens.total(),
-                priced: true,
-            }),
-            None => {
-                unpriced.push(UnpricedModel {
-                    model: model.clone(),
-                    tokens: tokens.total(),
-                    records: *records,
-                });
-                models.push(ModelRow {
-                    model: model.clone(),
-                    cost: 0.0,
-                    tokens: tokens.total(),
-                    priced: false,
-                });
-            }
-        }
-    }
-    models.sort_by(|a, b| b.cost.total_cmp(&a.cost).then(a.model.cmp(&b.model)));
+    let mut unpriced: Vec<_> = unpriced.into_values().collect();
     unpriced.sort_by(|a, b| b.tokens.cmp(&a.tokens).then(a.model.cmp(&b.model)));
-
-    let months = by_month
-        .into_iter()
-        .map(|(month, (t, cost))| MonthRow {
-            cost,
-            month,
-            tokens: t.total(),
-            input: t.input,
-            output: t.output,
-            cache_read: t.cache_read,
-            cache_write: t.cache_write,
-        })
-        .collect();
 
     UsageReport {
         prices_as_of: PRICES_AS_OF.to_string(),
@@ -1625,17 +1404,7 @@ fn summarise(mut cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
         bytes_read: scan.bytes_read,
         totals,
         unpriced,
-        boxes,
-        months,
-        daily: by_day.into_values().collect(),
-        models,
         notes: scan.notes,
-        sessions: SessionStats::of(
-            by_session
-                .values()
-                .flat_map(|s| s.values().copied())
-                .collect(),
-        ),
         from: period.from.clone(),
         to: period.to.clone(),
         cells,
@@ -1888,7 +1657,6 @@ mod tests {
                     input: 1_000_000,
                     ..Default::default()
                 },
-                session: 0,
             },
         );
         per_box.insert("boxy".to_string(), turns);
@@ -1901,7 +1669,6 @@ mod tests {
             r.totals.tokens, 1_000_000,
             "but they are still counted as tokens"
         );
-        assert!(!r.models[0].priced, "the model row says it was not priced");
     }
 
     /// Opus 5.5 is priced as itself, not as Opus 5.
@@ -1991,7 +1758,7 @@ mod tests {
     /// Two turns on one day and one box: one of exactly 100,000 prompt tokens (the lower card, "up
     /// to"), one of 100,001 (the higher). Fails if the threshold is exclusive of 100,000, if cache
     /// reads or writes are left out of the prompt, if the card is chosen per cell or per model
-    /// rather than per turn, or if the model row's cost is not the sum of both cards.
+    /// rather than per turn, or if the total is not the sum of both cards.
     #[test]
     fn haiku_5_5_pays_the_card_of_each_requests_prompt_length() {
         let short = Price {
@@ -2052,8 +1819,6 @@ mod tests {
             r.totals.cost
         );
         assert_eq!(r.cells.len(), 2, "one cell per card");
-        assert!((r.models[0].cost - want).abs() < 1e-12);
-        assert!(r.models[0].priced);
     }
 
     /// Fails if `<synthetic>` is counted as a model — it would appear as an unpriced one.
@@ -2338,7 +2103,6 @@ mod tests {
                 cache_write_5m: w5,
                 cache_write_1h: w1,
             },
-            session: 0,
         }
     }
 
@@ -2384,23 +2148,13 @@ mod tests {
 
         assert_eq!(first.totals.input, 1000);
         assert_eq!(rest.totals.input, 2000 + 4000);
-        assert_eq!(first.daily.len(), 1);
-        assert_eq!(first.months[0].input, 1000);
+        let boxes =
+            |r: &UsageReport| -> Vec<String> { r.cells.iter().map(|c| c.name.clone()).collect() };
+        assert_eq!(boxes(&first), ["acme-one"]);
+        assert_eq!(first.cells[0].tokens.total(), first.totals.tokens);
         assert_eq!(
-            first.models.iter().map(|m| m.tokens).sum::<u64>(),
-            first.totals.tokens
-        );
-        assert_eq!(
-            first
-                .boxes
-                .iter()
-                .map(|b| (b.name.as_str(), b.days))
-                .collect::<Vec<_>>(),
-            vec![("acme-one", 1)]
-        );
-        assert_eq!(
-            rest.boxes.len(),
-            2,
+            boxes(&rest),
+            ["acme-one", "other-two"],
             "other-two worked on the 3rd, the period's last day"
         );
 
