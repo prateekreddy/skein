@@ -3022,8 +3022,7 @@ mod tests {
 
         // Each PATH is handed to the lookup, not set on the process. Setting it on the process —
         // as this test did until SKEIN-437 — left no shell on the PATH of every other test while
-        // it stood, which is the failure SKEIN-428 measured at 21 tests across 7 modules, and
-        // `tools/shell-path-check.py` now refuses it.
+        // it stood, which is the failure SKEIN-428 measured at 21 tests across 7 modules.
         assert!(
             curl_in(slow.as_os_str()),
             "curl is on PATH and executable, and was reported missing because it was slow"

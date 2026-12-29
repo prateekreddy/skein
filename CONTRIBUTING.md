@@ -265,8 +265,8 @@ change**, and they are every gate `tools/gates.sh` holds. Both numbers below are
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 39
-tools/gates.sh --list | wc -l                        # → 28
+grep -c '^      - run:' .github/workflows/ci.yml     # → 38
+tools/gates.sh --list | wc -l                        # → 27
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -279,7 +279,6 @@ tools/gates.sh --list | wc -l                        # → 28
 | `module-check` | the module graph of architecture §10 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
 | `retired-env-check` | an environment variable skein retired is not read again | `RETIRED` in `tools/retired-env-check.py` |
-| `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
 | `docs-check` | every markdown link and backticked repo path names a file git tracks; every test-shaped name in backticks is in the tree; every `skein <verb>` and `tools/gates.sh run <gate>` is one that exists; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |

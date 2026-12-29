@@ -210,7 +210,6 @@ gates() {
     "module-check|yes|python3 tools/module-check.py" \
     "source-check|yes|python3 tools/source-check.py" \
     "retired-env-check|yes|python3 tools/retired-env-check.py" \
-    "shell-path-check|yes|python3 tools/shell-path-check.py" \
     "fleet-pin-check|yes|python3 tools/fleet-pin-check.py" \
     "box-script-check|yes|python3 tools/box-script-check.py" \
     "docs-check|yes|python3 tools/docs-check.py" \

@@ -364,8 +364,8 @@ mod tests {
     ///
     /// **Asserted against a git that is there and would answer**, which is a stronger claim than
     /// the one this made before and costs the rest of the crate nothing. It used to set `PATH=""`
-    /// for the length of the call. `PATH` is process-global, and the tests of a binary then ran
-    /// as threads of one process, so for that window no test anywhere in it could find `sh`, `bash` or anything else. That is SKEIN-421 —
+    /// for the length of the call. `PATH` is process-global, and the tests of a binary then ran as
+    /// threads of one process, so for that window no test in it could find `sh` at all: SKEIN-421 —
     /// and it was never one module's problem: under a harness holding this narrowing and the
     /// model-call module's (gone since SKEIN-1802) at a 50% duty cycle, `cargo test --lib` failed **10 runs of 10**, with
     /// 21 distinct tests across `ai`, `diff`, `fleet`, `gitgate`, `place`, `sandbox` and

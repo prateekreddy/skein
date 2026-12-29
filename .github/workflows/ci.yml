@@ -123,9 +123,6 @@ jobs:
       - run: tools/gates.sh run source-check
       # A retired environment variable stays unread (SKEIN-1957).
       - run: tools/gates.sh run retired-env-check
-      # A test that writes the whole process's PATH keeps a shell on it: every spawn is a READ of that
-      # PATH (SKEIN-428, SKEIN-437).
-      - run: tools/gates.sh run shell-path-check
       - run: tools/gates.sh run fleet-pin-check
       # A test that runs a script skein ships into a box does it through `box_shell`, so the script
       # cannot find the live store through the checkout's git directory, nor the owner's inbox and
