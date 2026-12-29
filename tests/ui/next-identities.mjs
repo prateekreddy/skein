@@ -355,7 +355,7 @@ await check("a credential this page does not hold that expires soon is one short
   const row = '#idsattn [data-attn="health"]';
   if (!(await until(async () => await visible(row)))) throw new Error("no row for it");
   const t = await text(`${row} .idattsays`);
-  if (!/^\$GH_TOKEN expires in 3 days \(1[23] Dec\)\. Boxes that use it lose GitHub access then\.$/.test(t)) throw new Error(`it says ${t}`);
+  if (!/^\$GH_TOKEN expires in 3 days \(1[23] Dec( 2026)?\)\. Boxes that use it lose GitHub access then\.$/.test(t)) throw new Error(`it says ${t}`);
   if (await page.locator(`${row} .idattrecipe`).count()) throw new Error("the recipe shows before it is asked for");
   await page.locator(`${row} [data-fix="recipe"]`).click();
   if (!(await until(async () => (await page.locator(`${row} .idattrecipe`).count()) === 1))) throw new Error("How to renew showed nothing");
@@ -439,14 +439,15 @@ await check("a token's own line counts the days to its expiry and warns inside t
   await readAgain();
   if (!(await until(async () => (await state("infra-pat")) === "Expired"))) throw new Error(`a token past its date reads ${await state("infra-pat")}`);
   if (!(await says("infra-pat")).includes(", 2 days ago, so GitHub refuses it and the boxes of acme/beta cannot push with it.")) throw new Error(`it says ${await says("infra-pat")}`);
-  // The token alpha and beta push with, inside the week: one row of Needs attention for both
+  // The token alpha and beta push with, inside the week, its date with a year when that is another
+  // than this one: one row of Needs attention for both
   // repos, and each repo's Status says it, from the same reading.
   held.more = { "work-pat": { expires: githubTime(Date.now() + 3 * DAY + HOUR), expiry_asked: asked } };
   await readAgain();
   const soon = '#idsattn [data-attn="cred:work-pat"]';
   if (!(await until(async () => await visible(soon)))) throw new Error("no Needs attention row for the token");
   const soonRow = await text(soon);
-  if (!soonRow.startsWith("alpha, beta · 3 boxes") || !/Token work-pat expires in 3 days \(\d{1,2} [A-Z][a-z]{2}\)\. Boxes using it lose GitHub access then\./.test(soonRow) || !soonRow.includes("Replace token")) throw new Error(`the row reads ${soonRow}`);
+  if (!soonRow.startsWith("alpha, beta · 3 boxes") || !/Token work-pat expires in 3 days \(\d{1,2} [A-Z][a-z]{2}( \d{4})?\)\. Boxes using it lose GitHub access then\./.test(soonRow) || !soonRow.includes("Replace token")) throw new Error(`the row reads ${soonRow}`);
   if (!(await text('#idsuses [data-use="beta"] .idtstat')).startsWith("Expires in 3 days")) throw new Error(`beta's status reads ${await text('#idsuses [data-use="beta"] .idtstat')}`);
   held.more = {};
   await readAgain();
