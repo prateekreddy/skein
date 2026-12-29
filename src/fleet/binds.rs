@@ -1292,6 +1292,7 @@ pub fn rust(
 // Every box's checkout is a folder called `tree`, which is what compose names a project after. So a
 // project nobody named goes by a name with the box's own in it, or two boxes would be given each
 // other's data; a stack the box already has under the folder's name keeps that name (SKEIN-2194).
+// An old volume under it that nobody can place is asked about before it is used (SKEIN-2198).
 //
 // It also keeps one box's Docker commands off another's containers (SKEIN-1520): a command that
 // ends or changes a container that is not this box's is refused, and so is a `prune` not filtered

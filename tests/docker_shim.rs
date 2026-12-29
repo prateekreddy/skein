@@ -762,3 +762,56 @@ fn a_project_name_somebody_chose_is_left_alone() {
     std::fs::write(a.at.join("compose.yaml"), file).unwrap();
     assert_eq!(named(&[], "", &[]), chosen, "in the file");
 }
+
+/// **An old volume nobody can place is asked about, and each line it says does what it says**
+/// (SKEIN-2198): the first brings the old data back, the second starts empty and leaves it there.
+///
+/// What would make it fail: the volume used without a word, or an answer that is not kept after a
+/// plain `down`.
+#[test]
+fn an_old_volume_nobody_can_place_is_asked_about() {
+    if !common::real_docker_allowed() {
+        return common::skip(CANNOT);
+    }
+    let mut pins = common::env_pins();
+    pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
+    let real = Real::new();
+    let a = Folder::new(&real, &real.a, &one_service());
+    let old = format!("{}app", real.prefix);
+    // As compose alone made it and took it down: a volume, and nothing to say whose.
+    let plainly = |args: &[&str]| {
+        let out = real.run_in(&a.at, Command::new("docker"), args);
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+    };
+    plainly(&["compose", "up", "-d"]);
+    let write = "echo before > /data/kept";
+    plainly(&["compose", "exec", "-T", "db", "sh", "-c", write]);
+    plainly(&["compose", "down"]);
+
+    let root = real.fleet().join(&real.a);
+    let mut command = Command::new("sh");
+    command.arg(root.join("bin/docker"));
+    command.env("HOME", root.join("home"));
+    let out = real.run_in(&a.at, command, &["compose", "up", "-d"]);
+    let text = said(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains(&format!("\n  {old}_data\n")), "{text}");
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("  COMPOSE_PROJECT_NAME="))
+        .filter_map(|l| l.strip_suffix(" docker compose up -d"))
+        .collect();
+    assert_eq!(names.len(), 2, "{text}");
+    assert_eq!(names[0], old);
+
+    for (name, wants) in [(names[1], "nothing"), (names[0], "before")] {
+        a.typed("", &[("COMPOSE_PROJECT_NAME", name)], &["up", "-d"]);
+        for _ in 0..2 {
+            assert_eq!(a.reads(), wants, "{name}");
+            a.does(&["down"]);
+            a.does(&["up", "-d"]);
+        }
+        a.does(&["down", "-v"]);
+    }
+    assert!(!real.there("volume", &format!("{old}_data")));
+}

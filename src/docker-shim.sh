@@ -239,9 +239,11 @@ label_volume() {
 }
 
 # Whether anything of the compose project `$1` is this box's, in `theirs`: `mine` when a container or a
-# volume of it is, `unsure` when none is and skein cannot tell whose one of them is, else empty.
+# volume of it is, `unsure` when none is and skein cannot tell whose one of them is, else empty. The
+# volumes it cannot tell of are in `strays`, one a line.
 whose_project() {
   theirs=''
+  strays=''
   of="label=com.docker.compose.project=$1"
   ids=''
   if ! found=$(ask ps -a -q --filter "$of" 2>/dev/null </dev/null); then theirs=unsure; return; fi
@@ -256,7 +258,8 @@ OWNERS
   for volume in $(ask volume ls -q --filter "$of" 2>/dev/null </dev/null); do
     volume_owner "$volume" || continue
     [ "$owner" = "$skein_box" ] && { theirs=mine; return; }
-    [ -n "$owner" ] || theirs=unsure
+    [ -n "$owner" ] || { theirs=unsure; strays="$strays$volume
+"; }
   done
 }
 
@@ -456,7 +459,9 @@ case "$verb" in
     # project nobody named goes by a name of this box's own, for every subcommand, so that each finds
     # what `up` made. A stack this box already has under the folder's name keeps it for as long as a
     # container or a volume of it is there, since its data would seem gone. Where skein cannot tell
-    # whose what is there is, the name is left as compose has it.
+    # whose what is there is, the name is left as compose has it, and `empty` is the one that would
+    # start with nothing.
+    empty=''
     case "$sub" in
       '' | ls | version | help) ;;
       *)
@@ -465,6 +470,7 @@ case "$verb" in
           whose_project "$own"
           if [ "$theirs" != mine ]; then
             whose_project "$folder"
+            [ "$theirs" != unsure ] || empty=$own
             [ -z "$theirs" ] || own=''
           fi
           if [ -n "$own" ]; then
@@ -560,6 +566,36 @@ case "$verb" in
           [ -n "$gone" ] && keep_objects image "$gone" "$@"
         fi
         case "$sub" in down | rm) [ -n "$names" ] && [ "$dry" = 0 ] && note_volumes "$names" ;; esac
+        ;;
+    esac
+
+    # A volume under the folder's name that nobody can place may hold this box's data or another
+    # box's, so which it is to be is asked before anything is started on it (SKEIN-2198). Both answers
+    # name the project, which is a name somebody chose, and leave the box with a stack of its own there,
+    # so the question is not asked again. One with a name of its own in the file has that name under
+    # either answer, and is not asked about. `-h` after `run` may be the container's own.
+    case "$sub" in
+      up | create | run | scale | watch)
+        if [ -n "$empty" ] && { [ "$dry" = 0 ] || [ "$sub" = run ]; } && [ "${SKEIN_DOCKER_ANY_BOX-}" != 1 ]; then
+          found=''
+          for volume in $(project_volumes '' | cut -d' ' -f2); do
+            case "$volume" in "$folder"_*) ;; *) continue ;; esac
+            printf '%s' "$strays" | grep -Fxq -e "$volume" && found="$found
+  $volume"
+          done
+          if [ -n "$found" ]; then
+            {
+              printf 'skein: not run, because skein cannot tell whose these old volumes are, and this would use them:%s\n' "$found"
+              printf "They may hold this box's (%s) data or another box's. Nothing was changed.\n" "$skein_box"
+              printf 'Ask the person which they want.\n'
+              printf 'To use the old data, run:\n'
+              printf '  COMPOSE_PROJECT_NAME=%s %s\n' "$folder" "$(typed "$@")"
+              printf 'To start empty and leave the old data where it is, run:\n'
+              printf '  COMPOSE_PROJECT_NAME=%s %s\n' "$empty" "$(typed "$@")"
+            } >&2
+            exit 1
+          fi
+        fi
         ;;
     esac
 

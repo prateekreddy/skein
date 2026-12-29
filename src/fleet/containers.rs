@@ -1829,6 +1829,76 @@ exit 0
         }
     }
 
+    /// **An old volume nobody can place is asked about before a stack uses it** (SKEIN-2198): nothing is
+    /// started, and the two lines it says each work as printed and settle it, one with the old data and
+    /// one without. A command that uses no volume, a volume with a name of its own and a stack whose
+    /// file has no such volume are not asked about.
+    ///
+    /// What would make it fail: the volume used, or left, without a word; a line that is asked again or
+    /// is of the wrong project; or the question put where neither answer would change anything.
+    #[test]
+    fn an_old_volume_nobody_can_place_is_asked_about_before_it_is_used() {
+        let with = |volume: &str| format!("{ONE}volumes:\n  data:\n    name: {volume}\n");
+        let begin = |volume: &str| {
+            let fleet = TwoBoxes::new();
+            fleet.write("fleet/web-a/tree/compose.yaml", &with(volume));
+            fleet.has("volumes", "tree_data||tree");
+            fleet.has("volumes", "fixed||tree");
+            fleet
+        };
+        let run = |fleet: &TwoBoxes, env: &[(&str, &str)], args: &[&str]| {
+            let args = [&["compose"], args].concat();
+            let out = fleet.docker(TwoBoxes::A, "fleet/web-a/tree", env, &args);
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stderr).to_string(),
+            )
+        };
+        for (project, container) in [("tree", "tree-db-1"), ("web-a-tree", "web-a-tree-db-1")] {
+            let fleet = begin("tree_data");
+            for args in [
+                &["up", "-d"][..],
+                &["create"][..],
+                &["run", "db", "sh", "-h"][..],
+            ] {
+                let (ran, said) = run(&fleet, &[], args);
+                let line = args.join(" ");
+                assert!(!ran, "`{line}` used the volume: {said}");
+                assert!(said.contains(":\n  tree_data\n"), "{said}");
+                for name in ["tree", "web-a-tree"] {
+                    let answer = format!("\n  COMPOSE_PROJECT_NAME={name} docker compose {line}\n");
+                    assert!(said.contains(&answer), "{said}");
+                }
+                assert_eq!(changes(&fleet), Vec::<String>::new(), "`{line}`");
+            }
+            for args in [&["ps"][..], &["up", "--dry-run"][..]] {
+                let (ran, said) = run(&fleet, &[], args);
+                assert!(ran && said.is_empty(), "{args:?}: {said}");
+            }
+
+            let fleet = begin("tree_data");
+            let chosen = [("COMPOSE_PROJECT_NAME", project)];
+            let (ran, said) = run(&fleet, &chosen, &["up", "-d"]);
+            assert!(ran && said.is_empty(), "{project}: {said}");
+            let started = fleet.labels();
+            assert_eq!(started[container], "web-a");
+            // Settled: with no name given it is the same stack.
+            let (ran, said) = run(&fleet, &[], &["up", "-d"]);
+            assert!(ran && said.is_empty(), "{project}: {said}");
+            assert_eq!(fleet.labels(), started);
+        }
+        for file in [with("fixed"), ONE.to_string()] {
+            let fleet = begin("tree_data");
+            fleet.write("fleet/web-a/tree/compose.yaml", &file);
+            let (ran, said) = run(&fleet, &[], &["up", "-d"]);
+            assert!(ran && said.is_empty(), "{file}: {said}");
+        }
+        let fleet = begin("tree_data");
+        let agreed = [("SKEIN_DOCKER_ANY_BOX", "1")];
+        let (ran, said) = run(&fleet, &agreed, &["up", "-d"]);
+        assert!(ran && said.is_empty(), "{said}");
+    }
+
     /// The calls that change something, of those that reached the daemon.
     fn changes(fleet: &TwoBoxes) -> Vec<String> {
         let asks = |w: &str| matches!(w, "inspect" | "ps" | "config" | "ls");
