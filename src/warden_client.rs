@@ -873,7 +873,6 @@ mod tests {
     /// loopback half went with the deployment that made it true.
     #[test]
     fn the_warden_is_looked_for_on_the_host_because_skein_is_not_on_it() {
-        let _g = crate::testutil::env_lock();
         std::env::remove_var("SKEIN_WARDEN");
 
         assert_eq!(
@@ -897,7 +896,6 @@ mod tests {
     /// the repointed-volume case, where a fixed `~/.skein/warden` sat outside the cover.
     #[test]
     fn the_secret_is_read_from_under_the_volume() {
-        let _g = crate::testutil::env_lock();
         let volume = crate::testutil::tempdir();
         // Bound after `volume`, so the pins go back before the directory they name is removed.
         let mut env = crate::testutil::env_pins();

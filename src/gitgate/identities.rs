@@ -1228,7 +1228,7 @@ mod tests {
     /// the only credential the file holds).
     #[test]
     fn before_the_file_the_read_token_and_the_app_are_one_identity_and_a_write_keeps_them() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set(
             "SKEIN_FLEET_ROOT",
             crate::testutil::fleet_root_beside(&home),
@@ -1277,7 +1277,7 @@ mod tests {
     /// the personal identity.
     #[test]
     fn a_new_token_goes_to_the_identity_of_its_repository() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set(
             "SKEIN_FLEET_ROOT",
             crate::testutil::fleet_root_beside(&home),
@@ -1311,7 +1311,7 @@ mod tests {
     /// `answer_identity` keeping the choice across a move.
     #[test]
     fn a_repo_pushes_with_the_token_chosen_among_those_allowed_for_it() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set(
             "SKEIN_FLEET_ROOT",
             crate::testutil::fleet_root_beside(&home),
@@ -1386,7 +1386,7 @@ mod tests {
     /// `answer_identity` leaving `no_identity` set.
     #[test]
     fn no_identity_on_purpose_is_quiet_and_only_the_owners_choice_ends_it() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1").set(
             "SKEIN_FLEET_ROOT",
             crate::testutil::fleet_root_beside(&home),
@@ -1509,7 +1509,7 @@ mod tests {
     /// memory, keeping it by box, never forgetting it, or dropping another problem with it.
     #[test]
     fn a_repo_waiting_for_its_identity_is_said_once_in_the_log() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let web = crate::repos::Repo {
             id: "once".into(),
             source: "https://github.com/acme/once.git".into(),
@@ -1541,7 +1541,7 @@ mod tests {
     /// owner who could only deny it).
     #[test]
     fn a_write_ask_from_a_local_repo_with_no_identity_is_refused_at_once() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         update_identities(|ids| {
             ids.identities = vec![Identity {
                 id: "work".into(),
@@ -1585,7 +1585,7 @@ mod tests {
     /// only's grant is not refused), and `set_local_identity` without its `machine_only` refusal.
     #[test]
     fn a_machine_only_repos_identity_gives_its_box_all_of_it_reading_only_or_nothing() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         let _warden = crate::testutil::no_warden();
         update_identities(|ids| {
@@ -1831,7 +1831,7 @@ mod tests {
     /// default.
     #[test]
     fn identities_that_cannot_be_read_are_not_none_and_nothing_is_lost_or_written() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         let _warden = crate::testutil::no_warden();
         let ids = serde_json::json!({ "identities": [
@@ -1968,7 +1968,7 @@ mod tests {
     /// What fails it: `first_identities` reading the settings through `load_config`.
     #[test]
     fn the_first_write_waits_for_the_settings_it_takes_the_app_from() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let settings = crate::state::home::config(&home);
         std::fs::write(&settings, b"{\"github_app_id\": \"12").unwrap();
         let new = IdentityEdit {

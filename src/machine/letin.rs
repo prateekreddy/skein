@@ -309,7 +309,6 @@ mod tests {
     /// missing answer read as open.
     #[test]
     fn in_the_vm_the_launcher_says_whether_the_port_is_open_and_where() {
-        let _g = env_lock();
         let (home, _root, _env) = rig(VM);
         set(&home, true).unwrap();
         let bound = listening("0.0.0.0:7879");
@@ -352,7 +351,6 @@ mod tests {
     /// line, or a line given in skein's own VM.
     #[test]
     fn sbx_and_incus_get_the_one_command_for_the_host() {
-        let _g = env_lock();
         let (home, root, _env) = rig(&[]);
         std::fs::write(
             crate::state::home::config(&home),
@@ -394,7 +392,6 @@ mod tests {
     /// would pair a machine the moment the switch came back.
     #[test]
     fn off_says_nothing_is_open_and_withdraws_the_line() {
-        let _g = env_lock();
         let (home, _root, _env) = rig(&[]);
         let here = pair::Here {
             home: home.to_path_buf(),

@@ -122,7 +122,7 @@ pub(super) fn docker_not_pointed(sandbox: &str, e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **A test's skein leaves the machine as it was**, whatever it pinned: Docker's `daemon.json`,
     /// the cockpit's port, and the logins in a home the test did not name.
@@ -133,7 +133,6 @@ mod tests {
     /// What makes it fail: any of the five no longer asking `place::may_change_this_machine`.
     #[test]
     fn a_tests_skein_changes_nothing_of_the_machines() {
-        let _env = env_lock();
         let (home, fleet) = (tempdir(), tempdir());
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)

@@ -225,7 +225,6 @@ mod tests {
     #[test]
     fn a_deleted_box_is_down_and_not_unknown() {
         use skein::fleet::restarts::Fleet as _;
-        let _g = crate::env_lock();
         let home = crate::scratch_dir("restarts-gone");
         let mut pins = crate::env_pins();
         pins.set("SKEIN_HOME", home.join("home"))

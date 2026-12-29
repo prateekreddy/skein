@@ -568,7 +568,6 @@ mod tests {
     /// `a_box_can_read_what_skein_was_built_from_and_cannot_write_it`, against real bwrap.
     #[test]
     fn nothing_the_sandbox_builds_skein_with_is_writable_by_a_box() {
-        let _env = env_lock();
         // A fixture root, not `/boxes`, which a test may not pin (SKEIN-676). The assertions below
         // are relative to `fleet_root()` and `$HOME`, so the fixture asks the same question.
         let fixture = crate::testutil::tempdir();
@@ -911,7 +910,6 @@ mod tests {
         // `/boxes/.skein/…` — a pair of paths under the live fleet, agreeing with each other for a
         // reason that had nothing to do with what this test installed. `util::fleet_root` refuses
         // an unpinned test now (SKEIN-690), and pinning it moves those two back onto the fixture.
-        let _g = crate::testutil::env_lock();
         let scratch = crate::testutil::tempdir();
         let root = scratch.join("fleet");
         std::env::set_var("SKEIN_FLEET_ROOT", &root);
@@ -2215,7 +2213,6 @@ mod tests {
     /// without the other, or the install writing no kit.
     #[test]
     fn the_two_writers_of_the_fleet_kit_agree() {
-        let _g = env_lock();
         let scratch = crate::testutil::tempdir();
         let installed = FirstInstall::run(&scratch);
         let root = installed.root.to_string_lossy().into_owned();
@@ -2470,7 +2467,6 @@ mod tests {
     /// `tools/install-check.py` holds.
     #[test]
     fn no_branch_name_is_hardcoded_in_the_install() {
-        let _env = env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet")
             .unset("SKEIN_SOURCE_REF");
@@ -2507,7 +2503,6 @@ mod tests {
     /// either side fails here rather than at somebody's install.
     #[test]
     fn a_bootstrap_run_by_hand_puts_everything_where_skein_looks_for_it() {
-        let _env = env_lock();
         // A fixture root, not `/boxes`: a test may not pin the live fleet root (SKEIN-676), and this
         // one hands the root to a shell as well. Both sides derive from whatever root they are
         // given, so any root shows whether they agree.
@@ -2562,7 +2557,6 @@ mod tests {
     /// comes back `Forward` and removes the record), or comparing the releases the wrong way round.
     #[test]
     fn a_stale_record_does_not_turn_a_roll_back_into_a_roll_forward() {
-        let _g = env_lock();
         let root = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", root.join("home"));

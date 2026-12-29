@@ -21,7 +21,7 @@
 
 mod common;
 
-use common::{env_lock, Scratch};
+use common::Scratch;
 use std::path::{Path, PathBuf};
 
 const FLEET: &str = "save-fleet";
@@ -175,7 +175,6 @@ fn members(archive: &str) -> String {
 ///     stopped by a save".
 #[test]
 fn saving_every_box_puts_its_work_on_the_host_and_leaves_the_boxes_running() {
-    let _env = env_lock();
     let (root, log, _stood_in) = stage("all", &["web-main", "api-worker"]);
     // A box is running: something holds it, and its pid is in the box root the way a live box's is.
     let anchor = Anchor::spawn();
@@ -277,7 +276,6 @@ fn saving_every_box_puts_its_work_on_the_host_and_leaves_the_boxes_running() {
 /// that lost one box lost the report for all of them".
 #[test]
 fn a_save_that_loses_one_box_still_saves_the_rest_and_names_the_one_it_lost() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("partial", &["web-main", "api-worker"]);
     // `box_state` for this box cannot be a directory, so `mkdir -p` fails and the copy stops there.
     std::fs::create_dir_all(root.join("skein").join("boxes")).unwrap();
@@ -336,7 +334,6 @@ fn tar_that_exits(root: &Path, code: i32) {
 /// taken for nothing at all, when the person is not told; or a failed copy's archive left there.
 #[test]
 fn a_file_that_changes_meanwhile_is_a_warning_and_a_failed_copy_leaves_no_archive() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("changing", &["web-main"]);
     let archives = |root: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(root.join("skein/boxes/web-main"))
@@ -373,7 +370,6 @@ fn a_file_that_changes_meanwhile_is_a_warning_and_a_failed_copy_leaves_no_archiv
 /// **What would make this fail**: reading a listing error as "no boxes".
 #[test]
 fn a_fleet_root_that_cannot_be_listed_refuses_rather_than_saving_nothing() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("census", &["web-main"]);
     let boxes = root.join("boxes");
     std::fs::remove_dir_all(&boxes).unwrap();
@@ -401,7 +397,6 @@ fn a_fleet_root_that_cannot_be_listed_refuses_rather_than_saving_nothing() {
 /// `stray` and sends `gone` to a copy that fails.
 #[test]
 fn a_save_carries_an_unrecorded_checkout_and_ignores_a_record_with_no_checkout() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("shapes", &["web-main", "gone"]);
     std::fs::remove_dir_all(root.join("boxes").join("gone")).unwrap();
     let stray = root.join("boxes").join("stray").join("tree");
@@ -443,7 +438,6 @@ fn a_save_carries_an_unrecorded_checkout_and_ignores_a_record_with_no_checkout()
 /// box, which is `census_placed_boxes`'s own test.)
 #[test]
 fn a_box_that_is_not_there_is_refused_rather_than_archived_empty() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("typo", &["web-main"]);
     // A directory under the fleet root with no `tree` in it: a box half-removed by hand, or a
     // mistyped name that happens to collide with one. Invisible to the census, which is why the
@@ -486,7 +480,6 @@ fn a_box_that_is_not_there_is_refused_rather_than_archived_empty() {
 /// watched: the small box's save was refused with "needs about 10 MiB".
 #[test]
 fn saving_one_box_that_fits_is_not_refused_for_the_size_of_the_whole_fleet() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("room", &["big-box", "small-box"]);
     // Real bytes rather than a sparse file: `du` counts blocks, and a sparse 8 MiB is 0 MiB to it.
     std::fs::write(
@@ -581,7 +574,6 @@ fn paste(root: &Path, restore: &str) -> bool {
 #[test]
 fn a_saved_box_is_put_back_as_it_was_and_its_copy_is_deleted_only_then() {
     use std::os::unix::fs::PermissionsExt;
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("back", &["web-main"]);
     let boxes = root.join("boxes");
     let its = boxes.join("web-main");
@@ -656,7 +648,6 @@ fn a_saved_box_is_put_back_as_it_was_and_its_copy_is_deleted_only_then() {
 /// archive, reported as a save.
 #[test]
 fn a_box_is_saved_and_put_back_where_sudo_refuses() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("nosudo", &["web-main"]);
     let refuses = "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n";
     common::write_executable(root.join("bin").join("sudo"), refuses);
@@ -688,7 +679,6 @@ fn a_box_is_saved_and_put_back_where_sudo_refuses() {
 #[test]
 #[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
 fn a_box_in_the_image_is_saved_and_put_back_with_its_owners() {
-    let _env = env_lock();
     let (root, _log, _stood_in) = stage("image", &["web-main"]);
     std::fs::remove_file(root.join("bin").join("sudo")).unwrap();
     let its = root.join("boxes/web-main");

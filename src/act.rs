@@ -411,7 +411,6 @@ mod tests {
     /// command runs on (SKEIN-2066). What the command says as it ends is not a second end.
     #[test]
     fn an_act_that_is_let_go_is_over_and_can_be_begun_again() {
-        let _env = crate::testutil::env_lock();
         let id = "create-let-go-2066";
         begin(id, "echo first; exec sleep 5").expect("begun");
         let (_, mut rest) = watch(id).expect("an act");
@@ -464,29 +463,6 @@ mod tests {
         assert_eq!(kept, ["long", "running"]);
     }
 
-    /// [`begin`], with the environment held still across the spawn — and nothing else.
-    ///
-    /// An act runs under `sh -c`, and `sh` is found through the process-global `PATH`. So every
-    /// test here *reads* a variable other tests in this same process *write*, and two of them once
-    /// wrote a `PATH` no shell lives in: `src/sbx.rs` set `PATH=""` to prove a branch can be read
-    /// without forking `git`, and the model-call module (gone since SKEIN-1802) narrowed it to a
-    /// stub directory to prove `sbx` is absent. Either one landing inside this spawn is
-    /// `act-slow could not be started: No such file or directory (os error 2)` — a red test in the
-    /// one file the change did not touch, which is what SKEIN-421 cost a stream. Measured before
-    /// this guard: 1 failure in 20 `cargo test --lib` runs, in `act-drain`, on an unmodified tree.
-    ///
-    /// The crate's single env lock is what makes taking it here sufficient rather than hopeful:
-    /// every writer takes the same one, and `tools/env-lock-check.py` is what keeps that true.
-    ///
-    /// **Across the spawn and nothing else.** The child gets its own copy of the environment the
-    /// moment it exists, so there is nothing left to race with afterwards — and these acts sleep
-    /// for seconds each, which held under the lock would serialize them against every env-taking
-    /// test in the crate for no property gained.
-    fn begin_undisturbed(id: &str, command: &str) -> Result<Look, String> {
-        let _env = crate::testutil::env_lock();
-        begin(id, command)
-    }
-
     /// One sentence about a program skein could not start, and one place it is written.
     ///
     /// This file used to carry `util::spawn_failure`'s paragraph word for word (SKEIN-429). The
@@ -499,7 +475,6 @@ mod tests {
     /// removing from this crate.
     #[test]
     fn an_act_that_would_not_start_names_the_shell_and_the_path_it_looked_on() {
-        let _env = crate::testutil::env_lock();
         let cmd = Command::new("sh");
 
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
@@ -547,7 +522,7 @@ mod tests {
     #[test]
     fn what_it_said_is_all_there_the_moment_it_says_it_ended() {
         let lines = 20_000;
-        begin_undisturbed(
+        begin(
             "act-drain",
             &format!(
                 "i=0; while [ $i -lt {lines} ]; do echo line-$i >&2; i=$((i+1)); done; exit 7"
@@ -598,7 +573,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let pidfile = dir.join("holder.pid");
         // `sh` exits at once; the background `sleep` inherits stdout and keeps it open.
-        begin_undisturbed(
+        begin(
             "act-held",
             &format!(
                 "sleep 30 & echo $! > {}; echo started; exit 0",
@@ -636,7 +611,7 @@ mod tests {
     /// terminal that had closed and find nothing at all.
     #[test]
     fn an_act_outlives_the_thing_that_started_it() {
-        begin_undisturbed("act-hello", "echo one; echo two >&2; exit 3").unwrap();
+        begin("act-hello", "echo one; echo two >&2; exit 3").unwrap();
         let done = settle("act-hello");
         assert_eq!(
             done.state,
@@ -669,8 +644,8 @@ mod tests {
     /// Asking twice does not do it twice, and the refusal says what to do instead.
     #[test]
     fn a_second_ask_is_refused_while_the_first_is_running() {
-        begin_undisturbed("act-slow", "sleep 2; echo done").unwrap();
-        let why = begin_undisturbed("act-slow", "echo a second one").unwrap_err();
+        begin("act-slow", "sleep 2; echo done").unwrap();
+        let why = begin("act-slow", "echo a second one").unwrap_err();
         assert!(why.contains("already running"), "{why}");
         assert!(
             why.contains("doing it twice"),
@@ -680,13 +655,13 @@ mod tests {
         // fixes and asks for again.
         let done = settle("act-slow");
         assert_eq!(done.state, State::Ended { code: 0 });
-        assert!(begin_undisturbed("act-slow", "echo again").is_ok());
+        assert!(begin("act-slow", "echo again").is_ok());
     }
 
     /// A watcher gets what it missed and then the rest, with no gap between the two.
     #[test]
     fn a_watcher_arriving_late_is_not_missing_the_beginning() {
-        begin_undisturbed("act-watch", "echo first; sleep 1; echo second").unwrap();
+        begin("act-watch", "echo first; sleep 1; echo second").unwrap();
         // **Waited for, not slept through.** A fixed pause has to be long enough for the first line
         // on a loaded machine and short enough to be inside the second's window, and on a machine
         // busy enough it is neither — which showed up as this test failing about one run in three

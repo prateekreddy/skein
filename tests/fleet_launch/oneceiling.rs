@@ -53,7 +53,6 @@ fn user_systemctl(args: &[&str]) -> String {
 #[test]
 #[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
 fn a_box_in_the_image_runs_docker_under_the_fleets_one_ceiling() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let fleet = RealFleet::realbox("oneceiling");
     let mut pins = env_pins();

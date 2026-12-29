@@ -36,7 +36,6 @@ const PROBE_BIN: &str = "skein-test-probe";
 ///     crossing's.
 #[test]
 fn a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         skip(

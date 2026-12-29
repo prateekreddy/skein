@@ -193,7 +193,6 @@ fn pinned(pct: u64) -> (common::Scratch, impl Sized) {
 /// every tick. The first tick is asserted to list them all, so a watch that saw nothing cannot pass.
 #[test]
 fn ticks_over_a_building_box_list_less_than_the_box() {
-    let _lock = common::env_lock();
     let (dir, _pins) = pinned(50);
     let (home, root) = (dir.path().join("home"), dir.path().join("fleet"));
     let mut seen = Listings::watch(&[root.clone(), home.join("repos")]);
@@ -248,7 +247,6 @@ fn ticks_over_a_building_box_list_less_than_the_box() {
 /// answer offered after its folder went, or after another build used it.
 #[test]
 fn a_full_disk_is_swept_once_for_many_health_reports() {
-    let _lock = common::env_lock();
     let (dir, _pins) = pinned(90);
     let (home, root) = (dir.path().join("home"), dir.path().join("fleet"));
     let orphan = |name: &str| {
@@ -319,7 +317,6 @@ fn a_full_disk_is_swept_once_for_many_health_reports() {
 /// or either not seeing that a file came or went.
 #[test]
 fn quiet_inboxes_and_outboxes_are_not_read_again() {
-    let _lock = common::env_lock();
     let (dir, _pins) = pinned(50);
     let (home, root) = (dir.path().join("home"), dir.path().join("fleet"));
     let (outbox, inbox) = (

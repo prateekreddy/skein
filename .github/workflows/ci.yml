@@ -121,16 +121,10 @@ jobs:
       # The Source law (architecture §2.3): nothing reaches anything except through a declared Source. Same
       # reason and same shape — a law nothing checks is a paragraph.
       - run: tools/gates.sh run source-check
-      # Process-wide env vars in tests. `cargo test` runs a file's tests on many threads, so two
-      # that set the same variable interleave and read each other's values — which fails as a
-      # random red somewhere else, and has cost real time on this project more than once. The gate
-      # finds a `set_var`/`remove_var` in a scope that does not hold `env_lock()`, resolving test
-      # helpers transitively, with the deliberate exceptions declared in `docs/env-lock.toml`.
-      - run: tools/gates.sh run env-lock-check
-      # The half the env lock cannot be: a test that writes the whole process's PATH keeps a shell on
-      # it. The lock serialises writers, and every spawn is a READ of that PATH, so one test holding
-      # `PATH=""` under the lock left no test in the process able to start `sh` — 21 of them red
-      # across 7 modules, with this gate's neighbour green throughout (SKEIN-428, SKEIN-437).
+      # A retired environment variable stays unread (SKEIN-1957).
+      - run: tools/gates.sh run retired-env-check
+      # A test that writes the whole process's PATH keeps a shell on it: every spawn is a READ of that
+      # PATH (SKEIN-428, SKEIN-437).
       - run: tools/gates.sh run shell-path-check
       - run: tools/gates.sh run fleet-pin-check
       # A test that runs a script skein ships into a box does it through `box_shell`, so the script

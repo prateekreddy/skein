@@ -34,7 +34,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, free_port, have, refusing, skip, EnvPins, Scratch};
+use common::{env_pins, free_port, have, refusing, skip, EnvPins, Scratch};
 use skein::fleet::{
     door_holds_port, ensure_fleet, ensure_fleet_door, fleet_serve_mounts, reload_server,
     server_door_stamp_path, server_path, server_tmux_sock, server_tmux_sock_in, start_server,
@@ -146,7 +146,6 @@ fn connects(port: u16) -> bool {
 /// which is what an install does from inside and what the neighbouring reload tests already do.
 #[test]
 fn the_server_behind_the_door_inherits_the_doorways_socket() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -240,7 +239,6 @@ fn the_server_behind_the_door_inherits_the_doorways_socket() {
 /// where that is proved against a real namespace; here the claim is only about the mount SET.
 #[test]
 fn the_volume_mount_is_the_volume_root_plus_the_strays_outside_it() {
-    let _env = env_lock();
     let root = scratch();
     let home = root.join("skein");
     fs::create_dir_all(&home).unwrap();
@@ -411,7 +409,6 @@ fn observer(tag: &str, out: &Path) -> String {
 /// possible at all, since the binary does not arrive until `bootstrap.sh` has built it.
 #[test]
 fn the_door_opens_before_there_is_a_server_to_put_behind_it() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -456,7 +453,6 @@ fn the_door_opens_before_there_is_a_server_to_put_behind_it() {
 /// nor the port.
 #[test]
 fn a_door_that_lost_its_stamp_is_re_stamped_without_closing() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -506,7 +502,6 @@ fn a_door_that_lost_its_stamp_is_re_stamped_without_closing() {
 /// operations and not their effects — `ensure_fleet` otherwise runs apt and writes `/etc/docker`.
 #[test]
 fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
-    let _env = env_lock();
     let root = scratch();
     let (port, pins) = stage(&root);
     let _teardown = Staged(pins, skein::place::seam::real_crossings());
@@ -548,7 +543,6 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
 /// distinguishable servers is the only way to see that the second one got the first one's.
 #[test]
 fn a_reload_upgrades_the_server_without_ever_closing_the_door() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -628,7 +622,6 @@ fn a_reload_upgrades_the_server_without_ever_closing_the_door() {
 /// `skein_door_start`) — the second assertion; or not reloading — the first.
 #[test]
 fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -695,7 +688,6 @@ fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
 /// port — and then no replacement could ever bind it. The server's death is part of the doorway's.
 #[test]
 fn a_doorway_that_dies_takes_the_server_with_it_and_is_replaced_at_once() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -773,7 +765,6 @@ fn a_doorway_that_dies_takes_the_server_with_it_and_is_replaced_at_once() {
 /// deleting the fleet is what that turn finds. Under `while true` the session survives both.
 #[test]
 fn a_supervisor_whose_fleet_is_gone_stops_rather_than_restarting_for_ever() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -863,7 +854,6 @@ fn supervisor_procs(root: &Path) -> Vec<u32> {
 /// to come back to.
 #[test]
 fn a_test_that_panics_still_takes_its_supervisor_down() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -933,7 +923,6 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
 /// because a stop you cannot come back from is a different bug.
 #[test]
 fn stopping_the_server_leaves_the_door_open_behind_it() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -1015,7 +1004,6 @@ fn stopping_the_server_leaves_the_door_open_behind_it() {
 /// `connects(port)` — which the squatter satisfies exactly as the doorway would.
 #[test]
 fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
-    let _env = env_lock();
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot hold the door");
     }
@@ -1459,7 +1447,6 @@ fn cannot_hold_a_door() -> bool {
 /// closing check refusing a server that is in fact the new build.
 #[test]
 fn bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1510,7 +1497,6 @@ fn bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built() {
 /// installed (the restart's).
 #[test]
 fn skein_is_on_the_path_after_an_install_an_update_and_a_restart() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1566,7 +1552,6 @@ fn skein_is_on_the_path_after_an_install_an_update_and_a_restart() {
 /// port with nothing behind it until skein is installed again.
 #[test]
 fn a_stopped_cockpit_is_started_again_by_the_script_every_sandbox_start_runs() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1626,7 +1611,6 @@ fn a_stopped_cockpit_is_started_again_by_the_script_every_sandbox_start_runs() {
 /// doorway that did the fallback (the pid assertion) and says nothing about it (the wording).
 #[test]
 fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_it() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1687,7 +1671,6 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
 /// while the build says that it is starting: it ends saying that nothing answered.
 #[test]
 fn an_update_whose_build_never_gets_past_starting_leaves_the_cockpit_on_the_build_before_it() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1735,7 +1718,6 @@ fn an_update_whose_build_never_gets_past_starting_leaves_the_cockpit_on_the_buil
 /// record left after the retry answered.
 #[test]
 fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1926,7 +1908,6 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
 /// or not. The second update then keeps `broken2`, deletes `aaaa111`, and nothing is left to serve.
 #[test]
 fn two_bad_updates_in_a_row_leave_the_last_build_that_answered() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -1972,7 +1953,6 @@ fn two_bad_updates_in_a_row_leave_the_last_build_that_answered() {
 /// install ends.
 #[test]
 fn an_update_to_the_same_build_keeps_the_build_before_it() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2010,7 +1990,6 @@ fn release_state(fleet: &Install) -> String {
 /// (the pid).
 #[test]
 fn rolling_back_and_forward_serves_each_build_in_turn() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2129,7 +2108,6 @@ fn rolling_back_and_forward_serves_each_build_in_turn() {
 /// disk is `v2`); no second reload (no start under `v2`); or the old file not kept (`.previous`).
 #[test]
 fn the_new_doorway_goes_live_only_after_the_new_build_answered() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2217,7 +2195,6 @@ fn the_new_doorway_goes_live_only_after_the_new_build_answered() {
 /// without `release-state` saying `doorway-restored`; or the staged doorway left behind.
 #[test]
 fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2290,7 +2267,6 @@ fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
 /// restart instead of the reload (a new doorway pid, a re-bound socket).
 #[test]
 fn bootstrap_over_a_supervisor_on_the_new_socket_reloads_it_in_place() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2366,7 +2342,6 @@ impl Drop for Recorded {
 /// it could have stopped, which is the first assertion.
 #[test]
 fn bootstrap_stops_its_own_stale_doorway_and_the_new_build_answers() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2473,7 +2448,6 @@ fn bootstrap_stops_its_own_stale_doorway_and_the_new_build_answers() {
 /// install then reports success, which is the second.
 #[test]
 fn bootstrap_leaves_a_holder_that_is_not_its_own_and_names_the_command_that_frees_the_port() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2572,7 +2546,6 @@ fn deaf_doorway(build: &str) -> String {
 /// nothing answers, and the install exits 1 — which is the first assertion.
 #[test]
 fn bootstrap_replaces_a_supervisor_whose_doorway_ignored_the_reload() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2890,7 +2863,6 @@ fn refused_line(url: &str) -> String {
 /// sentence from remote_git fails the log assertion; dropping its `exit 1` the marker assertion.
 #[test]
 fn the_updates_fetch_for_a_remote_that_wants_a_login_fails_fast_instead_of_prompting() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -2946,7 +2918,6 @@ fn the_updates_fetch_for_a_remote_that_wants_a_login_fails_fast_instead_of_promp
 /// git ends in "Authentication failed", so the sentence assertion fails too.
 #[test]
 fn the_updates_fetch_sends_no_stored_token_even_when_a_helper_has_one() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3001,7 +2972,6 @@ fn the_updates_fetch_sends_no_stored_token_even_when_a_helper_has_one() {
 /// or not recording the branch, or stopping for a lock that nobody holds.
 #[test]
 fn the_page_and_update_use_the_address_and_branch_last_built() {
-    let _env = env_lock();
     let root = scratch();
     let fleet = Install::new(&root);
     fleet.use_real_git();
@@ -3111,7 +3081,6 @@ fn the_page_and_update_use_the_address_and_branch_last_built() {
 /// before the sentence one could; passing remote_git anything but `$url` fails the sentence.
 #[test]
 fn the_updates_clone_of_a_remote_that_wants_a_login_names_the_address_it_was_given() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3162,7 +3131,6 @@ fn the_updates_clone_of_a_remote_that_wants_a_login_names_the_address_it_was_giv
 /// on anything git says after "fatal:"); the second assertion then fails.
 #[test]
 fn the_updates_fetch_that_fails_for_another_reason_keeps_gits_own_error() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3229,7 +3197,6 @@ fn silent_remote() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 /// fails.
 #[test]
 fn the_updates_fetch_from_a_remote_that_never_answers_ends_with_the_reason_in_the_log() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3302,7 +3269,6 @@ fn the_updates_fetch_from_a_remote_that_never_answers_ends_with_the_reason_in_th
 /// assertion fails.
 #[test]
 fn the_toolchain_download_from_a_server_that_never_answers_ends_with_the_reason_in_the_log() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3388,7 +3354,6 @@ fn the_toolchain_download_from_a_server_that_never_answers_ends_with_the_reason_
 /// `aaaa111`, which the answering assertion names.
 #[test]
 fn the_update_button_ends_with_the_new_build_answering_over_a_doorway_that_ignored_the_reload() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3526,7 +3491,6 @@ impl Install {
 /// bootstrap.sh. The build then stops on the missing linker and the old build goes on answering.
 #[test]
 fn the_update_button_installs_a_package_only_the_new_version_asks_for() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3561,7 +3525,6 @@ fn the_update_button_installs_a_package_only_the_new_version_asks_for() {
 /// stays and what to do.
 #[test]
 fn an_update_that_cannot_install_a_package_leaves_the_running_build() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3601,7 +3564,6 @@ fn an_update_that_cannot_install_a_package_leaves_the_running_build() {
 /// more than it takes, which is 116 MiB and two programs of 38 together.
 #[test]
 fn a_build_that_cannot_fit_is_said_before_it_starts() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }
@@ -3686,7 +3648,6 @@ open(sys.argv[1], "w").write("survived %d\n" % status)
 /// parent, which never writes `survived`, and the first assertion names that.
 #[test]
 fn the_closing_check_never_stops_the_process_the_update_is_running_under() {
-    let _env = env_lock();
     if cannot_hold_a_door() {
         return;
     }

@@ -751,7 +751,6 @@ mod tests {
     /// the switch are then on the record though the answer was a refusal.
     #[test]
     fn a_refused_repo_setting_leaves_the_others_as_they_were() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2080-settings");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -797,7 +796,6 @@ mod tests {
     /// of the record under the lock.
     #[test]
     fn an_identity_picked_at_add_leaves_a_repo_set_to_no_identity_alone() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2031");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -836,7 +834,6 @@ mod tests {
     /// there is no such repo.
     #[test]
     fn a_repo_list_that_cannot_be_read_is_not_served_as_none() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2174-unread");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)

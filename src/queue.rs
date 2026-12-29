@@ -1318,7 +1318,6 @@ mod tests {
     /// under boxes that merely finished — or not carried into the inbox at all.
     #[test]
     fn a_waiting_question_is_one_row_that_needs_you() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1343,7 +1342,6 @@ mod tests {
     /// would leave a card asking for an answer the box already has.
     #[test]
     fn an_answered_question_leaves_the_inbox() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1376,7 +1374,6 @@ mod tests {
     /// a stale copy could, and the person would never see it.
     #[test]
     fn a_box_that_says_its_own_question_is_answered_still_shows() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1755,7 +1752,6 @@ mod tests {
     /// or a box that read cleanly named.
     #[test]
     fn a_box_whose_prompts_or_rule_asks_cannot_be_read_is_a_row_naming_it() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1845,7 +1841,6 @@ mod tests {
     /// still counted, or a read's failure passed over.
     #[test]
     fn a_box_with_any_ask_unanswered_waits_on_its_owner() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1971,7 +1966,6 @@ mod tests {
     /// cleanly named.
     #[test]
     fn a_request_whose_copy_cannot_be_read_is_a_row_naming_its_box_and_file() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2035,7 +2029,6 @@ mod tests {
     #[test]
     fn copies_that_cannot_be_listed_are_a_row_naming_the_directory() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2104,7 +2097,6 @@ mod tests {
     #[test]
     fn a_fleet_outbox_that_cannot_be_listed_is_a_row_naming_the_directory() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2172,7 +2164,6 @@ mod tests {
     #[test]
     fn refs_that_cannot_be_read_are_a_row_naming_the_file() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);

@@ -1173,7 +1173,6 @@ mod tests {
     /// what matters is that the file the person edited is still the file the person edited.
     #[test]
     fn a_settings_file_skein_cannot_parse_is_never_written_over() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let store_tmp = tempdir();
@@ -1233,7 +1232,6 @@ mod tests {
     /// connections, which removes the file.
     #[test]
     fn a_store_keeps_its_tracker_address_while_the_connections_cannot_be_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1775,7 +1773,6 @@ mod tests {
         // looks up each box by name — finds nothing for any of them.
         //
         // Runs the installed script, not a Rust-side model of it, because the bug was in the shell.
-        let _g = env_lock();
         let store_tmp = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -1890,7 +1887,6 @@ mod tests {
     fn no_probe_files_a_signal_under_the_sandboxs_name() {
         use std::io::Write as _;
 
-        let _g = env_lock();
         let home = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -2194,7 +2190,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_box_diff_is_measured_against_the_base_it_was_cloned_from() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = home.join("fleet");
         fs::create_dir_all(&fleet).unwrap();
@@ -2289,7 +2284,6 @@ mod tests {
     /// no longer finds the store from the project (no state is written).
     #[test]
     fn a_fresh_store_has_no_skein_hooks_and_the_plugin_still_reports_turn_state() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let fleet_root = fleet.to_string_lossy().into_owned();
@@ -2379,7 +2373,6 @@ mod tests {
     /// full variant not installing `hooks/register.tsx`, or the narrow one gaining the module.
     #[test]
     fn turn_state_hooks_load_whichever_way_the_switch_is_set() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
@@ -2544,7 +2537,6 @@ mod tests {
     /// (the last assertion, so the list cannot outlive its callers).
     #[test]
     fn every_start_helper_runs_from_the_read_only_plugin() {
-        let _g = env_lock();
         let home = tempdir();
         let root = "/fleet-root-example";
         let mut env = env_pins();
@@ -2663,7 +2655,6 @@ mod tests {
     /// than into it (either way the store's `"5m"` becomes `"1h"`: the second).
     #[test]
     fn a_provisioned_store_gets_an_hour_of_subagent_prompt_cache_and_keeps_its_own() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*home);

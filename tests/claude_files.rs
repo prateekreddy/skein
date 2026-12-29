@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, pinned_claude, skip, Scratch};
+use common::{env_pins, pinned_claude, skip, Scratch};
 use serde_json::{json, Value};
 use skein::fleet::boxstart::{say_onboarding, say_trust, Held};
 use skein::fleet::{login_state, realign_transcript, transcript_slug, LoginState};
@@ -385,7 +385,6 @@ fn a_conversation_the_cli_wrote_reads_as_the_one_it_had() {
     let two = home.run(&["-p", "--continue", "and once more"]);
     assert!(two.status.success(), "{two:?}");
 
-    let _env = env_lock();
     let mut pins = env_pins();
     let skein_home = home.root.join("skein");
     pins.set("SKEIN_HOME", &skein_home)
@@ -576,7 +575,6 @@ fn what_is_typed_while_a_turn_runs_reads_as_the_persons_once() {
     }
     drop(screen);
 
-    let _env = env_lock();
     let mut pins = env_pins();
     let skein_home = home.root.join("skein");
     pins.set("SKEIN_HOME", &skein_home)
@@ -647,7 +645,6 @@ fn what_the_cli_writes_again_as_it_compacts_is_shown_once() {
     let two = home.run(&["--plugin-dir", &adds, "-p", "--continue", "fill it up"]);
     assert!(two.status.success(), "{two:?}");
 
-    let _env = env_lock();
     let mut pins = env_pins();
     let skein_home = home.root.join("skein");
     pins.set("SKEIN_HOME", &skein_home)

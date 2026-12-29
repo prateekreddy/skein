@@ -823,14 +823,10 @@ mod tests {
         dir: crate::testutil::TempDir,
         box_dir: PathBuf,
         tree: PathBuf,
-        // Last, because fields drop in order: the pins are put back while the lock is still held.
-        // Held first, the next test took the lock and then lost its `SKEIN_HOME` to these pins.
-        _lock: crate::testutil::EnvGuard,
     }
 
     impl Box_ {
         fn new() -> Box_ {
-            let lock = crate::testutil::env_lock();
             let dir = crate::testutil::tempdir();
             let root: &Path = dir.as_ref();
             let mut pins = crate::testutil::env_pins();
@@ -874,7 +870,6 @@ mod tests {
                 ),
             );
             Box_ {
-                _lock: lock,
                 _pins: pins,
                 dir,
                 box_dir,

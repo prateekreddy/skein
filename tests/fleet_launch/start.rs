@@ -24,7 +24,6 @@ const ACCOUNT: &str = "skein-test-account@example.invalid";
 /// of it is visible unless the entry point itself is the thing under test.
 #[test]
 fn start_box_leaves_a_box_that_is_actually_usable() {
-    let _env = env_lock();
     // **The real crossing is this suite's subject**, so it says so rather than being refused:
     // `Place::spawning` turns a fleet-scope command into a panic in a test process that has
     // installed no stand-in (SKEIN-530), and a stand-in here would delete what the module note
@@ -756,7 +755,6 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
 ///
 #[test]
 fn a_server_restart_repairs_a_fleet_that_predates_it() {
-    let _env = env_lock();
     // **The real crossing is this suite's subject**, so it says so rather than being refused:
     // `Place::spawning` turns a fleet-scope command into a panic in a test process that has
     // installed no stand-in (SKEIN-530), and a stand-in here would delete what the module note
@@ -996,7 +994,6 @@ fn hold_peer_messages_in(name: &str) {
 /// follow one that was stopped.
 #[test]
 fn a_start_that_runs_out_of_time_says_so_on_its_row_and_where_it_was() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/git");

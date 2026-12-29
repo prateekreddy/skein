@@ -118,7 +118,6 @@ fn waiting() -> Vec<Waiting> {
 /// the floor keeping a list of the kinds beside `KINDS`, which this one would not be in.
 #[test]
 fn a_kind_goes_from_the_outbox_to_the_inbox_and_back_by_its_record_alone() {
-    let _lock = crate::testutil::env_lock();
     let (home, fleet) = (crate::testutil::tempdir(), crate::testutil::tempdir());
     let mut env = crate::testutil::env_pins();
     env.set("SKEIN_HOME", &*home);

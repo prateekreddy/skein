@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{bwrap_works, env_lock, have, roomy_disk, skip, Scratch};
+use common::{bwrap_works, have, roomy_disk, skip, Scratch};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -826,7 +826,6 @@ fn a_rollback_takes_a_journal_no_stop_filed() {
     if !usable() {
         return;
     }
-    let _guard = env_lock();
     let mv = Move::new("rollback");
     let old_id = mv.moves();
     let kept = "repos/web/runs/journals/web-main.md";

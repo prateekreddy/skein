@@ -53,7 +53,6 @@ fn descends_from(mut pid: u32, ancestor: u32) -> bool {
 ///   window reads the cockpit's token.
 #[test]
 fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/python3");

@@ -223,7 +223,6 @@ mod tests {
     #[test]
     fn an_import_of_a_file_that_is_being_written_lands_and_a_broken_one_says_why() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", dir.join("skein-home"));
@@ -278,7 +277,6 @@ mod tests {
     fn shared_home_import_is_dry_run_first_explicit_and_filtered() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let _g = env_lock();
         let skein_home = tempdir();
         // Pinned here rather than fifteen lines down, where it used to be: `ensure_store`
         // below already resolves `config::skein_home`, which refuses an unpinned test rather

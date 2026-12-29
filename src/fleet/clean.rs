@@ -1837,7 +1837,6 @@ mod tests {
     /// offered set gained both checkout paths and this failed.
     #[test]
     fn a_stopped_box_offers_only_what_can_be_made_again() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, _b, _pins) = planted(&dir);
         let offered = box_cleanables("web-main", &BoxProcesses::default())
@@ -1870,7 +1869,6 @@ mod tests {
     /// is kept); a link or a directory taken for a chat, or a link followed on the way to them.
     #[test]
     fn the_scratchpad_kept_is_the_one_whose_chat_a_restart_continues() {
-        let _lock = env_lock();
         type Change = fn(&Path, &Path);
         // What is done to the box's chats, given the project's directory and one outside the box.
         let cases: [(&str, Change, &str); 7] = [
@@ -1945,7 +1943,6 @@ mod tests {
     /// config can name a file of patterns anywhere.
     #[test]
     fn a_checkout_ignores_by_its_own_files_only() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, b, _pins) = planted(&dir);
         let build = b.join("tree/web/node_modules");
@@ -1969,7 +1966,6 @@ mod tests {
     /// Watched: with each of the two removed in turn, this failed with that path in the list.
     #[test]
     fn an_installed_tool_and_skeins_browser_links_are_never_offered() {
-        let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let root = base.join("fleet");
@@ -2007,7 +2003,6 @@ mod tests {
     /// under a cover is offered), or skipping `~/.local` whole (the one in `~/.local/state` is not).
     #[test]
     fn build_output_a_mount_hides_from_the_box_is_not_offered() {
-        let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let root = base.join("fleet");
@@ -2056,7 +2051,6 @@ mod tests {
     /// kept as if it were the live session).
     #[test]
     fn the_clis_own_directories_are_not_scratchpads() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, b, _pins) = planted(&dir);
         let cli = b.join("home/.cache/skein/claude/claude-1000");
@@ -2092,7 +2086,6 @@ mod tests {
     /// second failed.
     #[test]
     fn a_file_linked_from_outside_an_item_is_not_counted_as_freed() {
-        let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let root = base.join("fleet");
@@ -2147,7 +2140,6 @@ mod tests {
     /// scratchpad were offered.
     #[test]
     fn nothing_behind_a_link_in_the_path_is_offered() {
-        let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let root = base.join("fleet");
@@ -2249,7 +2241,6 @@ mod tests {
     #[test]
     fn no_clean_follows_a_link_into_or_out_of_the_repo_cache() {
         use std::os::unix::fs::symlink;
-        let _lock = env_lock();
         let dir = tempdir();
         let (_home, cache, _pins) = repo_caches(&dir);
         let base: &Path = dir.as_ref();
@@ -2507,7 +2498,6 @@ mod tests {
     /// each in turn, this failed.
     #[test]
     fn a_builds_old_copies_are_offered_without_its_newest_build() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_b, debug, gone, _kept, _pins) = two_builds(&dir);
         let offered = box_cleanables_with_parts("web-main", &BoxProcesses::default()).unwrap();
@@ -2544,7 +2534,6 @@ mod tests {
     /// [`holds_pinned_browsers`] answering false (both browser-holding `node_modules` are).
     #[test]
     fn framework_build_caches_are_found_by_kind_and_pinned_browsers_are_not() {
-        let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let root = base.join("fleet");
@@ -2610,7 +2599,6 @@ mod tests {
     /// ms-playwright off [`NEVER_OFFERED`]. Watched: with `is_node_install` always false, and with [`NEVER_OFFERED`] emptied, each in turn, this failed.
     #[test]
     fn no_node_install_and_no_browsers_are_offered() {
-        let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let root = base.join("fleet");
@@ -2707,7 +2695,6 @@ mod tests {
     /// box's pids read, each in turn, this failed.
     #[test]
     fn an_item_holding_browsers_a_variable_names_is_not_offered() {
-        let _lock = env_lock();
         let f = FakeProc::new();
         let skein = tempdir();
         let mut pins = env_pins();

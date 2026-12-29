@@ -794,7 +794,6 @@ mod tests {
     /// presence.
     #[test]
     fn the_create_publishes_the_cockpits_port_and_the_readme_agrees() {
-        let _env = env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
@@ -1013,7 +1012,6 @@ mod tests {
                 sh_quote(&ran_planted.to_string_lossy())
             ),
         );
-        let _g = env_lock();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", &dir).set("SKEIN_HOME", &dir);
         let sock = std::path::PathBuf::from(server_tmux_sock());
@@ -1134,7 +1132,6 @@ mod tests {
         // `$SKEIN_FLEET_ROOT` between them cannot make this test disagree with itself — and now
         // the lock and a fixture root as well, because a neighbour that has REMOVED the variable
         // is a refusal rather than a `/boxes` answer (SKEIN-690).
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let session = Name::new("skein-update").unwrap();
@@ -1188,7 +1185,6 @@ mod tests {
     /// [`detached_tmux_sock`] outside the private directory.
     #[test]
     fn every_detached_tmux_call_names_the_runs_own_socket() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -1239,7 +1235,6 @@ mod tests {
     fn a_stop_ends_the_doorway_and_its_children_by_pid_and_spares_a_lookalike() {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
-        let _g = env_lock();
         let tmp = crate::testutil::tempdir();
         let port = 47919;
         let mut pins = env_pins();
@@ -1353,7 +1348,6 @@ mod tests {
     fn a_stale_stamp_does_not_signal_whatever_now_has_its_pid() {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
-        let _g = env_lock();
         let tmp = crate::testutil::tempdir();
         let port = 47917;
         let mut pins = env_pins();

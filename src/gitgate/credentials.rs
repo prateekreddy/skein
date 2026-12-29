@@ -2044,7 +2044,7 @@ mod tests {
     /// file itself; left in place, "Forget" would report success and revoke nothing.
     #[test]
     fn forgetting_a_stored_token_takes_it_away_from_the_boxes_holding_it() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -2085,7 +2085,7 @@ mod tests {
     /// `Unassigned` (the token is placed again, and the first assertion fails).
     #[test]
     fn a_box_whose_repository_has_no_identity_is_given_nothing() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -2125,7 +2125,7 @@ mod tests {
     /// reading it for a box that is not running (the token never comes back).
     #[test]
     fn a_box_still_running_unscoped_holds_no_tokens_until_it_restarts() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         env.set("SKEIN_FLEET_ROOT", home.as_ref() as &std::path::Path);
         set_write_credential("mine", "one repo", &["a/one".into()]).unwrap();
@@ -2176,7 +2176,7 @@ mod tests {
     #[test]
     fn a_placed_token_is_never_readable_by_anyone_else() {
         use std::os::unix::fs::PermissionsExt;
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -2202,7 +2202,7 @@ mod tests {
     /// `mint::tests::inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback`).
     #[test]
     fn a_repo_in_no_identity_is_given_the_token_stored_for_it() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         set_write_credential("mine", "my one repo", &["a/one".into()]).unwrap();
         set_credential_token("mine", "skein-test-pat-XYZ").unwrap();
 
@@ -2235,7 +2235,7 @@ mod tests {
     /// `credential_for`; and `set_write_credential` no longer replacing ticks fails the narrowing.
     #[test]
     fn a_token_is_handed_out_for_exactly_its_ticked_repos_hand_edited_file_included() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         set_write_credential("two", "", &["a/one".into(), "a/two".into()])
             .expect("a token ticked for two repositories was refused");
         set_credential_token("two", "skein-test-two").unwrap();
@@ -2306,7 +2306,7 @@ mod tests {
     /// marked entry — `credential_for("a/two")` then answers nothing.
     #[test]
     fn a_token_shared_on_purpose_is_used_for_every_repo_it_covers() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let id = store_repo_token("a/one", "skein-test-shared").unwrap();
         share_credential(&id, "a/two").unwrap();
 
@@ -2340,7 +2340,7 @@ mod tests {
     /// entry (or the removal forgetting its token) — `credential_for("a/one")` then answers nothing.
     #[test]
     fn a_repo_leaving_a_share_keeps_the_token_for_the_others() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let id = store_repo_token("a/one", "skein-test-shared").unwrap();
         share_credential(&id, "a/two").unwrap();
         share_credential(&id, "a/three").unwrap();
@@ -2378,7 +2378,7 @@ mod tests {
     /// `a/two` loses its token.
     #[test]
     fn a_repo_that_stops_sharing_gets_its_own_token_and_the_others_keep_theirs() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let shared = store_repo_token("a/one", "skein-test-shared").unwrap();
         share_credential(&shared, "a/two").unwrap();
 
@@ -2411,7 +2411,7 @@ mod tests {
     /// returning the token without asking GitHub — the push-false case then answers `Ok`.
     #[test]
     fn a_token_is_shared_only_when_github_says_it_can_push_to_the_new_repo() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let id = store_repo_token("a/one", "skein-test-shared").unwrap();
 
@@ -2461,7 +2461,7 @@ mod tests {
     /// for …" again, or naming a Settings page /next does not have.
     #[test]
     fn a_refused_share_names_settings_github_identities_and_add_never_a_paste() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let next = "one of your identities a fine-grained token that covers a/two, with Contents \
                     read and write, under Settings → GitHub identities, and add it again";
@@ -2529,7 +2529,7 @@ mod tests {
     fn a_credential_without_its_token_cannot_issue_one() {
         // Half-configured is the misleading state: a description with no token would report the
         // fleet as ready, and every box would come up unable to push.
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         set_write_credential("half", "", &["a/one".into()]).unwrap();
         assert!(
             !can_issue_write_tokens(),
@@ -2544,7 +2544,7 @@ mod tests {
 
     #[test]
     fn a_credential_id_cannot_write_its_token_outside_the_token_directory() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         for bad in ["../../evil", "has/slash", "Upper", "-lead", ""] {
             assert!(!valid_credential_id(bad), "{bad:?} was accepted as an id");
             assert!(
@@ -2557,7 +2557,7 @@ mod tests {
 
     #[test]
     fn a_credential_cannot_claim_a_repository_that_is_not_one() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         assert!(set_write_credential("x", "", &["../../etc/shadow".into()]).is_err());
         assert!(set_write_credential("x", "", &["only-one-part".into()]).is_err());
     }
@@ -2565,7 +2565,7 @@ mod tests {
     #[test]
     fn forgetting_a_credential_takes_its_token_with_it() {
         // A token nothing points at is one nobody rotates, and it would still work.
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         set_write_credential("gone", "", &["a/one".into()]).unwrap();
         set_credential_token("gone", "skein-test-t").unwrap();
         remove_write_credential("gone").unwrap();
@@ -2589,7 +2589,7 @@ mod tests {
     /// Asserted on the bytes on disk, because the error is the nice half.
     #[test]
     fn a_credential_list_skein_cannot_read_is_never_written_over() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         set_write_credential("alpha", "one", &["a/one".into()]).unwrap();
         set_write_credential("beta", "two", &["b/two".into()]).unwrap();
         set_credential_token("alpha", "skein-test-alpha").unwrap();
@@ -2681,7 +2681,7 @@ mod tests {
     /// first token is saved, and the check calls it working); a 503 from git read as "cannot push".
     #[test]
     fn a_token_only_the_account_can_push_with_is_not_saved_or_called_working() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a("[]", &[("a/one", 403)]);
         pinned(&mut env, &home, &api.url);
@@ -2777,7 +2777,7 @@ mod tests {
     /// refusal then comes back `Ok` and the old token is gone.
     #[test]
     fn a_token_github_turns_down_is_never_saved_and_the_one_before_keeps_working() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         store_repo_token("a/one", "skein-test-before").unwrap();
 
@@ -2838,7 +2838,7 @@ mod tests {
     /// a/two's and a/three's boxes are left with one that cannot.
     #[test]
     fn a_shared_token_is_replaced_only_by_one_that_pushes_to_every_repo_on_it() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let id = store_repo_token("a/one", "skein-test-shared").unwrap();
         share_credential(&id, "a/two").unwrap();
@@ -2942,7 +2942,7 @@ mod tests {
     /// * *the tick clears it* — `recheck_unchecked` asking only about tokens saved unchecked.
     #[test]
     fn a_token_that_cannot_read_checks_is_saved_and_says_what_to_add() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
 
         env.set("SKEIN_GITHUB_API", pushes_and_reads(403, 200));
@@ -2990,7 +2990,7 @@ mod tests {
     /// never reaches the card.
     #[test]
     fn a_token_saved_while_github_is_out_of_reach_is_marked_and_the_tick_settles_it() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let down = stub_github(503, r#"{"message":"Service Unavailable"}"#);
 
@@ -3091,7 +3091,7 @@ mod tests {
     /// likewise tried and listed instead of flagged.
     #[test]
     fn a_classic_token_is_flagged_as_reaching_every_repo_without_being_tried() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a(LISTING, &[("a/two", 200), ("a/three", 200)]);
         pinned(&mut env, &home, &api.url);
@@ -3139,7 +3139,7 @@ mod tests {
     /// more — `store_repo_token_checked` errs and `credential_for` has nothing.
     #[test]
     fn a_token_that_can_push_to_a_sibling_is_flagged_with_it_and_still_works() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a(
             LISTING,
@@ -3185,7 +3185,7 @@ mod tests {
     /// never listed.
     #[test]
     fn an_owner_that_is_no_organisation_is_listed_as_a_user() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a(LISTING, &[("a/two", 200)]);
         {
@@ -3219,7 +3219,7 @@ mod tests {
     /// three would be listed.
     #[test]
     fn a_token_that_cannot_push_to_its_siblings_is_not_flagged_whatever_the_account_may_do() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a(LISTING, &[("a/two", 403), ("a/three", 401)]);
         for slug in ["a/two", "a/three", "a/four"] {
@@ -3255,7 +3255,7 @@ mod tests {
     /// flagged after it joins.
     #[test]
     fn a_shared_token_is_flagged_only_for_repos_outside_its_share() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a(LISTING, &[("a/one", 200), ("a/two", 200), ("a/three", 200)]);
         pinned(&mut env, &home, &api.url);
@@ -3308,7 +3308,7 @@ mod tests {
     /// answered drops it.
     #[test]
     fn the_flag_clears_on_a_later_clean_check_and_not_on_an_unanswered_one() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let api = github_for_a(LISTING, &[("a/two", 200), ("a/three", 403)]);
         pinned(&mut env, &home, &api.url);
@@ -3351,7 +3351,7 @@ mod tests {
     /// refusal missing (one token then answers for two accounts).
     #[test]
     fn a_new_token_is_filed_under_the_identity_the_owner_names() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         std::fs::write(
             crate::state::home::identities(&home),
             r#"{"identities":[{"id":"me","name":"me"},{"id":"lab","name":"Lab"}]}"#,
@@ -3390,7 +3390,7 @@ mod tests {
     /// too and named); a GitHub out of reach read as a refusal.
     #[test]
     fn a_tick_github_turns_down_is_refused_and_the_ticks_before_it_stay() {
-        let (_lock, _home, mut env) = fresh_home();
+        let (_home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let id = store_repo_token("a/one", "skein-test-stored").unwrap();
         let both = ["a/one".to_string(), "a/two".to_string()];
@@ -3464,7 +3464,7 @@ mod tests {
     /// save making a request for the date (`/user` is in what the stub was asked).
     #[test]
     fn a_tokens_expiry_is_kept_as_github_said_it_and_only_an_answer_replaces_it() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let dated = |path: &str, when: &str| -> Route {
             (
@@ -3550,7 +3550,7 @@ mod tests {
     /// GitHub out of reach filed as a refusal; the refusal of either never cleared.
     #[test]
     fn a_token_revoked_after_it_was_saved_is_said_to_be_refused_until_github_accepts_it() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let github = Github::start(vec![
             route(
@@ -3623,7 +3623,7 @@ mod tests {
     /// token before on its successor (the last).
     #[test]
     fn the_sso_address_travels_with_the_refusal_and_only_from_github() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         const SAML: &str = r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#;
         const URL: &str =
@@ -3720,7 +3720,7 @@ mod tests {
     /// acceptance leaving `turned_down` or `sso_url` behind.
     #[test]
     fn a_token_turned_down_for_single_sign_on_is_asked_again_and_cleared_when_github_accepts_it() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         const SAML: &str = r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#;
         const FIRST: &str =

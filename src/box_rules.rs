@@ -1937,7 +1937,6 @@ mod tests {
     /// asks only from inside it), or the owner's answer not projected into the box's inbox.
     #[test]
     fn the_inbox_reads_the_filed_asks_off_the_host_and_a_stopped_boxs_is_answered() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2051,7 +2050,6 @@ mod tests {
     /// listing the asks of the box's own record; or a refusal that ends the ask.
     #[test]
     fn an_accept_carries_out_the_ask_that_was_shown() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2180,7 +2178,6 @@ mod tests {
     #[test]
     fn two_accepts_of_one_rule_ask_sent_at_once_add_the_rule_once() {
         use std::sync::{Arc, Condvar, Mutex};
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2300,7 +2297,6 @@ mod tests {
     /// first is still on a card); `recorded_answers` not reading it (it reads `received`).
     #[test]
     fn a_waiting_rule_ask_is_withdrawn_and_an_answered_one_is_not() {
-        let _lock = crate::testutil::env_lock();
         let (_home, _fleet, _env, name) = asking_box();
         file_ask(&name, "p-1");
         file_withdrawal(&name, "x-1", "p-1");
@@ -2355,7 +2351,6 @@ mod tests {
     /// rule is added, and the ask is both withdrawn and accepted.
     #[test]
     fn a_withdrawal_that_lands_while_the_owner_accepts_wins() {
-        let _lock = crate::testutil::env_lock();
         let (_home, _fleet, _env, name) = asking_box();
         file_ask(&name, "p-1");
         assert_eq!(fleet_rule_asks().0.len(), 1, "the ask was not filed");
@@ -2404,7 +2399,6 @@ mod tests {
 
     #[test]
     fn a_repo_wide_rule_reaches_every_box_of_the_repo() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2502,7 +2496,6 @@ mod tests {
     /// `box`; or an edit from another box's tab written to that box alone.
     #[test]
     fn a_rule_for_every_box_reaches_every_repo_and_is_corrected_from_any_box() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2603,7 +2596,6 @@ mod tests {
     /// What would make it fail: [`catch_up`] copying the records for every box before the repo's.
     #[test]
     fn a_box_made_after_a_repo_rule_was_widened_keeps_what_the_others_keep() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2729,7 +2721,6 @@ mod tests {
     /// was, or adding at the old reach.
     #[test]
     fn the_memory_pages_rules_reach_the_boxes_a_boxs_tab_would() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();

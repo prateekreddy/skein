@@ -522,14 +522,7 @@ mod tests {
     }
 
     /// A home with `acme/web` registered, a token in `$GH_TOKEN`, and GitHub pinned to `api`.
-    fn fleet(
-        api: &FakeGithub,
-    ) -> (
-        crate::testutil::EnvGuard,
-        crate::testutil::TempDir,
-        crate::testutil::EnvPins,
-    ) {
-        let lock = crate::testutil::env_lock();
+    fn fleet(api: &FakeGithub) -> (crate::testutil::TempDir, crate::testutil::EnvPins) {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         let root: &std::path::Path = home.as_ref();
@@ -552,7 +545,7 @@ mod tests {
             },
         ])
         .unwrap();
-        (lock, home, env)
+        (home, env)
     }
 
     fn github() -> FakeGithub {
@@ -577,7 +570,7 @@ mod tests {
     fn a_red_commit_is_one_row_naming_its_jobs_and_a_passing_one_clears_it() {
         let _hold = crate::github::HoldClear::new();
         let api = github();
-        let (_lock, _home, _env) = fleet(&api);
+        let (_home, _env) = fleet(&api);
         api.answer_with(
             CHECKS,
             200,
@@ -648,7 +641,7 @@ mod tests {
     fn checks_still_running_or_none_at_all_change_nothing() {
         let _hold = crate::github::HoldClear::new();
         let api = github();
-        let (_lock, _home, _env) = fleet(&api);
+        let (_home, _env) = fleet(&api);
 
         api.answer_with(CHECKS, 200, &runs(&[]));
         watch_pass().unwrap();
@@ -695,7 +688,7 @@ mod tests {
     fn ci_that_cannot_be_read_is_no_inbox_row_and_a_red_commit_still_is() {
         let _hold = crate::github::HoldClear::new();
         let api = github();
-        let (_lock, _home, _env) = fleet(&api);
+        let (_home, _env) = fleet(&api);
 
         // Unreadable on its own: no row at all.
         api.answer_with(CHECKS, 401, r#"{"message":"Bad credentials"}"#);
@@ -858,7 +851,6 @@ mod tests {
     /// What fails it: `watch_pass` forgetting the old name before it looks at whose it was.
     #[test]
     fn a_renamed_repo_keeps_what_its_ci_said() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -894,7 +886,7 @@ mod tests {
     fn a_repo_list_that_cannot_be_read_keeps_the_red_row() {
         let _hold = crate::github::HoldClear::new();
         let api = github();
-        let (_lock, home, _env) = fleet(&api);
+        let (home, _env) = fleet(&api);
         api.answer_with(
             CHECKS,
             200,

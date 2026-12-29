@@ -931,7 +931,6 @@ mod tests {
             format!("\"{asked}, {}\"", peer.name)
         }
 
-        let _env = super::super::env_lock();
         let dir = super::super::scratch_dir("made-up");
         let mut pins = super::super::env_pins();
         pins.set("SKEIN_HOME", dir.join("here"))

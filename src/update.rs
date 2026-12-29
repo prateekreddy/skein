@@ -989,7 +989,6 @@ mod tests {
     /// nothing about why, which is the silence this module's log exists to prevent.
     #[test]
     fn a_launch_that_failed_is_not_left_looking_like_a_run_in_progress() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
@@ -1045,7 +1044,6 @@ mod tests {
     /// same call, so nothing here can agree with itself about a shape the shell disagrees with.
     #[test]
     fn the_script_the_update_runs_is_one_a_shell_can_parse() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -1180,7 +1178,6 @@ mod tests {
     /// build output, which is the only evidence of where it stopped.
     #[test]
     fn a_run_whose_session_vanished_is_reported_as_failed_rather_than_running_for_ever() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &*home);
         std::fs::write(log_path(), b"   Compiling skein v0.1.0\n").unwrap();
@@ -1253,7 +1250,6 @@ mod tests {
     fn a_panic_in_a_launch_or_a_cancel_lets_go_of_its_flag() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         use std::sync::atomic::Ordering::SeqCst;
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
@@ -1284,7 +1280,6 @@ mod tests {
     /// pane would offer to cancel it.
     #[test]
     fn a_log_quiet_for_five_minutes_while_a_run_is_going_reads_as_stalled_and_only_then() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
@@ -1368,7 +1363,6 @@ mod tests {
             crate::testutil::skip("no tmux here, so there is no session for Cancel to stop");
             return;
         }
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
@@ -1587,7 +1581,6 @@ mod tests {
     /// panicking the server on a slice out of bounds.
     #[test]
     fn a_reader_that_is_ahead_of_the_log_is_clamped_rather_than_panicking() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &*home);
         std::fs::write(log_path(), b"three").unwrap();
@@ -1613,14 +1606,9 @@ mod tests {
         std::fs::write(done_path(), b"101").unwrap();
         assert!(!log_from("", 0).ok, "a non-zero exit read as success");
 
-        // Put back what this set, here rather than leaving it to the lock. `env_lock`'s guard does
-        // restore now (SKEIN-705), but it is bound above `home` and so drops after it — this line
-        // is what stops `$SKEIN_HOME` naming a deleted directory in between. Measured, on the day
-        // the guard was still a bare mutex: without this line a probe taking the lock next read
-        // `SKEIN_HOME=/tmp/skein-test-<pid>-2` at a path that no longer exists, which is
-        // `config::skein_home`'s SKEIN-626 refusal silently answered instead of raised — an
-        // unpinned test after this one would have been handed a dead directory rather than the
-        // panic that tells it to pin.
+        // Under plain `cargo test` the next test runs in this process: left set, `$SKEIN_HOME` would
+        // hand an unpinned one a deleted directory instead of `config::skein_home`'s refusal
+        // (SKEIN-626).
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -1639,7 +1627,6 @@ mod tests {
     /// that is missing.
     #[test]
     fn the_slug_and_ref_this_asks_about_reach_github_as_encoded_segments() {
-        let _g = crate::testutil::env_lock();
         // The shared fake writes down every request target, query included, as it came off the
         // socket: the question is what skein PUT ON THE WIRE.
         let github = crate::testutil::FakeGithub::start(vec![(
@@ -1686,7 +1673,6 @@ mod tests {
     /// a reader that answers a default for a missing file (the null assertion).
     #[test]
     fn the_update_answer_carries_a_release_event_only_while_what_serves_bears_it_out() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = home.join("fleet");
         let skein = fleet.join(".skein");
@@ -1785,7 +1771,6 @@ mod tests {
     /// fails the flag.
     #[test]
     fn a_refused_stored_token_is_asked_again_without_it_and_the_pane_is_told() {
-        let _g = crate::testutil::env_lock();
         let (base, heard) = token_github();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_GITHUB_API", &base);
@@ -1827,7 +1812,6 @@ mod tests {
     /// every answer; or asking twice regardless, which the request count catches.
     #[test]
     fn a_token_github_accepts_and_no_token_at_all_are_one_ask_and_no_warning() {
-        let _g = crate::testutil::env_lock();
         let (base, heard) = token_github();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_GITHUB_API", &base);
@@ -1867,7 +1851,6 @@ mod tests {
     /// assertion fails naming the status it swallowed.
     #[test]
     fn a_token_ask_that_fails_for_another_reason_is_returned_as_it_came_and_asked_once() {
-        let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein.git");
@@ -1923,7 +1906,6 @@ mod tests {
     /// not match — a prefix loosened to `GitHub said 4` fails the second assertion.
     #[test]
     fn every_wording_get_json_gives_a_401_is_a_refused_token_and_no_other_status_is() {
-        let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/nonexistent/fleet");
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein.git");

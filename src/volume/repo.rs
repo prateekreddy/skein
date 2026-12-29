@@ -1698,7 +1698,6 @@ mod tests {
     /// What fails it: either refusal stopping at "Nothing was written", as both once did.
     #[test]
     fn a_pack_refused_for_the_installation_names_the_next_step() {
-        let _g = crate::testutil::env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1726,7 +1725,6 @@ mod tests {
     /// the switch).
     #[test]
     fn a_row_is_refused_on_a_machine_set_to_hold_no_repos() {
-        let _g = crate::testutil::env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1765,7 +1763,6 @@ mod tests {
     /// What fails it: [`import_refusal`] taking any receipt for an import that stopped part-way.
     #[test]
     fn a_finished_import_does_not_refuse_the_next_move_of_the_repo() {
-        let _g = crate::testutil::env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1801,7 +1798,6 @@ mod tests {
     /// What fails it: [`room_asked`] asking each half of the disk as if the other did not land there.
     #[test]
     fn two_halves_on_one_disk_need_room_together() {
-        let _g = crate::testutil::env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", dir.join("home"));
@@ -1820,7 +1816,6 @@ mod tests {
     /// once the whole repo has been sent.
     #[test]
     fn boxes_that_cannot_land_here_are_refused_before_they_are_sent() {
-        let _g = crate::testutil::env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1843,7 +1838,6 @@ mod tests {
     /// record or the identity carried over, or the row left unarchived.
     #[test]
     fn the_row_lands_archived_with_its_store_under_this_home() {
-        let _g = crate::testutil::env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1901,7 +1895,6 @@ mod tests {
     /// identity, or the note it had there, instead of the question asked here.
     #[test]
     fn the_row_takes_the_connection_for_its_gateway_and_asks_its_identity_here() {
-        let _g = crate::testutil::env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

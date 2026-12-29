@@ -24,8 +24,8 @@
 mod common;
 
 use common::{
-    bwrap_works, env_lock, env_pins, have, landlock_scopes, plant_claude_rollout,
-    plant_claude_that, skip, Scratch,
+    bwrap_works, env_pins, have, landlock_scopes, plant_claude_rollout, plant_claude_that, skip,
+    Scratch,
 };
 use skein::config::{load_config, save_config, Config};
 use skein::fleet::{

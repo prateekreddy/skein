@@ -735,7 +735,6 @@ mod tests {
         // Without this they interleave and each reads a fixture root belonging to another test —
         // which is how `a_shared_login_reaches_every_box_and_never_comes_back_up` began failing
         // when this test was added, having been latent since it was written.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -977,7 +976,6 @@ mod tests {
     #[test]
     fn a_fleet_whose_own_copy_was_superseded_by_a_box_is_signed_in() {
         const HOUR: i64 = 60 * 60 * 1000;
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let mut pins = crate::testutil::env_pins();
@@ -1060,7 +1058,6 @@ mod tests {
     /// skip it.
     #[test]
     fn the_in_fleet_login_is_a_shell_rather_than_a_hop_to_a_sandbox() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -1089,13 +1086,8 @@ mod tests {
     /// and the two shapes could not be compared without unwrapping a failure that could not happen.
     /// Now they can, so the claim in the doc comment is checked rather than stated: a divergence
     /// here is a cockpit login that runs a different command from the one a person is told to run.
-    ///
-    /// Both halves are read under one [`crate::testutil::env_lock`], because
-    /// [`crate::place::fleet_sandbox`] resolves the config and an equality between two readings of
-    /// a moving value proves nothing.
     #[test]
     fn the_cockpit_login_pane_spawns_exactly_what_skein_login_attaches_to() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -1132,7 +1124,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_login_terminal_brings_the_same_scratch_directory_the_model_call_does() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         // The login reads which Claude Code is rolled out; here, none.
@@ -1190,7 +1181,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_login_runs_the_rolled_out_claude_and_says_when_there_is_none() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let mut pins = crate::testutil::env_pins();
@@ -1243,7 +1233,6 @@ mod tests {
     /// to actually share into.
     #[test]
     fn after_login_says_what_the_share_did() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home).set("HOME", &home);
@@ -1370,7 +1359,6 @@ mod tests {
     /// rather than one that answers "no file" — and the two used to be the same value.
     #[test]
     fn a_login_read_that_failed_moves_nothing_and_says_so() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // Pinned because this reaches a `Place`. It used to be safe by a SECOND condition rather
@@ -1425,7 +1413,6 @@ mod tests {
     #[test]
     fn a_fleet_rebuilt_on_the_host_comes_back_with_its_login() {
         use std::sync::{Arc, Mutex};
-        let _g = env_lock();
         // The host volume, which `sbx rm -f` leaves alone.
         let volume = tempdir();
         // The first sandbox's own HOME, and the rebuilt one's: VM-local, so not the same directory.

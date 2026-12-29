@@ -45,7 +45,6 @@ gh api repos/o/r > "$w/api.out" 2> "$w/api.err"; echo $? > "$w/api.rc"
 ///     broker, by the box's `insteadOf` pair — `insteadof`.
 #[test]
 fn a_box_started_with_the_broker_reaches_github_holding_only_a_placeholder() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("gh") {
         return skip(
@@ -214,7 +213,6 @@ printf '%s' "${SKEIN_GIT_TOKENS-}" > "$w/tokens"
 /// `SSH_AUTH_SOCK` or skein's own two names reaching the box (`held`).
 #[test]
 fn a_box_not_sent_through_the_broker_goes_direct_and_says_so() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(

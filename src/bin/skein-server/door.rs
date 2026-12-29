@@ -514,7 +514,6 @@ mod tests {
     /// one of the addresses the cockpit is opened at.
     #[test]
     fn the_cockpits_own_page_is_taken_at_every_address_it_is_served_at() {
-        let _env = super::env_lock();
         assert!(taken(&[("host", "127.0.0.1:7878")])); // the command line, the chat bridge, a hook
         assert!(page("http://127.0.0.1:7878", "127.0.0.1:7878"));
         assert!(page("http://localhost:7878", "localhost:7878"));
@@ -542,7 +541,6 @@ mod tests {
     /// **What would make this fail:** comparing hosts without their ports.
     #[test]
     fn a_page_on_another_port_or_name_of_this_machine_is_refused() {
-        let _env = super::env_lock();
         assert!(!page("http://127.0.0.1:3000", "127.0.0.1:7878"));
         assert!(!page("http://localhost:3000", "localhost:7878"));
         assert!(!page("http://localhost", "localhost:7878"));
@@ -562,7 +560,6 @@ mod tests {
     /// pointed at this address satisfies.
     #[test]
     fn a_host_skein_does_not_expect_is_refused_though_origin_and_host_agree() {
-        let _env = super::env_lock();
         for origin in [
             "https://evil.com",
             "https://box.ts.net.evil.com", // only contains ts.net
@@ -580,7 +577,6 @@ mod tests {
     /// request no page made.
     #[test]
     fn a_browser_that_says_another_site_made_the_request_is_refused() {
-        let _env = super::env_lock();
         for (site, want) in [
             ("same-origin", true),
             ("none", true),
@@ -604,7 +600,6 @@ mod tests {
     /// **What would make this fail:** an entry with no port needing one, or letting every port in.
     #[test]
     fn origin_guard_honours_allowlist() {
-        let _env = super::env_lock();
         std::env::set_var(
             "SKEIN_ALLOWED_ORIGINS",
             "proxy.local, other.host:8443,https://whole.host/, fd00::5",

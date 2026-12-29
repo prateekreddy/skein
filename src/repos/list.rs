@@ -782,7 +782,7 @@ pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     fn one_repo() {
         save_repos(&[Repo {
@@ -841,7 +841,6 @@ mod tests {
     /// the loop going on past the failure; the repo left registered after a clean removal.
     #[test]
     fn removing_a_repo_deletes_its_boxes_first_and_stops_at_one_that_stays() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -921,7 +920,6 @@ mod tests {
     /// refusing one of a repo that is not archived; unarchiving leaving the refusal in place.
     #[test]
     fn an_archived_repo_stops_its_boxes_and_starts_none_until_unarchived() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -979,7 +977,6 @@ mod tests {
     /// were running not recorded.
     #[test]
     fn a_move_archives_the_repo_and_records_its_destination_in_one_write() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1058,7 +1055,6 @@ mod tests {
     /// that stays, removed.
     #[test]
     fn a_removed_repo_takes_the_receipt_of_its_finished_import() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1088,7 +1084,6 @@ mod tests {
     /// sees the repo unarchived and mints); a box whose tokens could not be removed going unsaid.
     #[test]
     fn archiving_a_repo_takes_the_tokens_out_of_every_box_of_it() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1146,7 +1141,6 @@ mod tests {
     /// `git ls-remote`/`git clone` (`refused`); or empty refused rather than clearing.
     #[test]
     fn a_repos_base_branch_is_set_cleared_and_refused_when_it_cannot_be_one() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1184,7 +1178,6 @@ mod tests {
     /// its own distinct thing passes against the unlocked code often enough to be useless.
     #[test]
     fn two_writers_adding_repos_lose_none_of_them() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1229,7 +1222,6 @@ mod tests {
 
     #[test]
     fn a_repo_refuses_a_project_no_uuid_can_be_read_from() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -1268,7 +1260,6 @@ mod tests {
     /// offering a connection the repo already has, or clearing it on any save.
     #[test]
     fn a_connection_chosen_answers_a_moved_repos_offer() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -1310,7 +1301,6 @@ mod tests {
     /// there afterwards.
     #[test]
     fn a_repo_list_skein_cannot_read_is_never_written_over_by_an_add() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1375,7 +1365,6 @@ mod tests {
     /// and if that were treated as unreadable nobody could ever add their first repo.
     #[test]
     fn a_repo_list_nobody_has_written_yet_still_takes_the_first_add() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1411,7 +1400,6 @@ mod tests {
     /// must still not write a default over a file it could not read.
     #[test]
     fn saving_a_whole_repo_list_refuses_over_one_skein_cannot_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1453,7 +1441,6 @@ mod tests {
     /// `update_repos`, reads after the add, and keeps both.
     #[test]
     fn changing_a_setting_does_not_lose_a_repo_added_while_it_ran() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

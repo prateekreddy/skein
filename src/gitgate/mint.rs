@@ -2612,7 +2612,7 @@ mod tests {
     /// kept after the App is granted both.
     #[test]
     fn an_app_without_ci_reads_still_mints_and_says_which_to_grant() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let key = home.join("app.pem");
         let made = Command::new("openssl")
@@ -2753,7 +2753,7 @@ mod tests {
     /// the credential check without the App's reason.
     #[test]
     fn inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         identities_and_repos(
             &[("me", "Personal", &[("me-tok", &["a/one", "b/two"])], true)],
@@ -2805,7 +2805,7 @@ mod tests {
     /// or swapping the two branches of [`app_unreachable`].
     #[test]
     fn a_repository_the_app_is_not_on_gets_the_install_sentence() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("c/three", "me")]);
         let why = mint_token_from("c/three").unwrap_err();
@@ -2832,7 +2832,7 @@ mod tests {
     /// What fails it: wording every refused lookup as "not installed".
     #[test]
     fn a_refused_app_key_gets_the_credentials_sentence() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("d/four", "me")]);
         let why = mint_token_from("d/four").unwrap_err();
@@ -2863,7 +2863,7 @@ mod tests {
     /// non-404 as the App's key being wrong.
     #[test]
     fn another_refused_lookup_says_github_would_not_say() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("e/five", "me")]);
         let why = mint_token_from("e/five").unwrap_err();
@@ -2896,7 +2896,7 @@ mod tests {
     /// which refresh would then read as an answer and withdraw the box's App token on.
     #[test]
     fn a_dying_connection_gets_the_outage_sentence() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("a/one", "me")]);
         // Nothing listens here, so the installation lookup fails as a connection that died.
@@ -2922,7 +2922,7 @@ mod tests {
     /// App; and a repository whose identity is gone being served by whoever has a tick.
     #[test]
     fn a_repo_is_served_only_by_its_own_identitys_credentials() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         identities_and_repos(
             &[
@@ -3056,7 +3056,7 @@ mod tests {
     /// do (`both/x`); and choosing on one reach while another identity could not be asked.
     #[test]
     fn a_repo_added_with_no_identity_is_given_the_one_that_reaches_it_and_two_are_asked() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         fake_app(&home, &mut env);
         env.set(
             "SKEIN_GITHUB_API",
@@ -3139,7 +3139,7 @@ mod tests {
     /// calling the question a fault; choosing a token on the repo's card not clearing the question (it stays asked).
     #[test]
     fn two_identities_reaching_a_repo_ask_the_owner_until_it_is_given_one() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         identities_and_repos(
             &[
                 ("me", "Personal", &[("me-tok", &["p/mine"])], false),
@@ -3185,7 +3185,7 @@ mod tests {
     /// with no GitHub remote, which no identity could ever act for (`local` is asked about too).
     #[test]
     fn a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         identities_and_repos(
             &[("me", "Personal", &[("me-tok", &["p/mine"])], false)],
             &[],
@@ -3238,7 +3238,7 @@ mod tests {
     /// `w/two` recorded before the rule gets one at all).
     #[test]
     fn a_write_grant_is_refused_when_the_boxs_identity_cannot_reach_the_repo() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         let _crossing = crate::place::seam::expecting(&[]);
         identities_and_repos(
@@ -3329,7 +3329,7 @@ mod tests {
     /// choice.
     #[test]
     fn a_box_reads_and_commits_only_as_its_own_identity() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         fake_app(&home, &mut env);
         identities_and_repos(
@@ -3369,9 +3369,8 @@ mod tests {
             "[user]\n\tname = Host\n\temail = host@example.com\n",
         )
         .unwrap();
-        // Handed to the one `git` that reads it, never set for the process: there, every other
-        // test's `git` read it while this one ran, and `env_lock` holds off only the tests that
-        // take it (SKEIN-1865).
+        // Handed to the one `git` that reads it, never set for the process: there, every
+        // `git` this test runs would read it (SKEIN-1865).
         let git_env: &[(&str, &std::path::Path)] = &[("GIT_CONFIG_GLOBAL", &gitconfig)];
 
         let read = |box_name: &str, which: &str| {
@@ -3486,7 +3485,7 @@ mod tests {
     /// file, or the broker answering.
     #[test]
     fn a_box_with_the_broker_switch_on_is_placed_a_placeholder_and_one_beside_it_the_token() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "worker".into(),
@@ -3582,7 +3581,7 @@ mod tests {
     /// helper reads it; it goes when the grant goes, and when a token is placed.
     #[test]
     fn a_granted_repo_with_no_token_leaves_the_box_a_reason_and_its_own_repo_never_does() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "worker".into(),
@@ -3673,7 +3672,7 @@ mod tests {
     /// another repo losing its tokens to this repo's archive.
     #[test]
     fn an_archived_repos_box_holds_no_token_until_the_repo_is_unarchived() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         tokens_for(&["a/one", "b/two", "c/three"]);
         repo_has_an_identity("worker", "a/one");
@@ -3767,7 +3766,7 @@ mod tests {
     /// first assertion finds no problem to report).
     #[test]
     fn a_withdrawal_that_could_not_finish_is_finished_by_the_next_refresh() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         tokens_for(&["a/one"]);
         repo_has_an_identity("worker", "a/one");
@@ -3805,7 +3804,6 @@ mod tests {
     /// somebody's link and carry on.
     #[test]
     fn a_token_directory_that_is_a_link_is_refused_rather_than_followed() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -3847,7 +3845,7 @@ mod tests {
     /// An App id is interpolated straight into a signed JSON claim, so it is checked like input.
     #[test]
     fn an_app_id_that_is_not_a_number_is_refused_before_it_reaches_the_claim() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let mut cfg = crate::config::load_config();
         cfg.github_app_id = "12\",\"iss\":\"999".into();
         crate::config::save_config(&cfg).unwrap();
@@ -3870,7 +3868,7 @@ mod tests {
     /// record when a stored token replaces its token (the stored token survives Forget).
     #[test]
     fn an_unreachable_github_keeps_the_app_token_and_forget_still_withdraws_a_stored_one() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         fake_app(&home, &mut env);
         identities_and_repos(
@@ -3965,7 +3963,7 @@ mod tests {
     /// changed identity, or an App's past its hour.
     #[test]
     fn a_box_opened_again_holds_what_it_held_in_the_kind_its_route_takes() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         fake_app(&home, &mut env);
         let owned = |two: &str| {
@@ -4074,7 +4072,7 @@ mod tests {
     /// longer hold, or changing no kind.
     #[test]
     fn a_box_opened_again_holds_no_more_than_a_start_gives_it() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         identities_and_repos(&[("me", "Personal", &[("me-tok", &["a/one"])], false)], &[]);
         set_read_pat("skein-test-pat-read").unwrap();
@@ -4153,7 +4151,7 @@ mod tests {
     /// is past its hour; or the App's token kept for an identity that has no App.
     #[test]
     fn a_token_kept_while_github_is_out_of_reach_is_in_the_kind_the_route_takes() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         fake_app(&home, &mut env);
         let owned = |by: &str| {
@@ -4236,7 +4234,7 @@ mod tests {
     /// token is (the last two).
     #[test]
     fn an_unreachable_github_keeps_a_boxs_read_tokens_until_they_are_not_its_own() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let _warden = crate::testutil::no_warden();
         fake_app(&home, &mut env);
@@ -4389,7 +4387,7 @@ mod tests {
         decided: impl FnOnce(),
         taken: impl Fn(&std::path::Path, &std::thread::JoinHandle<Vec<String>>) -> bool,
     ) -> bool {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let _warden = crate::testutil::no_warden();
         fake_app(&home, &mut env);
@@ -4497,7 +4495,7 @@ mod tests {
     /// What fails it: any of the three stopping at the failure.
     #[test]
     fn an_unusable_app_key_or_a_stuck_token_names_the_next_step() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let mut cfg = crate::config::load_config();
         cfg.github_app_id = "123".into();
         cfg.github_app_key = home.join("no-such.pem").to_string_lossy().into_owned();
@@ -4599,7 +4597,7 @@ mod tests {
     /// left out of the edit being written as empty; a name another identity has being accepted.
     #[test]
     fn a_renamed_identity_keeps_its_repos_its_tokens_and_a_boxs_placed_token() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         identities_and_repos(
             &[
@@ -4709,7 +4707,7 @@ mod tests {
     /// then given nothing), or writing the identity's name where its id belongs.
     #[test]
     fn a_repo_moved_to_another_identity_is_served_by_it_and_its_question_is_answered() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         identities_and_repos(
             &[
@@ -4765,7 +4763,7 @@ mod tests {
     /// own one App), or an entry made for an App this machine has no id for.
     #[test]
     fn the_app_goes_to_the_identity_chosen_and_only_when_one_is_set_up() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         identities_and_repos(
             &[("me", "Personal", &[], false), ("work", "Work", &[], false)],
             &[],
@@ -4807,7 +4805,7 @@ mod tests {
     /// other's), or a refusal that still appends.
     #[test]
     fn an_identity_is_made_with_an_id_no_other_has() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         identities_and_repos(&[("work", "Day job", &[], false)], &[]);
         let make = |name: &str, email: &str| {
             create_identity(&IdentityEdit {
@@ -4853,7 +4851,7 @@ mod tests {
     /// no token for one.
     #[test]
     fn a_repo_list_that_cannot_be_read_takes_no_token_out() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         web_main_has_an_identity();

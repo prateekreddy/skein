@@ -109,7 +109,6 @@ fn enter_and_restart_the_agent(name: &skein::util::Name, what: &str) {
 /// end it; a start that refuses what the old launcher left in the box's root.
 #[test]
 fn a_box_the_old_launcher_started_is_entered_restarted_and_stopped() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");

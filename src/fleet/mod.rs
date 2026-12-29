@@ -177,7 +177,6 @@ mod tests {
     /// `fleet_sandbox` that ignored the file and answered the default would not pass this.
     #[test]
     fn a_fleet_always_has_a_name_so_this_module_need_not_ask() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let home = (dir.as_ref() as &std::path::Path).join("home");
         std::fs::create_dir_all(&home).unwrap();

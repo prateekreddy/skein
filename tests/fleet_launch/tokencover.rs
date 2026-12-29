@@ -20,7 +20,6 @@ use realbox::{said_for, RealFleet};
 /// the private wall.
 #[test]
 fn a_started_box_has_no_per_file_token_cover_and_cannot_read_skein_private() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         skip(

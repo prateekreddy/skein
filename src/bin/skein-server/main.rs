@@ -1040,33 +1040,13 @@ tokio::task_local! {
     static KNOCK: std::sync::Arc<skein::knock::Knock>;
 }
 
-#[cfg(test)]
-/// `SKEIN_HOME`, `SKEIN_GITHUB_API` and `GH_TOKEN` are PROCESS-wide, and `cargo` runs these
-/// tests as threads in one process. Two of them point skein at different GitHubs at the same
-/// time and one gets the other's — which is SKEIN-307, and the reason this is a lock rather
-/// than a comment asking people to be careful.
-///
-/// **At file scope, not inside a test module.** This binary has a test module in most of its
-/// files, and they are threads of one process. A lock inside one serialises that module against
-/// itself and nothing else, which is how `origin_guard_honours_allowlist`
-/// came to write `$SKEIN_ALLOWED_ORIGINS` with three siblings in the other module holding a
-/// lock it could not take (SKEIN-307).
-///
-/// Not `#[serial]`: this crate has no such dependency, and a `Mutex` held for the body of the
-/// test is the same guarantee. Poisoning is recovered from rather than propagated — a test
-/// that already failed must not turn every other test in this module red as well.
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// A minimal, file-local copy of `src/testutil.rs::EnvPins` (SKEIN-711): this binary cannot
 /// reach that one, since `testutil` is `#[cfg(test)] mod testutil` inside the LIBRARY crate and
 /// `skein-server` is a separate `[[bin]]` that only sees the library's `pub` surface —
 /// `tests/common/mod.rs` carries the same copy for the same reason, for the integration
 /// binaries. Restores from `Drop`, so a test that panics still puts these back, which the
-/// `for key in [..] { remove_var(key) }` loop this replaces did not survive. At file scope, beside
-/// [`env_lock`], so every route file's tests pin through it rather than growing a copy each.
+/// `for key in [..] { remove_var(key) }` loop this replaces did not survive. At file scope,
+/// so every route file's tests pin through it rather than growing a copy each.
 #[cfg(test)]
 pub(crate) struct EnvPins(Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>);
 

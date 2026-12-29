@@ -2347,7 +2347,6 @@ mod tests {
     #[test]
     fn a_link_at_any_of_a_boxs_own_directories_is_refused_and_nothing_is_written_through_it() {
         // A start asks which cgroups are the boxes', which `$SKEIN_TEST_DOCKER_ROOTLESS` decides.
-        let _lock = crate::testutil::env_lock();
         use std::os::unix::fs::PermissionsExt;
         let dir = tempdir();
         let base: &Path = dir.as_ref();
@@ -2458,7 +2457,6 @@ mod tests {
     #[test]
     fn a_start_keeps_a_boxs_chats_unless_somebody_set_how_long() {
         // A start asks which cgroups are the boxes', which `$SKEIN_TEST_DOCKER_ROOTLESS` decides.
-        let _lock = crate::testutil::env_lock();
         const OLD: &str = "session-env/00000001-0000-4000-8000-000000000000";
         let dir = tempdir();
         let base: &Path = dir.as_ref();
@@ -3067,7 +3065,6 @@ mod tests {
     /// the other made); the nested box's own name or fleet written into its shim.
     #[test]
     fn a_box_inside_a_box_makes_the_outer_boxs_containers_and_touches_no_others() {
-        let _lock = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_TEST_DOCKER_ROOTLESS", "0");
         let dir = tempdir();
@@ -3171,7 +3168,6 @@ esac
     #[test]
     fn a_box_runs_its_own_gh_git_and_docker_and_reaches_no_agent() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         let dir = tempdir();
         let base = std::fs::canonicalize::<&Path>(dir.as_ref()).unwrap();

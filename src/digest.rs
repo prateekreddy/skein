@@ -54,7 +54,6 @@ mod tests {
         // Simulates the clone-mode bug directly: the placed checkout (`sbx::lookup_dir`) is the HOST's
         // shared working clone, which never has the box's own `.skein/journal.md` — only
         // box-journal.sh's copy in its reports does. read_journal must find it there.
-        let _g = env_lock();
         let dir = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).

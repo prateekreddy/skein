@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch};
+use common::{env_pins, Scratch};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -57,7 +57,6 @@ const REQUESTS: usize = 400;
 /// took ten times the store's size and more.
 #[test]
 fn a_usage_reading_does_not_hold_every_request_the_fleet_made() {
-    let _env = env_lock();
     let home = Scratch::temp("skein-usage-memory");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", home.path())

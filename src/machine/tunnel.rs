@@ -494,7 +494,6 @@ mod tests {
     /// person copies built from something other than [`Route::argv`].
     #[test]
     fn the_tunnel_line_is_the_one_the_warden_accepts() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -531,7 +530,6 @@ mod tests {
     #[test]
     fn the_line_that_ends_a_forgotten_tunnel_ends_its_ssh_and_no_other() {
         use std::os::unix::process::CommandExt;
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -634,7 +632,6 @@ mod tests {
     /// nothing holds any more, or the answer carrying no near end for the page to watch.
     #[test]
     fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -697,7 +694,6 @@ mod tests {
     /// over the same road already has, or two peers given one port.
     #[test]
     fn the_same_road_asks_for_the_same_port_and_another_gets_its_own() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

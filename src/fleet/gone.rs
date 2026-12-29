@@ -3,7 +3,7 @@
 
 use crate::state::belongs::{self, Deleted, Whose};
 use crate::state::starts::Starting;
-use crate::testutil::{env_lock, env_pins, tempdir};
+use crate::testutil::{env_pins, tempdir};
 use crate::util::Name;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -214,7 +214,6 @@ fn removed(arrange: Arrange, way: Way) -> String {
 /// of the three ways leaves, the tests' made-up one among them.
 #[test]
 fn each_way_a_box_goes_removes_what_the_table_says() {
-    let _lock = env_lock();
     let row = |(state, arrange): &(&str, Arrange)| {
         let cells = WAYS.map(|(way, act)| format!("{way}: {}", removed(*arrange, act)));
         format!("{state} | {}", cells.join(" | "))
@@ -230,7 +229,6 @@ fn each_way_a_box_goes_removes_what_the_table_says() {
 /// What would make it fail: either act not taking `state::locks::box_start`.
 #[test]
 fn nothing_of_a_held_box_is_removed_and_none_is_made_in_its_place() {
-    let _lock = env_lock();
     let dir = tempdir();
     let (home, fleet) = (dir.join("home"), dir.join("fleet"));
     let mut env = env_pins();
@@ -266,7 +264,6 @@ fn nothing_of_a_held_box_is_removed_and_none_is_made_in_its_place() {
 /// What would make it fail: a row whose directory is not looked in for names.
 #[test]
 fn at_start_a_gone_box_is_found_by_any_one_thing_it_left() {
-    let _lock = env_lock();
     let rows = || belongs::of(Whose::Box).filter(|row| row.on_delete == Deleted::Goes);
     assert!(rows().any(|row| row.path == "home/made-up/{}"));
     for row in rows() {

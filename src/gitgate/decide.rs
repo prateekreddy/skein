@@ -1267,7 +1267,6 @@ mod tests {
     /// from the approved words; or the kind being anything but `answer`.
     #[test]
     fn a_decision_answers_the_asking_box_once_and_no_other() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1329,7 +1328,6 @@ mod tests {
     /// away (the second revoke below must add nothing).
     #[test]
     fn a_revoke_answers_each_granted_request_for_that_repo_and_only_once() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1413,7 +1411,6 @@ mod tests {
     /// leaving the pair, so the next ask is granted again.
     #[test]
     fn a_pair_grant_answers_each_later_ask_from_that_repo_for_that_repo() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1505,7 +1502,6 @@ mod tests {
     /// or recording a pair from an empty repository.
     #[test]
     fn a_box_of_no_repository_is_not_given_a_pair() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1561,7 +1557,7 @@ mod tests {
     /// expired grant over the new one (no token is placed).
     #[test]
     fn a_fresh_request_after_an_ended_grant_is_shown_waiting_and_can_be_granted() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let _warden = crate::testutil::no_warden();
         crate::repos::save_repos(&[crate::repos::Repo {
@@ -1649,7 +1645,6 @@ mod tests {
     /// click puts a live write credential in a box of the requester's choosing.
     #[test]
     fn the_grant_recorded_is_the_one_that_was_shown() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // `decide` copies the box's outbox, under `$SKEIN_FLEET_ROOT`, which reads
@@ -1690,8 +1685,8 @@ mod tests {
             "and so does the expiry: a grant meant for a day must not become permanent"
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
-        // And `$SKEIN_HOME` (SKEIN-693): the env lock
-        // serialises the tests that take it and restores nothing, so a home left set is the next
+        // And `$SKEIN_HOME` (SKEIN-693): under plain
+        // `cargo test` a home left set is the next
         // test's store — this temp directory, read after it has been deleted, by a test that
         // pinned none of its own. REMOVED rather than restored to whatever the process started
         // with, and that is the direction to err in: `config::skein_home` refuses an unset home in
@@ -1712,7 +1707,7 @@ mod tests {
     /// its copy came from and skein's own record.
     #[test]
     fn the_box_a_request_is_from_is_the_outbox_it_is_in() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         filed(&Request {
             id: "w-a".into(),
@@ -1755,7 +1750,7 @@ mod tests {
         // because a neighbour had left `$SKEIN_HOME` set (SKEIN-646); the guard added by SKEIN-626
         // refuses it alone. Nothing here writes, but a test about where a path may not point is a
         // poor place to be pointing at live state.
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let p = token_file(&crate::util::Name::new("web-main").unwrap(), "acme/thing");
         assert!(
             p.ends_with("acme%2Fthing"),
@@ -1769,12 +1764,7 @@ mod tests {
     /// A fresh `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` together. Both, because [`decide`] copies the
     /// outboxes under the fleet root, and an unpinned fleet root is `/boxes`, the owner's live
     /// fleet.
-    fn fresh_fleet() -> (
-        crate::testutil::EnvGuard,
-        crate::testutil::TempDir,
-        crate::testutil::EnvPins,
-    ) {
-        let lock = crate::testutil::env_lock();
+    fn fresh_fleet() -> (crate::testutil::TempDir, crate::testutil::EnvPins) {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", dir.join("home"));
@@ -1782,7 +1772,7 @@ mod tests {
         tokens_for(&["acme/thing", "acme/other"]);
         web_main_has_an_identity();
         repo_has_an_identity("other", "acme/other");
-        (lock, dir, env)
+        (dir, env)
     }
 
     /// A request as a box files it, with whatever state a reader might paint on it, filed as a
@@ -1820,7 +1810,7 @@ mod tests {
     /// (`None => asked`), which is the shape `list` had before this.
     #[test]
     fn a_request_the_host_never_answered_is_pending_whatever_its_own_file_says() {
-        let (_lock, _dir, _env) = fresh_fleet();
+        let (_dir, _env) = fresh_fleet();
         let shown = decided_over(vec![
             asked_by("web-main", "20260922-120000-1", "acme/thing", "granted"),
             asked_by("web-main", "20260922-120000-2", "acme/thing", "denied"),
@@ -1855,7 +1845,7 @@ mod tests {
     /// repository nobody granted, third assertion).
     #[test]
     fn the_owners_answer_is_recorded_where_the_box_cannot_take_it_back() {
-        let (_lock, _dir, _env) = fresh_fleet();
+        let (_dir, _env) = fresh_fleet();
         let denied = asked_by("web-main", "20260922-120000-3", "acme/thing", "pending");
         let granted = asked_by("web-main", "20260922-120000-4", "acme/other", "pending");
         decide(&denied, false, None).expect("deny");
@@ -1899,7 +1889,7 @@ mod tests {
     /// id's answer is shown on every box's request that uses it.
     #[test]
     fn an_answer_to_one_box_is_not_an_answer_to_another_box_using_the_same_id() {
-        let (_lock, _dir, _env) = fresh_fleet();
+        let (_dir, _env) = fresh_fleet();
         let _crossing = crate::place::seam::expecting(&[]);
         let id = "20260922-120000-5";
         decide(
@@ -1928,7 +1918,7 @@ mod tests {
     /// three assertions).
     #[test]
     fn a_request_is_answered_once_and_a_second_answer_changes_nothing() {
-        let (_lock, _dir, _env) = fresh_fleet();
+        let (_dir, _env) = fresh_fleet();
         let _crossing = crate::place::seam::expecting(&[]);
         let asked = asked_by("web-main", "20260922-120000-6", "acme/thing", "pending");
         decide(&asked, true, Some(24)).expect("the first answer");
@@ -2016,7 +2006,7 @@ mod tests {
     /// through), or `decided_over` not reading the end (the request reads `pending`).
     #[test]
     fn a_box_withdraws_a_write_it_filed_by_mistake_and_the_card_disappears() {
-        let (_lock, dir, _env) = fresh_fleet();
+        let (dir, _env) = fresh_fleet();
         let name = crate::util::Name::new("web-main").unwrap();
         std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
         let asked = asked_by("web-main", "w-11111111", "acme/thing", "pending");
@@ -2055,7 +2045,7 @@ mod tests {
     /// still reads `granted`).
     #[test]
     fn a_box_gives_back_its_write_grant_by_withdrawing_it() {
-        let (_lock, dir, _env) = fresh_fleet();
+        let (dir, _env) = fresh_fleet();
         let name = crate::util::Name::new("web-main").unwrap();
         std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
         let asked = asked_by("web-main", "w-22222222", "acme/thing", "pending");
@@ -2106,7 +2096,7 @@ mod tests {
     /// `revoke_as`), `record_revoked` dropping `by`, or `recorded_answers` not reading it back.
     #[test]
     fn a_grant_the_box_gave_back_names_its_withdrawal_and_the_owners_revoke_does_not() {
-        let (_lock, dir, _env) = fresh_fleet();
+        let (dir, _env) = fresh_fleet();
         let name = crate::util::Name::new("web-main").unwrap();
         let inbox = dir.join("home/boxes/web-main/inbox");
         std::fs::create_dir_all(&inbox).unwrap();
@@ -2161,19 +2151,14 @@ mod tests {
 
     /// The fleet of 2026-11-13: no GitHub App, and no stored token covering the repository a box
     /// asked for. Pins only the paths, unlike [`fresh_fleet`], which stores tokens.
-    fn fleet_with_no_way_to_mint() -> (
-        crate::testutil::EnvGuard,
-        crate::testutil::TempDir,
-        crate::testutil::EnvPins,
-    ) {
-        let lock = crate::testutil::env_lock();
+    fn fleet_with_no_way_to_mint() -> (crate::testutil::TempDir, crate::testutil::EnvPins) {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", dir.join("home"));
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
         web_main_has_an_identity();
-        (lock, dir, env)
+        (dir, env)
     }
 
     /// **Approving what nothing can mint a token for is refused, and the request stays waiting**:
@@ -2182,7 +2167,7 @@ mod tests {
     /// network call.
     #[test]
     fn a_grant_no_credential_could_serve_is_refused_and_the_request_keeps_waiting() {
-        let (_lock, dir, _env) = fleet_with_no_way_to_mint();
+        let (dir, _env) = fleet_with_no_way_to_mint();
         let _crossing = crate::place::seam::expecting(&[]);
         let asked = asked_by("web-main", "20261113-100505-1", "acme/thing", "pending");
 
@@ -2238,7 +2223,7 @@ mod tests {
     /// clears the first; the reason the refresher left beside the box's tokens is the second's.
     #[test]
     fn the_listing_says_why_a_request_cannot_be_granted_and_why_a_grant_has_no_token() {
-        let (_lock, _dir, _env) = fleet_with_no_way_to_mint();
+        let (_dir, _env) = fleet_with_no_way_to_mint();
         let now = chrono::Utc::now();
         let mut asked = asked_by("web-main", "20261113-100505-3", "acme/thing", "pending");
         asked.blocked = "whatever the box says".into();
@@ -2307,7 +2292,7 @@ mod tests {
     /// is reported as `credential`.
     #[test]
     fn a_machine_only_box_is_refused_by_identity_whatever_tokens_exist() {
-        let (_lock, dir, _env) = fleet_with_no_way_to_mint();
+        let (dir, _env) = fleet_with_no_way_to_mint();
         let mut repos = crate::repos::load_repos().unwrap();
         repos.push(crate::repos::Repo {
             id: "notes".into(),
@@ -2340,7 +2325,7 @@ mod tests {
     /// parts carry a Settings path, or if the whole sentence names the old page's repository card.
     #[test]
     fn a_box_whose_repo_has_no_identity_is_refused_as_unassigned() {
-        let (_lock, _dir, _env) = fleet_with_no_way_to_mint();
+        let (_dir, _env) = fleet_with_no_way_to_mint();
         let mut repos = crate::repos::load_repos().unwrap();
         repos.retain(|r| r.id != "web");
         repos.push(crate::repos::Repo {
@@ -2377,7 +2362,7 @@ mod tests {
     #[test]
     fn a_granted_row_is_derived_from_the_token_the_scope_and_the_grants_file() {
         use std::os::unix::fs::PermissionsExt;
-        let (_lock, dir, _env) = fleet_with_no_way_to_mint();
+        let (dir, _env) = fleet_with_no_way_to_mint();
         let home = dir.join("home");
         let now = chrono::Utc::now();
         tokens_for(&["acme/thing"]);
@@ -2427,7 +2412,7 @@ mod tests {
     /// `received`); or `settled` not (the box's file would stay for ever).
     #[test]
     fn a_waiting_request_from_a_machine_only_repo_is_closed_with_the_reason() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         web_main_has_an_identity();
         tokens_for(&["acme/thing"]);
         let mut repos = crate::repos::load_repos().unwrap();
@@ -2488,7 +2473,7 @@ mod tests {
     /// (the box would be sent to a page that does not exist).
     #[test]
     fn a_visiting_box_that_asks_for_write_access_is_told_it_is_visiting() {
-        let (_lock, home, _env) = fresh_home();
+        let (home, _env) = fresh_home();
         let v = crate::repos::visiting::ensure(&home, "F1EE7-abcdef", "m3-max", "web", "web-main")
             .unwrap();
         let text = serde_json::json!({

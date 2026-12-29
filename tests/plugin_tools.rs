@@ -877,7 +877,6 @@ fn a_filled_browser_request_says_how_to_link_it_now() {
 /// file's `state` (the package would read `granted`).
 #[test]
 fn a_decision_is_the_answer_skein_requests_reports() {
-    let _lock = common::env_lock();
     let b = Box_::new("skein-tools-it-decided");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -2304,7 +2303,6 @@ fn a_box_withdraws_and_replaces_its_questions_and_lists_them_for_a_day() {
 /// the question's tail; `late` not read from the line, or set on the on-time answer.
 #[test]
 fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
-    let _lock = common::env_lock();
     let b = Box_::new("skein-tools-it-quoted");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -4732,7 +4730,6 @@ fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
 /// the walk's); the ask left waiting once answered, or answered without the box being told.
 #[test]
 fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick() {
-    let _lock = common::env_lock();
     let (b, state) = disk_box("skein-tools-it-measure");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -4866,7 +4863,6 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
 /// the box not told of each state in its inbox.
 #[test]
 fn a_restart_ask_is_an_envelope_cancel_withdraws_it_and_a_restart_answers_it() {
-    let _lock = common::env_lock();
     let (b, state) = disk_box("skein-tools-it-restart");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -4982,7 +4978,6 @@ fn a_restart_ask_is_an_envelope_cancel_withdraws_it_and_a_restart_answers_it() {
 /// `disk_ask` missing from the signal file.
 #[test]
 fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
-    let _lock = common::env_lock();
     let (b, state) = disk_box("skein-tools-it-diskask");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -5116,7 +5111,6 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
 /// signal file names (it says `approved`).
 #[test]
 fn an_approved_disk_ask_whose_allowance_was_lowered_is_not_shown_approved() {
-    let _lock = common::env_lock();
     let (b, state) = disk_box("skein-tools-it-disklowered");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -5192,7 +5186,6 @@ fn an_approved_disk_ask_whose_allowance_was_lowered_is_not_shown_approved() {
 /// report as denied.
 #[test]
 fn a_disk_ask_denied_leaves_the_allowance_and_the_box_is_told() {
-    let _lock = common::env_lock();
     let (b, state) = disk_box("skein-tools-it-diskdeny");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -5280,7 +5273,6 @@ fn a_disk_ask_the_box_says_is_decided_still_waits() {
 /// as an answer (the same).
 #[test]
 fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
-    let _lock = common::env_lock();
     let b = Box_::new("skein-tools-it-lostfive");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
@@ -5349,7 +5341,6 @@ fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
 /// verb does not read as closing the ask (the same).
 #[test]
 fn a_lost_package_answer_comes_back_and_the_same_ask_files_again() {
-    let _lock = common::env_lock();
     let b = Box_::new("skein-tools-it-lostpkg");
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));

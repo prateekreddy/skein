@@ -190,7 +190,6 @@ mod tests {
     #[test]
     fn a_migrated_boxs_conversation_follows_it_to_the_new_checkout() {
         use std::{env, fs};
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         env::set_var("SKEIN_HOME", &home);
@@ -260,7 +259,6 @@ mod tests {
     #[test]
     fn the_conversation_carried_across_is_the_biggest_one_not_the_busiest_directory() {
         use std::{env, fs};
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         env::set_var("SKEIN_HOME", &home);
@@ -323,7 +321,6 @@ mod tests {
     #[test]
     fn a_conversation_is_never_carried_through_a_link_the_box_planted() {
         use std::{fs, os::unix::fs::symlink};
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -372,7 +369,6 @@ mod tests {
     #[test]
     fn a_conversation_is_never_written_through_a_linked_destination() {
         use std::{fs, os::unix::fs::symlink};
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -407,7 +403,6 @@ mod tests {
     #[test]
     fn a_link_at_a_destination_file_is_replaced_not_written_through() {
         use std::{fs, os::unix::fs::symlink};
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)

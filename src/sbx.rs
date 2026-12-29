@@ -151,7 +151,6 @@ mod tests {
             crate::testutil::skip("root may connect to any socket");
             return;
         }
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         let (home, root) = (dir.join("skein"), dir.join("fleet"));
@@ -365,9 +364,8 @@ mod tests {
     ///
     /// **Asserted against a git that is there and would answer**, which is a stronger claim than
     /// the one this made before and costs the rest of the crate nothing. It used to set `PATH=""`
-    /// for the length of the call. `PATH` is process-global; the env lock serialises the tests that
-    /// *write* it and does nothing for the ones that read it by *spawning*; so for that window no
-    /// test anywhere in this process could find `sh`, `bash` or anything else. That is SKEIN-421 —
+    /// for the length of the call. `PATH` is process-global, and the tests of a binary then ran
+    /// as threads of one process, so for that window no test anywhere in it could find `sh`, `bash` or anything else. That is SKEIN-421 —
     /// and it was never one module's problem: under a harness holding this narrowing and the
     /// model-call module's (gone since SKEIN-1802) at a 50% duty cycle, `cargo test --lib` failed **10 runs of 10**, with
     /// 21 distinct tests across `ai`, `diff`, `fleet`, `gitgate`, `place`, `sandbox` and
@@ -380,7 +378,6 @@ mod tests {
     /// only ever showed it was not FOUND.
     #[test]
     fn reading_a_branch_does_not_need_git_on_the_path() {
-        let _g = env_lock();
         let root = tempdir();
         let repo = root.join("repo");
         fs::create_dir_all(repo.join(".git")).unwrap();
@@ -420,7 +417,6 @@ mod tests {
     // unknown. The placement record answers instead.
     #[test]
     fn a_box_in_the_fleet_can_still_be_found_by_name() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         // The registry is each box's reports, under the fleet root (SKEIN-1948).

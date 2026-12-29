@@ -719,7 +719,6 @@ mod tests {
     ///   `AlreadySaid`.
     #[test]
     fn the_fleet_says_it_is_filling_up_when_it_crosses_and_says_nothing_below_the_line() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -801,7 +800,6 @@ mod tests {
     /// has already read it because skein could not see the disk for two seconds.
     #[test]
     fn a_disk_that_cannot_be_measured_neither_announces_nor_clears_what_was_announced() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -846,7 +844,6 @@ mod tests {
     /// never arrives — the inbox still holds one message and the step reads `AlreadySaid`.
     #[test]
     fn the_default_says_it_again_after_an_hour_over_the_line_and_not_before() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -907,12 +904,6 @@ mod tests {
     /// nothing to poll while the announcement is in flight, so an auto-advancing clock could run
     /// the ticks out from under the work they started.
     ///
-    /// The runtime is built by hand rather than by `#[tokio::test]` because
-    /// [`crate::testutil::env_lock`] returns a guard
-    /// carrying a `std::sync::MutexGuard`, held for the whole body, and under `#[tokio::test]` it
-    /// would be held across await points — the shape `clippy::await_holding_lock` names, and a real
-    /// deadlock.
-    ///
     /// The sabotage each assertion was named against and proved by, in order:
     ///
     /// * *it looked again* — make `crate::reconcile::start` run one pass and return.
@@ -930,7 +921,6 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
 
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1147,7 +1137,6 @@ mod tests {
     ///   return value, so it holds even if something else in the chain decides who to deliver to.
     #[test]
     fn the_box_holding_almost_nothing_beside_one_holding_almost_everything_is_left_alone() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1197,7 +1186,6 @@ mod tests {
     ///   arm, and a box that is one of two reads a note it cannot tell from being asked alone.
     #[test]
     fn two_boxes_are_told_when_one_cannot_cover_it_and_each_is_asked_for_its_own_share() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1249,7 +1237,6 @@ mod tests {
     /// or the missed one forgotten (it is told only an hour later).
     #[test]
     fn a_box_that_could_not_be_told_is_told_later_and_the_others_once() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1299,7 +1286,6 @@ mod tests {
     ///   if the share is taken over what the boxes told are holding between them.
     #[test]
     fn a_third_box_is_told_when_the_first_two_do_not_cover_it_and_a_fourth_is_left_alone() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1350,7 +1336,6 @@ mod tests {
     #[test]
     fn boxes_that_cannot_cover_it_between_them_are_told_that_rather_than_left_to_assume_it_clears()
     {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1401,7 +1386,6 @@ mod tests {
     ///   which is why it is here: it says what must survive, not just what must go.
     #[test]
     fn a_crossing_with_nothing_for_a_box_to_free_still_tells_one_and_asks_it_for_nothing() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

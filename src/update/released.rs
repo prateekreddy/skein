@@ -195,7 +195,6 @@ mod tests {
     /// is only the file kept); a test release taken; or a failed ask losing the last answer.
     #[test]
     fn the_latest_release_is_asked_for_once_a_day() {
-        let _g = crate::testutil::env_lock();
         let (home, fleet) = (crate::testutil::tempdir(), crate::testutil::tempdir());
         let github = FakeGithub::start(Vec::new());
         let mut pins = crate::testutil::env_pins();

@@ -27,7 +27,6 @@ use super::*;
 ///   * the box's tmux server: putting `BASH_ENV` (or `ENV`) back on `place::INHERITED_ENV`.
 #[test]
 fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
-    let _env = env_lock();
     // The real crossing is the subject: `Place::exec` spawns the fleet-scope shell and the
     // launcher exactly as `skein-server` does.
     let _real = skein::place::seam::real_crossings();

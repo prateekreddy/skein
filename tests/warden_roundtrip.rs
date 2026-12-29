@@ -164,7 +164,6 @@ impl Read for Draining {
 #[test]
 fn skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet() {
     // No longer alone in its file: the tunnel test below sets the same variables.
-    let _env = common::env_lock();
     if !have("cargo") {
         return skip("no cargo on PATH, so the warden cannot be built");
     }
@@ -296,8 +295,7 @@ fn skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet() {
     // ---- skein's side ----
     //
     // The secret is read from the warden's home, so skein has to be looking at the same one — which
-    // is the join this test covers. It holds `env_lock` for the whole run, so setting it here races
-    // nothing.
+    // is the join this test covers.
     let mut pins = env_pins();
     pins.set("SKEIN_WARDEN_HOME", root.join("state"));
     pins.set("SKEIN_HOME", root.join("skein-home"));
@@ -419,7 +417,6 @@ fn ended_within(pid: u32, line: &str, within: Duration) -> bool {
 /// or skein sending a line the warden refuses (no approval is put to the terminal).
 #[test]
 fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next() {
-    let _env = common::env_lock();
     if !have("cargo") {
         return skip("no cargo on PATH, so the warden cannot be built");
     }

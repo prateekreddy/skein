@@ -1557,7 +1557,6 @@ mod tests {
     /// not recording the joiner, or the code still open after one pairing.
     #[test]
     fn a_right_proof_pairs_and_spends_the_code() {
-        let _g = env_lock();
         let (a, b) = (tempdir(), tempdir());
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&b, "fleet-bbbb", "m3-max");
@@ -1595,7 +1594,6 @@ mod tests {
     /// the count not kept between tries, or the expiry compared the wrong way round.
     #[test]
     fn wrong_proofs_withdraw_the_code_and_an_expired_one_pairs_nobody() {
-        let _g = env_lock();
         let (a, b) = (tempdir(), tempdir());
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&b, "fleet-bbbb", "m3-max");
@@ -1639,7 +1637,6 @@ mod tests {
     /// somebody typed the route in again), or taking either from another peer's record.
     #[test]
     fn pairing_again_keeps_how_the_other_machine_is_reached() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&a, "fleet-bbbb", "m3-max");
@@ -1682,7 +1679,6 @@ mod tests {
     /// web address taken.
     #[test]
     fn a_pasted_line_is_the_address_and_the_code() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         for address in ["192.168.1.20:7879", "[fd00::2]:9000", "mini-01.lan:7879"] {
@@ -1706,7 +1702,6 @@ mod tests {
     /// of `accept_proof` (the joiner takes an answer proved over a certificate it was not shown).
     #[test]
     fn a_proof_over_another_certificate_is_refused_by_either_side() {
-        let _g = env_lock();
         let (a, b) = (tempdir(), tempdir());
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&b, "fleet-bbbb", "m3-max");
@@ -1742,7 +1737,6 @@ mod tests {
     /// What would make it fail: `peer_with_fingerprint` matching any peer.
     #[test]
     fn a_caller_is_known_only_by_a_pinned_certificate() {
-        let _g = env_lock();
         let (a, b) = (tempdir(), tempdir());
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&b, "fleet-bbbb", "m3-max");
@@ -1761,7 +1755,6 @@ mod tests {
     /// so a code typed into the cockpit that made it records the machine as its own peer.
     #[test]
     fn a_machine_does_not_pair_with_itself() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
@@ -1777,7 +1770,6 @@ mod tests {
     /// record left in `peers.json`, or another peer's record taken with it.
     #[test]
     fn forgetting_a_peer_removes_its_record_and_nothing_else() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         for (fleet, name, at) in [
@@ -1809,7 +1801,6 @@ mod tests {
     /// twice, or `record` moving a machine paired again to the end (the names change hands).
     #[test]
     fn two_machines_of_one_name_are_told_apart_and_a_third_is_refused() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let pair = |fleet: &str, name: &str, code: &str, at: u64| {
@@ -1868,7 +1859,6 @@ mod tests {
     /// `name_taken` not asked (two machines of one name).
     #[test]
     fn a_machine_renamed_is_found_by_its_new_name_and_its_old_one() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let pair = |fleet: &str, name: &str, at: u64| {
@@ -1902,7 +1892,6 @@ mod tests {
     /// `name_taken` counting the machine's own record as another's.
     #[test]
     fn a_machine_paired_before_pairs_again_under_its_own_name() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let pair = |at: u64| {
@@ -1933,7 +1922,6 @@ mod tests {
     /// leaving it.
     #[test]
     fn a_peer_that_forgot_this_machine_is_forgotten_here_with_a_note() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let pair_with = |fleet: &str, name: &str, at: u64| {
@@ -1995,7 +1983,6 @@ mod tests {
     /// other machine would record a pairing this one could not).
     #[test]
     fn pairings_skein_cannot_read_are_never_written_over() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let pair_with = |fleet: &str, name: &str, at: u64| {
@@ -2035,7 +2022,6 @@ mod tests {
     /// changed, or writing one note over all of them.
     #[test]
     fn notes_skein_cannot_read_are_left_and_the_pairing_still_changes() {
-        let _g = env_lock();
         let a = tempdir();
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let file = notes_path(&ensure_dir(&a).unwrap());
@@ -2057,7 +2043,6 @@ mod tests {
     #[test]
     fn the_records_carry_no_code_and_the_code_is_private() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = env_lock();
         let (a, b) = (tempdir(), tempdir());
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let max = here(&b, "fleet-bbbb", "m3-max");

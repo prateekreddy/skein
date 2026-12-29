@@ -488,7 +488,6 @@ b idle 5000000 4 1048576 1048576
     /// exactly the fixture's, which is what fails if the script stops taking its root from the guard.
     #[test]
     fn the_load_script_and_its_parser_agree_on_a_cgroup_tree() {
-        let _g = crate::testutil::env_lock();
         let root = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_TEST_CGROUP_ROOT", &root);
@@ -645,7 +644,6 @@ b idle 5000000 4 1048576 1048576
     #[cfg(target_os = "linux")]
     #[test]
     fn the_resource_script_reports_what_df_says_is_available() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -673,7 +671,6 @@ b idle 5000000 4 1048576 1048576
     #[cfg(target_os = "linux")]
     #[test]
     fn an_incus_fleet_with_no_docker_cgroup_still_gets_its_reading() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let cgroups = home.join("cgroup");
         for c in ["skein", "skein/containers"] {
@@ -808,7 +805,6 @@ b idle 5000000 4 1048576 1048576
     fn the_cpu_gauge_is_the_queues_cores_in_use_not_the_load_average() {
         {
             // The script names the fleet root, which a test must pin before resolving.
-            let _g = crate::testutil::env_lock();
             let home = crate::testutil::tempdir();
             let mut env = crate::testutil::env_pins();
             env.set("SKEIN_HOME", &home);

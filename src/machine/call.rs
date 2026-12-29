@@ -603,7 +603,6 @@ pub(crate) mod tests {
     /// (an older skein, which drops a field it does not know, is taken at its word).
     #[test]
     fn an_answer_from_another_protocol_is_a_refusal() {
-        let _g = crate::testutil::env_lock();
         for (protocol, status) in [
             (None, 426),
             (Some(PROTOCOL + 1), 426),
@@ -633,7 +632,6 @@ pub(crate) mod tests {
     /// closed one used (the second ask fails).
     #[test]
     fn a_connection_is_kept_while_it_lasts() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let peer = stand_in(
             &home,
@@ -665,7 +663,6 @@ pub(crate) mod tests {
     /// fail: only the recorded address tried (whatever was pressed fails for up to a look).
     #[test]
     fn a_machine_that_moved_is_asked_where_it_is() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut peer = stand_in(
             &home,
@@ -701,7 +698,6 @@ pub(crate) mod tests {
     /// tunnel not looked at (the second ask is told to open a tunnel that is open).
     #[test]
     fn a_closed_tunnel_is_said_to_be_closed() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let _warden = crate::testutil::no_warden();
         let near = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

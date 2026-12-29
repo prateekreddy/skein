@@ -120,7 +120,6 @@ fn row() -> skein::board::BoxView {
 #[test]
 fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_absent_one_falls_back()
 {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-engine");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -455,7 +454,6 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
 /// the failure lists each of them.
 #[test]
 fn each_state_the_engine_writes_is_the_rows() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-engine-states");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -520,7 +518,6 @@ fn each_state_the_engine_writes_is_the_rows() {
 fn the_inbox_and_the_idle_test_read_the_plugin() {
     use skein::fleet::idle::{idle, Idle};
     use skein::queue::{who_needs_you, Need};
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-engine-inbox");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -592,7 +589,6 @@ fn the_inbox_and_the_idle_test_read_the_plugin() {
 /// so one run shows all that are wrong.
 #[test]
 fn a_box_at_work_says_what_it_was_asked_from_its_engine() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-engine-task");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -825,7 +821,6 @@ fn mod_not_loaded_is_said_of_the_current_session_only() {
 /// Fails if `engine_health` stops reading any one of the three, or reads the wrong box's.
 #[test]
 fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-mod-loaded");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -938,7 +933,6 @@ fn write_edge(state: &str, ago: i64) {
 /// What would make each line fail is said beside it. Every one is checked before the test fails.
 #[test]
 fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-resume");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -1042,7 +1036,6 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
 /// What would make each line fail is said beside it. Every one is checked before the test fails.
 #[test]
 fn an_agent_its_shell_says_exited_is_ended() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-launch");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -1216,7 +1209,6 @@ fn an_agent_its_shell_says_exited_is_ended() {
 /// loaded stays a fault until its next restart (the last).
 #[test]
 fn the_trust_and_login_prompts_are_failed_checks() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-prompts");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -1364,7 +1356,6 @@ fn the_trust_and_login_prompts_are_failed_checks() {
 /// after its window reset, or below 100%, is still said to be at its limit (the rest).
 #[test]
 fn a_box_stopped_at_its_usage_limit_says_when_it_resets() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-quota");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -1457,7 +1448,6 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets() {
 /// counts what still runs. Seven lane agents building read as "waiting" until this.
 #[test]
 fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-agents");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -1530,7 +1520,6 @@ fn a_turn_over_with_agents_still_at_work_reads_as_working_with_the_count() {
 /// after a hook ran, and after the hook edge was written.
 #[test]
 fn an_agent_that_has_not_started_says_what_it_waits_on() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-not-started");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);
@@ -1649,7 +1638,6 @@ fn an_agent_that_has_not_started_says_what_it_waits_on() {
 /// the engine's heartbeat, which is always new; or a box at work given a time that moves.
 #[test]
 fn a_box_has_waited_since_what_it_waits_on_and_not_since_its_turn_began() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-waiting-since");
     let mut pins = env_pins();
     fleet_with_the_box(&root, &mut pins);

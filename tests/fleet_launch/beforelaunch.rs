@@ -252,7 +252,6 @@ fn two_starts_of_a_box_at_once_end_with_one() {
 /// What makes it fail: as above, and a bwrap that closes the lock before the server is up.
 #[test]
 fn two_whole_starts_of_a_box_at_once_end_with_one() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux");

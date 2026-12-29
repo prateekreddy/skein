@@ -441,8 +441,7 @@ pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// Point [`records`] into a test's own directory, until the guard drops: a process-wide
-    /// setting rather than `$SKEIN_WARDEN_AUDIT`, so no test writes the environment for it. The
-    /// tests that keep tunnels hold `crate::env_lock` already, which serialises this too.
+    /// setting rather than `$SKEIN_WARDEN_AUDIT`, so no test writes the environment for it.
     pub(crate) struct RecordsIn;
 
     impl RecordsIn {
@@ -499,7 +498,6 @@ pub(crate) mod tests {
     /// (the failing `ssh` is reported as kept), or what `ssh` said left out of the refusal.
     #[test]
     fn a_dropped_tunnel_is_reopened_and_one_that_never_opened_is_not_kept() {
-        let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-tunnel");
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
@@ -565,7 +563,6 @@ pub(crate) mod tests {
     /// dead after the mismatched close).
     #[test]
     fn closing_a_kept_tunnel_ends_its_ssh_and_nothing_reopens_it() {
-        let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-untunnel");
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
@@ -616,7 +613,6 @@ pub(crate) mod tests {
     /// kept after it was acted on.
     #[test]
     fn an_ssh_a_killed_warden_left_running_is_ended_and_nothing_else_is() {
-        let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-reap");
         let _records = RecordsIn::at(&dir.join("record"));
         fake_ssh(&dir, "read -r never");

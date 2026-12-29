@@ -607,7 +607,6 @@ mod tests {
     /// `map_err(|_| ..)` back in place of the one that keeps the why.
     #[test]
     fn a_crossings_steps_say_whether_it_never_started_or_ran_out_of_time() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let mut pins = crate::testutil::env_pins();
@@ -657,7 +656,6 @@ mod tests {
     /// crossing given up answering only that it was, or in words for skein's authors.
     #[test]
     fn a_failed_script_gives_its_reason_first_and_a_slow_one_what_it_had_said() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -712,7 +710,6 @@ mod tests {
     /// running, and `gone` fires naming the pid it can still see.
     #[test]
     fn a_crossing_that_misses_its_deadline_takes_its_grandchildren_with_it() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         // Pinned rather than set: `EnvPins` puts them back from `Drop`, so a failing assertion
@@ -790,7 +787,6 @@ mod tests {
     /// every production caller of `write` passes 30s or 60s (`src/fleet/`, `src/sandbox.rs`).
     #[test]
     fn a_write_to_a_box_that_never_reads_it_gives_up_instead_of_hanging() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
 
@@ -864,7 +860,6 @@ mod tests {
     // is how "mkdir: cannot create directory '/boxes': Permission denied" reached nobody.
     #[test]
     fn a_failed_write_reports_what_the_sandbox_said() {
-        let _g = env_lock();
         let home = tempdir();
         // A home of its own, so `unreachable_from_fleet` reads a config this test wrote rather than
         // whatever a neighbour left behind. Bound after `home`, so the pin goes back before the
@@ -1031,7 +1026,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_payload_a_crossing_carries_is_on_its_stdin_and_not_in_its_cmdline() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
@@ -1119,7 +1113,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_body_a_write_carries_is_on_its_stdin_and_not_in_its_cmdline() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();

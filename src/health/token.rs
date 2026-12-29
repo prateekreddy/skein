@@ -424,7 +424,6 @@ mod tests {
     /// recognise GitHub's 401 sentence.
     #[test]
     fn a_credential_github_refuses_is_a_fault_on_the_github_line_naming_its_repositories() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path)

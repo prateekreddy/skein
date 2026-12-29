@@ -693,7 +693,6 @@ mod tests {
     /// to `list_host_files` for `Scope::Box`.
     #[test]
     fn the_whole_box_of_a_box_that_is_not_running_is_refused_not_substituted() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -758,7 +757,6 @@ mod tests {
 
     #[test]
     fn file_api_lists_reads_and_guards_the_workspace() {
-        let _g = env_lock();
         let dir_tmp = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -816,7 +814,6 @@ mod tests {
     #[test]
     fn a_file_or_listing_is_only_ever_from_inside_the_checkout() {
         use crate::boxfile::swap::link_at;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -854,7 +851,6 @@ mod tests {
     /// one); or the placement not read at all (no listing: `no workspace known`).
     #[test]
     fn a_boxs_claim_about_its_checkout_does_not_move_its_files_tab() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home)

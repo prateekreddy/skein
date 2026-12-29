@@ -413,7 +413,6 @@ mod tests {
     /// settings beside [`SETTINGS`].
     #[test]
     fn a_setting_goes_through_route_storage_and_answer_by_its_record_alone() {
-        let _env = crate::env_lock();
         let (home, env) = a_home("2114-nap");
         let row = |on: bool| {
             json!({
@@ -447,7 +446,6 @@ mod tests {
     /// from another's file.
     #[test]
     fn a_wall_is_off_unless_its_file_says_exactly_1() {
-        let _env = crate::env_lock();
         let (home, env) = a_home("2114-walls");
         type Reader = fn(&Name) -> bool;
         let walls: [(&str, &str, Reader); 3] = [
@@ -498,7 +496,6 @@ mod tests {
     /// blank kept as a choice, or a value of the wrong kind taken for one.
     #[test]
     fn a_change_writes_its_own_file_and_a_refusal_writes_none() {
-        let _env = crate::env_lock();
         let (home, env) = a_home("2114-files");
         let kept = || -> Vec<(String, String)> {
             let mut all = Vec::new();
@@ -605,7 +602,6 @@ mod tests {
     /// already allowed (SKEIN-863), with the repo as the fix said first.
     #[test]
     fn a_boxs_rows_say_what_it_has_and_when_a_change_takes_effect() {
-        let _env = crate::env_lock();
         let (home, env) = a_home("2114-rows");
         std::fs::write(
             skein::state::home::connections(&home),
@@ -709,7 +705,6 @@ mod tests {
     /// fail: `api_box_settings` crossing into the box on it, so nothing else runs until it is back.
     #[test]
     fn reading_a_boxs_settings_leaves_the_other_connections_running() {
-        let _env = crate::env_lock();
         let home = crate::scratch_dir("2080-worker");
         let mut env = crate::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -763,7 +758,6 @@ mod tests {
     /// asserted: a 500 would mean the write was attempted.
     #[test]
     fn a_tracking_choice_that_is_no_connection_id_is_refused_and_an_empty_one_still_clears() {
-        let _env = crate::env_lock();
         let home = crate::scratch_dir("538");
         // The server's own `EnvPins`, which restores from `Drop`: this binary cannot reach the
         // library's, for the reason its doc gives, and a third copy is how copies drift.
@@ -853,7 +847,6 @@ mod tests {
     /// in force taken from anything but the host's git config.
     #[test]
     fn a_boxs_own_directory_is_not_where_its_settings_are_read_from() {
-        let _env = crate::env_lock();
         let home = crate::scratch_dir("r8");
         let gitconfig = skein::state::home::gitconfig(&home);
         std::fs::write(

@@ -374,7 +374,7 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
 mod tests {
     use super::*;
     use crate::repos::testkit::no_host_credential;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// A repo record pointing at a GitHub URL, with no mirror and nothing on disk but its store.
     ///
@@ -446,7 +446,6 @@ mod tests {
     /// where skein looked.
     #[test]
     fn fleet_side_git_refuses_rather_than_asking_a_terminal_for_a_username() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -545,7 +544,6 @@ mod tests {
     /// person at a directory skein never reads.
     #[test]
     fn the_token_sent_is_the_one_filed_under_that_repository() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -635,7 +633,6 @@ mod tests {
     /// sent $GH_TOKEN` fails.
     #[test]
     fn fleet_side_git_picks_by_the_same_order_as_every_github_call() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -679,7 +676,6 @@ mod tests {
     /// leave exactly this case — a remote skein knows least about — still able to hang.
     #[test]
     fn a_remote_skein_cannot_name_is_sent_no_credential() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -748,7 +744,6 @@ mod tests {
     ///    Deleting the `GIT_ALLOW_PROTOCOL` line from `wire` makes ssh run.
     #[test]
     fn fleet_side_git_never_speaks_ssh() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

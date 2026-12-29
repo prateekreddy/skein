@@ -119,7 +119,7 @@ pub fn aside(boxes: &[Finish]) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **A visit goes on over a short absence, and what came since the last one ended is new.**
     ///
@@ -127,7 +127,6 @@ mod tests {
     /// start, the first visit calling everything new, or an unreadable file calling nothing new.
     #[test]
     fn a_visit_ends_only_after_a_real_absence() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
@@ -147,7 +146,6 @@ mod tests {
     /// worked since still aside, or nothing kept.
     #[test]
     fn a_box_put_aside_comes_back_at_its_next_finish() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)

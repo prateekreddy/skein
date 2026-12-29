@@ -405,7 +405,6 @@ mod tests {
     /// that cannot be read does not start it with this machine's login.
     #[test]
     fn a_box_placed_as_a_visiting_one_starts_as_one() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir)
@@ -500,7 +499,6 @@ mod tests {
     #[test]
     fn the_rendered_start_carries_the_notice_and_the_inputs_it_came_from() {
         // `render` names the launcher under the fleet root, which a test must pin.
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -569,7 +567,6 @@ mod tests {
             "a box with no home to put scratch under is handed a scratch path anyway"
         );
 
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -636,7 +633,6 @@ mod tests {
     /// (`SANDBOX_NAME` is gone).
     #[test]
     fn the_rendered_start_hands_the_launcher_only_the_specs_environment() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -786,7 +782,6 @@ mod tests {
     /// a CLI it was never given.
     #[test]
     fn a_spec_names_the_depot_entries_its_box_is_given() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", home.join("home"))
@@ -845,7 +840,6 @@ mod tests {
     /// box with the switch on gets it back once the broker is gone), or by nothing.
     #[test]
     fn only_the_box_whose_switch_is_on_starts_through_the_broker() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", home.join("home"))

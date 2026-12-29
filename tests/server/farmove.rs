@@ -158,7 +158,6 @@ impl Machines {
                 r#"{"fleet_sandbox":"test-fleet"}"#,
             )
             .unwrap();
-            let _env = common::env_lock();
             let mut pins = common::env_pins();
             pins.set("SKEIN_HOME", home.path())
                 .set("SKEIN_FLEET_ROOT", Machines::boxes(home));
@@ -183,7 +182,6 @@ impl Machines {
         git(&["-C", "seed", "push", "-q", "../up/acme/web.git", "main"]);
         let store = from_home.join("repos/web/store/data");
         {
-            let _env = common::env_lock();
             let mut pins = common::env_pins();
             pins.set("SKEIN_HOME", from_home.path())
                 .set("SKEIN_FLEET_ROOT", &fleet);

@@ -107,7 +107,6 @@ fn start_and_place(
 /// `<box>` rather than its `box` leaf when the launcher made one.
 #[test]
 fn a_crossing_writes_itself_into_its_boxs_cgroup_before_it_runs() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(
@@ -231,7 +230,6 @@ impl Drop for RealCgroups {
 /// `cgroup.kill` leaves it running.
 #[test]
 fn a_process_a_crossing_starts_is_in_its_boxs_cgroup_held_by_the_scan_and_ended_by_the_kill() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(

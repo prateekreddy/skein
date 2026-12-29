@@ -125,7 +125,6 @@ fn whatever_a_scratch_had_to_stop_is_stopped_even_when_the_test_failed() {
 /// renamed on one side only.
 #[test]
 fn a_skip_becomes_a_failure_when_the_run_asked_for_a_run_with_no_skips() {
-    let _env = common::env_lock();
     let was = std::env::var_os(common::NO_SKIP);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -160,6 +159,21 @@ fn a_skip_becomes_a_failure_when_the_run_asked_for_a_run_with_no_skips() {
     );
 }
 
+/// **Tests that share a process run one at a time.** They write the process's environment and nothing
+/// holds the others off while one does, so under plain `cargo test` this setting is what keeps them
+/// apart; `cargo nextest` gives each a process of its own.
+///
+/// What would make it fail: removing `RUST_TEST_THREADS` from `.cargo/config.toml`, or, in a job
+/// `skein-job` runs, taking its `force` away, since the wrapper sets it to the cores it granted.
+#[test]
+fn tests_that_share_a_process_run_one_at_a_time() {
+    assert_eq!(
+        std::env::var("RUST_TEST_THREADS").ok().as_deref(),
+        Some("1"),
+        "`.cargo/config.toml` no longer holds plain `cargo test` to one test at a time"
+    );
+}
+
 /// The test marker reaches an integration binary — which is the half `cfg!(test)` cannot do.
 ///
 /// The library is compiled once, without `--cfg test`, and every `tests/*.rs` binary links that
@@ -174,7 +188,6 @@ fn a_skip_becomes_a_failure_when_the_run_asked_for_a_run_with_no_skips() {
 /// the marker really is absent there.)
 #[test]
 fn the_test_marker_arrives_in_a_binary_where_cfg_test_is_false() {
-    let _env = common::env_lock();
     assert_eq!(
         std::env::var(skein::util::TEST_MARKER).ok().as_deref(),
         Some("1"),
@@ -211,7 +224,6 @@ fn the_test_marker_arrives_in_a_binary_where_cfg_test_is_false() {
 /// the variable then arrives absent (or ambient), not empty.
 #[test]
 fn an_inherited_home_or_fleet_root_never_reaches_a_test() {
-    let _env = common::env_lock();
     for var in ["SKEIN_HOME", "SKEIN_FLEET_ROOT"] {
         assert_eq!(
             std::env::var(var).ok().as_deref(),
@@ -232,7 +244,6 @@ fn an_inherited_home_or_fleet_root_never_reaches_a_test() {
 /// variable is already set.
 #[test]
 fn the_machines_docker_daemon_never_reaches_a_test() {
-    let _env = common::env_lock();
     let of = |var: &str| std::env::var(var).unwrap_or_default();
     assert_eq!(of("DOCKER_HOST"), "unix:///dev/null/docker.sock");
     assert_eq!(of("SKEIN_BOX_DOCKER"), common::NO_DOCKER);
@@ -248,7 +259,6 @@ fn the_machines_docker_daemon_never_reaches_a_test() {
 /// **What makes it fail:** deleting the `assert!` from `config::skein_home`.
 #[test]
 fn an_unpinned_home_is_refused_rather_than_answered() {
-    let _env = common::env_lock();
     let was = std::env::var_os("SKEIN_HOME");
     std::env::remove_var("SKEIN_HOME");
     let hook = std::panic::take_hook();
@@ -295,7 +305,6 @@ fn an_unpinned_home_is_refused_rather_than_answered() {
 /// **What makes it fail:** deleting the `assert!` from `util::fleet_root`.
 #[test]
 fn an_unpinned_fleet_root_is_refused_rather_than_answered() {
-    let _env = common::env_lock();
     let was = std::env::var_os("SKEIN_FLEET_ROOT");
 
     // Pinned: answered, and answered with what it was given.
@@ -346,8 +355,7 @@ fn an_unpinned_fleet_root_is_refused_rather_than_answered() {
 /// The panic here is deliberate and caught; the hook is silenced so it does not read as a failure in
 /// the output, and both are put back before any assertion below runs.
 ///
-/// Every name is spelled as a literal, here and in the inner guard's own `set`/`unset` calls
-/// below, so `tools/env-lock-check.py` can read exactly what this test touches. The fixture's own
+/// The fixture's own
 /// before/after state is pinned through `EnvPins` too, for the same reason the rest of the suite
 /// is (SKEIN-723): a bare trailing `remove_var` here would be unwound past by a failing assertion
 /// below it, leaking these two names into whatever test runs next in this binary — which would be
@@ -359,7 +367,6 @@ fn an_unpinned_fleet_root_is_refused_rather_than_answered() {
 /// absent variable as `""` fails the second assertion; dropping the `.rev()` fails the third.
 #[test]
 fn a_pin_taken_in_an_integration_test_goes_back_when_that_test_panics() {
-    let _env = common::env_lock();
     let mut outer = common::env_pins();
     outer
         .set("SKEIN_HARNESS_PIN_HELD", "before")

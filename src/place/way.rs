@@ -508,7 +508,6 @@ mod tests {
     /// way filled with another's program.
     #[test]
     fn every_command_of_a_way_runs_that_ways_own_program() {
-        let _env = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);

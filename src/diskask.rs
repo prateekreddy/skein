@@ -743,7 +743,6 @@ mod tests {
     /// line in other words than `disk request <id>, approved`, or a decided ask decided again.
     #[test]
     fn approving_raises_the_allowance_and_tells_the_box() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -792,7 +791,6 @@ mod tests {
     /// pass that closes the same ask again.
     #[test]
     fn an_ask_the_allowance_now_covers_is_closed_and_the_box_told() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -862,7 +860,6 @@ mod tests {
     /// `denied`.
     #[test]
     fn denying_leaves_the_allowance_and_tells_the_box() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -889,7 +886,6 @@ mod tests {
     /// approved).
     #[test]
     fn a_new_ask_replaces_the_old_and_is_asked_afresh() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -959,7 +955,6 @@ mod tests {
     /// ask at or below the allowance, or one from a box allowed the whole disk.
     #[test]
     fn a_bad_size_is_not_shown_and_a_smaller_one_is_not_asked() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -987,7 +982,6 @@ mod tests {
     /// then reads as decided and `open_above` drops it from the inbox.
     #[test]
     fn a_box_that_says_its_own_ask_is_decided_still_waits() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1023,7 +1017,6 @@ mod tests {
     /// reading the end.
     #[test]
     fn a_waiting_ask_is_withdrawn_and_an_answered_one_is_not() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -1090,7 +1083,6 @@ mod tests {
     /// bare: every run failed at the first order's `ended` assertion.
     #[test]
     fn a_withdrawal_racing_the_owners_press_ends_the_ask_one_way() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();

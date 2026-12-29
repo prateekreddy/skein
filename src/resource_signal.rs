@@ -5776,7 +5776,6 @@ mod tests {
     /// nothing); `.npm/_cacache` given another kind in `MOVED_TO_REPO_TOOLS`.
     #[test]
     fn a_node_repos_cargo_cache_is_listed_as_live_and_its_npm_cache_as_moved() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let _pins = repo_fleet(dir.as_ref());
         let base: &Path = dir.as_ref();
@@ -5830,7 +5829,6 @@ mod tests {
     /// first tick stamped `none_running_at` while `web-two` ran, and this failed.
     #[test]
     fn the_sibling_fact_is_read_every_tick_and_only_stamped_when_true() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let _pins = repo_fleet(dir.as_ref());
         let live = |pairs: &[(&str, bool)]| -> std::collections::HashMap<String, bool> {
@@ -5925,7 +5923,6 @@ mod tests {
     /// tick (the held version still reads closed); or the stamp written when skein could not look.
     #[test]
     fn a_boxs_list_carries_its_repos_unused_tools_and_who_has_them_open() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let base: &Path = dir.as_ref();
         let _pins = repo_fleet(base);
@@ -6834,7 +6831,6 @@ mod tests {
     /// What would make it fail: a fixed period, or one from the box's own time alone.
     #[test]
     fn a_fleet_slow_to_list_is_listed_less_often() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let _pins = repo_fleet(dir.as_ref());
         let list = |prev: Option<&CleanList>, minute: i64| {
@@ -6870,7 +6866,6 @@ mod tests {
     /// looking at what the box was told (every build walks its box).
     #[test]
     fn a_removed_item_leaves_the_list_and_the_disk_is_measured_afresh() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let _pins = repo_fleet(dir.as_ref());
         let list = |prev: Option<&CleanList>, minute: i64| {
@@ -6931,7 +6926,6 @@ mod tests {
     /// still named, or either figure still counting it).
     #[test]
     fn a_box_is_told_its_builds_old_copies_and_a_partial_clean_leaves_the_rest() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let _pins = repo_fleet(dir.as_ref());
         let base: &Path = dir.as_ref();

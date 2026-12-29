@@ -647,7 +647,6 @@ mod tests {
     /// and a next step naming the filesystem actually measured rather than a hard-coded `/boxes`.
     #[test]
     fn a_disk_that_could_not_be_measured_blames_the_sandbox_and_not_the_settings() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         // Both pins, always: `fleet_root` falls back to `/boxes` — the owner's live fleet — and it
@@ -706,7 +705,6 @@ mod tests {
     /// for it.
     #[test]
     fn a_disk_share_that_is_not_a_size_is_said_on_the_disks_row() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -752,7 +750,6 @@ mod tests {
     /// dropped, or the root interpolated from anywhere but `fleet_root`.
     #[test]
     fn a_reading_with_no_total_says_how_to_ask_by_hand() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         let root = home.join("the-fleet");
@@ -940,7 +937,6 @@ mod tests {
         // Asked and not answered is not a fault — the third state exists for exactly this. Pinned,
         // because a reading with no total names `df -Pm` on the fleet root (SKEIN-752), and an
         // unpinned `fleet_root` in a test refuses rather than answer `/boxes`.
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
@@ -1048,7 +1044,6 @@ mod tests {
         // test resolves a fleet path — and unpinned that is `/boxes`, the owner's live fleet
         // (SKEIN-626's guard refuses it outright). Nothing here reads the directory; it is the
         // name that has to be somebody else's.
-        let _g = crate::testutil::env_lock();
         let fleet = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", &fleet);
         let full = crate::fleet::FleetResources {
@@ -1188,7 +1183,6 @@ mod tests {
     fn a_full_disk_names_build_output_that_can_be_reclaimed_and_is_silent_when_there_is_none() {
         // `orphaned_build_advice` and `stale_build_advice` print absolute paths, so nothing here
         // may resolve the owner's live fleet even to build a string (SKEIN-626).
-        let _g = crate::testutil::env_lock();
         let fleet = crate::testutil::tempdir();
         // `env_pins` rather than a trailing `remove_var`: this test asserts a great many things
         // about a sentence, so the interesting run is the one that panics partway — and a

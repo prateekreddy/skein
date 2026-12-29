@@ -714,7 +714,7 @@ pub fn store_view(sandbox: &str) -> StoreView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     fn fixture_entry(out: &Path, name: &str) {
         std::fs::create_dir_all(out.join(name).join("chrome-linux")).unwrap();
@@ -802,7 +802,6 @@ mod tests {
     /// 4g/1g, and the 8g/512m store still has none); `limits` remembering the first answer it read.
     #[test]
     fn a_fill_waits_while_the_store_has_no_room_for_one_more() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", dir.join("home"))
@@ -881,7 +880,6 @@ mod tests {
     /// left out of what `install_launcher` installs; the loop copied back into the kit.
     #[test]
     fn the_post_fill_link_runs_the_one_installed_script() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", dir.join("home"))

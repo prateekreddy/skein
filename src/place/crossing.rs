@@ -499,7 +499,6 @@ mod tests {
     /// variables put on the box's list or on [`CROSSING_ALSO`].
     #[test]
     fn the_crossing_list_is_the_boxs_list() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         // `keep_only_listed` reads whether the box goes through the broker from the home.

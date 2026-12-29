@@ -558,7 +558,6 @@ mod tests {
     fn a_box_holds_a_placeholder_only_on_a_route_through_the_broker() {
         use crate::ghbroker;
         const TOKEN: &str = "skein-test-pat-ROUTE";
-        let _lock = crate::testutil::env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &Path)

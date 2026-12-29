@@ -405,7 +405,6 @@ fn place(name: &str, up: Box_, root: &Path) {
 
 #[test]
 fn a_row_says_what_the_table_says_for_the_reports_a_box_left() {
-    let _env = common::env_lock();
     let root = Scratch::boxes("skein-table");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", root.join("skein"))

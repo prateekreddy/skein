@@ -2,8 +2,7 @@
 //!
 //! Cargo builds **one binary per `tests/*.rs`**, and `src/testutil.rs` is `#[cfg(test)] mod` inside
 //! the library (`mod testutil` in `src/lib.rs`), so no integration test can reach it. The answer to that had
-//! been a copy per file: seven byte-identical `have()`s, five `env_lock()`s carrying the same
-//! eleven-line comment, twelve scratch-directory helpers. `tests/common/mod.rs` is the shape cargo
+//! been a copy per file: seven byte-identical `have()`s, twelve scratch-directory helpers. `tests/common/mod.rs` is the shape cargo
 //! gives for this — a module, not a `tests/common.rs`, which would be compiled as a test binary of
 //! its own with no tests in it.
 //!
@@ -51,7 +50,7 @@ mod claude;
 #[allow(unused_imports)]
 pub use claude::{npm_package, plant_claude_rollout, plant_claude_that, stage_cli, stage_cli_that};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------------------------
 // Did this machine give the test the time it waited for? (SKEIN-942)
@@ -531,32 +530,6 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
 /// `the_pinned_disk_variable_is_the_one_skein_reads` keeps the two spellings equal.
 pub fn roomy_disk() -> (&'static str, &'static str) {
     ("SKEIN_TEST_DISK", "1000000 500000 480000")
-}
-
-// ---------------------------------------------------------------------------------------------
-// The env lock
-// ---------------------------------------------------------------------------------------------
-
-/// One lock per test binary, taken by every test that writes a process-global environment variable.
-///
-/// `std::env::set_var` writes a table shared by every thread in the process, and cargo runs a
-/// binary's tests as parallel threads of ONE process — so a test that sets `SKEIN_HOME` is writing
-/// into the middle of whatever else is running. The symptom is never at the site: SKEIN-307 was a
-/// GitHub request-count assertion in `src/prq.rs` that failed once, passed on re-run, and had
-/// nothing wrong with it. `tools/env-lock-check.py` is what keeps this taken as tests are added.
-///
-/// **One lock, not two.** Five files here held a second `Mutex<()>` of their own — `alone()`,
-/// `serialize()` — and every test in them took both, back to back, in the same order, with no
-/// helper taking either. Two mutexes acquired in one order by one set of callers exclude exactly
-/// what one does; the pair could only have differed if some test took one without the other, and
-/// none did. Collapsing them can only widen exclusion, never narrow it, and there is no
-/// re-entrancy to deadlock because nothing below a `#[test]` takes this.
-///
-/// Poisoning is ignored, for the reason `src/testutil.rs` gives: the guarded data is `()`, and
-/// cascading the first panic into every other test buries the real failure.
-pub fn env_lock() -> MutexGuard<'static, ()> {
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-    ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1146,7 +1119,7 @@ fn named_in(table: &[(u32, String, String)], dir: &Path) -> Vec<(u32, String)> {
 /// Environment variables a test pins, **put back when the test ends however it ends.**
 ///
 /// A copy of `src/testutil.rs`'s `EnvPins`, deliberately, for the reason this file's header gives
-/// about `env_lock()` and `Scratch`: `src/testutil.rs` is a `#[cfg(test)] mod` inside the library
+/// about `Scratch`: `src/testutil.rs` is a `#[cfg(test)] mod` inside the library
 /// (`mod testutil` in `src/lib.rs`), so nothing in this directory can reach it however it is spelled. The
 /// alternatives were both worse. Making the library's copy reachable means `pub mod testutil`
 /// behind a cargo feature — a test fixture in the released crate's public surface, a `[current]`
@@ -1154,13 +1127,6 @@ fn named_in(table: &[(u32, String, String)], dir: &Path) -> Vec<(u32, String)> {
 /// invocation in the tree and in CI. A third workspace crate for forty lines is heavier still; the
 /// workspace's second crate is `warden` because it is a separate trust boundary, not because
 /// splitting is cheap.
-///
-/// **[`env_lock`] and this are two different guarantees**, and having one has repeatedly been read
-/// as having the other. The lock stops a *concurrent* test seeing a half-written environment; it
-/// says nothing about what the environment looks like once the lock is released. A test that pins
-/// `$SKEIN_HOME`, holds the lock perfectly and never puts it back has answered every *later* test in
-/// the binary that pinned none of its own — SKEIN-696, where two defects cancelled out into a green
-/// suite.
 ///
 /// **The trailing `remove_var` is not the fix, and that is the whole reason this type exists.** A
 /// failing assertion unwinds straight past the last line of a test, so a test repaired that way
@@ -1176,11 +1142,9 @@ fn named_in(table: &[(u32, String, String)], dir: &Path) -> Vec<(u32, String)> {
 /// **Bind it after the [`Scratch`] it points at.** Locals drop in reverse order of declaration, so
 /// `let dir = Scratch::temp(..); let mut env = env_pins();` unpins the variable and then removes the
 /// directory. The other order leaves `$SKEIN_HOME` naming a directory that is already gone, which is
-/// worse for whatever reads it next than naming nothing at all. The same ordering rule applies to
-/// the lock too:
+/// worse for whatever reads it next than naming nothing at all.
 ///
 /// ```ignore
-/// let _lock = env_lock();
 /// let dir = Scratch::temp("skein-something");
 /// let mut env = env_pins();
 /// env.set("SKEIN_HOME", &dir)
@@ -1196,12 +1160,6 @@ fn named_in(table: &[(u32, String, String)], dir: &Path) -> Vec<(u32, String)> {
 /// files in this directory were in exactly that state. `tools/fleet-pin-check.py` is the gate that
 /// keeps the pair together; a deliberate `unset` of one counts as saying something about it, which
 /// is what the tests proving those refusals need.
-///
-/// It deliberately does **not** take [`env_lock`] itself. `Mutex` is not re-entrant, and most
-/// env-touching tests here already hold the lock before they reach a fixture that would pin, so
-/// folding it in would deadlock on the first such call. `tools/env-lock-check.py` counts an
-/// `env_pins()` call as touching the environment, so a converted test still has to hold the lock and
-/// still fails that gate if it stops.
 pub struct EnvPins(Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>);
 
 /// **`store`, registered as the store of one repo per id in `ids`**, in the `repos.json` of the
@@ -1276,13 +1234,6 @@ impl Drop for EnvPins {
 /// in opposite directions, and the half that is easy to get wrong is `None`: restoring an absent
 /// variable by setting it to `""` reads as *present* to `env::var_os`, and every skein reader tests
 /// presence. A second copy of this `match` in `Drop` is a second place for that to be got wrong.
-///
-/// It is also what leaves this file with a single env-touching scope for `tools/env-lock-check.py`,
-/// which waves one through on the grounds that a `tests/*.rs` file is its own process. That
-/// reasoning does not literally hold for `tests/common/mod.rs` — it is compiled into every binary
-/// that declares `mod common;` — but the verdict is right for a different reason the gate cannot
-/// reach: this is a helper whose callers are in other files, and rule one resolves callers within
-/// one file only.
 fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {
     match value {
         Some(v) => std::env::set_var(name, v),

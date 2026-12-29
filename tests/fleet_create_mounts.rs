@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch};
+use common::{env_pins, Scratch};
 use skein::fleet::MountSeen;
 
 /// A fixture volume root, named `.skein` as `bootstrap.sh`'s scan requires, with the fleet root
@@ -31,7 +31,6 @@ fn volume(scratch: &Scratch) -> (String, std::path::PathBuf) {
 /// (`fleet_mounts()`, the SKEIN-678 bug).
 #[test]
 fn the_create_line_mounts_the_volume_root() {
-    let _env = env_lock();
     let scratch = Scratch::temp("skein-createmounts-it");
     let (home, fleet) = volume(&scratch);
     let mut pins = env_pins();
@@ -58,7 +57,6 @@ fn the_create_line_mounts_the_volume_root() {
 /// missing; or the hollow volume root judged by whether its directory is there, which it always is.
 #[test]
 fn skein_doctor_has_a_row_for_the_volume_root_and_sees_it_hollow() {
-    let _env = env_lock();
     let scratch = Scratch::temp("skein-doctormounts-it");
     let (home, fleet) = volume(&scratch);
     let mut pins = env_pins();

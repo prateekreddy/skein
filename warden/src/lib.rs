@@ -49,17 +49,6 @@ pub fn home() -> std::path::PathBuf {
         .join("warden")
 }
 
-/// One test at a time where the environment is the thing under test.
-///
-/// `$SKEIN_WARDEN_LS_CMD` is process-wide, and two tests setting and removing it in parallel is a
-/// flake that looks like a failure of whatever they were actually testing — here it read as "a flood
-/// of proposals made skein unable to start", which is alarming and was untrue.
-#[cfg(test)]
-pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// A test's own directory under the system temp dir, **removed when the test ends — unless it
 /// panicked**, in which case it is kept and its path printed (SKEIN-557).
 ///
@@ -199,7 +188,6 @@ mod tests {
     /// is the repointed-volume case, where the old fixed default left the secret uncovered.
     #[test]
     fn the_home_is_derived_from_the_volume_root() {
-        let _g = super::env_lock();
         let keep: Vec<_> = ["SKEIN_WARDEN_HOME", "SKEIN_HOME", "HOME"]
             .iter()
             .map(|k| (*k, std::env::var_os(k)))
@@ -248,7 +236,6 @@ mod tests {
     /// (SKEIN-218).
     #[test]
     fn the_audit_home_is_never_inside_the_volume() {
-        let _g = super::env_lock();
         let keep: Vec<_> = [
             "SKEIN_WARDEN_HOME",
             "SKEIN_WARDEN_AUDIT",

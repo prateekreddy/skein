@@ -274,7 +274,6 @@ fn a_stack_keeps_its_data_and_only_its_box_takes_it_down_with_volumes() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -313,7 +312,6 @@ fn a_stack_from_before_the_shim_keeps_its_volume_and_its_box() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -355,7 +353,6 @@ fn a_volume_named_in_a_run_gets_the_images_content_and_the_label() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -394,7 +391,6 @@ fn a_box_removes_its_own_volume_network_and_image_and_not_anothers() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -519,7 +515,6 @@ fn a_compose_file_with_settings_profiles_and_a_build_works() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -659,7 +654,6 @@ fn two_boxes_with_folders_of_one_name_have_a_stack_each() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -706,7 +700,6 @@ fn a_stack_under_the_folders_name_stays_with_its_box() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();
@@ -746,7 +739,6 @@ fn a_project_name_somebody_chose_is_left_alone() {
     if !common::real_docker_allowed() {
         return common::skip(CANNOT);
     }
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     let real = Real::new();

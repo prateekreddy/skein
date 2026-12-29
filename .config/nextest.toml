@@ -1,17 +1,12 @@
 # `cargo nextest run`, which the `test` gate, CI's `test` and `coverage` jobs and `try.yml` run: every
 # Rust test in a process of its own (SKEIN-2121).
 #
-# `cargo test` runs a crate's tests as threads in one process. skein reads a dozen environment
-# variables and `std::env::set_var` writes a table every thread shares, so a test that sets one takes
-# a process-wide lock first (`env_lock()`, src/testutil.rs), and most of the library's tests wait for
-# it. In a process of its own a test shares that table with nobody, so the lock is never waited for,
-# and a test that needs what a neighbour left behind fails, every time (SKEIN-646).
+# skein reads a dozen environment variables, and `std::env::set_var` writes a table every thread of a
+# process shares. In a process of its own a test shares it with nobody, so the tests take no lock, and
+# one that needs what a neighbour left behind fails, every time (SKEIN-646).
 #
-# Measured on GitHub's four-core runner over the same 2686 tests, the whole `test` job: about 40
-# minutes on `cargo test`, about 22 on this.
-#
-# **The lock stays.** Anybody may run `cargo test`, and there the process is shared again: an unlocked
-# `set_var` is a write into whatever else is running (SKEIN-307).
+# Plain `cargo test` runs a crate's tests in one process; there `.cargo/config.toml` holds them to one
+# at a time.
 
 # The version this was written against. `.github/actions/suite-machine` installs exactly it, and
 # `tools/noskip-check.py` reads what it prints.

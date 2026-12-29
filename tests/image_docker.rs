@@ -101,7 +101,6 @@ fn cgroup_of(container: &str) -> String {
 #[test]
 #[ignore = "needs the fleet image booted by image/docker-check.sh: run there with --ignored"]
 fn a_box_container_lands_in_its_slice_through_the_shim_and_agent_can_end_it() {
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_TEST_DOCKER_ROOTLESS", "1");
     pins.set("SKEIN_TEST_CGROUP_ROOT", CGROUP_ROOT);

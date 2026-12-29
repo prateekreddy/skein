@@ -168,7 +168,6 @@ fn a_wait_for_a_box_to_go_that_runs_out_on_a_starved_machine_says_it_proved_noth
 /// mutable state between tests through the environment — which is exactly what makes suites flaky.
 #[test]
 fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
-    let _env = env_lock();
     // **The real crossing is this suite's subject**, so it says so rather than being refused:
     // `Place::spawning` turns a fleet-scope command into a panic in a test process that has
     // installed no stand-in (SKEIN-530), and a stand-in here would delete what the module note
@@ -869,7 +868,6 @@ const NOT_ENDED: &str = "skein could not end web-main's session, which still ans
 /// and the start is refused); ending that server alone (what strayed goes on running).
 #[test]
 fn a_stop_ends_a_session_its_record_does_not_address() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux");
@@ -901,7 +899,6 @@ fn a_stop_ends_a_session_its_record_does_not_address() {
 /// dies); the socket removed whatever answers it (two sessions); the stop answering success.
 #[test]
 fn a_stop_signals_nothing_that_is_not_shown_to_be_the_boxs_own() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux");
@@ -962,7 +959,6 @@ fn a_stop_signals_nothing_that_is_not_shown_to_be_the_boxs_own() {
 /// forgets the box); the destroy not ending the server that answers (the second one fails).
 #[test]
 fn a_destroy_ends_the_session_first_and_deletes_nothing_while_it_runs() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux");
@@ -1006,7 +1002,6 @@ fn a_destroy_ends_the_session_first_and_deletes_nothing_while_it_runs() {
 /// with no row on the board).
 #[test]
 fn a_session_a_failed_start_left_unrecorded_is_ended_by_the_next_start_or_a_delete() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");
@@ -1106,7 +1101,6 @@ fn a_session_a_failed_start_left_unrecorded_is_ended_by_the_next_start_or_a_dele
 /// start left running, a start kept as a failed one, or its folder left by the delete.
 #[test]
 fn a_box_stopped_while_it_starts_runs_nothing_and_its_delete_frees_its_name() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");
@@ -1183,7 +1177,6 @@ fn a_box_stopped_while_it_starts_runs_nothing_and_its_delete_frees_its_name() {
 /// reopened; the old session kept (the same anchor); or the agent never started.
 #[test]
 fn a_restart_with_nobody_waiting_leaves_the_box_up_with_its_agent_open() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/git/python3");

@@ -882,8 +882,6 @@ mod tests {
     /// compiler`.
     #[test]
     fn a_warden_that_is_not_answering_is_information_that_says_what_one_adds() {
-        let _g = crate::testutil::env_lock();
-
         // A port that refuses: port 1, which nothing in a test binds and no `bind(0)` is handed.
         // A number bound and dropped was back in the ephemeral range at once, where a sibling's
         // server could take it and answer as a warden would (SKEIN-795, SKEIN-1963).
@@ -985,8 +983,6 @@ mod tests {
     /// question of what is actually on that port — and the advice has to know which it is looking at.
     #[test]
     fn a_warden_that_answers_and_refuses_is_not_told_to_go_and_build_one() {
-        let _g = crate::testutil::env_lock();
-
         // Something on the port that is not a warden: answers, refuses, says nothing useful. That is
         // exactly the shape a wrong port produces, which is now a thing somebody can arrange by
         // setting `$SKEIN_WARDEN_PORT` without `$SKEIN_WARDEN`.
@@ -1050,7 +1046,6 @@ mod tests {
     /// warden the person just started, and "it works" is the reading this has to prevent.
     #[test]
     fn the_wardens_own_variable_set_on_a_client_is_pointed_out() {
-        let _g = crate::testutil::env_lock();
         std::env::remove_var("SKEIN_WARDEN");
         std::env::set_var("SKEIN_WARDEN_PORT", "7880");
 
@@ -1109,7 +1104,6 @@ mod tests {
     /// answered "No identity" still asked, or an identity that is gone not a fault (SKEIN-2031).
     #[test]
     fn two_identity_questions_are_two_sentences_and_the_place_is_said_once() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1191,7 +1185,6 @@ mod tests {
     /// reading the key (the first assertion reads satisfied, or the second still unsatisfied).
     #[test]
     fn the_apps_missing_key_clears_from_health_once_it_is_there() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1209,7 +1202,6 @@ mod tests {
 
     #[test]
     fn the_scope_line_names_the_write_token_and_where_it_goes() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1284,7 +1276,6 @@ mod tests {
     /// What fails it: `scope_status` without its `Unread` answer.
     #[test]
     fn identities_that_cannot_be_read_are_a_fault_naming_the_file() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);

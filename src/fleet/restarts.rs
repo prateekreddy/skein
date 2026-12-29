@@ -241,7 +241,7 @@ pub fn back_note(cut_off: bool, background: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
@@ -331,7 +331,6 @@ mod tests {
     /// restarted twice.
     #[test]
     fn idle_boxes_restart_at_once_a_few_at_a_time() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"))
@@ -373,7 +372,6 @@ mod tests {
     /// restarted unseen).
     #[test]
     fn a_box_deleted_while_it_waits_does_not_keep_the_run_open() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"))
@@ -410,7 +408,6 @@ mod tests {
     /// the restart not marked as one that cut work off; or the box restarted again after it.
     #[test]
     fn a_working_box_has_notice_and_one_ask_for_more_time() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -473,7 +470,6 @@ mod tests {
     /// restarted, or for one whose restart ended well.
     #[test]
     fn a_box_up_without_its_agent_is_told_what_its_restart_ended() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"))

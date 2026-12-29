@@ -35,7 +35,6 @@ use super::*;
 /// environment of a developer's box carries real credentials.
 #[test]
 fn a_box_session_inherits_only_its_allow_list() {
-    let _env = env_lock();
     // The real crossing is the subject, as in the test above.
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
@@ -239,7 +238,6 @@ fn a_box_session_inherits_only_its_allow_list() {
 /// which leaves the sandbox's value off the list and every box falling back to the one hostname.
 #[test]
 fn a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -386,7 +384,6 @@ fn a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box() {
 /// Names and three chosen values only leave the box, for the reason the test above gives.
 #[test]
 fn a_crossing_into_a_box_carries_only_its_allow_list() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -611,7 +608,6 @@ pub(super) fn with_launch_env(script: &str, key: &str, value: &str) -> String {
 /// Only `skein-test-` values exist in this environment, so the reports carry values.
 #[test]
 fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -826,7 +822,6 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
 /// `assert_eq!`, whose `left`/`right` would print the raw value.
 #[test]
 fn gh_in_a_running_box_uses_the_token_placed_now() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("gh") {
         return skip(
@@ -1025,7 +1020,6 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 ///     process's `skein-test-server.invalid`.
 #[test]
 fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(
@@ -1292,7 +1286,6 @@ fn session_and_crossing_report_state_and_scratch(
 ///   * the crossing's directory: a value that names nothing from inside the box.
 #[test]
 fn a_crossing_into_a_box_has_its_sessions_state_directory() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let Some(got) = session_and_crossing_report_state_and_scratch("crossstate", false) else {
         return;
@@ -1335,7 +1328,6 @@ fn a_crossing_into_a_box_has_its_sessions_state_directory() {
 ///     the crossing this process's `skein-test-server-scratch`.
 #[test]
 fn a_crossing_into_a_box_keeps_model_scratch_where_its_session_does() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let Some(got) = session_and_crossing_report_state_and_scratch("crossscratch", false) else {
         return;
@@ -1373,7 +1365,6 @@ fn a_crossing_into_a_box_keeps_model_scratch_where_its_session_does() {
 ///     hands the crossing this process's `skein-test-server-scratch`.
 #[test]
 fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let Some(got) = session_and_crossing_report_state_and_scratch("crossnoscratch", true) else {
         return;
@@ -1428,7 +1419,6 @@ fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
 fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     // Every `git` below reads `$HOME/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, which twenty
     // tests in this binary pin for as long as they hold this lock (SKEIN-1868).
-    let _env = env_lock();
     // The body the launcher writes after each box's own values (SKEIN-1518, slice 7).
     let shim_body =
         fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/gh-shim.sh"))
@@ -1881,7 +1871,6 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
 ///     not naming `skein_ask_person`, the tool to ask with (SKEIN-1620).
 #[test]
 fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -2026,7 +2015,6 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
 /// `~/.local/bin`, which every box runs, rather than the box's copy-on-write view of it.
 #[test]
 fn cargo_install_in_a_box_lands_on_its_path() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let real_cargo = PathBuf::from(env!("CARGO"));
     let real_rustc = real_cargo.with_file_name("rustc");
@@ -2346,7 +2334,6 @@ fn field_of(report: &str, key: &str) -> String {
 /// binding the cache back or exporting the names fails the session line, before the crossing's.
 #[test]
 fn a_crossing_into_a_box_uses_its_repos_download_cache() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !PathBuf::from(env!("CARGO")).is_file() {
         return skip(
@@ -2415,7 +2402,6 @@ fn a_crossing_into_a_box_uses_its_repos_download_cache() {
 /// the box is then given the area through the link, and its names point into `elsewhere`.)
 #[test]
 fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !PathBuf::from(env!("CARGO")).is_file() {
         return skip(
@@ -2510,7 +2496,6 @@ fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
 /// before the crossing's.
 #[test]
 fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let real_cargo = PathBuf::from(env!("CARGO"));
     let real_rustc = real_cargo.with_file_name("rustc");
@@ -2736,7 +2721,6 @@ fn redacted(report: &str) -> String {
 ///     login exists, as it did until SKEIN-1813.
 #[test]
 fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(

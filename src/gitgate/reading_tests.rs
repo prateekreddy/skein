@@ -265,7 +265,7 @@ fn granted_to_read() {
 /// contents write; the token placed where the box's tokens to push are.
 #[test]
 fn the_app_mints_one_repo_with_contents_read_for_a_box_let_read_only() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -319,7 +319,7 @@ fn the_app_mints_one_repo_with_contents_read_for_a_box_let_read_only() {
 /// placed; or, in the first case, the one that serves refused with the rest.
 #[test]
 fn a_box_let_read_only_is_never_given_a_token_that_can_push() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -422,7 +422,7 @@ fn a_box_let_read_only_is_never_given_a_token_that_can_push() {
 /// What would make it fail: [`refresh_tokens`] judging only the token it places.
 #[test]
 fn a_wide_token_the_box_already_holds_refuses_reading_only() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -466,7 +466,7 @@ fn a_wide_token_the_box_already_holds_refuses_reading_only() {
 /// third takes it); a placed token not asked about again (the last leaves it).
 #[test]
 fn github_out_of_reach_places_nothing_new_and_a_token_found_to_push_goes_at_once() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -510,7 +510,7 @@ fn github_out_of_reach_places_nothing_new_and_a_token_found_to_push_goes_at_once
 /// answered already; both grants kept, so that ending the one to push leaves the box reading.
 #[test]
 fn an_ask_for_reading_is_given_reading_and_a_grant_to_push_replaces_it() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -566,7 +566,7 @@ fn an_ask_for_reading_is_given_reading_and_a_grant_to_push_replaces_it() {
 /// What would make it fail: `answer_by_pairs` granting the ask in full; `decide_for_pair` taking it.
 #[test]
 fn a_pair_grant_answers_an_ask_for_reading_with_reading_only() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _warden = crate::testutil::no_warden();
     env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
     identity_with(
@@ -623,7 +623,7 @@ fn answered(id: &str) -> (String, bool) {
 /// end replaced by one of a day, or by one to read.
 #[test]
 fn an_ask_to_read_what_the_box_may_push_to_is_granted_and_shortens_nothing() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _warden = crate::testutil::no_warden();
     lib_is_served(&home, &mut env);
     let first = ask("20261227-100000-1", true);
@@ -668,7 +668,7 @@ fn an_ask_to_read_what_the_box_may_push_to_is_granted_and_shortens_nothing() {
 #[test]
 fn withdrawing_an_older_ask_leaves_the_access_a_later_one_gave() {
     for says_whose in [true, false] {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         lib_is_served(&home, &mut env);
         let (read, push) = (
@@ -724,7 +724,7 @@ fn withdrawing_an_older_ask_leaves_the_access_a_later_one_gave() {
 /// told as one to push; or a denial that leaves the grant.
 #[test]
 fn an_approval_cut_short_before_its_answer_is_finished_or_ended() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _warden = crate::testutil::no_warden();
     lib_is_served(&home, &mut env);
     let cut_short = |id: &str, reads_only: Option<bool>| {
@@ -768,7 +768,7 @@ fn an_approval_cut_short_before_its_answer_is_finished_or_ended() {
 #[test]
 fn a_revoke_cut_short_after_the_grant_is_gone_is_finished() {
     for (by, read_again) in [(None, false), (Some("x-1"), false), (Some("x-1"), true)] {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         lib_is_served(&home, &mut env);
         let r = ask("20261227-100000-1", false);
@@ -836,7 +836,7 @@ fn the_version_before_finds_neither_a_grant_nor_a_granted_request_for_reading_on
         repo: String,
         state: String,
     }
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -871,7 +871,7 @@ fn the_version_before_finds_neither_a_grant_nor_a_granted_request_for_reading_on
 /// token to push with turned into one for reading, which stops its boxes pushing.
 #[test]
 fn a_token_is_stored_for_reading_only_when_github_says_it_cannot_push() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -920,7 +920,7 @@ fn a_token_is_stored_for_reading_only_when_github_says_it_cannot_push() {
 /// serve it; [`decide_giving`] recording a grant that nothing can serve.
 #[test]
 fn a_pending_ask_says_why_reading_only_is_not_possible_and_is_refused_it() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _warden = crate::testutil::no_warden();
     env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
     let wide: Stored = ("own", &[OWN, LIB], false);

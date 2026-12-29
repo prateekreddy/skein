@@ -374,7 +374,6 @@ mod tests {
     /// was asked while a stored token was sitting right there`).
     #[test]
     fn the_hosts_gh_login_is_the_last_credential_tried_and_it_is_tried() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (_env, _log) = host_with_gh(home.as_ref(), Some("skein-test-gh-cli-login"));
 
@@ -411,7 +410,6 @@ mod tests {
     /// its repository's name said twice over, "a/one (a/one)".
     #[test]
     fn a_refused_gh_login_a_repository_falls_back_to_is_named_once_while_a_token_is_stored() {
-        let _g = crate::testutil::env_lock();
         let _hold = crate::github::HoldClear::new();
         let home = crate::testutil::tempdir();
         let root: &std::path::Path = home.as_ref();
@@ -468,7 +466,6 @@ mod tests {
     /// keyring prompt per call on a host with no credential.
     #[test]
     fn a_token_stored_after_the_first_look_is_found_without_a_restart() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (_env, log) = host_with_gh(home.as_ref(), None);
 
@@ -509,7 +506,6 @@ mod tests {
     /// host's login`), or moving the environment below the read token (`the environment wins`).
     #[test]
     fn the_host_reads_github_with_the_credential_you_already_gave_it() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (mut env, _log) = host_with_gh(home.as_ref(), None);
 
@@ -550,7 +546,6 @@ mod tests {
     /// instead of the one filed under `slug` — `acme/two` then gets `skein-test-one`.
     #[test]
     fn each_repository_is_reached_with_its_own_token() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (_env, _log) = host_with_gh(home.as_ref(), None);
         store_token_for("acme/one", "skein-test-one");
@@ -579,7 +574,6 @@ mod tests {
     /// `credential_for_repo` — the write is then handed the read token.
     #[test]
     fn the_read_token_never_reaches_a_write() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (_env, _log) = host_with_gh(home.as_ref(), None);
         crate::gitgate::set_read_pat("skein-test-read-only").unwrap();
@@ -604,7 +598,6 @@ mod tests {
     /// What makes this fail: remembering a found credential for the life of the process.
     #[test]
     fn a_token_replaced_on_disk_is_used_by_the_next_call_without_a_restart() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (_env, _log) = host_with_gh(home.as_ref(), None);
 
@@ -640,7 +633,6 @@ mod tests {
     /// gets `skein-test-env`. Dropping the environment step instead hands `acme/two` the read token.
     #[test]
     fn gh_token_ranks_below_a_repositorys_own_token() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (mut env, _log) = host_with_gh(home.as_ref(), None);
         env.set("GH_TOKEN", "skein-test-env");
@@ -677,7 +669,6 @@ mod tests {
     /// on every call (`gh is asked once across calls`).
     #[test]
     fn with_only_a_gh_login_a_repository_is_read_and_written_with_it_and_gh_is_asked_once() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let (_env, log) = host_with_gh(home.as_ref(), Some("skein-test-gh-login"));
 

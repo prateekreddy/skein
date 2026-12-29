@@ -203,7 +203,6 @@ mod tests {
     /// would make it fail: a route that takes the name as the text it was sent.
     #[test]
     fn a_climbing_box_name_is_refused_at_every_route_and_nothing_is_touched() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1841");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))

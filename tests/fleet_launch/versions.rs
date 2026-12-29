@@ -279,7 +279,6 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
 ///     symlink at …/.skein-sandbox: destination exists" and the box does not start.
 #[test]
 fn a_rolled_out_cli_is_read_only_in_every_box() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -403,7 +402,6 @@ fn a_rolled_out_cli_is_read_only_in_every_box() {
 ///   * `quiet`: the fast path dropped, so every start of a fleet with a rollout tests again.
 #[test]
 fn a_fleet_with_nothing_rolled_out_gets_its_first_claude_by_the_rollout() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -481,7 +479,6 @@ fn a_fleet_with_nothing_rolled_out_gets_its_first_claude_by_the_rollout() {
 ///   * `once`: retesting a record that names the current TypeScript (a second pass tests again).
 #[test]
 fn a_claude_entry_waits_for_its_typescript_and_is_retested_when_it_arrives() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() {
         return skip(
@@ -538,7 +535,6 @@ fn a_claude_entry_waits_for_its_typescript_and_is_retested_when_it_arrives() {
 /// What would make it fail: `test_cli` not comparing the checkout's plugin with this build's.
 #[test]
 fn a_claude_entry_is_not_tested_on_another_versions_plugin() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() {
         return skip(
@@ -623,7 +619,6 @@ ln -sfn ../{pkg}/bin/tool.exe "$prefix/bin/tool"
 /// old prefix would leave it passing for the wrong reason, so the removal is asserted first.
 #[test]
 fn a_box_keeps_the_sandboxs_own_package_across_an_install_into_the_sandbox() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -713,7 +708,6 @@ fn skein_prefixes(prefix: &Path) -> Vec<String> {
 ///     of the restart (it is restarted, its anchor dies, its ask is spent).
 #[test]
 fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -920,7 +914,6 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
 ///   * the reports: the launcher not reporting `rust` and `rust-repo`.
 #[test]
 fn a_repos_rust_toolchain_file_selects_its_toolchain() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -1034,7 +1027,6 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
 ///     `rust` it never bound.
 #[test]
 fn a_repos_pinned_toolchain_is_bound_without_a_fleet_default_and_a_missing_one_is_named() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -1168,7 +1160,6 @@ fn a_repos_pinned_toolchain_is_bound_without_a_fleet_default_and_a_missing_one_i
 /// not keeping `current` or `previous`, or `remove_unused` not re-checking at removal.
 #[test]
 fn the_clean_refuses_a_version_in_use() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let (root, _prefix, _pins) = versions_fleet("cliclean");
     let used = stage_cli(&root, "claude", "1.0.0");
@@ -1279,7 +1270,6 @@ fn bootstrap_toolchain(root: &Path, rustup_bytes: &[u8]) {
 /// the launcher not reporting the default it linked as bound.
 #[test]
 fn a_repo_with_no_toolchain_file_builds_with_the_linked_fleet_toolchain() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -1403,7 +1393,6 @@ esac
 /// rustup proxy started, which the shim otherwise leaves alone, still installs under the lock.
 #[test]
 fn two_concurrent_auto_installs_are_serialised_by_the_shim() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("flock") {
         return skip(

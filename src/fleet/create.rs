@@ -768,7 +768,6 @@ mod tests {
     /// point is the text a person pastes, not the vector behind it.
     #[test]
     fn the_create_line_names_the_volume_and_every_repo_outside_it() {
-        let _env = env_lock();
         let home = crate::testutil::tempdir();
         // A real sibling path, with no `..` in it: `under` compares strings, so a path spelled
         // through the volume's own directory reads as being inside it and is dropped from the
@@ -828,7 +827,6 @@ mod tests {
     /// step is begun), or beginning one in a sandbox it does not.
     #[test]
     fn a_start_goes_on_in_the_sandbox_it_runs_in_and_does_nothing_in_another() {
-        let _g = env_lock();
         // The steps stand in for what they send: a fleet-scope command must not run on this machine
         // (SKEIN-530), and with the fleet root at `/boxes` one of them would make it with sudo.
         let _crossing = crate::place::seam::expecting(&[
@@ -856,7 +854,6 @@ mod tests {
 
     #[test]
     fn a_repos_store_is_reachable_at_the_same_path_inside_the_fleet_sandbox() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let workspace = fleet_workspace();
@@ -873,7 +870,6 @@ mod tests {
     // that let it host boxes from every repo without being recreated when one is added.
     #[test]
     fn the_fleet_sandbox_is_agentless_and_mounts_the_store_parent() {
-        let _g = env_lock();
         std::env::set_var("SKEIN_HOME", tempdir());
         let argv = create_argv("skein-fleet", &["/h/.skein/repos".to_string()]);
         assert_eq!(&argv[..3], ["create", "--name", "skein-fleet"]);
@@ -901,7 +897,6 @@ mod tests {
     /// What would make it fail: either line falling back to this process's own count.
     #[test]
     fn a_printed_line_names_no_cpus_unless_a_person_set_them() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         let (root, lxc) = (tempdir(), tempdir());
@@ -930,7 +925,6 @@ mod tests {
     /// than from `sbx create`'s argv — so a knob that only reached the argv would set nothing at all.
     #[test]
     fn the_fleets_disk_size_travels_in_the_environment_not_the_argv() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -954,7 +948,7 @@ mod tests {
             !argv.iter().any(|a| a.contains("60g")),
             "sbx create has no disk flag; putting one in the argv would be rejected: {argv:?}"
         );
-        // Restored, or the next test to take `env_lock` inherits a SKEIN_HOME naming a
+        // Restored, or under plain `cargo test` the next test inherits a SKEIN_HOME naming a
         // directory this test's guard has already removed — and writes through it, which
         // recreates the tree as a leak nobody owns.
         std::env::remove_var("SKEIN_HOME");
@@ -1000,7 +994,6 @@ mod tests {
     /// covered on the day it is written.
     #[test]
     fn the_volume_is_private_except_the_two_directories_a_box_is_given() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -1119,7 +1112,6 @@ mod tests {
     /// about how likely the typo is.
     #[test]
     fn a_repo_pointed_at_the_volume_is_not_mounted() {
-        let _g = env_lock();
         let parent = tempdir();
         let home = parent.join("volume");
         std::fs::create_dir_all(&home).unwrap();
@@ -1172,7 +1164,6 @@ mod tests {
     /// typing in, for nothing.
     #[test]
     fn a_repo_puts_its_store_in_the_sandbox_and_not_its_checkout() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -1234,7 +1225,6 @@ mod tests {
     /// retry, anywhere. The refusal would stop being a refusal and `spawned` would name it.
     #[test]
     fn a_fleet_skein_cannot_see_is_not_a_fleet_it_creates() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // A fixture fleet root, and here it is not only about the guard: `ensure_fleet` provisions,
@@ -1323,7 +1313,6 @@ mod tests {
     /// or a `None` from any path, since the caller reads `None` as permission.
     #[test]
     fn the_lifecycle_refusal_prices_the_destroy_in_boxes_and_keeps_the_line() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // **A fleet root of its own.** Unpinned it is `/boxes` — the machine's live fleet — and the
@@ -1436,7 +1425,6 @@ mod tests {
     /// sbx fleet's refusal.
     #[test]
     fn an_incus_fleets_lifecycle_lines_are_incus_commands() {
-        let _g = env_lock();
         let home = tempdir();
         let root = tempdir();
         let lxc = tempdir();
@@ -1497,7 +1485,6 @@ mod tests {
     /// which `skein-fleet resize` refuses the whole line.
     #[test]
     fn a_vm_fleets_lifecycle_lines_are_skein_fleet_commands() {
-        let _g = env_lock();
         let home = tempdir();
         let root = tempdir();
         let vm = tempdir();
@@ -1550,7 +1537,6 @@ mod tests {
     /// first assertion.
     #[test]
     fn a_refusal_that_could_not_count_the_boxes_says_so_rather_than_saying_none() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let root = tempdir();
@@ -1590,7 +1576,6 @@ mod tests {
     /// which left a reader wondering whether the save below could see the boxes the count missed.
     #[test]
     fn a_census_that_failed_still_names_the_save_that_does_not_need_it() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let root = tempdir();
@@ -1618,7 +1603,6 @@ mod tests {
     #[test]
     fn the_door_and_the_docker_config_say_what_writes_them_again() {
         // The door's line names the doorway's pane, whose socket is under the fleet root.
-        let _g = env_lock();
         let home = tempdir();
         let root = tempdir();
         std::env::set_var("SKEIN_HOME", &home);

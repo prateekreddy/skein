@@ -519,7 +519,7 @@ mod tests {
     /// being newest push first — `w/new` is not first.
     #[test]
     fn an_identity_lists_what_its_tokens_reach_each_once_with_push_and_the_token() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         identity_holding(&home, &[("t1", "fine_grained"), ("t2-gone", "classic")]);
         let listing = r#"[
@@ -561,7 +561,7 @@ mod tests {
     /// What fails it: [`merged`] keeping only the credential it kept (`credentials` is `["t1"]`).
     #[test]
     fn a_repository_two_credentials_reach_names_both() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         identity_holding(&home, &[("t1", "fine_grained"), ("t2", "fine_grained")]);
         let listing = r#"[{"full_name":"w/both","pushed_at":"2026-12-01T00:00:00Z","permissions":{"push":true}}]"#;
@@ -582,7 +582,7 @@ mod tests {
     /// naming a next one; a credential the identity does not hold, or page 0, being asked.
     #[test]
     fn a_tokens_list_past_three_pages_is_asked_for_one_page_at_a_time() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         identity_holding(&home, &[("t1", "fine_grained")]);
         let full: Vec<String> = (0..100)
@@ -642,7 +642,7 @@ mod tests {
     /// kept once — `octo` is said twice.
     #[test]
     fn every_app_installation_is_said_even_one_with_no_repository() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let key = (home.as_ref() as &std::path::Path).join("app.pem");
         let made = std::process::Command::new("openssl")
@@ -697,7 +697,7 @@ mod tests {
     /// for `"bad name"`.
     #[test]
     fn a_new_repository_is_made_under_the_named_org_by_the_token_that_may() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         identity_holding(&home, &[("fine", "fine_grained"), ("cl", "classic")]);
         let api = Github::start(vec![(
@@ -738,7 +738,7 @@ mod tests {
     /// What fails it: `create_repo` not asking `repos::new_repo_refusal`. GitHub is then asked.
     #[test]
     fn a_repository_whose_name_skein_has_is_not_made() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         identity_holding(&home, &[("cl", "classic")]);
         let api = Github::start(vec![]);

@@ -201,7 +201,7 @@ type Spender = [u8; 32];
 /// one is refused, rather than the ~45 requests a refresh cycle fires each failing the same way.
 static RATE_HOLDS: Mutex<BTreeMap<Spender, Hold>> = Mutex::new(BTreeMap::new());
 
-/// The holds, poison-tolerant for the same reason as [`crate::testutil::env_lock`]: a value is a
+/// The holds, whether or not a panic poisoned the lock: a value is a
 /// timestamp and the reason for it, and there is no invariant a panicking test could have
 /// corrupted.
 fn rate_holds() -> std::sync::MutexGuard<'static, BTreeMap<Spender, Hold>> {
@@ -270,7 +270,7 @@ fn set_stale_hold(until: u64, because: Because) {
 
 /// Test-only guard: clears every hold on entry AND on drop. A test that engages the hold and then
 /// panics must not leave the rest of the binary refusing to call its fake GitHubs. Every test that
-/// can touch the hold takes one, right after the env lock — `pub(crate)` so a test elsewhere in
+/// can touch the hold takes one — `pub(crate)` so a test elsewhere in
 /// the crate that engages the hold can take one too.
 #[cfg(test)]
 pub(crate) struct HoldClear;
@@ -1605,9 +1605,8 @@ pub fn have_curl() -> bool {
 }
 
 /// [`have_curl`] against the PATH it is handed. The lookup is here, and not in `have_curl`, so its
-/// test can ask about a PATH holding nothing but a stub without making that the PATH of every
-/// other test in the process: a spawn is a read of the process's PATH, and the env lock does not
-/// serialise reads (SKEIN-428, SKEIN-437).
+/// test can ask about a PATH holding nothing but a stub without making that the PATH of the whole
+/// process, where every spawn reads it (SKEIN-428, SKEIN-437).
 fn curl_in(path: &std::ffi::OsStr) -> bool {
     crate::util::program_in(path, "curl")
 }
@@ -1730,7 +1729,6 @@ mod tests {
     /// then comes back `Ok("https://api.github.com")` and the `panic!` in the `Ok` arm fires.
     #[test]
     fn an_unpinned_github_api_is_refused_rather_than_answered() {
-        let _g = crate::testutil::env_lock();
         let was = std::env::var_os("SKEIN_GITHUB_API");
 
         // Pinned: answered, and answered with what it was given — trailing slash trimmed, which is
@@ -1778,8 +1776,7 @@ mod tests {
     /// old code could not have survived.
     ///
     /// **A `$PATH` stand-in, because the program name is not a seam.** `Command::new("curl")`
-    /// resolves through the environment, so this is the only way in; `crate::sbx::tests` shortens
-    /// `$PATH` the same way, and `env_lock` is what keeps it from being anybody else's problem.
+    /// resolves through the environment, so this is the only way in.
     ///
     /// **Both halves, in that order**: the grandchild is asserted RUNNING while the request is
     /// still inside its deadline, and gone after it — an absence that was never a presence proves
@@ -1790,7 +1787,6 @@ mod tests {
     /// stand-in's backgrounded `sleep` then outlives the deadline and `gone` fires naming it.
     #[test]
     fn a_request_that_misses_its_deadline_takes_its_grandchildren_with_it() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let stand_in = dir.join("bin");
@@ -1995,7 +1991,6 @@ mod tests {
     /// drain in place it comes back in milliseconds.
     #[test]
     fn an_answer_bigger_than_a_pipe_is_read_whole_not_reported_as_silence() {
-        let _g = crate::testutil::env_lock();
         let long = "a".repeat(1_000_000);
         let api = one_shot_github(200, format!("{{\"data\":\"{long}\"}}").into_bytes(), false);
         std::env::set_var("SKEIN_GITHUB_API", &api);
@@ -2014,7 +2009,6 @@ mod tests {
     /// that is arriving too slowly must be reported as cut off, with how much had come.
     #[test]
     fn an_answer_still_arriving_when_time_runs_out_says_so() {
-        let _g = crate::testutil::env_lock();
         let api = one_shot_github(200, vec![b'x'; 500_000], true);
         std::env::set_var("SKEIN_GITHUB_API", &api);
         let err = get_json_within("/slow", &fixture_token(), Duration::from_secs(2));
@@ -2054,7 +2048,6 @@ mod tests {
     /// instead of writing the temp file and passing `--data-binary @path`.
     #[test]
     fn a_request_body_never_reaches_the_process_table() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         // Dribbling, so curl is still running — and therefore still in `ps` — while it is scanned.
         let api = one_shot_github(200, vec![b'x'; 200_000], true);
@@ -2127,7 +2120,6 @@ mod tests {
     /// said 403" makes a person ask exactly the question the body already answered.
     #[test]
     fn a_rate_limit_is_named_rather_than_left_as_a_status_code() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let api = one_shot_github(
             403,
@@ -2154,7 +2146,6 @@ mod tests {
     /// What fails it: [`can_push_by_git`] answering `Ok(false)` for every 403.
     #[test]
     fn a_rate_limited_push_question_is_not_a_no() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let api = one_shot_github(
             403,
@@ -2223,7 +2214,6 @@ mod tests {
     /// — and the second call must die at home, never reaching the wire.
     #[test]
     fn a_spent_quota_stops_the_next_call_before_it_leaves_the_process() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let reset = epoch_now() + 600;
         let (api, spent, quota) = spent_github(reset);
@@ -2272,7 +2262,6 @@ mod tests {
     #[test]
     fn a_spent_quota_holds_only_the_credential_that_spent_it() {
         use base64::Engine as _;
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let reset = epoch_now() + 600;
         let (spent_api, spent, _) = spent_github(reset);
@@ -2319,7 +2308,6 @@ mod tests {
     /// resetting anything — and the spent hold is cleared on the way through.
     #[test]
     fn an_elapsed_hold_lets_calls_reach_github_again() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         set_rate_hold(Some(epoch_now() - 5));
         let api = one_shot_github(200, br#"{"fine":true}"#.to_vec(), false);
@@ -2338,7 +2326,6 @@ mod tests {
     /// end is learned, so a hold that gated it could never be re-measured.
     #[test]
     fn the_rate_limit_endpoint_passes_through_an_active_hold() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         set_rate_hold(Some(epoch_now() + 600));
         let api = one_shot_github(200, br#"{"resources":{}}"#.to_vec(), false);
@@ -2421,7 +2408,6 @@ mod tests {
     /// point — but it lasts [`BLIND_HOLD`], and it does not claim to know when GitHub will relent.
     #[test]
     fn a_refusal_that_spent_no_quota_pauses_briefly_instead_of_blacking_out() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let before = epoch_now();
         let (api, other, quota) = unspent_github(true);
@@ -2525,7 +2511,6 @@ mod tests {
     /// the whole time and never asked for.
     #[test]
     fn a_hold_ends_early_when_github_reports_every_quota_unspent() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         set_stale_hold(epoch_now() + 600, Because::QuotaSpent);
         let (api, other, quota) = unspent_github(false);
@@ -2558,7 +2543,6 @@ mod tests {
     /// because a second window can open while the first is being waited out.
     #[test]
     fn a_re_measured_hold_that_is_still_spent_refuses_at_githubs_current_reset() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let reset = epoch_now() + 900;
         // Ending sooner than GitHub's reset, so a hold that merely ran its timer out would let the
@@ -2607,7 +2591,6 @@ mod tests {
     /// what it was. Then neither the attempt nor the 502 is in the words.
     #[test]
     fn a_re_check_that_cannot_read_the_quota_says_so_and_why() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         set_stale_hold(epoch_now() + 600, Because::QuotaSpent);
         let github = crate::testutil::FakeGithub::start(vec![(
@@ -2657,7 +2640,6 @@ mod tests {
     /// 502 is in it.
     #[test]
     fn a_hold_engaged_when_the_quota_cannot_be_read_says_so_and_why() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let github = crate::testutil::FakeGithub::start(vec![
             (
@@ -2718,7 +2700,6 @@ mod tests {
     /// secondary limit — the hold would become a way of causing the thing it exists to wait out.
     #[test]
     fn a_hold_is_re_measured_at_most_once_a_minute_however_many_calls_meet_it() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         set_rate_hold(Some(epoch_now() + 600));
         let (api, spent, quota) = spent_github(epoch_now() + 600);
@@ -2755,7 +2736,6 @@ mod tests {
     /// reported), or making it a loop (`asked` is more than two).
     #[test]
     fn a_read_whose_connection_dies_is_asked_again_and_the_second_answer_is_kept() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let (api, asked) = dying_github(1, r#"{"login":"me"}"#);
         std::env::set_var("SKEIN_GITHUB_API", &api);
@@ -2778,7 +2758,6 @@ mod tests {
     /// used to read "GitHub did not answer for <slug>" — true, and pointing at the wrong thing.
     #[test]
     fn a_connection_that_keeps_dying_is_reported_as_the_connection_and_not_as_github() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let (api, asked) = dying_github(usize::MAX, "");
         std::env::set_var("SKEIN_GITHUB_API", &api);
@@ -2810,7 +2789,6 @@ mod tests {
     /// What makes this fail: moving the retry into `call` (`asked` is two).
     #[test]
     fn a_write_whose_connection_dies_is_never_sent_again() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let (api, asked) = dying_github(1, r#"{"ok":true}"#);
         std::env::set_var("SKEIN_GITHUB_API", &api);
@@ -2841,7 +2819,6 @@ mod tests {
     /// must not become an answer.
     #[test]
     fn a_204_with_no_body_is_the_call_having_worked_and_an_empty_200_is_not() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let api = one_shot_github(204, Vec::new(), false);
         std::env::set_var("SKEIN_GITHUB_API", &api);
@@ -2875,7 +2852,6 @@ mod tests {
     /// queue refresh down arrived on this path as well.
     #[test]
     fn a_get_whose_connection_dies_is_asked_again() {
-        let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
         let (api, asked) = dying_github(1, r#"{"login":"someone"}"#);
         std::env::set_var("SKEIN_GITHUB_API", &api);
@@ -2905,7 +2881,6 @@ mod tests {
     fn a_path_planted_at_the_request_scratch_name_is_stepped_past_not_written_through() {
         use std::io::{Read as _, Write as _};
         use std::sync::atomic::Ordering;
-        let _g = crate::testutil::env_lock();
 
         // A GitHub that records what it was sent and answers with a header only `-D` can see.
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

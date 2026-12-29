@@ -350,7 +350,7 @@ fn suggest_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     fn repo(id: &str, home: &std::path::Path) -> Repo {
         let store = home.join("stores").join(id).join(".claude");
@@ -408,7 +408,6 @@ mod tests {
     /// (`the copy outlives the declared record`).
     #[test]
     fn a_key_another_repo_would_claim_is_admitted_in_the_repo_asked_for_and_recorded() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -460,7 +459,6 @@ mod tests {
     /// second box of `web` is then refused).
     #[test]
     fn two_boxes_of_one_repo_are_admitted_and_one_name_is_not_admitted_twice() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -500,7 +498,6 @@ mod tests {
     /// `live_box_names` flattening the `places` error again (admitted).
     #[test]
     fn a_create_is_refused_when_skein_cannot_tell_whether_the_name_is_taken() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -527,7 +524,6 @@ mod tests {
     /// spec rather than the box's (the branch is lost).
     #[test]
     fn a_failed_create_is_admitted_again_with_what_it_was_given_and_nothing_else_is() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -566,7 +562,6 @@ mod tests {
     /// recorded for a box that was never made).
     #[test]
     fn no_box_is_admitted_into_an_archived_repo() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -589,7 +584,6 @@ mod tests {
     /// `record_repo` (the name is left recorded).
     #[test]
     fn no_box_is_admitted_on_a_machine_set_to_hold_no_repos() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();

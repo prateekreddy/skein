@@ -209,7 +209,7 @@ gates() {
     "doctests|yes|cargo test --doc --workspace --no-fail-fast" \
     "module-check|yes|python3 tools/module-check.py" \
     "source-check|yes|python3 tools/source-check.py" \
-    "env-lock-check|yes|python3 tools/env-lock-check.py" \
+    "retired-env-check|yes|python3 tools/retired-env-check.py" \
     "shell-path-check|yes|python3 tools/shell-path-check.py" \
     "fleet-pin-check|yes|python3 tools/fleet-pin-check.py" \
     "box-script-check|yes|python3 tools/box-script-check.py" \
@@ -626,9 +626,6 @@ do_check() {
   #    verdict to give — its self-check runs inside every one of those instead.
   #    `buildenv.py` is the other: it hands the tools that run cargo this file's `build_env`
   #    (`grep -l '^import buildenv' tools/*.py` names them), and has no verdict either.
-  #    `server-cpu-sample.py` is the third: the owner runs it once, as root, beside a running skein-server, to count where
-  #    its threads spend their time (SKEIN-2029). It judges nothing, and there is no server here
-  #    for it to sample.
   #
   #    A tool that a workflow step runs DIRECTLY counts as run too — read out of ci.yml's own
   #    `- run: python3 tools/<name>.py` lines, not listed. `coverage-check.py` is the one today: it
@@ -636,7 +633,7 @@ do_check() {
   #    (an instrumented build is a second full compile, and this list is every local run's bill).
   #    That is still a gate something runs, which is all this clause asks; delete its step and the
   #    tool is reported here like any other orphan (SKEIN-508).
-  local not_a_gate=$'rustcut\nbuildenv\nserver-cpu-sample'  # one per line: grep -F reads each as a pattern
+  local not_a_gate=$'rustcut\nbuildenv'  # one per line: grep -F reads each as a pattern
   local on_disk in_list
   on_disk=$(ls tools/*.py 2>/dev/null | sed 's|^tools/||; s|\.py$||' | grep -vxF "$not_a_gate" | sort)
   in_list=$({ gates | grep -o 'tools/[a-z0-9-]*\.py'

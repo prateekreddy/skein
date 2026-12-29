@@ -1280,7 +1280,6 @@ mod tests {
     /// What would make it fail: a fallback changed in [`runtime_dir`] or [`shell_env_file`].
     #[test]
     fn the_walls_test_seams_default_to_the_paths_production_has() {
-        let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.unset("SKEIN_RUNTIME_DIR").unset("SKEIN_SHELL_ENV_FILE");
         // SAFETY: getuid has no preconditions and cannot fail.

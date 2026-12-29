@@ -889,7 +889,6 @@ mod tests {
     // hosting it sat there instead, looking like a stale box nobody could attach to.
     #[test]
     fn the_board_shows_boxes_in_the_shared_sandbox_and_not_the_sandbox_itself() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         // **A fleet root of this test's own.** `load_views` measures every box's disk through
@@ -973,7 +972,6 @@ mod tests {
     /// order. The names run against the first two.
     #[test]
     fn the_board_is_in_the_order_of_what_waits_on_you() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home).set(
@@ -1045,7 +1043,6 @@ mod tests {
     /// the unreadable box's socket (its row reads `working`, from a session that is gone).
     #[test]
     fn a_box_skein_cannot_read_the_placement_of_has_a_row_that_says_so() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home).set(
@@ -1111,7 +1108,6 @@ mod tests {
     /// dropping the reason off the row.
     #[test]
     fn a_box_being_created_and_a_create_that_failed_each_have_a_row() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home).set(
@@ -1227,7 +1223,6 @@ mod tests {
     /// the walk from the record to the row.
     #[test]
     fn a_box_started_under_an_older_launcher_says_so_on_its_row() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let mut config = load_config();
@@ -1379,7 +1374,6 @@ mod tests {
     /// listed as unknown), or the wording changed without this test.
     #[test]
     fn a_running_box_with_no_signals_fact_is_not_counted_as_behind_the_wall() {
-        let _g = env_lock();
         let home = tempdir();
         let root = crate::testutil::fleet_root_beside(&home);
         let mut pins = env_pins();
@@ -1487,7 +1481,6 @@ mod tests {
     ///   every record: the row reads `stopped`, hiding a real failure).
     #[test]
     fn a_box_relaunched_after_a_failed_start_does_not_read_failed_once_stopped() {
-        let _g = env_lock();
         let home = tempdir();
         let root = crate::testutil::fleet_root_beside(&home);
         let mut pins = env_pins();
@@ -1624,7 +1617,7 @@ mod tests {
     /// A box `demo-task` of repository `demo`, placed in a fleet whose anchor is from another boot
     /// and with nothing on its socket, so the sweep reads it as down and an attach relaunches it.
     /// `kit` is the kit its record says last provisioned it. For the SKEIN-1922 and SKEIN-1923
-    /// relaunch tests; the caller holds `env_lock`.
+    /// relaunch tests.
     fn relaunch_fixture(kit: Option<&str>) -> (TempDir, EnvPins) {
         let home = tempdir();
         let root = crate::testutil::fleet_root_beside(&home);
@@ -1747,7 +1740,6 @@ mod tests {
     /// reads `needs-input`, then `ended` with "Stopped" on it).
     #[test]
     fn a_relaunched_box_is_not_shown_as_its_last_session_left_it() {
-        let _g = env_lock();
         let (home, pins) = relaunch_fixture(None);
         let name = crate::util::Name::new("demo-task").unwrap();
         let (_, _crossing) = relaunch_crossing("exit 0");
@@ -1780,7 +1772,6 @@ mod tests {
     #[test]
     fn a_box_stopped_after_an_unfinished_start_reads_stopped() {
         use crate::state::starts;
-        let _g = env_lock();
         let (home, pins) = relaunch_fixture(None);
         let name = crate::util::Name::new("demo-task").unwrap();
         let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::STOP]);
@@ -1820,7 +1811,6 @@ mod tests {
     /// failure only on a box that is not running (the running row carries none).
     #[test]
     fn a_relaunch_whose_provisioning_fails_is_kept_and_shown_on_the_running_row() {
-        let _g = env_lock();
         let (_home, pins) = relaunch_fixture(None);
         let name = crate::util::Name::new("demo-task").unwrap();
         let (pid, _crossing) =
@@ -1878,7 +1868,6 @@ mod tests {
     /// never written (the working relaunch still names the old kit).
     #[test]
     fn a_relaunch_records_its_kit_only_once_the_provisioning_works() {
-        let _g = env_lock();
         let (home, pins) = relaunch_fixture(Some("kit-of-an-older-skein"));
         let name = crate::util::Name::new("demo-task").unwrap();
         let row = || {
@@ -1989,7 +1978,6 @@ mod tests {
     /// agent is in a turn, which never says its jobs, saying it.
     #[test]
     fn a_row_says_when_the_heavy_work_queue_cannot_be_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home).set(

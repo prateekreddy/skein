@@ -21,7 +21,6 @@ use realbox::{said_for, RealFleet};
 /// still names the socket).
 #[test]
 fn no_box_can_reach_the_forwarded_ssh_agent() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("python3") {
         skip(

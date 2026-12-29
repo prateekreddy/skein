@@ -2486,13 +2486,6 @@ mod tests {
         assert!(said.ends_with(go), "{said}");
     }
 
-    /// One lock for every test in this binary that touches the environment: they are threads of
-    /// one process. Poisoning is recovered from, so one failed test does not fail the rest.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// **`skein restart` through the server takes the start's warnings from the route's answer**
     /// (SKEIN-1937), so an uncapped box's warning reaches the terminal that asked and not only the
     /// server's log; an answer from a server older than the field has none.
@@ -2579,7 +2572,6 @@ mod tests {
         // Pinned, so a regression that lets the add go ahead writes into this directory and not
         // into whatever store the machine running the test has. Planting exactly that regression
         // once, unpinned, scaffolded a store in the owner's live `~/.skein`.
-        let _env = env_lock();
         let home = std::env::temp_dir().join(format!("skein-test-cli-{}-add", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         // Put back from `Drop`, so a failing assertion restores them as well as a passing one.
@@ -2625,7 +2617,6 @@ mod tests {
     /// longer saying the box is up and how to attach again.
     #[test]
     fn an_attach_that_fails_after_the_box_started_is_not_recorded_as_a_failed_start() {
-        let _env = env_lock();
         let home =
             std::env::temp_dir().join(format!("skein-test-cli-{}-start", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -2707,7 +2698,6 @@ mod tests {
     /// the sandbox, while the box is held).
     #[test]
     fn a_start_waits_for_the_box_to_be_let_go() {
-        let _env = env_lock();
         let home = std::env::temp_dir().join(format!("skein-test-cli-{}-held", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();

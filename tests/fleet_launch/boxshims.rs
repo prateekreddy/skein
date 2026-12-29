@@ -166,7 +166,6 @@ fn filed(name: &str) -> Vec<serde_json::Value> {
 ///     one, or sending an unfiled install round the loop — the three `sudo-*` cases.
 #[test]
 fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(
@@ -391,7 +390,6 @@ fn a_push_or_a_sudo_inside_a_started_box_files_or_refuses_through_its_own_shims(
 /// What would make it fail: the shim substituting an empty name, or keeping a placeholder.
 #[test]
 fn a_box_started_with_no_sandbox_name_says_so_instead_of_writing_half_a_command() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("curl") {
         return skip(

@@ -79,7 +79,6 @@ fn machines(tag: &str) -> Option<Machines> {
     )
     .unwrap();
     {
-        let _env = common::env_lock();
         let mut pins = common::env_pins();
         pins.set("SKEIN_HOME", mini_home.path())
             .set("SKEIN_FLEET_ROOT", fleet_root_in(&mini_home));

@@ -130,7 +130,7 @@ pub fn set_repo_kinds(id: &str, kinds: Option<&[String]>) -> Result<Repo, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **A checkout's kinds are read off the files it holds, at the top and one directory down.**
     ///
@@ -192,7 +192,6 @@ mod tests {
     /// different answer "no kind at all".
     #[test]
     fn the_owners_kinds_are_kept_and_checked() {
-        let _env = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)

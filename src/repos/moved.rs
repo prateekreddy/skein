@@ -634,7 +634,7 @@ pub fn sweep_moves() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     const BUNDLE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -664,7 +664,6 @@ mod tests {
     /// as an arrival does, or dropping the owner's choice.
     #[test]
     fn a_repo_set_to_no_identity_comes_back_with_none() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -720,7 +719,6 @@ mod tests {
     /// the repo runs there), or refusing to call off one that has not arrived.
     #[test]
     fn the_source_records_the_arrival_only_with_its_code() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -778,7 +776,6 @@ mod tests {
     /// called off here is started there; [`call_off`] taking a move that has arrived.
     #[test]
     fn a_move_is_called_off_or_arrives_and_never_both() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -821,7 +818,6 @@ mod tests {
     /// started that was not running there; a box that will not start undoing the rest.
     #[test]
     fn a_repo_moved_here_starts_only_with_the_answer_and_only_its_running_boxes() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -875,7 +871,6 @@ mod tests {
     /// its start has ended, or [`start_the_rest`] starting them beside the one that does.
     #[test]
     fn the_boxes_of_an_arrival_cut_short_are_started_by_the_next_skein() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -924,7 +919,6 @@ mod tests {
     /// machines working on it, bringing back a move that has not arrived, or leaving the record.
     #[test]
     fn the_copy_left_behind_comes_back_only_by_its_name() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -963,7 +957,6 @@ mod tests {
     /// What fails it: either sentence stopping at the failure, as both once did.
     #[test]
     fn a_repo_not_moved_or_not_here_is_refused_with_where_to_look() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -989,7 +982,6 @@ mod tests {
     /// or another repo's files touched.
     #[test]
     fn deleting_the_copy_lists_it_and_takes_the_name() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -1077,7 +1069,6 @@ mod tests {
     #[test]
     fn the_copy_goes_over_a_folder_nothing_may_write_in() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = env_lock();
         let (home, fleet, outside) = (tempdir(), tempdir(), tempdir());
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1116,7 +1107,6 @@ mod tests {
     /// reading what was written, or taking it for any repository.
     #[test]
     fn a_repo_whose_copy_was_deleted_is_added_again_over_its_old_conversations() {
-        let _g = env_lock();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

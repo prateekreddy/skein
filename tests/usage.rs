@@ -30,7 +30,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch};
+use common::{env_pins, Scratch};
 use skein::usage;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -178,7 +178,6 @@ fn backdate_stored_reading(home: &Path, unix: u64) {
 /// from the cockpit and be the worse bug.
 #[test]
 fn a_reading_inside_the_window_is_served_from_the_cache() {
-    let _env = env_lock();
     let (home, projects) = fixture_home("skein-usage-window-it");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", home.path())
@@ -215,7 +214,6 @@ fn a_reading_inside_the_window_is_served_from_the_cache() {
 /// ever rescans.
 #[test]
 fn a_reading_past_the_window_is_re_read() {
-    let _env = env_lock();
     let (home, projects) = fixture_home("skein-usage-stale-it");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", home.path())
@@ -262,7 +260,6 @@ fn a_reading_past_the_window_is_re_read() {
 /// clock at all by `the_freshness_window_excludes_its_own_boundary` in `src/usage.rs`.
 #[test]
 fn no_window_admits_a_reading_as_old_as_itself() {
-    let _env = env_lock();
     let (home, projects) = fixture_home("skein-usage-zero-it");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", home.path())
@@ -328,7 +325,6 @@ fn change_unseen(path: &Path) {
 /// is counted), or if a changed transcript keeps its old digest.
 #[test]
 fn an_unchanged_transcript_is_answered_from_its_digest() {
-    let _env = env_lock();
     let (home, projects) = fixture_home("skein-usage-digests-it");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", home.path())
@@ -363,7 +359,6 @@ fn an_unchanged_transcript_is_answered_from_its_digest() {
 /// Fails if a refresh errors or panics on either, or trusts a digest from the old version.
 #[test]
 fn a_store_that_cannot_be_read_is_read_from_the_transcripts_again() {
-    let _env = env_lock();
     let (home, projects) = fixture_home("skein-usage-oldstore-it");
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", home.path())

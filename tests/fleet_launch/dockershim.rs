@@ -93,7 +93,6 @@ fn judge(said: &str, owner: &str) {
 /// for `skein_box`; the shim put over the outer box's; a refusal dropped.
 #[test]
 fn the_docker_a_box_runs_is_the_shim_built_from_its_static_body() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host_a_box_with_docker() {
         return skip(CANNOT);
@@ -138,7 +137,6 @@ fn the_docker_a_box_runs_is_the_shim_built_from_its_static_body() {
 /// `skein box-start`, or a name with nothing at it read as no name.
 #[test]
 fn a_box_a_test_starts_has_no_docker_until_the_test_names_one() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host_a_box_with_docker() {
         return skip(CANNOT);

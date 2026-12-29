@@ -31,3 +31,9 @@ SKEIN_FLEET_ROOT = { value = "", force = true }
 # names a stub. `force`, because the ambient daemon is the one that must not win.
 DOCKER_HOST = { value = "unix:///dev/null/docker.sock", force = true }
 SKEIN_BOX_DOCKER = { value = "/dev/null/docker", force = true }
+
+# And one test at a time where tests share a process, which is plain `cargo test`: a test sets the
+# variables skein reads, and `std::env::set_var` writes a table every thread shares. `cargo nextest`
+# gives each test a process of its own, so this changes nothing there: it still runs one per core. `force`,
+# because `skein-job` sets this to the cores it granted.
+RUST_TEST_THREADS = { value = "1", force = true }

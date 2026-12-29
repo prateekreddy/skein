@@ -604,7 +604,7 @@ pub(crate) fn human(kb: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// Every file a fresh store is built with, so a path into the volume cannot hide in one.
     fn every_file(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -636,7 +636,6 @@ mod tests {
     /// absolute path in the whole store is the one this test would catch if somebody added it.
     #[test]
     fn a_store_holds_no_path_into_the_volume_it_was_written_on() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let store = crate::state::home::repo_store(&home, "demo").join(".claude");
@@ -720,7 +719,6 @@ mod tests {
     /// silently is as likely to be a grant or a placement as a cosmetic setting.
     #[test]
     fn a_volume_from_a_newer_skein_is_refused() {
-        let _g = env_lock();
         let home = tempdir();
         // Bound after the directory above, so the pin goes back before the directory it
         // names is removed — and from `Drop`, so it goes back on the failing path too.
@@ -752,7 +750,6 @@ mod tests {
     /// volume so that a build that cannot read it opens it; or a seal running every change again.
     #[test]
     fn a_schema_number_that_cannot_be_read_is_never_written_over() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -868,7 +865,6 @@ mod tests {
     /// A volume that was moved refuses to be used by the path that no longer holds it.
     #[test]
     fn the_volume_you_moved_away_from_does_not_quietly_get_used_again() {
-        let _g = env_lock();
         let home = tempdir();
         // Bound after the directory above, so the pin goes back before the directory it
         // names is removed — and from `Drop`, so it goes back on the failing path too.
@@ -919,7 +915,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_volume_reached_through_a_symlink_is_still_told_apart_from_its_copy() {
-        let _g = env_lock();
         let scratch = tempdir();
         let real = scratch.join("real");
         fs::create_dir_all(&real).unwrap();
@@ -996,7 +991,6 @@ mod tests {
     /// A half-finished copy is not an installation, and says so.
     #[test]
     fn a_half_copied_volume_is_refused_rather_than_read() {
-        let _g = env_lock();
         let home = tempdir();
         // Bound after the directory above, so the pin goes back before the directory it
         // names is removed — and from `Drop`, so it goes back on the failing path too.
@@ -1013,7 +1007,6 @@ mod tests {
     /// its lock (it answers at once, and the add it did not see is written over).
     #[test]
     fn a_repo_added_during_a_repoint_is_not_lost() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1060,7 +1053,6 @@ mod tests {
     /// nothing said, right up until somebody deleted the original.
     #[test]
     fn a_volume_opened_where_it_was_not_written_refuses_and_says_which_thing_you_meant() {
-        let _g = crate::testutil::env_lock();
         let old = crate::testutil::tempdir();
         let new = crate::testutil::tempdir();
         // The repoint reads the boxes' git remotes under the fleet root.
@@ -1164,7 +1156,6 @@ mod tests {
     /// earns the reputation that gets it switched off.
     #[test]
     fn a_marker_that_is_wrong_about_nothing_is_fixed_rather_than_raised() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         fs::write(crate::state::home::version(&home), "1\n").unwrap();
         fs::write(
@@ -1191,7 +1182,6 @@ mod tests {
     /// original's stores and rewrites the marker, so nothing asks again.
     #[test]
     fn a_copy_whose_check_fails_is_refused_until_it_can_be_made() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let original = "/somewhere/else/.skein";
@@ -1236,7 +1226,6 @@ mod tests {
     /// refuse every volume that exists today.
     #[test]
     fn a_volume_from_before_the_marker_is_adopted_rather_than_doubted() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         fs::write(crate::state::home::version(&home), "1\n").unwrap();
         fs::write(crate::state::home::config(&home), "{}").unwrap();

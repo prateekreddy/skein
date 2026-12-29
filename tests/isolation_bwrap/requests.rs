@@ -79,7 +79,6 @@ fn a_box_cannot_answer_its_own_git_write_request() {
     let id = "w-09221200";
     // Held across both runs: each pins `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` to its own fixture
     // while `gitgate` reads them.
-    let _lock = common::env_lock();
 
     let covered = forge_an_answer(&Fleet::make_on_volume("git-answer"), Born::Covered, id);
     let workshop = forge_an_answer(&Fleet::make_on_volume("git-answer-ws"), Born::Workshop, id);
@@ -159,7 +158,7 @@ struct Forged {
 ///
 /// `$SKEIN_HOME` is the fixture's volume and `$SKEIN_FLEET_ROOT` its fleet root, pinned through
 /// `common::env_pins` for the length of the read and put back before anything is asserted — on a
-/// panic too. The caller holds `common::env_lock`, which is not re-entrant. The two host paths are derived from the library under
+/// panic too. The two host paths are derived from the library under
 /// those pins rather than spelled here.
 fn forge_an_answer(fleet: &Fleet, born: Born, id: &str) -> Forged {
     let volume = fleet.volume.clone().expect("this fleet is on a volume");

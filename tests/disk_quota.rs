@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch};
+use common::{env_pins, Scratch};
 use skein::fleet::quota::{adopt, adopt_box, box_bytes, Adopted};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -201,7 +201,6 @@ fn a_boxs_use_is_read_from_its_project_and_matches_du() {
             "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
         );
     }
-    let _env = env_lock();
     let scratch = Scratch::boxes("skein-quota").quiesce_with(take_down);
     let boxes = volume(&scratch);
     let home = scratch.join("home");
@@ -324,7 +323,6 @@ fn every_way_of_starting_a_box_puts_it_in_its_own_project() {
             "needs `sudo -n`, mkfs.ext4, setquota and a kernel that mounts ext4 with prjquota",
         );
     }
-    let _env = env_lock();
     let scratch = Scratch::boxes("skein-quota-starts").quiesce_with(take_down);
     let boxes = volume(&scratch);
     // On the volume, as a fleet's is: what is planted is moved from there into the fleet's tools.

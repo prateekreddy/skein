@@ -204,7 +204,6 @@ mod tests {
     /// token).
     #[test]
     fn a_visiting_box_is_its_own_repo_with_no_store_and_no_identity() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -277,7 +276,6 @@ mod tests {
     /// checkout and build output, would belong to nobody.
     #[test]
     fn visiting_records_skein_cannot_read_are_never_written_over() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

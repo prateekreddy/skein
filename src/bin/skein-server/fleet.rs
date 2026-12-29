@@ -430,7 +430,6 @@ mod tests {
     /// told a VM's or an Incus container's size is fixed until the sandbox is made again.
     #[test]
     fn the_plan_says_how_this_fleets_size_changes() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2079");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", home.join("skein"))

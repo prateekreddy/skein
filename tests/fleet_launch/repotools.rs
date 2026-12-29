@@ -67,7 +67,6 @@ fn can_host() -> bool {
 ///   * Dropping an export: that tool's write is `no`.
 #[test]
 fn a_repos_boxes_share_its_tools_area_and_another_repos_box_sees_none_of_it() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -146,7 +145,6 @@ fn a_repos_boxes_share_its_tools_area_and_another_repos_box_sees_none_of_it() {
 /// start finds nothing); the area's `bin` left off `box_path` (the command is not found).
 #[test]
 fn a_tool_installed_into_the_area_survives_a_box_restart() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -194,7 +192,6 @@ fn a_tool_installed_into_the_area_survives_a_box_restart() {
 /// which is SKEIN-1429.
 #[test]
 fn the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -272,7 +269,6 @@ ln "$UV_CACHE_DIR/skein-test-UV_CACHE_DIR" "$tree/uvf" 2>/dev/null && echo "uv l
 /// really leads (the box writes through the link into the other repo's area).
 #[test]
 fn a_link_where_the_area_should_be_is_refused() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -310,7 +306,6 @@ fn a_link_where_the_area_should_be_is_refused() {
 /// root (the box's `~/.repo-tools` is not there outside it, and nothing reads open).
 #[test]
 fn a_file_a_box_holds_open_marks_the_version_open_in_its_repos_area_only() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -370,7 +365,6 @@ fn a_file_a_box_holds_open_marks_the_version_open_in_its_repos_area_only() {
 /// (`wrote`), or `ports` dropped from the launcher's drop-box loop (no claim landed).
 #[test]
 fn every_agent_in_a_box_has_skeins_own_commands_and_cannot_change_them() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -446,7 +440,6 @@ fn stub(path: &Path, said: &str) {
 ///   * The unset default not every kind: the untold box loses a cache.
 #[test]
 fn a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;

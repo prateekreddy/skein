@@ -338,7 +338,6 @@ pub(super) fn token_home(tag: &str) -> Scratch {
 /// End the boxes `home` was sent jobs in. One left running holds the test process's output open, and
 /// a failure would then be a run that never finishes.
 pub(super) fn end_visitors(home: &Scratch) {
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_HOME", home.path())
         .set("SKEIN_FLEET_ROOT", fleet_root_in(home))

@@ -980,7 +980,6 @@ mod tests {
     /// "what was sent" the same bytes a sandbox would have received.
     #[test]
     fn the_installed_launcher_knows_which_launcher_it_is() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         // A fixture fleet root, and here it is not only about the guard: `install_launcher`
@@ -1034,7 +1033,6 @@ mod tests {
     /// from anything but `runtime::plugin_dir`, which is the path the adapter strings resolve to.
     #[test]
     fn the_box_plugin_is_installed_where_the_agent_is_told_to_load_it() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1082,7 +1080,6 @@ mod tests {
     /// link's far end judged and the link taken.
     #[test]
     fn an_older_skeins_shim_files_are_removed_and_nothing_else_is() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1122,7 +1119,6 @@ mod tests {
     #[test]
     fn a_second_install_rewrites_only_the_files_that_changed() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1192,7 +1188,6 @@ mod tests {
     /// for what is in the way naming the wrong component (or none).
     #[test]
     fn an_install_that_failed_names_the_file_and_what_is_in_its_way() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -1294,7 +1289,6 @@ mod tests {
     fn a_box_that_cannot_say_which_cover_it_has_is_not_taken_to_have_the_current_one() {
         // Pinned: the GitHub broker comparison reads the box's switch and route under the home
         // (SKEIN-2024), and an unpinned `$SKEIN_HOME` is refused.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home).set(
@@ -1353,7 +1347,6 @@ mod tests {
     /// first row reads empty), or comparing against the record's own text (it always matches).
     #[test]
     fn a_box_started_behind_other_walls_reads_as_needing_a_restart() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1465,7 +1458,6 @@ mod tests {
     /// that was taken away.
     #[test]
     fn a_box_is_told_to_restart_for_what_changed_and_for_nothing_else() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         pin(&mut env, &home);
@@ -1583,7 +1575,6 @@ mod tests {
     /// left out of what a start is given (the next start has no npm cache).
     #[test]
     fn a_box_whose_project_gains_a_kind_is_current_and_its_next_start_has_the_caches() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         pin(&mut env, &home);
@@ -1618,7 +1609,6 @@ mod tests {
     /// matches).
     #[test]
     fn a_box_started_by_code_that_set_other_things_reads_as_needing_a_restart() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         pin(&mut env, &home);
@@ -1681,7 +1671,6 @@ mod tests {
     /// constant.
     #[test]
     fn a_box_started_before_the_spec_was_kept_is_held_to_what_its_record_says() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         pin(&mut env, &home);
@@ -1742,7 +1731,6 @@ mod tests {
     /// the whole box's start settles.
     #[test]
     fn a_session_started_with_older_tools_is_said_until_it_is_started_again() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let fleet = dir.join(".box-script/fleet");
         let mut env = crate::testutil::env_pins();
@@ -1795,7 +1783,6 @@ mod tests {
     /// the directory it is in, or a repository's address as it was registered.
     #[test]
     fn a_boxs_placement_record_names_credentials_and_holds_none() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         pin(&mut env, &home);
@@ -1841,7 +1828,6 @@ mod tests {
     /// [`gh_broker`], which makes the box's key.
     #[test]
     fn asking_whether_a_box_needs_a_restart_makes_no_broker_key() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         pin(&mut env, &home);
@@ -1927,7 +1913,6 @@ mod tests {
     /// box with no manifest (each reads `home`).
     #[test]
     fn a_box_born_with_skeins_home_open_reads_stale_for_a_security_fix() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let home = dir.join("home");
         let mut env = crate::testutil::env_pins();
@@ -2004,7 +1989,6 @@ mod tests {
     /// reads empty), or reading `None` as an answer (the last row reads `kit`).
     #[test]
     fn a_box_provisioned_under_an_older_kit_reads_stale_for_the_kit() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2057,7 +2041,6 @@ mod tests {
     /// hash alone), or a helper the kit runs that the install no longer writes (its body is empty).
     #[test]
     fn the_kit_revision_covers_every_file_the_kit_runs() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2113,7 +2096,6 @@ mod tests {
     #[test]
     fn every_stale_decision_is_named_by_its_own_reason() {
         // Pinned: the comparisons read `repos.json` and the box's checkout.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home).set(
@@ -2235,7 +2217,6 @@ mod tests {
     /// registration from anything but `repos.json` as it stands (the same).
     #[test]
     fn an_uncovered_box_is_marked_for_restart_once_its_repository_is_registered_again() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2278,7 +2259,6 @@ mod tests {
     /// reason after `unscoped` lost.
     #[test]
     fn whether_a_box_is_behind_the_signal_wall_is_what_the_launcher_left_in_host_state() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();

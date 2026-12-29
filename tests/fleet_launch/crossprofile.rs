@@ -47,7 +47,6 @@ const PROFILE: &str = "echo skein-test-profile-said\n\
 ///     environment no longer matches a login shell's where `/etc/profile` sets any).
 #[test]
 fn a_boxs_own_profile_changes_nothing_a_crossing_into_it_answers() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         skip(

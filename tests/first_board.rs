@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch, NO_WARDEN};
+use common::{env_pins, Scratch, NO_WARDEN};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
@@ -63,7 +63,6 @@ fn asked<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> Receive
 /// the walk not asked for behind the board, and then the figure never comes.
 #[test]
 fn the_first_board_comes_while_the_disk_is_still_being_measured() {
-    let _env = env_lock();
     let root = Scratch::temp("skein-first-board");
     let (home, fleet) = (root.join("skein"), root.join("boxes"));
     let mut pins = env_pins();

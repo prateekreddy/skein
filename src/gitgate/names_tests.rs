@@ -149,7 +149,7 @@ fn ticks() -> Vec<(String, Vec<String>)> {
 #[test]
 fn a_box_goes_on_pushing_after_its_repository_is_renamed() {
     for (app, brokered) in [(true, false), (true, true), (false, false), (false, true)] {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let _warden = crate::testutil::no_warden();
         let github = GitHub::start();
@@ -258,7 +258,7 @@ fn a_box_goes_on_pushing_after_its_repository_is_renamed() {
 /// push.
 #[test]
 fn a_repository_let_read_only_is_followed_for_reading_only() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -301,7 +301,7 @@ fn a_repository_let_read_only_is_followed_for_reading_only() {
 #[test]
 fn a_name_another_repository_took_is_given_no_token() {
     for app in [true, false] {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let _warden = crate::testutil::no_warden();
         let github = GitHub::start();
@@ -341,7 +341,7 @@ fn a_name_another_repository_took_is_given_no_token() {
 /// What fails it: `follow` moving them in the order they are listed, without `in_the_way`.
 #[test]
 fn a_repository_renamed_to_a_name_another_gave_up_keeps_its_own_tokens() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -385,7 +385,7 @@ fn a_repository_renamed_to_a_name_another_gave_up_keeps_its_own_tokens() {
 /// What fails it: `Asker` without `out_of_reach`, or a name taken for reused because nobody said.
 #[test]
 fn github_out_of_reach_leaves_every_name_as_it_was() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -417,7 +417,7 @@ fn github_out_of_reach_leaves_every_name_as_it_was() {
 /// What fails it: `record_rename` without its comparison.
 #[test]
 fn a_rename_does_not_join_two_identities() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -454,7 +454,7 @@ fn a_rename_does_not_join_two_identities() {
 /// (`a/one-more`).
 #[test]
 fn a_boxs_checkout_follows_the_rename() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();
@@ -509,7 +509,7 @@ fn a_boxs_checkout_follows_the_rename() {
 #[test]
 fn a_token_file_follows_the_spelling_of_the_name() {
     for brokered in [false, true] {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let _warden = crate::testutil::no_warden();
         let github = GitHub::start();
@@ -531,7 +531,7 @@ fn a_token_file_follows_the_spelling_of_the_name() {
 /// What fails it: `shown_access` asking the stored tokens whether the placed one is the App's.
 #[test]
 fn an_apps_token_is_not_shown_as_the_stored_one_github_turned_down() {
-    let (_lock, home, mut env) = fresh_home();
+    let (home, mut env) = fresh_home();
     let _hold = crate::github::HoldClear::new();
     let _warden = crate::testutil::no_warden();
     let github = GitHub::start();

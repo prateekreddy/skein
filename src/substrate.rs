@@ -1472,7 +1472,6 @@ mod tests {
     /// builder no longer asking it.
     #[test]
     fn a_tests_skein_installs_no_package() {
-        let _env = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let log = dir.join("asked");
         for tool in ["sudo", "ps", "npm", "dpkg-query"] {
@@ -1554,7 +1553,6 @@ mod tests {
     /// the answer reaching another box's inbox.
     #[test]
     fn an_install_answers_the_box_installed_or_not_installed_with_why() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1635,13 +1633,11 @@ mod tests {
     fn counting_installs(
         pause: &str,
     ) -> (
-        crate::testutil::EnvGuard,
         crate::testutil::TempDir,
         crate::testutil::EnvPins,
         crate::place::seam::Installed,
         std::path::PathBuf,
     ) {
-        let g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1653,7 +1649,7 @@ mod tests {
         .unwrap();
         let installs = home.join("installs");
         let crossing = crate::place::seam::install(counting_crossing(&installs, pause));
-        (g, home, env, crossing, installs)
+        (home, env, crossing, installs)
     }
 
     /// The install crossing [`counting_installs`] stands in: a line appended to `installs` after
@@ -1693,7 +1689,7 @@ mod tests {
     /// the pass telling the box anything but `install`'s own answer.
     #[test]
     fn a_grant_the_server_stopped_before_installing_is_installed_by_the_next_pass() {
-        let (_g, home, _env, _crossing, installs) = counting_installs("0");
+        let (home, _env, _crossing, installs) = counting_installs("0");
         let id = "20261215-090000-1";
         let rendered = Request {
             id: id.into(),
@@ -1726,7 +1722,7 @@ mod tests {
     /// owner chose, or whatever the install came to.
     #[test]
     fn a_package_is_remembered_once_installed_and_only_where_the_owner_kept_it() {
-        let (_g, _home, _env, crossing, _installs) = counting_installs("0");
+        let (_home, _env, crossing, _installs) = counting_installs("0");
         let ask = |id: &str, package: &str, remember: bool| {
             let rendered = Request {
                 id: id.into(),
@@ -1761,7 +1757,7 @@ mod tests {
     /// What would make it fail: writing the outcome before the list.
     #[test]
     fn an_install_cut_short_before_its_outcome_is_in_the_list_and_is_tried_again() {
-        let (_g, _home, _env, _crossing, _installs) = counting_installs("0");
+        let (_home, _env, _crossing, _installs) = counting_installs("0");
         let id = "20260924-110000-1";
         let rendered = Request {
             id: id.into(),
@@ -1812,7 +1808,7 @@ mod tests {
     /// card is drawn).
     #[test]
     fn two_boxes_asking_for_one_package_make_one_card_and_two_installed_answers() {
-        let (_g, home, _env, _crossing, installs) = counting_installs("0");
+        let (home, _env, _crossing, installs) = counting_installs("0");
         for (b, id) in [("web-main", "p-0000aaa1"), ("api", "p-0000aaa2")] {
             std::fs::create_dir_all(home.join(format!("boxes/{b}/inbox"))).unwrap();
             envelope(b, id, KIND, libnss3());
@@ -1886,7 +1882,6 @@ mod tests {
     /// withdrawal of a granted request (the box is told `withdrawn` over a package it has).
     #[test]
     fn a_box_withdraws_or_replaces_a_waiting_package_request_and_not_a_granted_one() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1981,7 +1976,7 @@ mod tests {
     /// the box `not installed` and leaves nothing for any pass to try again.
     #[test]
     fn a_pass_that_cannot_run_the_install_leaves_the_grant_for_the_next_one() {
-        let (_g, home, _env, _crossing, installs) = counting_installs("0");
+        let (home, _env, _crossing, installs) = counting_installs("0");
         let id = "20261215-090000-3";
         let rendered = Request {
             id: id.into(),
@@ -2032,7 +2027,7 @@ mod tests {
     /// and both run apt.
     #[test]
     fn a_press_and_a_pass_at_the_same_moment_install_once() {
-        let (_g, home, _env, _crossing, installs) = counting_installs("0.5");
+        let (home, _env, _crossing, installs) = counting_installs("0.5");
         let id = "20261215-090000-2";
         let rendered = Request {
             id: id.into(),
@@ -2078,7 +2073,6 @@ mod tests {
     /// instead of apt's own line.
     #[test]
     fn an_install_reads_apt_s_reason_from_stdout_the_way_apt_actually_emits_it() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2174,7 +2168,6 @@ mod tests {
     /// kind being anything but `answer`, which is what `skein_requests` matches.
     #[test]
     fn a_decision_answers_the_asking_box_once_and_no_other() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2262,7 +2255,6 @@ mod tests {
     /// which remembers the `installed` file by name, is never told it again.
     #[test]
     fn a_pass_never_writes_granted_over_an_install_recorded_while_it_read() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2341,7 +2333,6 @@ mod tests {
     /// that the bytes decided on are the bytes rendered.
     #[test]
     fn the_packages_approved_are_the_ones_that_were_on_screen() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // The outbox is under `$SKEIN_FLEET_ROOT` — and unset, that is `/boxes`, the live fleet on
@@ -2386,7 +2377,6 @@ mod tests {
     /// What would make it fail: `decided_over` returning the host's record alone.
     #[test]
     fn a_decided_request_still_shows_why_the_box_asked() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2414,7 +2404,6 @@ mod tests {
     /// comes back approved with `web-main`'s packages, and deciding it is refused as already made.
     #[test]
     fn one_boxs_decision_does_not_answer_another_boxs_request_with_the_same_id() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2467,7 +2456,6 @@ mod tests {
     /// made up.
     #[test]
     fn a_box_does_not_decide_its_own_request_by_writing_approved_into_it() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2522,7 +2510,6 @@ mod tests {
     /// stands", and a corrupt file must not turn a no into a yes.
     #[test]
     fn a_decision_file_skein_cannot_read_does_not_let_a_request_be_approved_a_second_time() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         // A fixture rather than the `/boxes` default, for the reason given in
@@ -2580,7 +2567,6 @@ mod tests {
     /// click-to-install open would have moved the window rather than shut it.
     #[test]
     fn an_install_with_no_recorded_decision_has_nothing_to_install() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         // Bound after `home`, so the pin goes back before the directory it names is removed.
         let mut env = crate::testutil::env_pins();
@@ -2649,7 +2635,6 @@ mod tests {
     /// would come back as `api`'s).
     #[test]
     fn the_box_a_request_is_from_is_the_outbox_it_is_in() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2732,7 +2717,6 @@ mod tests {
     #[test]
     fn npm_installs_globally_or_it_has_not_installed_for_every_box() {
         // Stood in for, so this is the script a fleet runs and not the one a test's skein does.
-        let _g = crate::testutil::env_lock();
         let _stood_in = crate::place::seam::expecting(&[]);
         let s = install_script("npm", &["prettier".into()]);
         let call = s
@@ -2801,7 +2785,6 @@ mod tests {
     /// owner's press (an envelope never carries one, so the request always says true).
     #[test]
     fn declining_to_remember_is_carried_into_the_decision() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2834,7 +2817,7 @@ mod tests {
     /// so an approval given again names the box of the one taken back.
     #[test]
     fn a_package_taken_back_is_not_installed_again() {
-        let (_g, home, _env, _crossing, _installs) = counting_installs("0");
+        let (home, _env, _crossing, _installs) = counting_installs("0");
         let ask = |id: &str, kind: &str, packages: &[&str]| Request {
             id: id.into(),
             ..req(kind, packages)
@@ -2898,7 +2881,7 @@ mod tests {
     /// and is in the list once the second request's install ends.
     #[test]
     fn a_package_being_installed_is_not_taken_back() {
-        let (_g, _home, _env, _crossing, _installs) = counting_installs("0");
+        let (_home, _env, _crossing, _installs) = counting_installs("0");
         for id in ["20261228-120000-1", "20261228-120000-2"] {
             let r = Request {
                 id: id.into(),
@@ -2927,7 +2910,7 @@ mod tests {
     /// reading the list by [`manifest`] (it answers no packages).
     #[test]
     fn an_older_list_names_who_asked_and_an_unreadable_one_is_an_error() {
-        let (_g, _home, _env, _crossing, _installs) = counting_installs("0");
+        let (_home, _env, _crossing, _installs) = counting_installs("0");
         let r = Request {
             id: "20261228-130000-1".into(),
             ..req("apt", &["figlet"])
@@ -2957,7 +2940,6 @@ mod tests {
     /// the write.
     #[test]
     fn a_package_manifest_skein_cannot_read_is_never_written_over() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
 

@@ -368,7 +368,6 @@ fn a_job_runs_across_and_the_switch_off_refuses_the_next() {
     )
     .unwrap();
     {
-        let _env = common::env_lock();
         let mut pins = common::env_pins();
         pins.set("SKEIN_HOME", mini_home.path())
             .set("SKEIN_FLEET_ROOT", fleet_root_in(&mini_home));

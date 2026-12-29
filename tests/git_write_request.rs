@@ -1043,7 +1043,6 @@ fn a_token_that_arrives_during_the_second_look_is_found() {
 /// made without `gitgate::decide` (nothing in the inbox).
 #[test]
 fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
-    let _lock = common::env_lock();
     let b = Box_::new("pair");
     let home = b.fleet.join("home");
     let mut env = common::env_pins();

@@ -363,7 +363,6 @@ mod tests {
     /// `place::fleet_sandbox` will get it.
     #[test]
     fn a_fleet_always_has_a_name_however_the_file_was_written() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", dir.as_ref() as &std::path::Path);
         let path = crate::state::home::config(dir.as_ref() as &std::path::Path);
@@ -388,7 +387,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **A fresh install holds repos and takes no jobs, and Holds off is refused in the design's
     /// sentence, naming the machine the take-over page names** (SKEIN-1739).
@@ -398,7 +397,6 @@ mod tests {
     /// reading the switch the wrong way round or saying another sentence.
     #[test]
     fn a_fresh_install_holds_repos_takes_no_jobs_and_holds_off_says_so() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -444,7 +442,6 @@ mod tests {
     /// function that never answers.
     #[test]
     fn the_volume_marker_refuses_an_unpinned_fleet_root_like_every_other_fleet_path() {
-        let _g = env_lock();
         let root = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_FLEET_ROOT", &root);
@@ -494,7 +491,6 @@ mod tests {
     /// back on disk and the first assertion fails, naming the two values.
     #[test]
     fn the_pane_and_the_file_cannot_disagree_about_the_fleets_name() {
-        let _g = env_lock();
         let home = tempdir();
         // Pinned as well as `$SKEIN_HOME`: `util::fleet_root` falls back to `/boxes`, which on this
         // machine is the owner's live fleet (SKEIN-530, SKEIN-685, SKEIN-690).
@@ -607,7 +603,6 @@ mod tests {
     /// quietly, which is the point of writing them as two tests.
     #[test]
     fn a_closure_that_reads_the_fleets_name_is_never_handed_a_blank_one() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -652,7 +647,6 @@ mod tests {
 
     #[test]
     fn a_config_that_does_not_parse_is_reported_rather_than_silently_defaulted() {
-        let _guard = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         fs::write(config_json(), ONE_BAD_FIELD).unwrap();
@@ -679,7 +673,6 @@ mod tests {
     /// setting in the file with a default nobody chose, and the file was the only copy.
     #[test]
     fn saving_never_overwrites_settings_skein_could_not_read() {
-        let _guard = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         fs::write(config_json(), ONE_BAD_FIELD).unwrap();
@@ -712,7 +705,6 @@ mod tests {
     /// held across read and write it is exactly `2 * ROUNDS`, and without it, it is not.
     #[test]
     fn two_writers_lose_nothing_between_them() {
-        let _g = env_lock();
         let home = tempdir();
         // Bound after `home`, so the pin goes back before the directory it names is removed.
         let mut env = env_pins();
@@ -756,7 +748,6 @@ mod tests {
     /// refusing here would mean skein could never write its first config.
     #[test]
     fn an_absent_config_is_not_an_error_and_saves_normally() {
-        let _guard = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
 
@@ -783,7 +774,6 @@ mod tests {
     /// the struct says so, which is why the serialised form is checked for the name as well.
     #[test]
     fn a_config_that_still_names_an_ssh_key_loads_and_keeps_its_other_settings() {
-        let _g = env_lock();
         let home = tempdir();
         // Restored from `Drop`, so a failing assertion below cannot leave `$SKEIN_HOME` pointing at
         // a directory that is gone for the next test in this process.
@@ -818,7 +808,6 @@ mod tests {
     /// as unparseable and its settings as defaults.
     #[test]
     fn files_that_still_name_retired_keys_load_and_keep_their_other_settings() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

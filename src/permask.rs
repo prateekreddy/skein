@@ -931,7 +931,6 @@ mod tests {
     /// offered, and its answer is read by nothing), the answered check, the shape check or the cap.
     #[test]
     fn only_the_beating_sessions_unanswered_asks_are_offered() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
@@ -984,7 +983,6 @@ mod tests {
     /// rule to save, or a body without the echoed fields the plugin compares.
     #[test]
     fn an_answer_is_written_once_and_only_to_what_was_shown() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
@@ -1028,18 +1026,13 @@ mod tests {
     }
 
     /// A fleet with `web-main`'s outbox made, as the launcher makes it.
-    fn fleet() -> (
-        crate::testutil::EnvGuard,
-        crate::testutil::EnvPins,
-        crate::testutil::TempDir,
-    ) {
-        let g = crate::testutil::env_lock();
+    fn fleet() -> (crate::testutil::EnvPins, crate::testutil::TempDir) {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*dir);
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         std::fs::create_dir_all(crate::outbox::box_outbox_dir("web-main")).unwrap();
-        (g, env, dir)
+        (env, dir)
     }
 
     /// The box files one envelope in its outbox.
@@ -1061,7 +1054,7 @@ mod tests {
     /// `O_NOFOLLOW`, which refuses the link when the first is gone.
     #[test]
     fn an_ask_is_the_boxs_whose_directory_it_is_in() {
-        let (_g, _env, dir) = fleet();
+        let (_env, dir) = fleet();
         let p = prompt("api", "toolu_1", "2026-12-10T12:00:00Z");
         file("toolu_1", &envelope(&p));
         let outboxes = dir.join("fleet/.skein/outbox");
@@ -1107,7 +1100,7 @@ mod tests {
     /// withdrawal.
     #[test]
     fn a_settled_prompt_leaves_the_inbox_through_a_withdraw() {
-        let (_g, _env, dir) = fleet();
+        let (_env, dir) = fleet();
         let state = crate::state::boxes::of_box(&dir, "web-main");
         std::fs::create_dir_all(state.join("inbox")).unwrap();
         let shown = || -> Vec<String> {
@@ -1180,7 +1173,7 @@ mod tests {
     /// prompt's own `granted` is mail).
     #[test]
     fn a_withdrawal_the_owners_answer_made_moot_wakes_nobody_and_is_no_mail() {
-        let (_g, _env, dir) = fleet();
+        let (_env, dir) = fleet();
         let state = crate::state::boxes::of_box(&dir, "web-main");
         std::fs::create_dir_all(state.join("inbox")).unwrap();
         let p = prompt("web-main", "toolu_1", "2026-12-10T12:00:00Z");
@@ -1276,7 +1269,6 @@ mod tests {
     /// taken.
     #[test]
     fn a_question_is_answered_with_words_for_its_own_questions_and_never_allowed() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);
@@ -1383,7 +1375,6 @@ mod tests {
     /// answer not told that the plan was sent back.
     #[test]
     fn a_plan_is_approved_once_or_sent_back_with_words() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &*home);

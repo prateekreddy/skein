@@ -74,7 +74,6 @@ fn wait_for(path: &Path) -> bool {
 ///   * `stamp_anchor` on the box's own server: a check that refuses everything.
 #[test]
 fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
-    let _env = env_lock();
     // The real crossing is the subject: `Place::exec` runs the launcher and the fleet-scope check
     // exactly as `skein-server` does.
     let _real = skein::place::seam::real_crossings();
@@ -279,7 +278,6 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
 ///     root is).
 #[test]
 fn a_box_that_writes_capped_where_its_ceiling_is_read_is_still_read_as_uncapped() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(

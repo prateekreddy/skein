@@ -102,7 +102,6 @@ mod tests {
     /// a week of failed runs kept quiet; or a fault made of an sbx sandbox, whose image is not skein's.
     #[test]
     fn a_restart_an_update_waits_for_is_said() {
-        let _g = crate::testutil::env_lock();
         let (root, home) = (crate::testutil::tempdir(), crate::testutil::tempdir());
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home)

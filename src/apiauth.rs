@@ -660,7 +660,6 @@ mod tests {
     fn the_way_in_is_one_line_everywhere_it_is_given() {
         // `refusal` names the token's path, so it resolves `$SKEIN_HOME`: pinned, or run alone this
         // reads whatever home the process was started with (SKEIN-626).
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -694,7 +693,6 @@ mod tests {
         // shared: without it this test moved the home out from under any other test mid-run — and
         // then deleted the directory. It passed alone and took a neighbour down whenever a second
         // $SKEIN_HOME test existed in this module, which is the shape of a flake nobody can place.
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         // Pinned rather than set: the home this points at is deleted at the end of the test, and
         // a variable naming a deleted directory is worse for the next test than one naming nothing.
@@ -738,7 +736,6 @@ mod tests {
     /// A fleet whose credential was minted by running a diagnostic has one nobody chose to make.
     #[test]
     fn looking_at_the_token_does_not_create_one() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -781,7 +778,6 @@ mod tests {
     /// matched by prefix in [`chat_may_reach`].
     #[test]
     fn the_chat_credential_is_its_own_and_reaches_only_chats_routes() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir).unset("SKEIN_NO_API_AUTH");
@@ -864,7 +860,6 @@ mod tests {
     /// the spawned test in `tests/server/door.rs`.
     #[test]
     fn the_switch_is_refused_inside_a_box_and_honoured_where_neither_marker_is_set() {
-        let _env = crate::testutil::env_lock();
         std::env::set_var("SKEIN_NO_API_AUTH", "1");
         std::env::remove_var(crate::doorway::INHERITED_ONLY);
 

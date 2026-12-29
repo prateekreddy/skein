@@ -503,7 +503,6 @@ mod tests {
     /// ignoring `identity`, or an answer that serialises the whole identity with its credentials.
     #[test]
     fn the_identity_routes_make_rename_move_and_refuse_in_words() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("1668");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -639,7 +638,6 @@ mod tests {
     fn a_write_waiting_for_a_lock_holds_up_nothing_else() {
         use std::future::Future;
         use std::pin::Pin;
-        let _env = super::env_lock();
         let home = super::scratch_dir("git-lock");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -720,7 +718,6 @@ mod tests {
     /// What would make it fail: `api_git_grants` defaulting a failed read to an empty list.
     #[test]
     fn identities_and_grants_that_cannot_be_read_are_null_with_why_and_never_an_empty_list() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("unread-identities");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -769,7 +766,6 @@ mod tests {
     /// taking `identity_reads_only` for a repo on GitHub.
     #[test]
     fn a_machine_only_repos_identity_is_set_in_full_for_reading_only_or_none() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("1605");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)

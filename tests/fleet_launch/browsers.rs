@@ -111,7 +111,6 @@ fn field(report: &str, key: &str) -> String {
 ///   * `path` and `gc`: dropping the session's `PLAYWRIGHT_*` export.
 #[test]
 fn the_browser_store_is_read_only_in_every_box() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -218,7 +217,6 @@ fn the_browser_store_is_read_only_in_every_box() {
 ///   * A's `chromium-2` kept: a kit that replaces anything at an entry's name.
 #[test]
 fn every_start_links_the_fleets_browsers_and_a_boxs_plants_stay_its_own() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(
@@ -330,7 +328,6 @@ fn fixture_fetch(root: &Path, extra: &str) -> Vec<String> {
 ///     directory: `fill_with` not removing it.
 #[test]
 fn a_fill_sees_no_box_and_writes_only_its_staging() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() {
         return skip("this machine cannot make a bwrap namespace, so a fill was NOT exercised");
@@ -386,7 +383,6 @@ fn a_fill_sees_no_box_and_writes_only_its_staging() {
 ///   * the second request still pending: `serve` taking more than one request per box a pass.
 #[test]
 fn a_browser_request_is_answered_without_the_owner() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("jq") {
         return skip("no bwrap or no jq here, so the request pass was NOT exercised");
@@ -552,7 +548,6 @@ fn links_in(dir: &Path) -> Vec<(String, String)> {
 ///   * C among the later ones, and "Linked now in 2": a pass that counts a box that is not running.
 #[test]
 fn a_fetched_browser_reaches_running_boxes_without_a_restart() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
         return skip(

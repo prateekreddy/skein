@@ -2195,7 +2195,7 @@ pub fn restart_onto_rollouts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **Only a CLI and a plain version, or a pinned toolchain and a triple, is an entry.**
     ///
@@ -2488,7 +2488,6 @@ mod tests {
     /// it as "staged … and not …"); passing a name inside the shell script rather than after it.
     #[test]
     fn the_fill_installs_what_the_entry_is_named_for() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -2543,7 +2542,6 @@ mod tests {
     /// `stale_keys` not comparing `rust-repo-missing`.
     #[test]
     fn a_repos_pin_is_handed_over_without_a_fleet_default() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -2659,7 +2657,6 @@ mod tests {
     /// test record.
     #[test]
     fn only_a_version_nothing_names_is_let_go() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let (a, b, c) = version_order(pinned("claude").unwrap()).unwrap();
@@ -2724,7 +2721,6 @@ mod tests {
     /// versions that box uses would go).
     #[test]
     fn nothing_is_let_go_when_skein_cannot_say_what_is_in_use() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let old = "claude@1.0.1".to_string();
@@ -2794,7 +2790,6 @@ mod tests {
     /// test record goes); or a broken placement record read as no records (`codex@0.164.0` goes).
     #[test]
     fn a_version_of_a_cli_skein_no_longer_runs_is_let_go_unless_a_box_records_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let unbound = "codex@0.166.0".to_string();
@@ -2874,7 +2869,6 @@ mod tests {
     /// stale does nothing: each half runs alone, a failure first and then a rollout.
     #[test]
     fn the_record_of_a_cli_skein_no_longer_runs_is_let_go_unless_a_box_records_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let unbound = "codex@0.166.0";
@@ -2971,7 +2965,6 @@ mod tests {
     /// refused).
     #[test]
     fn an_untested_cli_is_not_rolled_out_and_the_last_one_is_kept() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3187,7 +3180,6 @@ mod tests {
     /// or naming anything but `src/claude-code.version` as claude's floor.
     #[test]
     fn the_view_names_claudes_floor_and_offers_a_press_only_for_rust() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3220,7 +3212,6 @@ mod tests {
     /// answering from different readings.
     #[test]
     fn a_rollout_the_store_does_not_hold_is_shown_missing_not_current() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3295,7 +3286,6 @@ mod tests {
     /// again (the start hands over the broken entry while the pane says missing: `agree`).
     #[test]
     fn a_rollout_no_box_can_run_is_rolled_back_at_the_next_start() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3365,7 +3355,6 @@ mod tests {
     /// there), or [`ensure_claude`] believing the failed record (`again`: the last start is refused).
     #[test]
     fn a_test_that_was_cut_off_or_failed_is_made_again_by_the_next_start() {
-        let _g = env_lock();
         let dir = tempdir();
         let check = dir.join("check").display().to_string();
         let floor = format!("claude@{}", pinned("claude").unwrap());
@@ -3408,7 +3397,6 @@ mod tests {
     /// refuse (`kept`: once the floor is the rollout, the removal is not offered).
     #[test]
     fn a_floor_no_box_can_be_given_is_said_as_that_with_what_clears_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3742,7 +3730,6 @@ mod tests {
     ///   * the grace: restarting a box that did not ask at its first idle reading.
     #[test]
     fn only_an_idle_box_behind_on_a_version_is_restarted() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3876,7 +3863,6 @@ mod tests {
     /// What would make it fail: the pass reading such a record as nothing rolled out.
     #[test]
     fn an_unreadable_record_of_rollouts_restarts_no_box_and_is_said_once() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -3955,7 +3941,6 @@ mod tests {
     /// the first.
     #[test]
     fn a_toolchain_that_could_not_be_fetched_is_shown_and_tried_again_when_due() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let entry = box_pinning("web-main", "1.80.0");
@@ -4009,7 +3994,6 @@ mod tests {
     /// What would make it fail: [`fill_entry_by`] reading its clock before the fill.
     #[test]
     fn the_wait_starts_when_the_fetch_failed() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let entry = box_pinning("web-main", "1.80.0");
@@ -4030,7 +4014,6 @@ mod tests {
     /// minutes, tried before the others were tried once.
     #[test]
     fn failures_from_before_retries_are_tried_soon_one_at_a_time() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let a = box_pinning("a-main", "1.80.0");
@@ -4055,7 +4038,6 @@ mod tests {
     /// forgotten by the pass that follows it, so the cockpit never says it.
     #[test]
     fn a_failure_no_repo_pins_any_more_is_forgotten() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         let entry = box_pinning("web-main", "1.80.0");
@@ -4103,7 +4085,6 @@ mod tests {
     /// (`updVersionView` in cockpit/src/update.mjs).
     #[test]
     fn the_watch_adopts_the_bootstraps_toolchain_once_as_a_default_to_roll_out() {
-        let _g = env_lock();
         let dir = tempdir();
         let _pins = let_go_fleet(&dir);
         // A sandbox this skein is not standing in: every command the pass sends is refused at

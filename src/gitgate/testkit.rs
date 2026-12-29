@@ -13,17 +13,12 @@ pub(super) fn now() -> chrono::DateTime<chrono::Utc> {
 /// The pins come **last** so they drop **first**: bindings from one `let` are dropped in
 /// reverse, so `$SKEIN_HOME` stops naming the temp directory before the temp directory is
 /// removed, and it is put back on the unwinding path as well as the passing one.
-pub(super) fn fresh_home() -> (
-    crate::testutil::EnvGuard,
-    crate::testutil::TempDir,
-    crate::testutil::EnvPins,
-) {
-    let lock = crate::testutil::env_lock();
+pub(super) fn fresh_home() -> (crate::testutil::TempDir, crate::testutil::EnvPins) {
     let home = crate::testutil::tempdir();
     let mut env = crate::testutil::env_pins();
     env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
     env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-    (lock, home, env)
+    (home, env)
 }
 
 /// A stored token for each of `slugs`, so a grant for any of them has something to place: without

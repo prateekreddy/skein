@@ -271,7 +271,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_pass_reads_an_inbox_once_and_a_quiet_one_not_at_all() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -353,7 +352,6 @@ mod tests {
     /// than the decision did, which a box would be told again; or writing on every pass.
     #[test]
     fn a_deleted_answer_is_back_after_one_pass() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -406,7 +404,6 @@ mod tests {
     /// then shows on a new install.
     #[test]
     fn a_home_with_no_box_yet_is_no_failure() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -427,7 +424,6 @@ mod tests {
     /// the lock is held); a held lock failing the whole pass rather than the one box.
     #[test]
     fn a_held_inbox_lock_skips_its_box_and_the_others_are_served() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

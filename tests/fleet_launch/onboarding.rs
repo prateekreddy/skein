@@ -99,7 +99,6 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 /// `the_workshop_switch_says_what_it_grants` is the one that checks the *wording*, and it says so.
 #[test]
 fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someone_is_looking() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(

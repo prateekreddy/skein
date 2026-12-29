@@ -6,7 +6,7 @@
 # reasons are written by hand and are the only part that matters.
 #
 # **This list is not an argument that its entries are fine.** It is the same kind of list as
-# `docs/env-lock.toml`: what the code does today, written down, so that the NEXT silent pin
+# `docs/sources.toml`: what the code does today, written down, so that the NEXT silent pin
 # is a line in a diff instead of a box directory in the owner's live fleet (SKEIN-654).
 #
 # Two kinds of entry live here and they are not the same kind of debt:

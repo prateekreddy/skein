@@ -458,7 +458,6 @@ fn steady(line: &str) -> String {
 /// well, or its words, its way out or its cost changed.
 #[test]
 fn each_fault_is_told_as_the_table_has_it() {
-    let _lock = common::env_lock();
     let none: BTreeMap<String, String> = told(CASES[0].1).into_iter().collect();
     let mut table = String::new();
     for (name, plant) in CASES {

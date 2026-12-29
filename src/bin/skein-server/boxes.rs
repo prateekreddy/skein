@@ -837,7 +837,6 @@ mod tests {
     /// the call, and the wait below runs out).
     #[test]
     fn a_create_that_has_ended_is_named_on_the_event_stream() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1938");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &home);
@@ -895,7 +894,6 @@ mod tests {
     /// that is not a 400 carrying the reason the page shows.
     #[test]
     fn the_destroy_route_refuses_a_press_without_the_box_s_typed_name() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1596");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -953,7 +951,6 @@ mod tests {
     /// again, and its refusal is kept).
     #[test]
     fn the_restart_route_takes_a_box_it_never_placed_and_refuses_a_second_press() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1326");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &home);
@@ -1019,7 +1016,6 @@ mod tests {
     /// unfinished start not asked about, or asked about without its step.
     #[test]
     fn restarting_the_agent_of_an_older_box_ends_nothing_and_says_what_it_started_before() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2061");
         let fleet = home.join("fleet");
         let mut env = super::super::env_pins();

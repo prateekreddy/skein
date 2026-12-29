@@ -889,12 +889,10 @@ mod tests {
     struct Fixture {
         home: PathBuf,
         _env: crate::testutil::EnvPins,
-        _g: crate::testutil::EnvGuard,
         _dir: crate::testutil::TempDir,
     }
 
     fn fixture() -> Fixture {
-        let g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let home = dir.to_path_buf();
         let mut env = crate::testutil::env_pins();
@@ -905,7 +903,6 @@ mod tests {
         Fixture {
             home,
             _env: env,
-            _g: g,
             _dir: dir,
         }
     }

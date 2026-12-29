@@ -969,7 +969,6 @@ mod tests {
     /// What would make it fail: `question_of` reading the body of an envelope whatever its kind.
     #[test]
     fn a_kind_no_judge_reads_is_refused_and_never_asked() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1053,7 +1052,6 @@ mod tests {
     /// [`decision_path`].
     #[test]
     fn only_the_hosts_record_answers_a_question() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1113,7 +1111,6 @@ mod tests {
     /// (the question not quoted); a second answer allowed.
     #[test]
     fn an_answer_reaches_the_box_once_in_the_approved_words() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1162,7 +1159,6 @@ mod tests {
     #[test]
     fn two_answers_sent_at_once_one_counts_and_the_other_is_told_the_first() {
         use std::sync::{Arc, Condvar, Mutex};
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1227,7 +1223,6 @@ mod tests {
     /// refused reply below is recorded and the second answer is refused as already given.
     #[test]
     fn the_owners_own_words_answer_a_question_that_offered_options() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1279,7 +1274,6 @@ mod tests {
     /// recorded on the host's answer or not kept by `decided_over`; a late answer withheld.
     #[test]
     fn an_answer_to_a_box_that_has_moved_on_is_marked_late_and_still_delivered() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

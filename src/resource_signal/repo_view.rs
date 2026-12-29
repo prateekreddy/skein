@@ -940,7 +940,6 @@ mod tests {
     /// that box, which nobody reads (SKEIN-2151).
     #[test]
     fn the_tick_over_two_registered_repos_shows_each_box_its_own_repos_boxes() {
-        let _lock = crate::testutil::env_lock();
         let f = Fleet::new();
         let home = f.dir.join("home");
         let fleet = f.root();

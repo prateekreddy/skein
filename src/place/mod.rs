@@ -345,7 +345,6 @@ mod tests {
     /// [`crate::util::in_test`].
     #[test]
     fn a_tests_skein_may_not_change_the_machine() {
-        let _g = crate::testutil::env_lock();
         assert!(!may_change_this_machine());
         {
             let _real = seam::real_crossings();
@@ -361,7 +360,6 @@ mod tests {
     /// real fleet-scope `exec` through the substitution and reads back what the substitute printed.
     #[test]
     fn the_seam_stands_in_for_what_a_fleet_scope_command_would_have_run() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -410,7 +408,6 @@ mod tests {
     /// What would make it fail: a write answered with `:`, as a command is.
     #[test]
     fn a_write_that_does_nothing_reads_its_body_rather_than_breaking_the_pipe() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
@@ -432,7 +429,6 @@ mod tests {
     /// dropped without a word about it.
     #[test]
     fn a_command_the_test_did_not_name_fails_it_and_is_printed() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"))

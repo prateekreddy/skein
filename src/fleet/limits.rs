@@ -834,7 +834,6 @@ mod tests {
     /// alone).
     #[test]
     fn applying_the_limits_with_places_unlistable_says_so_and_writes_nothing() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -860,7 +859,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: geteuid cannot fail and touches no memory.
         assert_ne!(unsafe { libc::geteuid() }, 0, "root can write anything");
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -911,7 +909,6 @@ mod tests {
     /// the box instead of throttling it, turning a slow build into a lost turn).
     #[test]
     fn a_boxs_ceiling_protects_the_fleet_and_throttles_before_it_kills() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         save_config(&Config {
@@ -978,7 +975,6 @@ mod tests {
     /// `apply_box_limits` applying anyway; `BoxSpec::for_box` starting the box without a word.
     #[test]
     fn a_per_box_size_that_does_not_parse_is_never_passed_through() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
@@ -1033,7 +1029,6 @@ mod tests {
     /// and the box starts with no limit; or a spelling written as another size than it says.
     #[test]
     fn every_size_that_can_be_saved_is_one_the_kernel_takes() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
@@ -1092,7 +1087,6 @@ mod tests {
     /// not answered leaves every box uncapped (`nothing measured…`).
     #[test]
     fn ceilings_divide_the_memory_the_sandbox_has_not_the_next_creates_size() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -1132,7 +1126,6 @@ mod tests {
     /// sandbox "not responding" until someone cycles it.
     #[test]
     fn every_claim_on_the_sandbox_together_leaves_it_room_to_answer() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         for total in ["4g", "8g", "26g", "64g"] {
@@ -1308,7 +1301,6 @@ mod tests {
     /// containers are idle, which is the assertion below.
     #[test]
     fn containers_are_bounded_as_one_more_box_sized_claimant() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         save_config(&Config {
@@ -1369,7 +1361,6 @@ mod tests {
     /// next problem.
     #[test]
     fn the_plumbing_is_guaranteed_half_of_what_the_plan_set_aside_for_it() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         save_config(&Config {
@@ -1396,7 +1387,6 @@ mod tests {
     /// fails the second half.
     #[test]
     fn the_boxes_floors_fit_between_one_box_at_its_ceiling_and_the_fleets_throttle() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1467,7 +1457,6 @@ mod tests {
     /// the sum.
     #[test]
     fn every_box_gets_a_floor_and_the_floors_never_add_up_to_more_than_the_budget() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1830,7 +1819,6 @@ mod tests {
     /// any limit written on it along with it.
     #[test]
     fn the_launcher_is_handed_the_shared_ceilings_as_well_as_the_boxs_own() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let mut env = env_pins();
@@ -1944,7 +1932,6 @@ mod tests {
         // Unpinned it read the owner's live `~/.skein/config.json`; it only ever passed because a
         // neighbour in this process had left `$SKEIN_HOME` set. The default config is the right
         // fixture: what is compared is two lists of cgroup names, not a tuning.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let written = fleet_limits();
@@ -2290,7 +2277,6 @@ mod tests {
     /// `ceilings_command`, or filled from anything but `util::cgroup_root`.
     #[test]
     fn every_launch_names_the_pinned_cgroup_root() {
-        let _g = env_lock();
         let home = tempdir();
         let tree = tempdir();
         let mut env = env_pins();

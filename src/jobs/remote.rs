@@ -286,13 +286,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::testutil::*;
 
-    pub(crate) fn pinned() -> (EnvGuard, EnvPins, TempDir) {
-        let g = env_lock();
+    pub(crate) fn pinned() -> (EnvPins, TempDir) {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        (g, env, home)
+        (env, home)
     }
 
     pub(crate) fn places(home: &Path) -> Places {
@@ -325,7 +324,7 @@ pub(crate) mod tests {
     /// there), or `apply_results` touching a job that is no longer being sent.
     #[test]
     fn a_job_being_sent_waits_for_its_outcome_and_then_runs_here_or_is_sent() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let places = places(&home);
         file_request(&places, "demo-one", "j-1");
         file_request(&places, "demo-one", "j-2");
@@ -388,7 +387,7 @@ pub(crate) mod tests {
     /// that such a queue does not have being needed (the queue cannot be read, and nothing starts).
     #[test]
     fn a_job_an_earlier_skein_sent_is_followed_on() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let mut queue: Queue = serde_json::from_str(
             r#"{"schema": 1, "jobs": [{"id": "j-1", "box": "demo-one", "repo": "demo",
                 "class": "test", "command": "cargo test", "cwd": "/", "pid": 7,
@@ -415,7 +414,7 @@ pub(crate) mod tests {
     /// left without `sent` (a skein started since tells that machine nothing).
     #[test]
     fn a_send_that_is_not_known_to_have_arrived_is_said_and_its_stop_is_told() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let dir = results_dir(&places(&home));
         let note = dir.join("demo-one").join(format!("j-1{UNSURE}"));
         std::fs::create_dir_all(note.parent().unwrap()).unwrap();
@@ -443,7 +442,7 @@ pub(crate) mod tests {
     /// longer `sending` (nobody is told, and the job runs on there), or making it `sent` again.
     #[test]
     fn a_job_stopped_while_it_was_being_sent_is_followed_once_it_arrived() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let dir = results_dir(&places(&home));
         let mut queue = Queue::default();
         for (id, state) in [

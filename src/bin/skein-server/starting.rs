@@ -168,7 +168,6 @@ mod tests {
     /// words however long it has been, or no word that the boxes still run.
     #[test]
     fn a_step_that_takes_too_long_says_so() {
-        let _env = env_lock();
         let mut pins = env_pins();
         let home = scratch_dir("starting-slow");
         pins.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &home);

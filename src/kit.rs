@@ -356,7 +356,6 @@ mod tests {
         // test process (SKEIN-626) three frames below the thing being asserted, and the test then
         // fails for a reason that has nothing to do with the working directory. Pinned, the run
         // completes and the assertion below is the one that fires — which is how it was checked.
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
@@ -393,7 +392,6 @@ mod tests {
     /// and a test that scraped the message could pass while the message fired every time.
     #[test]
     fn a_store_is_announced_on_the_run_that_creates_it_and_not_after() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
@@ -417,7 +415,6 @@ mod tests {
 
     #[test]
     fn ensure_store_provisions_layout() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let store = crate::state::home::repos_dir(&home)
@@ -503,7 +500,6 @@ mod tests {
 
     #[test]
     fn ensure_store_scaffolds_without_clobbering_user_data() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let store = home.join("shared").join(".claude");
@@ -644,7 +640,6 @@ mod tests {
     /// up at the new one), or the refusal of two non-empty places put back (`ensure_store` errs).
     #[test]
     fn an_old_shared_home_inside_the_store_is_left_where_it_is_and_not_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -676,7 +671,6 @@ mod tests {
     #[test]
     fn a_link_at_the_shared_home_is_refused_and_not_followed() {
         use std::os::unix::fs::symlink;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -709,7 +703,6 @@ mod tests {
     #[test]
     fn a_managed_store_gets_a_repo_cache_and_a_link_there_is_refused() {
         use std::os::unix::fs::symlink;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -761,7 +754,6 @@ mod tests {
     #[test]
     fn shared_home_links_beside_the_store_and_repairs_an_old_link() {
         use std::os::unix::fs::symlink;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -818,7 +810,6 @@ mod tests {
         // `config::skein_home`, refused rather than answered in a test since SKEIN-626. Unpinned it
         // read the owner's live `~/.skein/repos.json`, and it only passed because a neighbour in
         // this process had left `$SKEIN_HOME` set (SKEIN-646).
-        let _g = env_lock();
         let skein_home = tempdir();
         env::set_var("SKEIN_HOME", &skein_home);
         let store_tmp = tempdir();
@@ -886,7 +877,6 @@ mod tests {
 
         // Same as its sibling above: `ensure_store` reads `repos.json` through the sync-gateway
         // publish, so an unpinned run reads the owner's live `~/.skein/repos.json` (SKEIN-626/646).
-        let _g = env_lock();
         let skein_home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &skein_home);
@@ -966,7 +956,6 @@ mod tests {
     fn the_box_guide_is_in_claude_md_only_when_the_hooks_module_will_not_load() {
         use std::os::unix::fs::symlink;
 
-        let _g = env_lock();
         let skein_home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &skein_home);
@@ -1086,7 +1075,6 @@ mod tests {
     /// `shared-rw/` again.
     #[test]
     fn a_shared_paths_list_left_in_a_store_puts_nothing_in_the_checkout() {
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &skein_home);
@@ -1278,7 +1266,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1328,7 +1315,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1356,7 +1342,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1401,7 +1386,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1468,7 +1452,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1577,7 +1560,6 @@ mod tests {
     /// file does not parse, and the box reads as one that never reported).
     #[test]
     fn a_branch_with_a_quote_in_its_name_leaves_the_start_report_readable() {
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1600,7 +1582,6 @@ mod tests {
     /// the index every box of the repo reads.
     #[test]
     fn a_box_local_memory_note_is_rescued_into_the_store_by_reading_it() {
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &skein_home);
@@ -1726,7 +1707,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1777,7 +1757,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit reads both files with jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1828,7 +1807,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1861,7 +1839,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -1900,7 +1877,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -2001,7 +1977,6 @@ mod tests {
             return skip("no jq here, and the kit's merge is jq");
         }
         use std::os::unix::fs::symlink;
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -2082,7 +2057,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -2184,7 +2158,6 @@ mod tests {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
-        let _lock = env_lock();
         let skein_home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
@@ -2362,7 +2335,6 @@ Managed by skein (don't edit):
     /// **What would make it fail**: any of it reached by its path.
     fn refresh_stays_inside(kept: &str, at_least: i32) {
         use crate::boxfile::swap::{tree, Swapping};
-        let _g = env_lock();
         let mut pins = env_pins();
         let mut swaps = 0;
         {
@@ -2451,7 +2423,6 @@ Managed by skein (don't edit):
     #[test]
     fn a_store_refresh_writes_only_what_differs_and_keeps_modes() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let _g = env_lock();
         let mut pins = env_pins();
         let dir = tempdir();
         pins.set("SKEIN_HOME", dir.join("home"));

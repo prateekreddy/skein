@@ -500,7 +500,7 @@ pub fn measure_asks(name: &Name) -> Vec<(String, chrono::DateTime<chrono::Utc>)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// skein's outbox pass for this module's kinds alone, as `inbox::copy_box` runs it: the copy
     /// with this judge.
@@ -540,7 +540,6 @@ mod tests {
     /// the measure ask, or recording one already ended.
     #[test]
     fn one_restart_ask_waits_and_a_measure_ask_cannot_be_withdrawn() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
@@ -621,7 +620,6 @@ mod tests {
     /// `supersedes` (no refusal, and the named ask ended or answered `superseded`).
     #[test]
     fn a_measure_ask_that_supersedes_another_is_refused_and_the_other_still_waits() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))

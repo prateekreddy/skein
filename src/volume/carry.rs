@@ -349,7 +349,7 @@ pub fn receive_repo_file(file: &str, from: &PassphraseFrom) -> Result<String, St
 mod tests {
     use super::*;
     use crate::repos::{save_repos, Move, MoveTo, Repo};
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     fn write(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -360,7 +360,6 @@ mod tests {
     /// goes, or the repo's own cache counted as its shared folder.
     #[test]
     fn the_plan_sizes_only_this_repos_parts_and_keeps_the_caches_apart() {
-        let _lock = env_lock();
         let dir = tempdir();
         let home = dir.join("home");
         let fleet = dir.join("fleet");
@@ -426,7 +425,6 @@ mod tests {
     /// is live.
     #[test]
     fn the_plan_names_the_write_access_and_copies_that_stay() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (home, fleet) = (dir.join("home"), dir.join("fleet"));
         let mut env = env_pins();
@@ -492,7 +490,6 @@ mod tests {
     /// one no move names, or removing the file of a move still under way.
     #[test]
     fn the_moves_folder_keeps_a_file_only_while_its_move_is_under_way() {
-        let _lock = env_lock();
         let dir = tempdir();
         let home = dir.join("home");
         fs::create_dir_all(dir.join("fleet")).unwrap();
@@ -564,7 +561,6 @@ mod tests {
     /// Broken by: a repo already moving, archived, or moved here offered a second move.
     #[test]
     fn a_repo_not_running_here_is_not_planned() {
-        let _lock = env_lock();
         let dir = tempdir();
         let home = dir.join("home");
         fs::create_dir_all(&home).unwrap();

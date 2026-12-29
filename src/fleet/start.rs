@@ -1920,7 +1920,6 @@ mod tests {
     /// about.
     #[test]
     fn a_box_with_no_identity_and_no_committer_is_noted_once() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1949,7 +1948,6 @@ mod tests {
     /// write, which leaves this one unread and the uncapped box silent.
     #[test]
     fn a_start_hands_an_uncapped_boxs_warning_back_and_nothing_for_a_capped_one() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut pins = env_pins();
@@ -1977,7 +1975,6 @@ mod tests {
     /// empty, which a board would show as a known ceiling.
     #[test]
     fn the_ceiling_a_start_records_is_the_one_the_launcher_left_in_host_state() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut pins = env_pins();
@@ -2082,7 +2079,6 @@ mod tests {
     /// waved through.
     #[test]
     fn a_box_is_restarted_but_never_repurposed() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
 
@@ -2141,7 +2137,6 @@ mod tests {
     /// it.
     #[test]
     fn a_box_that_was_never_created_says_so_instead_of_looping() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         std::fs::write(
@@ -2187,7 +2182,6 @@ mod tests {
     /// Reported as: the box will not create, and the message is about a box that does not exist.
     #[test]
     fn the_reason_a_box_never_started_survives_the_terminal_that_was_told_it() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
 
@@ -2222,7 +2216,6 @@ mod tests {
     /// gone, by its pid alone or without the boot, or a second start writing over the first's.
     #[test]
     fn a_start_is_in_progress_while_it_runs_and_not_after() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -2288,7 +2281,6 @@ mod tests {
     /// left as it was.
     #[test]
     fn a_start_that_panics_leaves_its_box_on_the_board_as_stopped() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -2330,7 +2322,6 @@ mod tests {
     /// What would make it fail: the reason on record believed whatever was started after it.
     #[test]
     fn a_start_killed_after_a_failed_one_is_not_told_as_that_failure() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -2365,7 +2356,6 @@ mod tests {
     /// was; removing a running start's record (SKEIN-1627).
     #[test]
     fn a_start_names_its_step_and_a_failure_keeps_the_step_it_stopped_at() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
@@ -2447,7 +2437,6 @@ mod tests {
     /// directories that do not exist cannot, even if the restore were somehow skipped.
     #[test]
     fn a_recorded_start_failure_keeps_the_clause_that_says_what_to_do() {
-        let _g = env_lock();
         let home = tempdir();
         let path = std::env::var("PATH").unwrap_or_default();
         let mut pins = env_pins();
@@ -2503,7 +2492,6 @@ mod tests {
     #[test]
     fn a_base_branch_is_read_from_the_mirror_only_after_its_refresh_lands() {
         use std::fs;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
@@ -2573,7 +2561,6 @@ mod tests {
             FETCHED.store(true, Ordering::SeqCst);
             Ok(())
         }
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -2656,7 +2643,6 @@ mod tests {
             }
             Ok(())
         }
-        let _g = env_lock();
         let _warden = no_warden();
         let dir = tempdir();
         let fleet = tempdir();
@@ -2733,7 +2719,6 @@ mod tests {
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). The two box
         // paths below are derived from it rather than spelled `/boxes/web-main`, so the fixture
         // stays one place; which socket a client is pointed at is the subject, not where it is.
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
         // The stop names docker too, and docker is not what this asserts (SKEIN-1408).
@@ -2786,7 +2771,6 @@ mod tests {
             crate::testutil::skip("root may connect to any socket");
             return;
         }
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         let root = dir.join("fleet");
@@ -2821,7 +2805,6 @@ mod tests {
     /// happened.
     #[test]
     fn the_advice_after_a_failed_provisioning_matches_what_happened() {
-        let _g = env_lock();
         let (home, fleet) = (tempdir(), tempdir());
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
@@ -2877,7 +2860,6 @@ mod tests {
     fn a_new_session_does_not_inherit_the_previous_ones_turn_state() {
         use crate::reports::{box_reports_dir, report, ENGINE, LAUNCH, SESSION, SUBAGENTS, TURN};
         use std::fs;
-        let _g = env_lock();
         let tmp = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", tmp.join("home"));
@@ -2933,11 +2915,7 @@ mod tests {
     // launcher whole, and the launcher does its own refusing from there.
     #[test]
     fn starting_a_box_hands_the_launcher_quoted_arguments() {
-        // Takes the env lock and pins its own SKEIN_HOME: `session_script` reads the box's cgroup
-        // limits out of the config, so without this it can be handed another test's home mid-run
-        // and fail on an assertion about a string it never built. Latent for a long time; it only
-        // started firing once there were more env-setting tests to race with.
-        let _g = env_lock();
+        // Pins its own SKEIN_HOME: `session_script` reads the box's cgroup limits out of the config.
         let home = tempdir();
         let fixture = tempdir();
         let root = fixture.to_str().unwrap();
@@ -3006,7 +2984,6 @@ mod tests {
     /// `repo_for_box(name).is_none()` here, `mount_manifest`'s opening `if` there.
     #[test]
     fn what_a_panel_is_told_about_a_cover_is_what_the_launcher_will_do() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3285,7 +3262,6 @@ mod tests {
     /// "absent" (SKEIN-787 narrowed it from an `Option` that never held `Some(false)`).
     #[test]
     fn a_repair_that_cannot_ask_sbx_asks_where_it_is_running_instead() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
 
@@ -3324,7 +3300,6 @@ mod tests {
     /// bwrap.
     #[test]
     fn a_box_is_handed_the_scratch_path_rather_than_left_to_derive_one() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let mut env = env_pins();
@@ -3371,7 +3346,6 @@ mod tests {
     /// says `rust`, when the owner said no kind at all).
     #[test]
     fn a_box_start_carries_its_kinds_and_the_owners_choice_replaces_detection() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -3440,7 +3414,6 @@ mod tests {
     /// `tests/fleet_launch/start.rs::start_box_leaves_a_box_that_is_actually_usable`.
     #[test]
     fn a_box_start_carries_the_fleets_telemetry_plugin_setting_and_it_is_off_unless_switched_on() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -3489,7 +3462,6 @@ mod tests {
     /// "do not `sbx rm`" beside the message, or not delegating to [`fleet_lifecycle_refusal`].
     #[test]
     fn the_store_mount_refusal_points_at_the_host_rather_than_at_a_resize_that_refuses() {
-        let _g = env_lock();
         let _warden = no_warden();
         let dir = tempdir();
         let fleet = tempdir();
@@ -3604,7 +3576,6 @@ mod tests {
     /// step named until the stall was over, and this failed.
     #[test]
     fn a_stalled_provisioning_step_is_named_on_the_row_while_it_stalls() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut pins = env_pins();
@@ -3670,7 +3641,6 @@ mod tests {
     /// [`Place::exec_steps`] going (the same sabotage as the provisioning test above fails this).
     #[test]
     fn a_stalled_fleet_step_is_named_on_the_row_while_it_stalls() {
-        let _g = env_lock();
         let _warden = no_warden();
         let dir = tempdir();
         let fleet = tempdir();
@@ -3738,7 +3708,6 @@ mod tests {
     /// it after the launch.
     #[test]
     fn a_box_made_after_a_repo_wide_rule_starts_with_it_in_its_owner_record() {
-        let _g = env_lock();
         let _warden = no_warden();
         let dir = tempdir();
         let fleet = tempdir();
@@ -3883,7 +3852,6 @@ mod tests {
     /// reason (the second half).
     #[test]
     fn an_absent_box_is_never_also_said_to_be_running() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -3925,7 +3893,6 @@ mod tests {
     /// guard refuses.
     #[test]
     fn opening_a_preanchor_box_with_no_checkout_starts_it() {
-        let _g = env_lock();
         let _warden = no_warden();
         let dir = tempdir();
         let fleet = tempdir();

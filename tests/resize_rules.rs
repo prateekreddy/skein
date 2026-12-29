@@ -17,7 +17,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch};
+use common::{env_pins, Scratch};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -69,7 +69,6 @@ fn logging_warden(log: PathBuf) -> u16 {
 /// carries it; or the command asking the warden for anything at all.
 #[test]
 fn the_cli_resize_refuses_with_the_host_lines_and_asks_the_warden_nothing() {
-    let _env = env_lock();
     let root = Scratch::boxes("skein-resize-cli");
     let log = root.join("warden.log");
     let warden = format!("127.0.0.1:{}", logging_warden(log.clone()));

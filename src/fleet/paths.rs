@@ -157,7 +157,6 @@ pub fn remove_dead_agent_token() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::*;
 
     /// **The dead agent token is removed from the top of `.skein` once, and nothing else is
     /// touched** (SKEIN-2014): the token under `private/`, a file beside it, and the target of a
@@ -166,7 +165,6 @@ mod tests {
     /// gone).
     #[test]
     fn the_dead_agent_token_is_removed_once_and_nothing_beside_it_is() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -215,7 +213,6 @@ mod tests {
         // now that `util::fleet_root` refuses an unset root instead of answering `/boxes`: the
         // window a setter leaves when it removes the variable used to be harmless and is now a
         // panic. A reader has to take the lock too (SKEIN-690).
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let root = docker_data_root();
@@ -238,7 +235,6 @@ mod tests {
     fn a_resize_copies_the_whole_box_to_a_place_the_rebuild_cannot_reach() {
         // `box_state` reads $SKEIN_HOME, which is process-global: without the lock this races any
         // other test that points it somewhere, and fails for a reason having nothing to do with resize.
-        let _g = env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
@@ -305,7 +301,6 @@ mod tests {
     /// test may not pin the live fleet root (SKEIN-676).
     #[test]
     fn every_secret_skein_keeps_in_the_sandbox_is_under_one_covered_directory() {
-        let _g = crate::testutil::env_lock();
         let fixture = crate::testutil::tempdir();
         let root = fixture.to_str().unwrap();
         let mut env = crate::testutil::env_pins();
@@ -339,14 +334,7 @@ mod tests {
     // $HOME over the sandbox's, so anything skein must read from OUTSIDE the box — the tmux socket
     // and the anchor pid — has to live somewhere neither bind covers.
     ///
-    /// **Under `env_lock`, because every path here is read out of `$SKEIN_FLEET_ROOT`.** Half a
-    /// dozen tests in this file and one in `sandbox` set that variable around a fixture root, and
-    /// they take the lock; this one only READ it and did not, so it saw whichever fixture root was
-    /// current and failed with `/tmp/skein-test-…/boxes/web-main escaped the layout` — about one
-    /// run in three, on a machine with enough cores to overlap them. A reader has to take the lock
-    /// too: a lock only one side holds is not one.
-    ///
-    /// **And it splits the question in two, because a test may not pin the live fleet root**
+    /// **It splits the question in two, because a test may not pin the live fleet root**
     /// (SKEIN-676). It once pinned `$SKEIN_FLEET_ROOT` at `/boxes` and trusted a comment that
     /// nothing here opens a path; `util::fleet_root` now refuses that. Every path below is the root
     /// plus a suffix, so the shipped layout avoids the binds when (1) each path is its root plus
@@ -356,7 +344,6 @@ mod tests {
     /// `/tmp` fails (2).
     #[test]
     fn a_boxs_paths_avoid_everything_its_namespace_binds_over() {
-        let _g = crate::testutil::env_lock();
         let fixture = crate::testutil::tempdir();
         let root = fixture.to_str().unwrap();
         let mut env = crate::testutil::env_pins();
@@ -414,7 +401,6 @@ mod tests {
     /// narrow refspec, `git fetch` brings nothing, and the second one goes.
     #[test]
     fn a_box_clones_one_branch_and_can_still_fetch_the_rest() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
 

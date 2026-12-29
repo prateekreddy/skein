@@ -374,7 +374,6 @@ mod tests {
     /// What would make it fail: any of the four written for sbx alone.
     #[test]
     fn health_gives_an_incus_or_vm_fleet_no_sbx_command() {
-        let _env = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         for way in ["incus", "vm", "sbx"] {
             let marks = crate::testutil::tempdir();
@@ -455,7 +454,6 @@ mod tests {
     /// What would make it fail: one line for both, or the policy's command gone from this one.
     #[test]
     fn a_github_that_did_not_answer_is_not_said_to_be_blocked() {
-        let _env = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         let marks = crate::testutil::tempdir();
         crate::testutil::mark_way(&marks, "sbx");
@@ -572,7 +570,6 @@ mod tests {
     #[test]
     fn only_an_accepted_garbage_credential_reads_as_injection() {
         // The way the fleet runs is read from the machine, and the recipe is that way's.
-        let _env = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         let marks = crate::testutil::tempdir();
         crate::testutil::mark_way(&marks, "sbx");
@@ -759,7 +756,7 @@ mod tests {
     ///
     /// **No timer, on purpose (SKEIN-1024).** A deadline counted from when the responder thread
     /// starts races the probe it protects, because the probe can be slow to even *begin* — a `curl`
-    /// slow to fork under load, a wait on `env_lock` — for reasons unrelated to whether the
+    /// slow to fork under load — for reasons unrelated to whether the
     /// responder is listening: the timer fires first, the responder accepts the timer's empty
     /// connection, and the real probe is refused. A timer on a detached thread is worse, since
     /// `drop` does not stop a thread: it fires after the test is over, when the ephemeral port can

@@ -36,7 +36,7 @@ pub fn launch_command_as(name: &str, branch: &str, agent: Option<&str>) -> Strin
 ///
 /// A box belongs to a **registered repo** — that is the only shape there is. It used to be possible to
 /// create one outside repos.json, from a `sandboxes.json` and a handful of environment variables
-/// (retired since, and held unread by `tools/env-lock-check.py`'s rule four), and that path created
+/// (retired since, and held unread by `tools/retired-env-check.py`), and that path created
 /// the box as its own microVM: `sbx create --clone …`. Both went together, because a box
 /// in the shared sandbox is built by a sequence of steps that needs a repo to clone from and a store to
 /// mount, and the env-var mode supplied neither in a form skein could resolve per box.
@@ -1629,7 +1629,6 @@ mod tests {
     /// record (its connection cannot be removed), or forgetting a token it did not queue.
     #[test]
     fn at_start_only_a_departed_boxs_tracker_token_is_queued() {
-        let _g = env_lock();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1677,7 +1676,6 @@ mod tests {
 
     #[test]
     fn repo_launch_command_uses_skein_kit_and_persistent_session() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         // This is the sandbox-per-box path, which is now the opt-in one.
@@ -1711,7 +1709,7 @@ mod tests {
     }
 
     // A box belongs to a registered repo, and there is no other way to make one. The env-var mode
-    // (a `sandboxes.json` and the variables `tools/env-lock-check.py` now holds unread) built a box
+    // (a `sandboxes.json` and the variables `tools/retired-env-check.py` holds unread) built a box
     // as its own microVM via `sbx create`; both went at once, because a box in the shared sandbox is
     // assembled from a repo to clone and a store to mount, and that mode supplied neither per box.
     //
@@ -1719,7 +1717,6 @@ mod tests {
     // an unregistered name has to explain itself there rather than fail somewhere in sbx.
     #[test]
     fn a_box_outside_a_registered_repo_is_refused_with_the_fix_in_the_message() {
-        let _g = env_lock();
         env::set_var("SKEIN_HOME", tempdir());
         env::remove_var("SKEIN_LAUNCH_CMD");
         let cmd = launch_command_as("nobody-x", "x", None);
@@ -1759,7 +1756,6 @@ mod tests {
     // remaining job of this test is that the launcher skein hands to `sh -c` is actually runnable.
     #[test]
     fn a_box_is_brought_up_by_skein_rather_than_by_sbx_create() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         env::remove_var("SKEIN_LAUNCH_CMD");
@@ -1806,7 +1802,6 @@ mod tests {
     /// with `--continue` (the second assertion).
     #[test]
     fn a_first_attach_starts_fresh_whatever_the_launch_spec_names() {
-        let _g = env_lock();
         // The agent's command names skein's plugin under the fleet root (SKEIN-1056).
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
@@ -1904,7 +1899,6 @@ mod tests {
     /// has no `ps --format` line, and the real containers are listed on stderr again).
     #[test]
     fn stopping_a_box_reaches_the_processes_that_left_its_tmux_tree() {
-        let _g = env_lock();
         let mut pins = crate::testutil::env_pins();
         let dir = tempdir();
         let _docker = recording_docker(&dir, &mut pins);
@@ -1968,7 +1962,6 @@ mod tests {
     /// goes and the stop answers success); the link followed.
     #[test]
     fn a_stop_keeps_a_socket_that_still_answers_and_says_so() {
-        let _g = env_lock();
         let mut pins = crate::testutil::env_pins();
         let dir = tempdir();
         let _docker = recording_docker(&dir, &mut pins);
@@ -2041,7 +2034,6 @@ mod tests {
     /// leaves the box on the board.
     #[test]
     fn destroying_a_box_ends_it_and_survives_a_cgroup_that_will_not_go() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         let _docker = recording_docker(&dir, &mut pins);
@@ -2093,7 +2085,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: geteuid cannot fail and touches no memory.
         assert_ne!(unsafe { libc::geteuid() }, 0, "root can remove anything");
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let home = tempdir();
         let fleet = tempdir();
@@ -2150,7 +2141,6 @@ mod tests {
     /// that was run: `box` and `job-j-1` are still there).
     #[test]
     fn destroying_a_box_removes_its_leaf_and_job_cgroups() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         let _docker = recording_docker(&dir, &mut pins);
@@ -2214,7 +2204,6 @@ mod tests {
     fn a_destroyed_boxs_record_is_kept_in_its_repo_and_its_files_go() {
         use crate::reports::*;
         use crate::state::runs;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -2346,7 +2335,6 @@ mod tests {
     /// and then to a start the archive forbids).
     #[test]
     fn restarting_a_box_of_an_archived_repo_is_refused_before_anything_is_stopped() {
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -2381,7 +2369,6 @@ mod tests {
     /// asking it for every box (the one on disk is refused with the switch's sentence).
     #[test]
     fn starting_a_new_box_is_refused_while_holds_is_off_and_an_existing_one_is_not() {
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -2410,7 +2397,6 @@ mod tests {
     /// to the fleet step, whose commands are what `seen` holds).
     #[test]
     fn starting_a_box_of_an_archived_repo_is_refused_before_the_fleet_is_touched() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let dir = tempdir();
         let fleet = tempdir();
@@ -2450,7 +2436,6 @@ mod tests {
     /// script is then the argv `seen` holds, and the person is left with a stopped box).
     #[test]
     fn a_restart_that_could_not_start_the_box_again_does_not_stop_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -2482,7 +2467,6 @@ mod tests {
     /// What would make this fail: returning `start_box`'s error bare.
     #[test]
     fn a_restart_whose_start_failed_says_the_box_was_stopped() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let dir = tempdir();
         let fleet = tempdir();
@@ -2738,7 +2722,6 @@ mod tests {
     /// or `ensure_box_session_telling` not taking it.
     #[test]
     fn a_terminal_opened_during_a_restart_waits_for_it_and_the_box_starts_once() {
-        let _g = env_lock();
         let (stopped, on_stop) = std::sync::mpsc::channel::<()>();
         let stopped = std::sync::Mutex::new(stopped);
         let fleet = one_box(true, move || {
@@ -2780,7 +2763,6 @@ mod tests {
     /// to install packages.
     #[test]
     fn a_terminal_is_told_what_its_relaunch_did() {
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         let left = crate::state::boxes::limits_state(&fleet._home, "thing-x");
         fs::create_dir_all(left.parent().unwrap()).unwrap();
@@ -2813,7 +2795,6 @@ mod tests {
     /// dropping why its agent is not.
     #[test]
     fn a_restart_whose_agent_did_not_reopen_is_still_a_restart() {
-        let _g = env_lock();
         let fleet = one_box(true, || {});
         fleet
             .agentless
@@ -2836,7 +2817,6 @@ mod tests {
     #[test]
     fn a_box_whose_repo_is_archived_while_it_starts_does_not_come_up() {
         use crate::fleet::steps::in_place::with_one_first;
-        let _g = env_lock();
         let archived = |why: String| assert!(why.contains("thing, which is archived"), "{why}");
 
         let fleet = one_box(false, || {});
@@ -2918,7 +2898,6 @@ mod tests {
     /// nothing can start.
     #[test]
     fn a_stop_ends_a_start_at_any_step_and_leaves_a_stopped_box() {
-        let _g = env_lock();
         for (step, words, made) in [
             ("the clone", "remote.origin.fetch", false),
             ("the launch", " --launch ", false),
@@ -2959,7 +2938,6 @@ mod tests {
     /// What would make it fail: ending every command of the start, or the stop waiting for this one.
     #[test]
     fn a_stop_leaves_what_the_start_shares_with_others_to_finish() {
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         fleet.not_made_yet();
         let go = fleet._home.join("go");
@@ -2991,7 +2969,6 @@ mod tests {
         use crate::fleet::steps::in_place::with_one_more;
         static STOP: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), String>>>> =
             std::sync::Mutex::new(None);
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         let last = crate::fleet::StartStep {
             key: "made-up",
@@ -3033,7 +3010,6 @@ mod tests {
             ("skein start", |name| bring_box_up(name, None).map(drop)),
             ("a restart", |name| restart_box(name, None, BY).map(drop)),
         ];
-        let _g = env_lock();
         for (case, asked) in starts {
             let (stopping, on_stop) = std::sync::mpsc::channel::<()>();
             let stopping = std::sync::Mutex::new(stopping);
@@ -3065,7 +3041,6 @@ mod tests {
     #[test]
     fn a_create_that_did_not_finish_is_deleted_whole_and_its_name_made_again() {
         const CLONE: &str = "remote.origin.fetch";
-        let _g = env_lock();
         for left in ["nothing", "empty", "cut off", "checkout", "stopped"] {
             let fleet = one_box(false, || {});
             fleet.not_made_yet();
@@ -3168,7 +3143,6 @@ mod tests {
     /// What would make it fail: a delete taking whatever is under the box's name.
     #[test]
     fn a_folder_skein_did_not_make_is_left_by_a_delete() {
-        let _g = env_lock();
         for case in ["there before", "put there since"] {
             let ended = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let count = ended.clone();
@@ -3221,7 +3195,6 @@ mod tests {
     /// A stop of a name that has no box says so, and leaves nothing under that name.
     #[test]
     fn a_stop_of_a_name_with_no_box_is_refused_and_keeps_nothing() {
-        let _g = env_lock();
         let fleet = one_box(true, || {});
         let name = crate::util::Name::new("thing-never").unwrap();
         stop_box_or_its_start(&name, BY).expect_err("there is no such box");
@@ -3248,7 +3221,6 @@ mod tests {
                 false => Err(format!("{:?} {:?}", done.started, done.warnings)),
             }
         };
-        let _g = env_lock();
         for (case, asked) in [("skein start", start), ("a moved repo", arrival)] {
             let fleet = one_box(false, || {});
             if case == "a moved repo" {
@@ -3342,7 +3314,6 @@ mod tests {
             not_for: &[],
             run,
         };
-        let _g = env_lock();
         let mut wrong = Vec::new();
         for (way, start) in ways {
             let fleet = one_box(false, || {});
@@ -3408,7 +3379,6 @@ mod tests {
                 restart_box_and_reopen(name, crate::reports::StopReason::Restart).map(drop)
             }),
         ];
-        let _g = env_lock();
         for (case, asked) in starts {
             let (torn, on_teardown) = std::sync::mpsc::channel::<()>();
             let (asking, on_asking) = std::sync::mpsc::channel::<()>();
@@ -3469,7 +3439,6 @@ mod tests {
     /// delete that waited for another one failing over a box that is gone.
     #[test]
     fn a_delete_waits_a_moment_and_is_refused_by_a_start_that_goes_on() {
-        let _g = env_lock();
         let torn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tearing = torn.clone();
         let fleet = one_box(true, move || {
@@ -3558,7 +3527,6 @@ mod tests {
         const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
         let whole: Restart = |name| restart_box(name, None, WHY).map(drop);
         let reopened: Restart = |name| restart_box_and_reopen(name, WHY).map(drop);
-        let _g = env_lock();
         for restart in [whole, reopened] {
             let fleet = one_box(true, || {
                 let root = Path::new(&crate::util::fleet_root()).join("thing-x");
@@ -3593,7 +3561,6 @@ mod tests {
     /// (its launcher and spec go empty, and a current box reads as out of date).
     #[test]
     fn a_start_of_a_running_box_keeps_what_its_record_says_it_was_started_with() {
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         fleet.start().expect("the start that brings the box up");
         let made = shared_record("thing-x").expect("a started box has a record");
@@ -3625,7 +3592,6 @@ mod tests {
     /// start succeeds).
     #[test]
     fn a_start_that_finds_its_box_up_on_the_current_launcher_succeeds_and_on_an_older_one_fails() {
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         fleet.start().expect("the start that brings the box up");
         let made = shared_record("thing-x").expect("a started box has a record");
@@ -3677,7 +3643,6 @@ mod tests {
     #[test]
     fn a_restart_that_could_not_stop_the_box_fails_while_the_same_session_runs() {
         use std::sync::atomic::Ordering;
-        let _g = env_lock();
         let another = std::sync::Arc::new(std::sync::Mutex::new(None::<PlaceRecord>));
         let starts = another.clone();
         let fleet = one_box(false, move || {
@@ -3747,7 +3712,6 @@ mod tests {
     #[test]
     fn a_restart_that_cannot_start_the_box_again_leaves_it_running() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let _g = env_lock();
         for up in [true, false] {
             let stops = std::sync::Arc::new(AtomicUsize::new(0));
             let counted = stops.clone();
@@ -3816,7 +3780,6 @@ mod tests {
             assert_eq!(fleet.launched_by.lock().unwrap().len(), 4);
             RAN.lock().unwrap().clone()
         };
-        let _g = env_lock();
         assert_eq!(
             with_one_more(made_up(&[]), start_each),
             [Kind::Asked, Kind::Restart, Kind::Reopened, Kind::Visiting]
@@ -3841,7 +3804,6 @@ mod tests {
         use std::sync::atomic::Ordering;
         const WHY: crate::reports::StopReason = crate::reports::StopReason::Restart;
         const TOKEN: &str = "skein-test-pat-write";
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         let home = &fleet._home;
         // A box of a repo of this machine alone, given an identity and write access to `a/one`.
@@ -3926,7 +3888,6 @@ mod tests {
     /// What would make it fail: the credentials step left out for a relaunch.
     #[test]
     fn a_box_opened_again_has_the_rules_set_since_it_was_last_started() {
-        let _g = env_lock();
         let fleet = one_box(false, || {});
         fleet.start().expect("a start");
         stop_box(&fleet.name, crate::reports::StopReason::Restart).expect("a stop");
@@ -3950,7 +3911,6 @@ mod tests {
 
     #[test]
     fn stop_box_runs_command_without_delisting() {
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
@@ -4023,7 +3983,6 @@ mod tests {
         use crate::reports::StopReason;
         use crate::signals::{launch_line, LaunchEvent, Reports, StatusFrom};
         let agent_launch = |name: &str| Reports::read(name).launch;
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -4084,7 +4043,6 @@ mod tests {
     /// other surface, which says WHICH of the two reasons applies rather than "stop failed".
     #[test]
     fn stopping_or_destroying_an_unplaced_box_refuses_instead_of_running_sbx() {
-        let _g = env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -4142,7 +4100,6 @@ mod tests {
     /// whose failed start left something said to hold nothing.
     #[test]
     fn what_a_destroy_would_lose_is_read_for_a_stopped_box_from_its_checkout() {
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -4282,7 +4239,6 @@ mod tests {
 
     #[test]
     fn destroy_box_runs_teardown_then_delists() {
-        let _g = env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -4359,7 +4315,6 @@ mod tests {
     /// What would make it fail: `file_last_run` moved back after `fleet::forget_departed_box`.
     #[test]
     fn a_destroyed_box_is_delisted_from_the_repo_it_was_made_in() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let home = tempdir();
         let fleet = tempdir();
@@ -4433,7 +4388,6 @@ mod tests {
     /// a box that had never been privileged at all.
     #[test]
     fn a_box_created_with_a_destroyed_boxs_name_inherits_none_of_its_decisions() {
-        let _g = env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -4533,7 +4487,6 @@ mod tests {
     /// What would make it fail: `destroy_box_inner` handing on what `file_last_run` could not keep.
     #[test]
     fn a_box_no_repo_keeps_a_record_for_is_destroyed_all_the_same() {
-        let _g = env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -4576,7 +4529,6 @@ mod tests {
     // this answers it by being the thing that accepts.
     #[test]
     fn a_shared_boxs_lifecycle_never_names_a_sandbox_after_the_box() {
-        let _g = env_lock();
         let dir = tempdir();
         env::set_var("SKEIN_HOME", &dir);
         let root = crate::testutil::fleet_root_beside(&dir);
@@ -4637,7 +4589,6 @@ mod tests {
 
     #[test]
     fn a_shared_box_is_attached_through_its_namespace_and_its_own_tmux_server() {
-        let _g = env_lock();
         // The agent's command names skein's plugin under the fleet root (SKEIN-1056).
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
@@ -4722,7 +4673,6 @@ mod tests {
 
     #[test]
     fn shell_and_attach_argv_differ() {
-        let _g = env_lock();
         // The agent's command names skein's plugin under the fleet root (SKEIN-1056).
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
@@ -4859,7 +4809,6 @@ mod tests {
 
     #[test]
     fn box_write_argv_creates_the_dir_and_avoids_a_pty() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
 
@@ -4937,7 +4886,6 @@ mod tests {
     /// `catch_unwind` then comes back `Ok` — having run the real command.
     #[test]
     fn restarting_a_box_goes_through_the_seam() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let root = home.join("fleet");
@@ -5010,7 +4958,6 @@ mod tests {
     /// fails the `--continue` one; and ordering the kill after the create fails the order check.
     #[test]
     fn reopening_an_agent_session_kills_it_then_resumes_it_without_a_prompt() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let root = home.join("fleet");
@@ -5112,7 +5059,6 @@ mod tests {
                 self.run(&["kill-server"]);
             }
         }
-        let _g = env_lock();
         let home = tempdir();
         let root = home.join("fleet");
         let mut env = crate::testutil::no_warden();
@@ -5180,8 +5126,6 @@ mod tests {
     /// because arranging one means a server with no sibling binary and no `skein` on `$PATH`.
     #[test]
     fn a_launch_that_never_reached_skein_names_the_program_and_where_the_shell_looked() {
-        let _env = env_lock();
-
         let bare = never_ran("web-main", 127, SkeinCli::OnPath)
             .expect("a 127 from the launcher is a launch that never ran");
         assert!(
@@ -5241,7 +5185,6 @@ mod tests {
     /// would replace the answer with a summary of it.
     #[test]
     fn a_launch_that_never_ran_is_recorded_and_leaves_skeins_own_reason_alone() {
-        let _env = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
 
@@ -5285,7 +5228,6 @@ mod tests {
     /// the shell: it then says the CLI is missing at once, exits 1, and no session is created.
     #[test]
     fn an_agent_cli_missing_for_a_few_seconds_is_waited_for_and_the_agent_starts() {
-        let _g = env_lock();
         let dir = tempdir();
         env::set_var("SKEIN_HOME", &*dir);
         let root = dir.join("fleet");
@@ -5382,7 +5324,6 @@ mod tests {
     /// the machine (SKEIN-1710).
     #[test]
     fn an_agent_that_exits_is_recorded_by_the_shell_that_ran_it() {
-        let _g = env_lock();
         let dir = tempdir();
         // Where `box_shell` points the script's world: its fleet root and its checkout.
         let fleet = dir.join(".box-script/fleet");
@@ -5551,7 +5492,6 @@ mod tests {
     /// `missing` case dropped from `box-launch.sh`.
     #[test]
     fn an_agent_cli_never_found_is_recorded_by_the_attach_shell() {
-        let _g = env_lock();
         let dir = tempdir();
         let fleet = dir.join(".box-script/fleet");
         let project = dir.join(".box-script/project");
@@ -5700,7 +5640,6 @@ mod tests {
                 "no jq or sha256sum for the prompt hook to read a prompt with",
             );
         }
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &*dir);
@@ -5803,7 +5742,6 @@ mod tests {
     /// characters or without what quoting adds.
     #[test]
     fn the_longest_first_task_is_not_too_long_for_tmux() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &*dir);
@@ -5877,7 +5815,6 @@ mod tests {
     /// each once was.
     #[test]
     fn a_refused_box_name_or_runtime_names_the_next_step() {
-        let _g = env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -5916,7 +5853,6 @@ mod tests {
                 "no jq or sha256sum for the prompt hook to read a prompt with",
             );
         }
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &*dir);

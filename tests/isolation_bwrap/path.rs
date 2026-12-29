@@ -62,7 +62,6 @@ fn a_planted_binary_is_not_what_a_fleet_scope_script_runs() {
     // The lock stays for `$SKEIN_HOME`, which is process-global and read on every call: `exec_argv`
     // asks the config which sandbox this process stands in, and `config::skein_home` refuses an
     // unpinned test rather than answering with the real one (SKEIN-626).
-    let _env = common::env_lock();
     let mut pins = common::env_pins();
     pins.set("SKEIN_HOME", dir.join("skein-home"));
     pins.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
@@ -165,7 +164,6 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
         format!("#!/bin/sh\nprintf planted > {}\nexit 0\n", marker.display()),
     );
 
-    let _env = common::env_lock();
     let skein_home = dir.join("skein-home");
     fs::create_dir_all(skein_home.join("places")).unwrap();
     let mut pins = common::env_pins();

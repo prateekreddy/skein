@@ -816,7 +816,6 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 
     #[test]
     fn a_running_warden_answers_on_loopback_with_what_the_host_has() {
-        let _env = crate::env_lock();
         let dir = scratch("live");
         let listeners = bind(0).expect("bind");
         // Loopback is first and is the one this test speaks to. What every listener must NOT be is
@@ -1117,7 +1116,6 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
     fn a_tunnel_is_approved_once_kept_and_asked_again_when_it_is_not() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
-        let _env = crate::env_lock();
         let dir = scratch("tunnel");
         std::fs::create_dir_all(&dir).unwrap();
         {
@@ -1237,7 +1235,6 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
     fn untunnel_ends_the_ssh_of_the_tunnel_it_names_after_the_person_approves() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
-        let _env = crate::env_lock();
         let dir = scratch("untunnel");
         std::fs::create_dir_all(&dir).unwrap();
         {
@@ -1393,7 +1390,6 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
     /// the one this warden reads; the listing's step missing from `/v1/fleet`'s error.
     #[test]
     fn the_wardens_refusals_each_say_what_to_do_next() {
-        let _env = crate::env_lock();
         let dir = scratch("next-step");
         let warden = warden(&dir);
 

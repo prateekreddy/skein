@@ -443,7 +443,6 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

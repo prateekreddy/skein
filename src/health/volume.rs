@@ -247,7 +247,6 @@ mod tests {
     /// lines the parser reads differently, or a malformed pin falling back to the machine's disk.
     #[test]
     fn a_pinned_disk_is_what_the_disk_readings_answer_with() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

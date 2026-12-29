@@ -269,7 +269,6 @@ mod tests {
     /// saved, answered 200, and a start would have to set it aside).
     #[test]
     fn a_per_box_memory_size_that_does_not_parse_is_refused_and_nothing_is_saved() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("1942");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -299,7 +298,6 @@ mod tests {
     /// What would make it fail: `set_settings` keeping what `box_limits` does not hand the kernel.
     #[test]
     fn a_throttle_above_the_cap_is_stored_as_the_cap() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("2170-throttle");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -321,7 +319,6 @@ mod tests {
     /// What would make it fail: the save run on the runtime's own thread.
     #[test]
     fn a_save_waiting_for_the_lock_holds_up_nothing_else() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("2170-lock");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -356,7 +353,6 @@ mod tests {
     /// or the wrong kind left to the parse of the whole (a 500 that names no setting).
     #[test]
     fn a_setting_skein_does_not_have_or_of_the_wrong_kind_is_refused_by_name() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("2142");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -414,7 +410,6 @@ mod tests {
     /// answered 200), or asking it of what is stored as well as of what is sent.
     #[test]
     fn a_fleet_wide_size_that_does_not_parse_is_refused_and_nothing_is_saved() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("2077");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -470,7 +465,6 @@ mod tests {
     /// and answered 200); the refusal returned as a 500, or written before it is judged.
     #[test]
     fn browser_store_limits_that_do_not_fit_are_refused_and_nothing_is_saved() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("1357");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -517,7 +511,6 @@ mod tests {
     /// while the file says `skein-fleet`.
     #[test]
     fn a_blank_fleet_name_is_answered_with_the_name_that_was_stored() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("779");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
@@ -541,7 +534,6 @@ mod tests {
     /// something other than a 409 with the repos, or refusing with none held.
     #[test]
     fn holds_off_is_refused_while_a_repo_is_held_and_saved_once_none_is() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("1739");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -604,7 +596,6 @@ mod tests {
     /// save that resets the fields it was not sent.
     #[test]
     fn the_telemetry_plugin_is_turned_on_and_off_through_the_settings_route() {
-        let _env = super::env_lock();
         let home = super::scratch_dir("1784");
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);

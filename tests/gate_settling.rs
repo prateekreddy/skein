@@ -21,7 +21,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, EnvPins, Scratch, NO_WARDEN};
+use common::{env_pins, EnvPins, Scratch, NO_WARDEN};
 use skein::fleet::{disturbing, ensure_box_session, fleet_disk_usage, fleet_liveness, Remembered};
 use std::path::PathBuf;
 
@@ -62,7 +62,6 @@ fn stage(what: &str) -> (Scratch, PathBuf, EnvPins) {
 /// nothing. The box's figure then outlives the box.
 #[test]
 fn an_act_that_fails_still_settles_what_it_disturbed() {
-    let _env = env_lock();
     let (_root, box_dir, _pins) = stage("failing");
 
     assert!(
@@ -94,7 +93,6 @@ fn an_act_that_fails_still_settles_what_it_disturbed() {
 /// change, since an `Err` is a return; this is the test that tells the two apart.
 #[test]
 fn a_panic_inside_an_act_still_settles_what_it_disturbed() {
-    let _env = env_lock();
     let (_root, box_dir, _pins) = stage("panicking");
     assert!(fleet_disk_usage().contains_key(BOX));
 
@@ -129,7 +127,6 @@ fn a_panic_inside_an_act_still_settles_what_it_disturbed() {
 #[test]
 fn a_relaunch_that_fails_after_its_launch_still_settles_liveness() {
     const RELAUNCHED: &str = "relaunch-box";
-    let _env = env_lock();
     let root = Scratch::temp("skein-gate-relaunch");
     let fleet = root.join("boxes");
     let mut pins = env_pins();
@@ -284,7 +281,6 @@ fn place_one(
 #[test]
 fn a_stop_settles_what_its_declaration_names() {
     const STOPPED: &str = "stop-box";
-    let _env = env_lock();
     let (_root, listening, _pins) = place_one("stop", STOPPED, true);
     let held = listening.clone();
     let _stood_in = skein::place::seam::install(Box::new(move |argv: &[String]| {
@@ -326,7 +322,6 @@ fn a_stop_settles_what_its_declaration_names() {
 #[test]
 fn a_destroy_settles_what_its_declaration_names() {
     const DESTROYED: &str = "destroy-box";
-    let _env = env_lock();
     let (root, listening, _pins) = place_one("destroy", DESTROYED, true);
     let held = listening.clone();
     let dir = root.join("boxes").join(DESTROYED);
@@ -374,7 +369,6 @@ fn a_destroy_settles_what_its_declaration_names() {
 fn the_board_after_a_start_does_not_wait_for_the_walk_it_owes() {
     const OLD: &str = "shown-old";
     const NEW: &str = "shown-new";
-    let _env = env_lock();
     let (root, _none, _pins) = place_one("shown", OLD, false);
     // The board also reads the sandbox's figures, which are not what this asserts.
     let _stood_in = skein::place::seam::expecting(&[common::crossings::READINGS]);
@@ -427,7 +421,6 @@ fn the_board_after_a_start_does_not_wait_for_the_walk_it_owes() {
 #[test]
 fn a_create_another_process_ran_is_settled_by_its_declaration() {
     const CREATED: &str = "create-box";
-    let _env = env_lock();
     let (root, _none, _pins) = place_one("create", CREATED, false);
     // Before the create: nothing of it on the disk, and nothing listening.
     let dir = root.join("boxes").join(CREATED);

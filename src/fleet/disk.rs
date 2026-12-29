@@ -2031,7 +2031,6 @@ mod tests {
     /// reads as a checkout"*).
     #[test]
     fn a_volumes_lost_and_found_is_not_a_box() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -2067,7 +2066,6 @@ mod tests {
     /// directories and not `target-gone`.
     #[test]
     fn a_substrate_directory_no_box_accounts_for_is_named_with_its_size() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
@@ -2100,7 +2098,6 @@ mod tests {
     /// named while `web-main` was still standing.
     #[test]
     fn a_directory_named_for_a_live_box_is_left_alone_until_that_box_is_gone() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-web-main"]);
@@ -2142,7 +2139,6 @@ mod tests {
     /// deletion, which is the fleet's compiler.
     #[test]
     fn skeins_own_substrate_directories_are_never_offered_for_deletion() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
@@ -2184,7 +2180,6 @@ mod tests {
     /// what broke, every live box's build directory is in that list.
     #[test]
     fn the_sweep_refuses_rather_than_saying_nothing_is_stranded() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
 
@@ -2231,7 +2226,6 @@ mod tests {
     /// `.skein/substrate/requests/web-main`.
     #[test]
     fn what_skein_decided_about_a_box_survives_exactly_as_long_as_the_box_does() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -2284,7 +2278,6 @@ mod tests {
     /// *"an empty directory still pins a departed name"*. Or dropping [`Registers::say`]'s question of a start — *"a box whose start is running was swept"*.
     #[test]
     fn an_empty_directory_does_not_keep_a_departed_name_live_but_a_running_start_does() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2333,7 +2326,6 @@ mod tests {
     /// box's conversation went with its tokens"*.
     #[test]
     fn a_departed_boxs_git_tokens_are_removed_and_its_conversation_kept() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2426,7 +2418,6 @@ mod tests {
     /// [`forget_gone_box`], or the grants of every box taken with one's.
     #[test]
     fn a_departed_boxs_grants_and_answers_are_removed() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2446,7 +2437,6 @@ mod tests {
     /// new box of the name whose first turn ends without a message is hidden; or every box's taken.
     #[test]
     fn a_departed_box_is_no_longer_put_aside_in_the_inbox() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2481,7 +2471,6 @@ mod tests {
     /// What would make it fail: the file skipped, or written over.
     #[test]
     fn a_grants_file_that_cannot_be_read_is_said_when_a_box_goes() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2503,7 +2492,6 @@ mod tests {
     /// answers, or a grant recorded without the making it is for.
     #[test]
     fn a_new_box_has_no_grant_an_earlier_one_of_its_name_was_given() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (_root, _pins) = pinned_fleet(&dir);
         let (name, both) = (Name::new("web-main").unwrap(), ["web-main", "web-other"]);
@@ -2532,7 +2520,6 @@ mod tests {
     /// its tracking choice left out of [`goes_with`]; or the whole state directory put in it.
     #[test]
     fn a_new_box_is_told_nothing_an_earlier_one_of_its_name_was() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2596,7 +2583,6 @@ mod tests {
     /// What would make it fail: any of those read as gone, or nothing removed at all.
     #[test]
     fn at_start_only_a_box_with_nothing_left_loses_its_grants_and_answers() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         let kept = ["web-a", "web-b", "web-c", "web-d", "web-e"];
@@ -2641,7 +2627,6 @@ mod tests {
     /// than its `git-tokens/` — *"the departed box's conversation went with its tokens"*.
     #[test]
     fn at_start_only_a_departed_boxs_git_tokens_are_swept() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -2706,7 +2691,6 @@ mod tests {
     /// *"a departed box's drop-box outlived the start"*.
     #[test]
     fn at_start_only_a_departed_boxs_old_question_drop_box_is_removed() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -2753,7 +2737,6 @@ mod tests {
     /// `state::belongs` — *"a destroyed box's port claims outlived it"*.
     #[test]
     fn a_destroyed_boxs_port_claims_go_with_it_and_a_live_boxs_stay() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2787,7 +2770,6 @@ mod tests {
     /// `installed_substrate_dirs` — *"the stray sweep offered the port queue for deletion"*.
     #[test]
     fn the_port_queue_is_not_offered_as_a_stray() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
@@ -2816,7 +2798,6 @@ mod tests {
     /// `state::belongs` — *"a destroyed box's file claims outlived it"*.
     #[test]
     fn a_destroyed_boxs_file_claims_go_with_it_and_a_live_boxs_stay() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-other"], &[]);
@@ -2851,7 +2832,6 @@ mod tests {
     /// `installed_substrate_dirs` — *"the stray sweep offered the claims queue for deletion"*.
     #[test]
     fn the_claims_queue_is_not_offered_as_a_stray() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
@@ -2882,7 +2862,6 @@ mod tests {
     /// names — *"the report removed"*.
     #[test]
     fn space_a_departed_box_left_is_named_with_the_command_and_nothing_is_removed() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -2986,7 +2965,6 @@ mod tests {
     /// [`reclaimable_report`] dropping an `Err` — *"an unread reading reads as nothing"*.
     #[test]
     fn with_no_box_visible_no_record_is_offered_and_the_line_says_why() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (_root, _pins) = pinned_fleet(&dir);
         let state = crate::state::boxes::root(&crate::config::skein_home());
@@ -3020,7 +2998,6 @@ mod tests {
     /// destroyed one's failure"*.
     #[test]
     fn a_destroyed_boxs_failed_start_is_not_reported_for_a_new_box_of_its_name() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3066,7 +3043,6 @@ mod tests {
     /// existence assertion goes red. Watched, with a `remove_dir_all` added to `stray_advice`.
     #[test]
     fn the_offer_hands_over_a_command_and_deletes_nothing_itself() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &["target-gone"]);
@@ -3135,7 +3111,6 @@ mod tests {
     /// Watched — see the report; the assertion below failed with `[]`.
     #[test]
     fn a_build_directory_whose_source_tree_is_gone_is_named_with_that_tree() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3174,7 +3149,6 @@ mod tests {
     /// which reads the source as a folder that is never on disk.
     #[test]
     fn a_build_directory_whose_source_tree_has_a_space_in_its_name_is_not_offered() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3203,7 +3177,6 @@ mod tests {
     /// on disk. Watched — see the report; the first assertion named the live directory.
     #[test]
     fn a_build_directory_whose_source_tree_is_still_there_is_left_alone_until_it_goes() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3242,7 +3215,6 @@ mod tests {
     /// tree of it that is gone, or `build_sources` leaving out the tree the directory lives in.
     #[test]
     fn a_build_directory_with_one_tree_still_in_use_is_not_offered() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3301,7 +3273,6 @@ mod tests {
     /// of by cargo's marker. Watched — see the report; `target-keepme` was named for deletion.
     #[test]
     fn a_directory_that_only_looks_like_build_output_is_never_offered() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3343,7 +3314,6 @@ mod tests {
     /// Watched — see the report; `expect_err` panicked on an `Ok([])`.
     #[test]
     fn a_fleet_with_no_boxes_refuses_rather_than_reporting_nothing_stranded() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         // A build directory whose tree is gone, and no box anywhere. The bytes are real and the
@@ -3365,7 +3335,6 @@ mod tests {
     /// Watched — see the report; the "names the tree" assertion failed.
     #[test]
     fn the_build_offer_carries_its_evidence_and_deletes_nothing() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3449,7 +3418,6 @@ mod tests {
     /// so nothing old ever is. Watched — see the report.
     #[test]
     fn compiler_output_nothing_has_touched_is_named_and_a_live_build_directory_is_not() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3509,7 +3477,6 @@ mod tests {
     /// `tree/elsewhere/target-out`; put back in `orphaned_builds`, the second did.
     #[test]
     fn a_build_reached_through_a_link_out_of_the_box_is_not_offered() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3589,7 +3556,6 @@ mod tests {
     /// thirty-day assertion then names the directory anyway. Watched — see the report.
     #[test]
     fn the_age_threshold_is_a_setting_and_changing_it_changes_what_is_offered() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3647,7 +3613,6 @@ mod tests {
     /// cargo's marker. Watched — see the report; `notes` was named for deletion.
     #[test]
     fn age_never_selects_a_directory_cargo_did_not_make() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3687,7 +3652,6 @@ mod tests {
     /// sweep returned the fresh build directory.
     #[test]
     fn no_boxes_and_a_zero_threshold_are_both_refusals() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         std::fs::create_dir_all(root.join(".skein")).unwrap();
@@ -3739,7 +3703,6 @@ mod tests {
     /// a different set of files. Watched — see the report.
     #[test]
     fn the_stale_offer_says_its_evidence_is_the_weak_kind_and_deletes_nothing() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
@@ -3811,7 +3774,6 @@ mod tests {
     /// which is how the experiment was caught a second time.
     #[test]
     fn substrate_names_the_code_spells_are_all_accounted_for() {
-        let _lock = env_lock();
         let dir = crate::testutil::tempdir();
         let (_root, _pins) = pinned_fleet(&dir);
 

@@ -617,7 +617,7 @@ fn start_as_copy(id: &str, at: &Path, from: &str, git_env: &[(&str, &Path)]) -> 
 mod tests {
     use super::*;
     use crate::repos::testkit::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// A home of this test's own, with no credential of the machine's reaching git.
     fn home() -> (crate::testutil::TempDir, crate::testutil::EnvPins) {
@@ -635,7 +635,6 @@ mod tests {
     /// not asking for the lock (an add in another process loses what it is making).
     #[test]
     fn what_a_cut_off_add_left_is_removed_and_one_under_way_is_not() {
-        let _g = env_lock();
         let (home, _env) = home();
         let at = |id: &str| crate::state::home::repo(&home, id).join(".master-making-4194999");
         for id in ["cut", "busy", "notes"] {
@@ -663,7 +662,6 @@ mod tests {
     /// goes), or asking for the lock only of its own process (what the other is making goes).
     #[test]
     fn the_clean_up_takes_no_master_copy_and_nothing_another_process_is_making() {
-        let _g = env_lock();
         let (home, _env) = home();
         let part_made = |id: &str| {
             let at = crate::state::home::repo(&home, id).join(".master-making-4194999");
@@ -710,7 +708,6 @@ mod tests {
     /// files: {git}", "setting {key} in {config}: {git}"), or the refused add leaving a repo.
     #[test]
     fn a_master_copy_refused_says_what_to_do_next() {
-        let _g = env_lock();
         let (home, mut env) = home();
         let gone = home.join("nowhere");
         assert_eq!(
@@ -822,7 +819,6 @@ mod tests {
     /// and the add's undo removes the master copy it made.
     #[test]
     fn holds_off_refuses_every_add_and_cannot_be_turned_off_over_a_repo() {
-        let _g = env_lock();
         let (home, _env) = home();
         std::fs::write(
             crate::state::home::config(&home),
@@ -924,7 +920,6 @@ mod tests {
     /// machine-only repo pushes somewhere").
     #[test]
     fn a_machine_only_repo_starts_with_a_commit_is_mirrored_and_takes_a_push() {
-        let _g = env_lock();
         let (home, _env) = home();
 
         let added = add_machine_only_repo("notes", LocalStart::Empty).unwrap();
@@ -1022,7 +1017,6 @@ mod tests {
     /// No line of this one was broken to watch it fail: it has passed and nothing more.
     #[test]
     fn a_machine_only_repo_from_a_folder_holds_its_files_and_an_empty_folder_is_refused() {
-        let _g = env_lock();
         let (home, _env) = home();
         let folder = home.join("upload");
         fs::create_dir_all(folder.join("src")).unwrap();
@@ -1084,7 +1078,6 @@ mod tests {
     /// broken.
     #[test]
     fn a_one_time_copy_keeps_branches_and_tags_and_no_way_back_to_the_remote() {
-        let _g = env_lock();
         let (home, _env) = home();
         let upstream = home.join("upstream");
         origin_repo(&upstream);
@@ -1190,7 +1183,6 @@ mod tests {
         ] {
             assert_eq!(url_without_userinfo(given), kept, "{given}");
         }
-        let _g = env_lock();
         let (_home, _env) = home();
         let repo = add_machine_only_repo("notes", LocalStart::Empty)
             .unwrap()
@@ -1214,7 +1206,6 @@ mod tests {
     /// registry's lock, and that second asking is what the test then exercises.
     #[test]
     fn a_name_is_never_taken_and_a_kept_master_copy_is_used_again_only_as_it_is() {
-        let _g = env_lock();
         let (home, _env) = home();
         add_machine_only_repo("notes", LocalStart::Empty).unwrap();
         let master = master_path("notes");
@@ -1296,7 +1287,6 @@ mod tests {
     /// fail it: `refresh_tokens` without its `box_goes_without_identity` arm.
     #[test]
     fn a_machine_only_repos_box_gets_no_github_token() {
-        let _g = env_lock();
         let (_home, mut env) = home();
         // Nothing listens at either: GitHub is not asked, and the audit line a token change
         // writes goes to no warden.

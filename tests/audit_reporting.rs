@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, refusing, Scratch};
+use common::{env_pins, refusing, Scratch};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -58,7 +58,6 @@ fn home_with_secret(tag: &str) -> Scratch {
 
 #[test]
 fn an_act_skein_takes_on_its_own_reaches_the_log_it_does_not_own() {
-    let _env = env_lock();
     let (port, heard) = fake_warden(200);
     let home = home_with_secret("said");
     // Bound after `home`, so `$SKEIN_WARDEN_HOME` stops naming the directory before
@@ -100,7 +99,6 @@ fn an_act_skein_takes_on_its_own_reaches_the_log_it_does_not_own() {
 
 #[test]
 fn a_sink_that_is_not_there_cannot_stop_what_it_would_have_recorded() {
-    let _env = env_lock();
     // A port that refuses. This is the ordinary case for anybody running skein without a warden —
     // and the pathological one is a warden that accepts and never answers, which the read timeout
     // covers and this cannot portably arrange. Held for the whole test rather than bound and let
@@ -131,7 +129,6 @@ fn a_sink_that_is_not_there_cannot_stop_what_it_would_have_recorded() {
 
 #[test]
 fn a_sink_that_accepts_and_never_answers_is_given_up_on() {
-    let _env = env_lock();
     // The pathological case, and the one a refused connection does not cover: something is
     // listening, so `connect` succeeds instantly and the wait is entirely on the reply. On the
     // doer's timeout — half an hour, because a person has to read a prompt and type — this would
@@ -170,7 +167,6 @@ fn a_sink_that_accepts_and_never_answers_is_given_up_on() {
 
 #[test]
 fn a_refusal_is_not_read_as_a_recorded_entry() {
-    let _env = env_lock();
     // `{"recorded":true}` under a 401 is a well-formed reply that says the opposite of what it
     // parses as. The client reads the code, so the caller is told — on stderr, since nothing may
     // fail — rather than believing the entry landed.

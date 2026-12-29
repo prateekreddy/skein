@@ -277,7 +277,6 @@ fn a_covered_box_opens_nothing_in_skeins_home_but_what_it_is_given() {
              was NOT exercised",
         );
     }
-    let _lock = common::env_lock();
     let fleet = HomeFleet::make("homewalls");
     let home = fleet.home.display().to_string();
 

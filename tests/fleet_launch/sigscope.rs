@@ -110,7 +110,6 @@ fn descends_from(pid: i32, ancestor: i32) -> bool {
 /// crossing's client and the session's server.
 #[test]
 fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
-    let _env = env_lock();
     // The real crossing is this test's subject, as it is the suite's (see `lifecycle.rs`).
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("git") || !have("script") {

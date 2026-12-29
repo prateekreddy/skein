@@ -1210,7 +1210,6 @@ mod tests {
     /// appear), a size read from the wrong place, or any change to the approved words.
     #[test]
     fn the_row_says_what_the_owner_approved_about_what_no_box_owns() {
-        let _g = env_lock();
         let home = tempdir();
         let _env = pinned_fleet(&home);
         let root = home.join("cgroup");
@@ -1297,7 +1296,6 @@ mod tests {
     /// or one that could not be read at the pass taken for ended.
     #[test]
     fn what_has_ended_since_the_pass_is_not_said() {
-        let _g = env_lock();
         let home = tempdir();
         let _env = pinned_fleet(&home);
         let (root, proc_root) = (home.join("cgroup"), home.join("proc"));
@@ -1447,7 +1445,6 @@ mod tests {
     /// `pause` or `update` anywhere in the pass, which is the named assertion below.
     #[test]
     fn the_reconciler_asks_docker_questions_and_never_stops_or_removes_anything() {
-        let _g = env_lock();
         let home = tempdir();
         let _env = pinned_fleet(&home);
         let root = home.join("cgroup");
@@ -1486,7 +1483,6 @@ mod tests {
     /// empty and apparently gone, is removed.
     #[test]
     fn a_fleet_whose_boxes_cannot_be_listed_has_nothing_removed() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = pinned_fleet(&home);
         env.set("SKEIN_FLEET_ROOT", home.join("no-such-fleet"));
@@ -1518,7 +1514,6 @@ mod tests {
     /// still there (the sabotage that was run: the root replaced by a literal path).
     #[test]
     fn the_servers_pass_reclaims_under_the_pinned_cgroup_root_and_nowhere_else() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = pinned_fleet(&home);
         let root = home.join("cgroup");

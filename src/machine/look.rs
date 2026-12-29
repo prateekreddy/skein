@@ -273,7 +273,6 @@ mod tests {
     #[test]
     fn a_silent_machine_does_not_make_the_others_stale() {
         use crate::machine::pair::{Peer, PROTOCOL};
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let said = serde_json::to_vec(&status("f1ee7mini")).unwrap();
         let answers = Box::new(move |_: &str, _: &[u8]| Some((200, said.clone())));

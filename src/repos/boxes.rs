@@ -123,11 +123,10 @@ pub fn agent_for_box(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     #[test]
     fn repo_for_box_matches_longest_id_prefix() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -182,7 +181,6 @@ mod tests {
     /// the prefix when the recorded repo is gone (`web-gone-y` is then `web`).
     #[test]
     fn a_recorded_repo_outranks_the_name_prefix_and_the_prefix_answers_only_without_one() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -229,7 +227,6 @@ mod tests {
     /// control).
     #[test]
     fn a_box_made_on_the_base_branch_has_no_branch_and_none_is_read_from_its_name() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -261,7 +258,6 @@ mod tests {
     /// (`the fleet's default decides`).
     #[test]
     fn a_box_with_no_pick_runs_the_fleets_default_agent() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -308,7 +304,6 @@ mod tests {
     /// returning a retired runtime's name, which `sandbox::attach_argv_as` cannot start.
     #[test]
     fn a_box_with_its_own_pick_runs_it_over_the_fleets_default() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
@@ -354,7 +349,6 @@ mod tests {
     /// spec to the kit.
     #[test]
     fn a_launch_spec_a_sibling_writes_in_the_store_is_never_read() {
-        let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();

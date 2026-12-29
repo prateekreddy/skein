@@ -1386,7 +1386,6 @@ mod tests {
     /// What would make it fail: the count not read by the route, or not given back.
     #[test]
     fn the_machine_says_whether_it_is_importing() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2104-importing");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1414,7 +1413,6 @@ mod tests {
     /// and answered 200); or the part written not removed when the request is dropped.
     #[test]
     fn an_import_that_does_not_fit_or_does_not_arrive_leaves_nothing() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2080-import");
         let mut env = super::super::env_pins();
         // 2 MiB free.
@@ -1500,7 +1498,6 @@ mod tests {
     /// place for nobody each time. What would make it fail: [`Whole`] not removing it.
     #[test]
     fn a_file_whose_sender_stopped_as_it_ended_is_not_kept() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2129-ended");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1546,7 +1543,6 @@ mod tests {
     /// whole file.
     #[test]
     fn what_an_import_left_behind_is_swept_without_another_import() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2080-sweep");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -1633,7 +1629,6 @@ mod tests {
     #[test]
     fn a_move_waits_for_a_machine_that_is_still_starting() {
         use skein::machine::{pair, tls};
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2123-starting");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -1706,7 +1701,6 @@ mod tests {
     /// carried away; a list that cannot be read taken for one with no moves.
     #[test]
     fn a_move_an_earlier_skein_recorded_is_carried_over_or_called_off() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2115-old");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
@@ -1764,7 +1758,6 @@ mod tests {
     /// What would make it fail: the first repo that waits to start taken for the one imported.
     #[test]
     fn an_import_answers_with_its_own_repos_code() {
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2159-two");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1790,7 +1783,6 @@ mod tests {
     #[test]
     fn a_repo_that_stops_arriving_without_a_word_is_given_up() {
         use skein::machine::{call::Link, pair, tls};
-        let _env = super::super::env_lock();
         let home = super::super::scratch_dir("2159-silent");
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)

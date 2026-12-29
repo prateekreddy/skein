@@ -2468,7 +2468,7 @@ mod tests {
     /// did (nothing followed, `stops` 0), or the follower not reading the stop from the queue.
     #[test]
     fn a_stop_asked_before_a_restart_is_told_to_the_far_machine_after_it() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let places = places(&home);
         let mut queue = crate::jobs::Queue::default();
         queue.jobs.push(crate::jobs::Job {
@@ -2526,7 +2526,6 @@ mod tests {
     /// said).
     #[test]
     fn a_visiting_boxs_token_that_could_not_be_revoked_is_said_when_its_machine_is_forgotten() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2569,7 +2568,6 @@ mod tests {
     /// record of one it could not remove.
     #[test]
     fn a_visiting_box_deleted_by_itself_leaves_nothing_a_forget_cannot_clear() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2609,7 +2607,6 @@ mod tests {
     /// stopping at the one that was refused.
     #[test]
     fn a_visiting_box_being_started_is_named_and_the_others_are_removed() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2657,7 +2654,6 @@ mod tests {
     /// box's record before it has it (it goes on to the sandbox).
     #[test]
     fn a_job_for_a_visiting_box_being_deleted_waits_for_the_delete() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2689,7 +2685,7 @@ mod tests {
     /// `read_queue(…).unwrap_or_default()` in `stopped_here`, it answered `Ok(false)`.
     #[test]
     fn a_queue_that_cannot_be_read_does_not_say_a_job_was_not_stopped() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let places = places(&home);
         let job = ToSend {
             box_name: "web-main".into(),
@@ -2719,7 +2715,7 @@ mod tests {
     /// queue, or output kept for ever on either side.
     #[test]
     fn the_sweep_stops_an_unread_job_and_removes_old_output() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let places = places(&home);
         let v = crate::repos::visiting::ensure(&home, "f1ee7abc-1", "m3-max", "synapse", "amber")
             .unwrap();
@@ -2858,7 +2854,7 @@ mod tests {
     /// offered, and a job sent to the first cannot be).
     #[test]
     fn a_machine_with_no_address_here_is_not_offered() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let peer = |fleet: &str, address: Option<&str>| crate::machine::pair::Peer {
             fleet_id: fleet.into(),
             name: fleet.into(),
@@ -2908,7 +2904,7 @@ mod tests {
     /// or a stale file left behind once the switch is off.
     #[test]
     fn only_a_box_whose_repo_lets_jobs_leave_is_offered_a_machine() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let places = places(&home);
         crate::repos::save_repos(&[
             crate::repos::Repo {
@@ -2951,7 +2947,7 @@ mod tests {
     /// owner's word), or a send attempted to a machine that never paired.
     #[test]
     fn a_job_stays_here_when_its_repo_says_no_or_the_machine_is_not_paired() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let places = places(&home);
         let repo = crate::repos::Repo {
             id: "demo".into(),
@@ -3021,7 +3017,7 @@ mod tests {
     /// room to spare.
     #[test]
     fn an_offer_whose_files_will_not_fit_on_the_disk_there_is_refused() {
-        let (_g, mut env, home) = pinned();
+        let (mut env, home) = pinned();
         env.set(crate::util::TEST_DISK, "100 99 1");
         std::fs::write(crate::state::home::config(&home), r#"{"takes_jobs":true}"#).unwrap();
         let peer = crate::machine::pair::Peer {
@@ -3073,7 +3069,7 @@ mod tests {
     /// reading the switch, or answering a status other than this machine's.
     #[test]
     fn an_offer_reads_this_machines_switch_and_says_what_it_lacks() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let peer = crate::machine::pair::Peer {
             fleet_id: "f1ee7abc-1".into(),
             name: "m3-max".into(),
@@ -3153,7 +3149,7 @@ mod tests {
     #[test]
     fn a_machine_that_refuses_is_said_to_refuse_and_why() {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let (places, job) = one_to_send(&home);
         let spoken = crate::machine::pair::PROTOCOL;
         let why = crate::machine::pair::other_protocol("mini-01", spoken, spoken + 1);
@@ -3236,7 +3232,7 @@ mod tests {
     /// refusal, or either way on, left out of the end.
     #[test]
     fn a_stop_the_other_machine_refuses_says_what_to_do() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let (places, job) = one_to_send(&home);
         let spoken = crate::machine::pair::PROTOCOL;
         let why = crate::machine::pair::other_protocol("mini-01", spoken - 1, spoken);
@@ -3293,7 +3289,7 @@ mod tests {
             Then::Silent,
             Then::WillNotSay,
         ] {
-            let (_g, _env, home) = pinned();
+            let (_env, home) = pinned();
             let (places, job) = one_to_send(&home);
             let note = unsure_path(&places, "demo-one", "j-1");
             let sends = std::sync::Arc::new(AtomicU32::new(0));
@@ -3419,7 +3415,7 @@ mod tests {
     /// send never ends), or its end said as lost touch, of a machine that answers.
     #[test]
     fn a_job_that_is_taken_in_for_ever_ends_here_saying_so() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let (places, job) = one_to_send(&home);
         let taking = OfferAnswer {
             machine: "mini-01".into(),
@@ -3476,7 +3472,7 @@ mod tests {
     /// machine gets every byte it was told of and takes the job; or that machine blamed for it.
     #[test]
     fn a_job_whose_file_shrinks_on_its_way_runs_here_and_says_why() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let (places, job) = one_to_send(&home);
         let file = home.join("fleet/demo-one/tree/Cargo.toml");
         assert!(file.exists());
@@ -3523,7 +3519,7 @@ mod tests {
     /// for one id let in beside the first.
     #[test]
     fn a_job_sent_again_is_answered_with_what_became_of_it() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let _no_box = crate::place::seam::install(Box::new(|_: &[String]| {
             Some(vec!["sh".into(), "-c".into(), "exit 1".into()])
         }));
@@ -3643,7 +3639,7 @@ mod tests {
     #[test]
     fn two_jobs_of_one_box_arriving_together_do_not_share_a_folder() {
         use std::io::Read;
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let _no_box = crate::place::seam::install(Box::new(|_: &[String]| {
             Some(vec!["sh".into(), "-c".into(), "exit 1".into()])
         }));
@@ -3779,7 +3775,7 @@ mod tests {
     /// the file deleted there is never deleted here.
     #[test]
     fn a_last_job_whose_list_cannot_be_read_has_nothing_deleted_and_says_so() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let from = crate::testutil::tempdir();
         for f in ["kept.rs", "gone.rs"] {
             std::fs::write(from.join(f), "x").unwrap();
@@ -3814,7 +3810,7 @@ mod tests {
     /// job of one worktree holding up another's.
     #[test]
     fn a_running_jobs_files_are_not_changed_by_the_next_job() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         std::fs::write(crate::state::home::config(&home), r#"{"takes_jobs":true}"#).unwrap();
         let from = crate::testutil::tempdir();
         std::fs::write(from.join("a.rs"), "one").unwrap();
@@ -3870,7 +3866,7 @@ mod tests {
     /// What would make it fail: the job started on the other one's files, its status said of its own.
     #[test]
     fn a_job_is_not_started_on_another_jobs_files() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let from = crate::testutil::tempdir();
         std::fs::write(from.join("a.rs"), "another job's").unwrap();
         put(&home, &from, "j-1", "tree", &["a.rs"]).unwrap();
@@ -3905,7 +3901,7 @@ mod tests {
     /// folder left there for good, or a name another machine said removed unasked.
     #[test]
     fn a_worktree_the_box_no_longer_has_is_removed_there() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let from = crate::testutil::tempdir();
         std::fs::write(from.join("a.rs"), "a").unwrap();
         let tops = ["vartmp/skein-lanes/old", "vartmp/skein-lanes/busy"];
@@ -3961,7 +3957,7 @@ mod tests {
     /// for the top, `/var/tmp` read as this machine's own, or a link on the way to a worktree followed.
     #[test]
     fn a_job_is_read_from_the_worktree_it_was_started_in_or_not_sent() {
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let (places, job) = one_to_send(&home);
         let box_dir = home.join("fleet/demo-one");
         let outside = crate::testutil::tempdir();
@@ -4091,7 +4087,7 @@ mod tests {
             }
         }
 
-        let (_g, _env, home) = pinned();
+        let (_env, home) = pinned();
         let (places, _) = one_to_send(&home);
         let tree = home.join("fleet/demo-one/tree");
         // Its wrapper: this process, which is there throughout.

@@ -297,7 +297,7 @@ mod tests {
     /// would go looking for.
     #[test]
     fn a_grant_list_skein_cannot_read_is_never_written_over_by_an_approval() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         let asked = |box_name: &str, repo: &str| Request {
             id: "20260826-101010-1".into(),
             box_name: box_name.into(),
@@ -354,7 +354,7 @@ mod tests {
     /// What fails it: `revoke_as` reading the pairs through `pair_grants` (it answers `Ok`).
     #[test]
     fn a_revoke_says_when_the_pairs_cannot_be_read() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         web_main_has_an_identity();
         let req = Request {
             id: "w-0000ccc1".into(),

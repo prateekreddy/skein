@@ -850,7 +850,6 @@ mod tests {
     /// file left behind.
     #[test]
     fn old_reports_move_once_into_each_boxs_own_directory() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let root = dir.to_path_buf();
         let mut pins = crate::testutil::env_pins();
@@ -952,7 +951,6 @@ mod tests {
     #[test]
     fn a_report_is_carried_across_filesystems_with_its_time() {
         use std::os::unix::fs::MetadataExt;
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let root = dir.to_path_buf();
         let shm = ShmDir(PathBuf::from(format!(
@@ -1034,7 +1032,6 @@ mod tests {
     /// other writer made); the departed box's empty directory left.
     #[test]
     fn a_departed_boxs_report_is_not_carried_and_its_empty_directory_goes() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let root = dir.to_path_buf();
         let mut pins = crate::testutil::env_pins();
@@ -1170,7 +1167,6 @@ mod tests {
     #[test]
     fn a_store_is_left_with_only_what_somebody_wrote() {
         use crate::state::runs;
-        let _g = crate::testutil::env_lock();
         let s = Scratch::new();
         let authored = [
             "README.md",
@@ -1277,7 +1273,6 @@ mod tests {
     /// journal read through, which takes the file out of the directory it points at.
     #[test]
     fn what_the_move_cannot_read_or_did_not_make_is_left_and_said() {
-        let _g = crate::testutil::env_lock();
         let s = Scratch::new();
         let elsewhere = s.home.join("elsewhere");
         std::fs::create_dir_all(elsewhere.join("boot")).unwrap();
@@ -1318,7 +1313,6 @@ mod tests {
     #[test]
     fn each_stop_files_the_journal_so_far() {
         use crate::state::runs;
-        let _g = crate::testutil::env_lock();
         let s = Scratch::new();
         let name = Name::new("web-main").unwrap();
         std::fs::create_dir_all(box_reports_dir("web-main")).unwrap();
@@ -1371,7 +1365,6 @@ mod tests {
     /// on a FIFO.
     #[test]
     fn a_swap_between_the_look_and_the_act_reaches_nothing_outside_the_store() {
-        let _g = crate::testutil::env_lock();
         let (mut runs, mut swapped) = (0, std::collections::BTreeSet::new());
         for how in ["directory", "file", "fifo", "reports"] {
             for stage in ["listed", "reading", "removing", "emptying", "placing"] {
@@ -1473,7 +1466,6 @@ mod tests {
     #[test]
     fn a_move_cut_short_is_finished_and_not_done_twice() {
         use crate::state::runs;
-        let _g = crate::testutil::env_lock();
         let s = Scratch::new();
         for _ in 0..2 {
             s.put("journals/web-gone.md", "did y");
@@ -1495,7 +1487,6 @@ mod tests {
     /// report `web`'s store gave it).
     #[test]
     fn a_report_is_carried_only_out_of_the_store_of_its_boxs_own_repo() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -1553,7 +1544,6 @@ mod tests {
     fn a_carried_report_is_a_new_file_in_its_boxs_own_folder() {
         use std::os::unix::fs::symlink;
         for linked in ["", TURN, ".turn.json.carry"] {
-            let _g = crate::testutil::env_lock();
             let dir = crate::testutil::tempdir();
             let mut pins = crate::testutil::env_pins();
             pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));

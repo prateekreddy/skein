@@ -78,7 +78,7 @@ LIMITS, stated because a gate's blind spots are the part nobody finds out by run
     home. Per-builder-chain attribution was tried and is not reliable: `tests/git_write_request.rs`
     builds one `Command` across a `let`, a method chain and a `match` arm. The runtime guard is what
     covers that case — `tests/server/fleet.rs::a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none` is the
-    proof it does — and pooling is the same granularity `tools/env-lock-check.py` uses.
+    proof it does.
   · **A pin's VALUE is checked by the runtime guard, and here only when it is written literally.**
     `util::fleet_root` refuses a test that pins `$SKEIN_FLEET_ROOT` at the default (SKEIN-676,
     SKEIN-789; docs/decisions/tests-never-reach-a-live-fleet.md), which covers every skein process.
@@ -88,8 +88,8 @@ LIMITS, stated because a gate's blind spots are the part nobody finds out by run
     `format!` or carried in a variable is not something a text gate can read; for a skein child
     the runtime guard still catches it, for a script child nothing does.
 
-`docs/fleet-pins.toml` is the exemption list, in the shape `docs/env-lock.toml` and
-`docs/sources.toml` use: a reviewed allow-list where every entry carries a reason, so the next
+`docs/fleet-pins.toml` is the exemption list, in the shape `docs/sources.toml`
+uses: a reviewed allow-list where every entry carries a reason, so the next
 silent pin is a line in a diff and a decision somebody made. An entry that no longer names a real
 finding fails the build too — a stale exemption is a permission nobody granted.
 
@@ -120,8 +120,7 @@ LIB_DIRS = [os.path.join(ROOT, "src"), os.path.join(ROOT, "warden", "src")]
 # an oversight.** Applied to all test code this rule produces 345 findings, and 328 of them are
 # `src/` unit tests that are not hazards: a unit test runs IN PROCESS with the guards, so if its
 # path ever resolves an unpinned fleet path the assert fires and the test dies. Reach implies a
-# panic there, and demanding the pin as well would be the ritual `tools/env-lock-check.py` declines
-# to demand of a test that is alone in its own binary.
+# panic there, and demanding the pin as well would be a ritual.
 #
 # `tests/*.rs` is different in the way that matters: it SPAWNS. A `tests/*.rs` binary starts real
 # `skein-server`s, `bwrap` namespaces, `tmux` servers and — the case no Rust assert can reach —
@@ -528,7 +527,7 @@ def flat_sites(text, pat):
     **This is the second, independent walk, and it is the reason this gate cannot report "0
     problems" while reading nothing.** The walk above resolves `#[cfg(test)]` spans, matches braces
     to find function bodies, and attributes each site to the innermost one. Every one of those steps
-    has failed in this repository before: `tools/env-lock-check.py`'s own brace counter closed a
+    has failed in this repository before: another gate's own brace counter once closed a
     module 278 lines early and the gate reported *no env-touching scope at all* in a file that has
     212 of them, and it looked exactly like a clean tree (that incident is what `tools/rustcut.py`
     exists for). A count whose two sides both come out of the same walk cannot see that.
@@ -590,7 +589,7 @@ def render(findings, spec):
         "# reasons are written by hand and are the only part that matters.",
         "#",
         "# **This list is not an argument that its entries are fine.** It is the same kind of list as",
-        "# `docs/env-lock.toml`: what the code does today, written down, so that the NEXT silent pin",
+        "# `docs/sources.toml`: what the code does today, written down, so that the NEXT silent pin",
         "# is a line in a diff instead of a box directory in the owner's live fleet (SKEIN-654).",
         "#",
         "# Two kinds of entry live here and they are not the same kind of debt:",

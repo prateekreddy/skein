@@ -968,7 +968,6 @@ mod tests {
     /// daemon.
     #[test]
     fn a_rootless_boxs_container_is_stamped_with_its_own_slice() {
-        let _env = crate::testutil::env_lock();
         let argv = docker_shim_argv_for(true, "web-main", &["run", "-d", "img"]);
         assert_eq!(
             argv,
@@ -2132,7 +2131,6 @@ exit 0
     /// again: the next `compose up` and `docker start` run them, with no second copy made.
     #[test]
     fn a_stop_keeps_a_boxs_stacks_stopped_and_a_destroy_removes_them() {
-        let _g = env_lock();
         let fleet = TwoBoxes::with_two_stacks();
         fleet.holds("loose-1|web-a|||running");
         let mut pins = env_pins();
@@ -2243,7 +2241,6 @@ exit 0
     /// or the kill made while the daemon is still stopping a container that has its own time to do it.
     #[test]
     fn a_docker_that_hangs_holds_up_no_stop_and_a_slow_container_is_not_killed() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_TEST_DOCKER", dir.join("docker"));
@@ -2306,7 +2303,6 @@ exit 0
     /// bare `docker`, which the second half catches in each of them.
     #[test]
     fn a_test_that_has_not_named_a_docker_is_refused_the_real_one() {
-        let _g = env_lock();
         let mut pins = env_pins();
         pins.set("SKEIN_TEST_DOCKER", "");
         let refused = std::panic::catch_unwind(docker_program);

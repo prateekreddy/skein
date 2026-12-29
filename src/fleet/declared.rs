@@ -196,8 +196,8 @@ pub fn box_identity(name: &Name) -> (String, String) {
 
 /// `box_identity`, with `git_env` added to the environment of the `git` it asks. Production passes
 /// nothing. A test passes the repository and the configs it owns here, on the one `git` it means,
-/// rather than with `set_var`: a process-wide `GIT_DIR` is read by every `git` any other test runs
-/// meanwhile, and `env_lock` only holds off the tests that take it (SKEIN-1857).
+/// rather than with `set_var`: a process-wide `GIT_DIR` is read by every `git` the test runs, its
+/// fixtures' included (SKEIN-1857).
 pub(crate) fn box_identity_with(
     name: &Name,
     git_env: &[(&str, &std::path::Path)],
@@ -339,7 +339,6 @@ mod tests {
     /// does mounting the declared directory into the sandbox.
     #[test]
     fn what_skein_decides_about_a_box_is_not_where_the_box_can_write_it() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -395,7 +394,6 @@ mod tests {
     /// either dropped from `refuse_if_uncovered`, or the two put the other way round.
     #[test]
     fn the_refusal_names_the_repository_and_then_the_settings_switch() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -425,7 +423,6 @@ mod tests {
     /// cost of ignoring is that someone re-ticks a setting once.
     #[test]
     fn a_setting_left_where_a_box_could_have_written_it_is_not_believed() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -446,7 +443,6 @@ mod tests {
     /// addressable is.
     #[test]
     fn a_live_session_the_record_cannot_address_is_ended_and_relaunched_not_believed() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // Pinned because this reaches a `Place`, and because the liveness sweep now READS this
@@ -632,7 +628,6 @@ mod tests {
     /// (the stop's `cgroup.kill` then crosses, and the box is relaunched).
     #[test]
     fn a_box_relaunched_by_another_caller_meanwhile_is_not_ended_as_an_orphan() {
-        let _g = env_lock();
         let home = tempdir();
         let root = home.join("fleet");
         let mut pins = crate::testutil::env_pins();
@@ -717,19 +712,16 @@ mod tests {
     /// thing many people do — got a red suite pointing at box provisioning.
     ///
     /// `GIT_DIR` is how the repository scope is arranged here rather than by changing the process's
-    /// directory: cwd is process-global and `env_lock` does not cover it, and the local config of
-    /// this very checkout is shared between every worktree on the machine, so writing one would
+    /// directory: the local config of this very checkout is shared between every worktree on the machine, so writing one would
     /// reach three other lanes. Pointing `GIT_DIR` at the fixture's own repo is the same question
     /// asked hermetically. It and the two config paths go on the `git` that `box_identity_with`
-    /// runs, never into the process's environment: set there, they were read by every other test's
-    /// `git` for as long as this one held them, and a test that took no `env_lock` ran against this
-    /// fixture's repository instead of its own (SKEIN-1857).
+    /// runs, never into the process's environment: set there, every `git` this process runs reads
+    /// them (SKEIN-1857).
     ///
     /// **What would make this fail**: dropping the scope from `from_host`. Proved — putting
     /// `["config", "--get", key]` back made the first assertion read `Repo Level`.
     #[test]
     fn a_box_is_told_who_it_commits_as_before_it_needs_to_know() {
-        let _g = env_lock();
         let home = tempdir();
         // Deliberately NOT setting SKEIN_FLEET_ROOT: nothing here reads it, and a test that sets a
         // global other tests read is a test that breaks them from another thread.
@@ -902,7 +894,6 @@ mod tests {
     /// taken for no file, or either told to nobody.
     #[test]
     fn a_disk_share_of_a_boxs_own_that_cannot_be_read_is_the_fleets_and_is_said() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -947,7 +938,6 @@ mod tests {
     /// another box's share changed with it.
     #[test]
     fn a_disk_share_of_0_is_refused_and_one_stored_before_is_none() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
@@ -977,7 +967,6 @@ mod tests {
     /// running box, and why it must never be described as a quota.
     #[test]
     fn a_boxs_disk_allowance_is_its_own_and_changes_without_a_restart() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
@@ -1070,7 +1059,6 @@ mod tests {
     /// What would make it fail: the list read as no repos, so every box matches none.
     #[test]
     fn a_box_is_not_called_uncovered_over_a_list_that_cannot_be_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);

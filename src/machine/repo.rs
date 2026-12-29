@@ -351,7 +351,6 @@ mod tests {
     /// limit ends it); a yes not starting the count again.
     #[test]
     fn a_wait_nobody_answers_for_ends() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let file = home.join("bundle");
         std::fs::write(&file, b"the whole repo").unwrap();
@@ -402,7 +401,6 @@ mod tests {
     /// before all of it is there ("is not importing it any more").
     #[test]
     fn a_send_nothing_is_taken_of_ends() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let file = home.join("bundle");
         // More than the two ends of a connection hold.
@@ -450,7 +448,6 @@ mod tests {
     /// the answer of a skein that does not know the question, which is waited on.
     #[test]
     fn a_machine_that_is_starting_is_not_importing() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let said = |status: u16, body: &'static str| {
             let answers = Box::new(move |_: &str, _: &[u8]| Some((status, body.into())));

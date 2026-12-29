@@ -109,7 +109,6 @@ mod tests {
     /// crossing below, or running it at fleet scope, whose argv enters no box.
     #[test]
     fn a_window_is_opened_from_inside_the_box() {
-        let _lock = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", dir.join("home"));

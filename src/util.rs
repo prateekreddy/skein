@@ -1594,7 +1594,7 @@ pub struct ThreadNamed([u8; 16]);
 
 /// Name this thread `name`, cut to the kernel's fifteen bytes, for as long as what is returned is
 /// held: the server's work runs on a pool whose threads all share one name, and
-/// `tools/server-cpu-sample.py` says which of them is busy by this one.
+/// `/proc/<pid>/task` says which of them is busy by this one.
 pub fn thread_named(name: &str) -> ThreadNamed {
     let mut was = [0u8; 16];
     #[cfg(target_os = "linux")]
@@ -2300,14 +2300,13 @@ pub fn written_since(dir: &std::path::Path, since: std::time::SystemTime) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{env_lock, env_pins, sb, secs_ago, tempdir};
+    use crate::testutil::{env_pins, sb, secs_ago, tempdir};
 
     /// **A test cannot pin the live fleet root and be answered** (SKEIN-676, SKEIN-789). Fails if
     /// `fleet_root` stops checking a pinned value against the default — the shape eleven tests
     /// relied on a comment to keep safe — or checks it only by exact string, so `/boxes/` slips by.
     #[test]
     fn a_test_that_pins_the_default_fleet_root_is_refused() {
-        let _g = env_lock();
         let fixture = tempdir();
         let mut env = env_pins();
         for spelling in [DEFAULT_FLEET_ROOT, "/boxes/", "//boxes", "/boxes/."] {
@@ -2343,7 +2342,6 @@ mod tests {
     /// answers an unpinned test with the real mount, or answers a pin AT the real mount.
     #[test]
     fn a_test_that_has_not_pinned_a_cgroup_root_is_refused() {
-        let _g = env_lock();
         let fixture = tempdir();
         let mut env = env_pins();
         env.unset("SKEIN_TEST_CGROUP_ROOT");

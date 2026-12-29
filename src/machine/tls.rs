@@ -447,7 +447,6 @@ mod tests {
     /// client presenting no certificate (the server reads none).
     #[test]
     fn a_pinned_client_talks_only_to_the_certificate_it_pinned() {
-        let _g = env_lock();
         let (a, b, c) = (tempdir(), tempdir(), tempdir());
         let private = |root: &Path| {
             let dir = crate::state::home::machine(root);

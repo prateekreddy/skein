@@ -106,7 +106,6 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
 
     // The real read, the way the server runs it, with a time bound: a reader parked on the FIFO is
     // released by opening it for writing, and then fails here rather than hanging the suite.
-    let _lock = common::env_lock();
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", &volume)
         .set("SKEIN_FLEET_ROOT", &fleet.fleet_root);

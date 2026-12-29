@@ -654,7 +654,7 @@ impl Tree {
 mod tests {
     use super::*;
     use crate::repos::testkit::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **A mirror a cut-off clone left is whole after the next fetch** (SKEIN-2094). The fixture is
     /// what a clone killed while it fetched leaves, as git 2.53 leaves it: the remote in the config,
@@ -664,7 +664,6 @@ mod tests {
     /// repo still cannot be read: "has no readable HEAD".
     #[test]
     fn a_mirror_a_cut_off_clone_left_is_whole_after_a_fetch() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -717,7 +716,6 @@ mod tests {
     /// the loose objects are gone, NOT that a flag is present.
     #[test]
     fn the_mirror_a_box_clones_from_carries_no_loose_objects() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -769,7 +767,6 @@ mod tests {
     /// left-over not removed (git refuses to clone over it).
     #[test]
     fn a_clone_cut_off_part_way_is_not_a_mirror() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -844,7 +841,6 @@ mod tests {
     /// gitignored-files problem it has not touched.
     #[test]
     fn a_repo_is_mirrored_and_the_mirror_is_what_a_box_clones_from() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -905,7 +901,6 @@ mod tests {
     /// the count one, and it is one line above this comment's subject.
     #[test]
     fn two_readers_of_a_new_repo_make_one_mirror_between_them() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -955,7 +950,6 @@ mod tests {
     /// `Ok` — an absence found *through* the tree, which is the repo's own answer.
     #[test]
     fn a_repo_that_cannot_be_read_is_told_apart_from_one_with_nothing_to_say() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -999,7 +993,6 @@ mod tests {
     /// a name and a command that advances it.
     #[test]
     fn the_mirror_is_as_fresh_as_its_last_fetch() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1040,7 +1033,6 @@ mod tests {
     /// a test that needs the network to pass.
     #[test]
     fn a_repo_added_from_a_url_gets_a_mirror_and_no_checkout() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1121,7 +1113,6 @@ mod tests {
     /// skein's own copy on the volume and reach nobody.
     #[test]
     fn where_the_mirror_fetches_from_is_not_where_a_box_pushes() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1164,7 +1155,6 @@ mod tests {
     /// dangling ref.
     #[test]
     fn a_mirror_fetch_prunes_a_deleted_branch_and_nothing_else() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1215,7 +1205,6 @@ mod tests {
     /// refusal goes back to the diagnosis alone, or names a file or mirror that is not this repo's.
     #[test]
     fn a_repo_with_no_address_or_a_mirror_with_no_head_says_what_to_do() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1271,7 +1260,6 @@ mod tests {
     /// before the clone that replaces it has worked.
     #[test]
     fn a_mirror_is_never_removed_for_a_clone_that_may_fail() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

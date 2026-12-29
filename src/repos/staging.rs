@@ -437,7 +437,7 @@ fn sweep_folder_uploads_at(now: SystemTime) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::repos::testkit::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// A home of this test's own.
     fn home() -> (crate::testutil::TempDir, crate::testutil::EnvPins) {
@@ -487,7 +487,6 @@ mod tests {
     /// written: {e}"), or `folder_upload_file` refusing with any other words.
     #[test]
     fn a_refused_upload_says_what_to_do_next() {
-        let _g = env_lock();
         let (_home, _env) = home();
         assert_eq!(
             folder_upload_file("t1", "a\\b").unwrap_err(),
@@ -511,7 +510,6 @@ mod tests {
     /// without the walk that refuses what is not a directory (the two links).
     #[test]
     fn an_uploaded_file_lands_inside_its_upload_or_is_refused() {
-        let _g = env_lock();
         let (home, _env) = home();
         let at = folder_upload_file("t1", "src/deep/main.rs").unwrap();
         assert_eq!(
@@ -583,7 +581,6 @@ mod tests {
     /// Planted and watched to fail it: `FolderUpload::finish` giving every file 0644.
     #[test]
     fn a_script_in_an_uploaded_folder_is_executable_in_the_first_commit() {
-        let _g = env_lock();
         let (home, mut env) = home();
         no_host_credential(&home, &mut env);
         take("t1", "run.sh", b"#!/bin/sh\necho hi\n").unwrap();
@@ -627,7 +624,6 @@ mod tests {
     /// up).
     #[test]
     fn a_ticket_takes_so_many_bytes_and_files_and_no_more() {
-        let _g = env_lock();
         let (home, _env) = home();
         // A file of all but three bytes of the limit, which costs no disk: it has no blocks.
         let big = crate::state::home::repo_folders(&home).join("big");
@@ -702,7 +698,6 @@ mod tests {
     /// Planted and watched to fail it: `folder_parts_dir` answering the ticket's own folder.
     #[test]
     fn a_file_still_arriving_is_outside_the_folder() {
-        let _g = env_lock();
         let (home, _env) = home();
         let mut upload = begin_folder_upload("t1", "src/half.rs").unwrap();
         upload.write(b"fn ma").unwrap();
@@ -730,7 +725,6 @@ mod tests {
     /// look at `in_use` (the ticket in hand).
     #[test]
     fn an_unfinished_upload_is_removed_after_a_day_unless_it_is_in_hand() {
-        let _g = env_lock();
         let (home, _env) = home();
         let root = crate::state::home::repo_folders(&home);
         take("left", "a/b.txt", b"x").unwrap();
@@ -769,7 +763,6 @@ mod tests {
     /// directory (caught at once, by the first ticket's own `.parts-given-up`).
     #[test]
     fn a_ticket_given_up_is_removed_at_once_unless_it_is_in_hand() {
-        let _g = env_lock();
         let (home, _env) = home();
         let root = crate::state::home::repo_folders(&home);
         take("given-up", "src/a.txt", b"x").unwrap();

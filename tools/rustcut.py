@@ -1,13 +1,13 @@
 """One reader of Rust source for every gate that has to cut it.
 
-Three gates read `src/*.rs` and decide something from the text: `module-check.py` (the module
-graph), `source-check.py` (the Source law) and `env-lock-check.py` (the env lock). Each needs the
+Several gates read `src/*.rs` and decide something from the text, `module-check.py` (the module
+graph) and `source-check.py` (the Source law) among them. Each needs the
 same two cuts — *comments are not code* and *`#[cfg(test)]` is not shipped* — and each grew its own.
-The third copy counted braces without skipping strings, so it reported nothing at all for
+One copy counted braces without skipping strings, so it reported nothing at all for
 `src/fleet.rs`, whose test module opens with a shell fixture full of braces: 212 env writes in that
 file and the gate saw none of them. The cutter that SKEIN-412 fixed was never ported.
 
-So: one cutter, imported by all three, with the self-check that used to live in `module-check.py`
+So: one cutter, imported by them all, with the self-check that used to live in `module-check.py`
 run on every invocation of every gate. A gate whose cutter has quietly stopped working reports a
 clean tree for the wrong reason, which is worse than no gate.
 
@@ -218,7 +218,7 @@ NOT_NEWLINE = re.compile(r"[^\n]")
 def blanked(text):
     """Source with every comment replaced by spaces — same length, same lines, same offsets.
 
-    The other cut, for callers that index the ORIGINAL source. `env-lock-check` computes function
+    The other cut, for callers that index the ORIGINAL source. `fleet-pin-check` computes function
     bodies, brace matches and the spans it reports as offsets into the text it was handed, so a
     transform that shortens a line silently slides every position after the first comment;
     `uncommented` is newline-preserving but not length-preserving and is the wrong one there.
@@ -229,7 +229,7 @@ def blanked(text):
     `r#"…"…https://…"#` has an EVEN number of `"` before the `//`, the tracker believed it was
     outside a string, blanked to end of line, and took the closing `"#` and a `}}]` with it. The
     braces then unbalanced and `mod review_routes` (5123-5743) closed at 5465 — 278 lines of tests
-    that the env lock gate read as not being there, which is WTS-4 exactly, one layer up. A `//`
+    that a gate read as not being there, which is WTS-4 exactly, one layer up. A `//`
     inside any string is not a comment, and `skip_token` is the one place that knows every spelling
     of "any string".
     """
@@ -404,7 +404,7 @@ def read_unit(paths):
 # declared `#[cfg(test)] mod testkit;` carries its attribute in the PARENT, so the file it names has
 # no attribute anywhere in it, `cfg_test_spans` returns nothing for it, and everything it contains
 # falls into no test region at all. That is SKEIN-871: `src/review/testkit.rs` held 11 env writes
-# that neither of `env-lock-check`'s rules had ever judged, while that gate printed a clean tree.
+# that no gate had ever judged, while the one that reads them printed a clean tree.
 #
 # It lives HERE, with the rest of the one cutter, because two gates needed the same answer and
 # arrived at it two different ways — the shape this module exists to stop (SKEIN-894).
@@ -711,7 +711,7 @@ mod tests {
 }
 '''
 
-# The shape that defeated `env-lock-check`'s own blanker: a raw string holding an EVEN number of
+# The shape that defeated a blanker one gate used to own: a raw string holding an EVEN number of
 # quotes before a `//`. A per-line quote tracker reads the `//` in `https://` as the start of a
 # comment, blanks to end of line, and swallows the closing `"#` and the `}}]` after it — the braces
 # unbalance and the test module closes hundreds of lines early. Held here rather than in that gate
@@ -872,7 +872,7 @@ def _check_blanked():
         out = cut(SELF_CHECK_BLANKED)
         assert 'https://github.com/acme/thing.git' in out and '}}]"#' in out, (
             "rustcut self-check: %s() ate a RAW string that contains `//` — the exact defect that "
-            "made env-lock-check blind to 278 lines of src/bin/skein-server.rs, where the quotes "
+            "made a gate blind to 278 lines of src/bin/skein-server.rs, where the quotes "
             "before the `//` happen to be even" % cut.__name__
         )
         assert "https://example.invalid/plain" in out, (

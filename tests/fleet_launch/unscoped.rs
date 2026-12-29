@@ -131,7 +131,6 @@ fn start_and_read(
 /// record), the board not carrying it, or doctor not reading it or reading it as fine.
 #[test]
 fn a_box_started_without_skein_is_unscoped_on_the_board_and_in_doctor() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/python3");
@@ -164,7 +163,6 @@ fn a_box_started_without_skein_is_unscoped_on_the_board_and_in_doctor() {
 /// doctor counting it as a fault.
 #[test]
 fn the_workshop_box_is_outside_the_wall_without_alarm() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") || !have("python3") {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/python3");

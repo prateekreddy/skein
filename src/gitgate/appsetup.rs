@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn a_wrong_pair_is_refused_and_the_right_one_is_kept_with_its_install_link() {
         use std::os::unix::fs::PermissionsExt;
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let keys = crate::testutil::tempdir();
         let right = keys.join("right.pem");
@@ -481,7 +481,7 @@ mod tests {
     /// GitHub that would now answer, gives the name).
     #[test]
     fn an_app_typed_into_the_settings_is_given_its_name_by_github_and_keeps_it() {
-        let (_lock, home, mut env) = fresh_home();
+        let (home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let keys = crate::testutil::tempdir();
         let right = keys.join("right.pem");

@@ -489,7 +489,6 @@ mod tests {
     #[test]
     fn the_saves_already_kept_are_sized_without_being_read() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", home.join("home"))
@@ -526,7 +525,6 @@ mod tests {
     /// cover by design, which is exactly the actor this has to hold against.
     #[test]
     fn the_archive_is_not_written_through_a_link_left_at_its_path() {
-        let _g = env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
@@ -644,7 +642,6 @@ mod tests {
     /// rather than a rebuild.
     #[test]
     fn the_copy_runs_as_root_at_both_ends_because_a_box_is_not_all_readable_by_one_user() {
-        let _g = crate::testutil::env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
@@ -693,7 +690,6 @@ mod tests {
     /// `write_atomic` had no fsync, and a crash after its rename leaves a zero-length file.
     #[test]
     fn a_placement_record_that_will_not_parse_fails_the_census_rather_than_shrinking_it() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // **An empty fleet root of its own**, so the census's disk half agrees with an empty
@@ -748,7 +744,6 @@ mod tests {
             );
             return;
         }
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // **An empty fleet root of its own**, so the census's disk half agrees with an empty
@@ -780,7 +775,6 @@ mod tests {
     /// refusals because a census that refused here would refuse the very first resize anybody runs.
     #[test]
     fn a_fleet_that_never_placed_a_box_takes_an_empty_census() {
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         // **An empty fleet root of its own**, so the census's disk half agrees with an empty
@@ -804,7 +798,6 @@ mod tests {
     /// a listing away and disagrees out loud.
     #[test]
     fn a_checkout_with_no_placement_record_stops_the_census() {
-        let _g = env_lock();
         let home = tempdir();
         let root = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
@@ -855,7 +848,6 @@ mod tests {
     /// unmeasured line going back to "continuing" with nothing after it.
     #[test]
     fn a_save_given_a_bad_name_or_no_measure_says_what_next() {
-        let _g = env_lock();
         let home = tempdir();
         let root = tempdir();
         std::env::set_var("SKEIN_HOME", &home);

@@ -503,7 +503,6 @@ mod tests {
     /// What would make it fail: any of the three naming its checks itself.
     #[test]
     fn a_check_is_added_in_one_place_and_said_in_all_three() {
-        let _g = crate::testutil::env_lock();
         let _warden = crate::testutil::no_warden();
         let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
         let home = crate::testutil::tempdir();
@@ -544,7 +543,6 @@ mod tests {
     /// inside [`Look::old`] called old.
     #[test]
     fn a_result_is_as_good_as_its_age() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home)

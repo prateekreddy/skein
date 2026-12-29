@@ -433,7 +433,6 @@ for p; do : >"$HAVE/$p"; done"#,
             ]
         );
 
-        let _env = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -504,7 +503,6 @@ for p; do : >"$HAVE/$p"; done"#,
     /// dropped; [`ensure_fleet_steps`] or [`start_box`] going on after the script has failed.
     #[test]
     fn a_start_is_refused_when_the_sandbox_has_no_jq_or_no_tmux() {
-        let _g = crate::testutil::env_lock();
         let _warden = crate::testutil::no_warden();
         for absent in ["jq", "tmux"] {
             let dir = crate::testutil::tempdir();
@@ -569,7 +567,6 @@ for p; do : >"$HAVE/$p"; done"#,
     /// Declared by the stand-in, since a test's own script refuses to install
     /// ([`crate::place::may_change_this_machine`]).
     fn script_for_stubs(apt: &str, npm: &str) -> String {
-        let _env = crate::testutil::env_lock();
         let _stubs = crate::place::seam::install(Box::new(|_: &[String]| None));
         substrate_script(apt, npm)
     }

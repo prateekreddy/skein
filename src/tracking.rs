@@ -2616,7 +2616,6 @@ mod tests {
     /// minting it a token against a backlog it will never claim from.
     #[test]
     fn a_box_can_claim_somewhere_other_than_its_repo_or_nowhere_at_all() {
-        let _g = env_lock();
         let dir = tempdir();
         // Bound after `dir`, and from `Drop` rather than the last line: the `remove_var` that
         // used to sit at the end of this test was unwound past whenever an assertion above it
@@ -2715,7 +2714,6 @@ mod tests {
 
     #[test]
     fn a_repo_claims_work_through_the_connection_it_picks() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -2780,7 +2778,6 @@ mod tests {
     // backlog — so it declines rather than picking.
     #[test]
     fn an_unregistered_box_only_inherits_a_connection_when_there_is_no_choice() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -2818,7 +2815,6 @@ mod tests {
 
     #[test]
     fn a_fresh_host_gets_no_connections_file() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -2833,7 +2829,6 @@ mod tests {
     // stops tracking work. So it is refused, by name, rather than performed.
     #[test]
     fn a_connection_in_use_is_not_removed_out_from_under_its_repos() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -2868,7 +2863,6 @@ mod tests {
     // An id becomes a filename under `tokens/`, so it is checked like one.
     #[test]
     fn a_connection_id_can_never_be_a_path() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -2920,7 +2914,6 @@ mod tests {
     /// from before the token or the gateway URL was changed still counting.
     #[test]
     fn a_connection_is_checked_by_a_mint_since_it_was_saved() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -2948,7 +2941,6 @@ mod tests {
     // fleet, so where it lives and who can read it is a claim worth a test rather than a comment.
     #[test]
     fn a_connections_token_is_private_to_this_host_and_never_in_a_config_file() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -3096,7 +3088,6 @@ mod tests {
     #[test]
     fn a_refresh_replaces_what_skein_installed_and_keeps_what_the_box_wrote() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3201,7 +3192,6 @@ mod tests {
     /// new hash replaces every other entry).
     #[test]
     fn a_refresh_leaves_everything_while_its_record_cannot_be_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3235,7 +3225,6 @@ mod tests {
     /// nothing, forever).
     #[test]
     fn without_a_record_of_what_was_installed_a_refresh_asks_rather_than_guesses() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3275,7 +3264,6 @@ mod tests {
 
     #[test]
     fn wiring_a_box_up_refuses_before_it_spends_anything() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -3362,7 +3350,6 @@ mod tests {
     // that succeeding: `sbx rm` has already run by then.
     #[test]
     fn retiring_a_box_retires_its_token_but_never_blocks_on_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -3396,7 +3383,6 @@ mod tests {
     // real store, a real project and a fake `claude`, and check what it actually did.
     #[test]
     fn the_store_installer_registers_the_box_then_writes_the_rules() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3525,7 +3511,6 @@ mod tests {
     /// is what shows the run below reached the doc step rather than stopping short of it.
     #[test]
     fn a_tracked_claude_md_is_left_alone_and_an_untracked_one_still_gets_the_section() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3576,7 +3561,6 @@ mod tests {
     /// make it fail: `note` reading it as none and writing its one line in its place.
     #[test]
     fn an_install_leaves_a_record_it_cannot_read_and_says_so() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3602,7 +3586,6 @@ mod tests {
     // CLAUDE.md looking exactly like a working one.
     #[test]
     fn a_failed_registration_installs_no_rules_for_tools_that_are_not_there() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3655,7 +3638,6 @@ mod tests {
     /// box would quietly claim work on somebody else's tracker.
     #[test]
     fn a_repos_store_points_its_boxes_at_the_gateway_its_connection_names() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3709,7 +3691,6 @@ mod tests {
     /// change exists to remove.
     #[test]
     fn the_url_alone_wires_a_box_up() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3887,7 +3868,6 @@ exit 0
     /// else: not in an argument, not in a config, not in anything the installer prints.
     #[test]
     fn a_box_with_a_placed_token_signs_in_with_it_through_a_headers_helper() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -3996,7 +3976,6 @@ exit 0
     /// `settings_defaults` writing some other list.
     #[test]
     fn the_server_a_token_box_registers_has_its_read_tools_allowed() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4039,7 +4018,6 @@ exit 0
     /// runs this, ahead of the stamp gate.
     #[test]
     fn a_token_box_whose_entry_is_current_is_not_registered_again() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4063,7 +4041,6 @@ exit 0
     /// disagree, Claude Code would not take them for one server, and the box would get two.
     #[test]
     fn a_token_box_gets_no_entry_whose_url_the_plugin_does_not_share() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4087,7 +4064,6 @@ exit 0
     /// here on, which for an established fleet is none of them.
     #[test]
     fn an_already_wired_box_still_picks_up_the_plugin() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4175,7 +4151,6 @@ exit 0
     /// through (the box's CLAUDE.md changes).
     #[test]
     fn a_stamped_box_still_follows_the_gateway_its_repo_publishes() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4270,7 +4245,6 @@ exit 0
     /// (the second).
     #[test]
     fn an_unwired_repos_box_loses_the_url_skein_wrote_but_keeps_one_set_by_hand() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4393,7 +4367,6 @@ exit 0
     /// of eighteen without the plugin; the box must decide from its own `~/.claude`.
     #[test]
     fn a_box_seeded_with_another_boxs_plugin_marker_still_gets_the_plugin() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4427,7 +4400,6 @@ exit 0
     /// start after the change must record the plugin, or its later removal reads as "never had it".
     #[test]
     fn a_box_that_removed_the_plugin_itself_does_not_get_it_back() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4464,7 +4436,6 @@ exit 0
     /// stale copy gives just as confidently.
     #[test]
     fn the_plugins_skill_is_not_shadowed_by_a_vendored_copy() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4508,7 +4479,6 @@ exit 0
     // be silent and change nothing until there is something to register.
     #[test]
     fn the_store_installer_does_nothing_at_all_without_credentials() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -4552,7 +4522,6 @@ exit 0
     #[test]
     fn destroying_a_box_actually_sends_the_revocation() {
         use std::io::{Read, Write};
-        let _g = env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -4690,7 +4659,6 @@ exit 0
     /// tracked"); or the record kept after a revocation.
     #[test]
     fn changing_a_boxs_tracking_revokes_the_token_minted_at_the_old_connection() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -4743,7 +4711,6 @@ exit 0
     /// token would stay live at its tracker with nothing to revoke it.
     #[test]
     fn revocations_skein_cannot_read_are_never_written_over() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -4773,7 +4740,6 @@ exit 0
     /// goes through, and the token the box holds is neither revoked nor queued.
     #[test]
     fn a_token_record_skein_cannot_read_refuses_the_change() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -4795,7 +4761,6 @@ exit 0
     /// be using is revoked.
     #[test]
     fn a_token_record_skein_cannot_read_keeps_what_could_revoke_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -4848,7 +4813,6 @@ exit 0
     /// entry kept; or the retry revoking a token the box was given at that connection since.
     #[test]
     fn a_tracking_change_whose_revocation_fails_goes_through_warns_and_retries() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -4929,7 +4893,6 @@ exit 0
     /// leaves the address as it is refused.
     #[test]
     fn a_gateways_address_stays_while_a_token_it_gave_is_not_revoked() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -4970,7 +4933,6 @@ exit 0
     /// queued against a connection that is gone); or a revocation that succeeds still warned about.
     #[test]
     fn a_revocation_still_waiting_does_not_hold_a_connection_for_ever() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -5009,7 +4971,6 @@ exit 0
     /// refusal dropped (the connection or its token goes, and the box's token can never be revoked).
     #[test]
     fn a_connection_whose_tokens_are_held_is_not_forgotten() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -5042,7 +5003,6 @@ exit 0
     /// token minted at a connection skein no longer has as nothing to revoke.
     #[test]
     fn destroying_a_box_whose_token_cannot_be_revoked_says_so() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let dir = tempdir();
         let mut env = env_pins();
@@ -5095,7 +5055,6 @@ exit 0
     /// or the removal dropping the waiting token without a word.
     #[test]
     fn a_destroyed_boxs_token_is_tried_again_and_does_not_hold_its_connection() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
@@ -5164,7 +5123,6 @@ exit 0
     /// there.
     #[test]
     fn a_box_whose_destroy_is_refused_keeps_its_token_and_everything_else() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
@@ -5233,7 +5191,6 @@ exit 0
     #[test]
     fn a_token_being_revoked_is_queued_and_does_not_hold_the_boxs_name() {
         for recorded in [true, false] {
-            let _g = env_lock();
             let _warden = crate::testutil::no_warden();
             let (home, fleet) = (tempdir(), tempdir());
             let mut env = env_pins();
@@ -5298,7 +5255,6 @@ exit 0
     #[test]
     fn a_token_queued_during_a_retry_pass_is_not_dropped() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -5354,7 +5310,6 @@ exit 0
     fn a_refused_plane_token_is_said_until_a_new_one_is_saved() {
         const REFUSED: &str =
             r#"{"error":"UNAUTHENTICATED","message":"Plane rejected that token"}"#;
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
@@ -5403,7 +5358,6 @@ exit 0
     #[test]
     fn a_token_the_tracker_does_not_know_is_not_retried() {
         const UNKNOWN: &str = r#"{"error":"NOT_FOUND","message":"No active agent named gone"}"#;
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
@@ -5462,7 +5416,6 @@ exit 0
     /// `write_atomic`'s write and its rename leaves, and zero bytes are unparseable JSON.
     #[test]
     fn connections_skein_cannot_read_are_not_overwritten() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -5526,7 +5479,6 @@ exit 0
     /// than a claim about a string.
     #[test]
     fn a_traversing_box_name_cannot_record_a_tracking_choice_outside_the_boxes_directory() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -5610,7 +5562,6 @@ exit 0
     /// not saying so in its answer.
     #[test]
     fn wiring_a_box_again_at_its_repos_new_connection_revokes_the_token_from_the_old_one() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let _crossing = into_the_box();
         let (dir, fleet) = (tempdir(), tempdir());
@@ -5679,7 +5630,6 @@ exit 0
     /// another connection at this gateway left until after the mint.
     #[test]
     fn an_old_token_that_cannot_be_revoked_is_queued_unless_the_gateway_is_the_same() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let _crossing = into_the_box();
         let (dir, fleet) = (tempdir(), tempdir());
@@ -5772,7 +5722,6 @@ exit 0
     /// naming the box; or a failure refusing the change or going unsaid and unqueued.
     #[test]
     fn changing_a_repos_connection_revokes_the_tokens_its_boxes_hold_from_the_old_one() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -5968,7 +5917,6 @@ exit 0
     /// neither revoked nor queued, or left on record as one the box holds.
     #[test]
     fn a_token_that_did_not_get_into_the_box_is_revoked_or_queued() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let name = Name::new("web-worker").unwrap();
         for answers in [true, false] {
@@ -6013,7 +5961,6 @@ exit 0
     /// before the first's revocation, which then retires the token the box holds.
     #[test]
     fn a_wiring_that_fails_does_not_take_back_the_token_of_the_next() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let (dir, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
@@ -6245,7 +6192,6 @@ exit 0
     #[test]
     fn a_moved_box_keeps_the_token_it_was_given_where_it_went() {
         for case in ["up", "down", "an earlier skein"] {
-            let _g = env_lock();
             let _warden = crate::testutil::no_warden();
             let (home, fleet) = (tempdir(), tempdir());
             let mut env = env_pins();
@@ -6300,7 +6246,6 @@ exit 0
     #[test]
     fn a_box_brought_back_does_not_revoke_the_token_of_the_one_there() {
         for up in [true, false] {
-            let _g = env_lock();
             let _warden = crate::testutil::no_warden();
             let (home, fleet) = (tempdir(), tempdir());
             let mut env = env_pins();
@@ -6373,7 +6318,6 @@ exit 0
     /// the first's token and each revocation takes the one there is.
     #[test]
     fn two_boxes_of_one_name_on_two_machines_never_touch_each_others_token() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let _crossing = into_the_box();
         let mut env = env_pins();
@@ -6418,7 +6362,6 @@ exit 0
     /// What would make it fail: the token minted under the box's name alone.
     #[test]
     fn an_older_skein_elsewhere_does_not_take_a_boxs_token() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let _crossing = into_the_box();
         let mut env = env_pins();
@@ -6446,7 +6389,6 @@ exit 0
     #[test]
     fn a_present_box_keeps_its_token_until_it_has_one_of_the_new_name() {
         for recorded in [true, false] {
-            let _g = env_lock();
             let _warden = crate::testutil::no_warden();
             let (home, fleet) = (tempdir(), tempdir());
             let mut env = env_pins();
@@ -6514,7 +6456,6 @@ exit 0
     #[test]
     fn a_moved_boxs_old_token_is_retired_without_touching_the_one_it_has_there() {
         for after in ["nothing", "brought back", "deleted"] {
-            let _g = env_lock();
             let _warden = crate::testutil::no_warden();
             let (home, fleet) = (tempdir(), tempdir());
             let mut env = env_pins();
@@ -6552,7 +6493,6 @@ exit 0
     /// `fence::fleet_id_here`; made afresh at each start; or one that is the same on two machines.
     #[test]
     fn a_skeins_part_of_an_agents_name_is_its_own_and_goes_with_its_home() {
-        let _g = env_lock();
         let mut env = env_pins();
         let (home, other) = (tempdir(), tempdir());
         let mut fleets = Vec::new();
@@ -6637,7 +6577,6 @@ exit 0
             }),
         ];
         for (what, queued, act) in acts {
-            let _g = env_lock();
             let (home, fleet) = (tempdir(), tempdir());
             let mut env = env_pins();
             env.set("SKEIN_HOME", &home);
@@ -6678,7 +6617,6 @@ exit 0
     /// the next box, each to its time limit.
     #[test]
     fn a_gateway_that_does_not_answer_is_asked_once() {
-        let _g = env_lock();
         let (home, fleet) = (tempdir(), tempdir());
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -6717,7 +6655,6 @@ exit 0
     /// is what is asked.
     #[test]
     fn a_gateway_pasted_as_its_mcp_endpoint_can_mint() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -6745,7 +6682,6 @@ exit 0
     /// What would make it fail: a boxes' folder that cannot be listed read as no boxes.
     #[test]
     fn a_connection_stays_while_the_boxes_cannot_be_listed() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -6786,7 +6722,6 @@ exit 0
     /// What would make it fail: `box_tracking` answering a failed read as "never chose".
     #[test]
     fn a_box_whose_choice_cannot_be_read_is_not_wired_as_its_repo() {
-        let _g = env_lock();
         let _warden = crate::testutil::no_warden();
         let _crossing = into_the_box();
         let (home, fleet) = (tempdir(), tempdir());
@@ -6841,7 +6776,6 @@ exit 0
     /// after.
     #[test]
     fn an_answer_is_posted_on_its_item_with_a_token_minted_and_revoked_for_it() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -6895,7 +6829,6 @@ exit 0
     /// revocation retires the token this one's comment is sent with.
     #[test]
     fn two_machines_that_post_an_answer_at_once_each_post_theirs() {
-        let _g = env_lock();
         let mut env = env_pins();
         let gateway = StandIn::new();
         let port = gateway.url.rsplit(':').next().unwrap().parse().unwrap();
@@ -6925,7 +6858,6 @@ exit 0
     /// posted), or the revocation skipped when the call failed.
     #[test]
     fn a_refused_comment_is_said_and_its_token_still_revoked() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
@@ -6959,7 +6891,6 @@ exit 0
     /// naming the box rather than its repo, or not saying where on the repo's page to choose one.
     #[test]
     fn nothing_is_minted_for_a_box_with_no_tracker_project() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);

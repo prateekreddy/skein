@@ -598,7 +598,6 @@ mod tests {
             }
         }
 
-        let _lock = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
         env.set("SKEIN_HOME", "/skein-home-example");
@@ -631,7 +630,6 @@ mod tests {
     /// behind (`--plugin-dir` with no path, which `claude` would reject).
     #[test]
     fn the_fleets_switch_decides_which_plugin_the_argv_names() {
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
@@ -845,7 +843,6 @@ mod tests {
     /// the one it was handed.
     #[test]
     fn the_guide_refresh_names_the_sessions_plugin_and_the_shipped_guide() {
-        let _lock = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
         let claude = resolve_runtime("claude");

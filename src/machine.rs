@@ -56,7 +56,6 @@ mod tests {
     /// other than the switch it names, or a constant, for either of them.
     #[test]
     fn the_status_answer_carries_both_switches_as_stored() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

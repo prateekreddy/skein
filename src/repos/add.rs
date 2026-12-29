@@ -482,7 +482,7 @@ pub fn gh_cli_token() -> Option<String> {
 mod tests {
     use super::*;
     use crate::repos::testkit::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// **A second repo with the same last segment is refused, and the first is untouched**
     /// (SKEIN-1505).
@@ -491,7 +491,6 @@ mod tests {
     /// goes on to scaffold `repos/tools` and fails at the clone instead. Planted and watched.
     #[test]
     fn a_second_repo_with_the_same_last_segment_is_refused_and_the_first_kept() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -534,7 +533,6 @@ mod tests {
     /// watched.
     #[test]
     fn a_repo_id_with_the_visiting_prefix_is_refused() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -568,7 +566,6 @@ mod tests {
     /// with any other words, or after writing anything.
     #[test]
     fn a_repo_with_no_id_or_an_unpointable_mirror_says_what_to_do_next() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -602,7 +599,6 @@ mod tests {
     /// which would close the re-add a path-registered repo is told to do.
     #[test]
     fn the_same_repo_respelled_and_a_path_entry_can_be_added_again() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -693,7 +689,6 @@ mod tests {
     /// The message has to carry the way forward, or it is a refusal a person cannot act on.
     #[test]
     fn a_repo_registered_from_a_path_is_refused_and_told_what_to_pass_instead() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -746,7 +741,6 @@ mod tests {
     /// repo is; or `add_refused` not asked before anything is written.
     #[test]
     fn a_repo_added_again_keeps_what_was_set_on_it_and_what_guards_it() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -848,7 +842,6 @@ mod tests {
     /// repository, or the kept mirror left pointing at the address it was cloned from.
     #[test]
     fn a_repo_added_again_by_another_spelling_keeps_its_mirror_pointed_at_what_was_typed() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -883,7 +876,6 @@ mod tests {
     /// the `repos/`/`boxes/` exception) fails the assertion here.
     #[test]
     fn the_default_store_is_accepted() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -915,7 +907,6 @@ mod tests {
     /// <token>` from `add_repo_with_token_with`, with the host login or the pasted token.
     #[test]
     fn adding_a_private_repo_writes_no_secret_that_belongs_to_the_machine() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1130,7 +1121,6 @@ mod tests {
     ///   * `git_refusal` without its add branch fails "the refusal does not name the next step".
     #[test]
     fn a_private_repo_is_added_with_the_token_pasted_for_it_and_no_other_is_saved() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1215,7 +1205,6 @@ mod tests {
     /// `add_repo_with_token` is the change that fails "saved without reaching the remote".
     #[test]
     fn a_token_pasted_over_a_mirror_already_on_disk_is_still_shown_to_the_remote() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1257,7 +1246,6 @@ mod tests {
     /// assertion, with the clone's error where this one should be.
     #[test]
     fn a_token_for_a_remote_not_on_github_is_refused_before_anything_is_written() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1320,7 +1308,6 @@ mod tests {
     ///     that forgot the whole credential fails "acme/first lost its token".
     #[test]
     fn a_repo_added_with_another_repos_token_shares_it_and_leaves_it_safely() {
-        let _g = env_lock();
         let _hold = crate::github::HoldClear::new();
         let home = tempdir();
         let mut env = env_pins();
@@ -1413,7 +1400,6 @@ mod tests {
     /// or a later add taking back the owner's "no identity" (SKEIN-2031).
     #[test]
     fn a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);

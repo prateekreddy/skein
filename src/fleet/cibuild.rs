@@ -379,7 +379,6 @@ mod tests {
     /// failed with `Some("build output")`.
     #[test]
     fn a_declared_ci_dir_is_charged_to_no_box_and_an_undeclared_one_is() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, _pins) = planted(&dir);
 
@@ -424,7 +423,6 @@ mod tests {
     /// `d.bytes`, with 3 against 5.
     #[test]
     fn over_its_cap_the_box_is_charged_the_excess_and_asked_for_it() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, _pins) = planted(&dir);
         let reading = |mb: u64| crate::resource_signal::Reading {
@@ -483,7 +481,6 @@ mod tests {
     #[test]
     fn over_its_cap_the_box_is_told_its_covered_part_and_the_ask_is_unchanged() {
         use crate::resource_signal::{CleanItem, CleanList, FleetDisk, Reading};
-        let _lock = env_lock();
         let dir = tempdir();
         let (root, _pins) = planted(&dir);
         let before = charged();
@@ -588,7 +585,6 @@ mod tests {
     /// with 4 against 2.
     #[test]
     fn the_cap_is_shared_by_what_each_box_holds_and_each_is_charged_only_beyond_its_part() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (root, _pins) = planted(&dir);
         for b in ["synapse-two", "synapse-three"] {
@@ -666,7 +662,6 @@ mod tests {
     /// Watched: with `default_cap_mib` returning `Some(u64::MAX)`, the 2m case read exempt.
     #[test]
     fn with_no_cap_set_the_default_box_allowance_bounds_it() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, _pins) = planted(&dir);
         set_ci_builds("synapse", &[".cache/synapse-target-ci".into()], None).unwrap();
@@ -687,7 +682,6 @@ mod tests {
     /// Watched: with `plain` forced true, `../../other-box/home` was stored.
     #[test]
     fn a_declared_dir_cannot_leave_the_home() {
-        let _lock = env_lock();
         let dir = tempdir();
         let (_root, _pins) = planted(&dir);
         for bad in ["/etc", "", "../../other-box/home", ".cache/../..", "./x"] {

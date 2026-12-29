@@ -1560,7 +1560,6 @@ mod tests {
     #[test]
     fn a_visiting_box_takes_no_part_in_the_fleets_login() {
         use crate::place::Purpose::{Manual, Visiting};
-        let _g = env_lock();
         let (_warden, _warden_home, _heard) = audit_sink();
         let (volume, home) = (tempdir(), tempdir());
         let mut env = env_pins();
@@ -1654,7 +1653,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_expiry_no_real_token_has_wins_nothing() {
-        let _g = env_lock();
         let (home, boxes) = (tempdir(), tempdir());
         let mut env = env_pins();
         env.set("SKEIN_FLEET_ROOT", &boxes);
@@ -1708,7 +1706,6 @@ mod tests {
     #[test]
     fn a_standing_sentence_is_said_once_until_it_stops() {
         let line = || vec!["skein-test: a standing sentence".to_string()];
-        let _g = env_lock();
         newly(Vec::new());
         assert_eq!(newly(line()), line());
         assert!(newly(line()).is_empty());
@@ -1724,7 +1721,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn without_python_nothing_is_shared_and_it_says_so() {
-        let _g = env_lock();
         let (home, boxes, bin) = (tempdir(), tempdir(), tempdir());
         let mut env = env_pins();
         env.set("SKEIN_FLEET_ROOT", &boxes);
@@ -1809,7 +1805,6 @@ mod tests {
     /// unreported.
     #[test]
     fn the_tick_keeps_the_login_it_elected_and_reports_the_box_it_came_from() {
-        let _g = env_lock();
         let (_warden, _warden_home, heard) = audit_sink();
         let volume = tempdir();
         let home = tempdir();
@@ -1869,7 +1864,6 @@ mod tests {
     /// cannot be saved deleted with nothing said, or for ever in the way.
     #[test]
     fn deleting_the_last_box_with_the_login_that_works_keeps_it() {
-        let _g = env_lock();
         let _warden = no_warden();
         let now = chrono::Utc::now().timestamp_millis();
         let login =
@@ -1999,7 +1993,6 @@ mod tests {
     /// [`super::sync_fleet_login`] again.
     #[test]
     fn the_tick_never_puts_the_hosts_copy_back_over_the_sandboxs() {
-        let _g = env_lock();
         let _warden = no_warden();
         let volume = tempdir();
         let home = tempdir();
@@ -2058,7 +2051,6 @@ mod tests {
         // `util::fleet_root` refuses an unset root instead of answering `/boxes` (SKEIN-690).
         // Nothing asserted below carries the root's value. Phase two below cuts its judge
         // out of `heal_logins_script`, which resolves the root to build the script it cuts.
-        let _g = crate::testutil::env_lock();
         let dir = tempdir();
         let root = dir.as_ref() as &std::path::Path;
         std::env::set_var("SKEIN_FLEET_ROOT", root.join("fleet"));
@@ -2290,7 +2282,6 @@ mod tests {
     /// spawns to compare two sort orders is a test people start skipping.
     #[test]
     fn the_two_elections_agree_on_which_login_is_best() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let root = dir.as_ref() as &std::path::Path;
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
@@ -2497,7 +2488,6 @@ for a in sys.argv[2:]:
     fn a_shared_login_reaches_every_box_and_never_comes_back_up() {
         // See the note in `a_login_typed_inside_a_box_reaches_the_file_the_banner_reads`:
         // `SKEIN_FLEET_ROOT` is process-wide, and this test read another test's fixture root.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -2633,7 +2623,6 @@ for a in sys.argv[2:]:
     #[test]
     fn a_box_healed_mid_run_is_onboarded_where_its_login_was_placed() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let root = crate::testutil::tempdir();
@@ -2777,7 +2766,6 @@ for a in sys.argv[2:]:
     fn one_live_login_heals_every_box_whose_own_is_dead() {
         // `SKEIN_FLEET_ROOT` is process-wide; see the note in
         // `a_login_typed_inside_a_box_reaches_the_file_the_banner_reads`.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -2931,7 +2919,6 @@ for a in sys.argv[2:]:
     #[test]
     fn a_credentials_file_that_cannot_be_read_is_not_a_missing_one() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = crate::testutil::env_lock();
         let good = &format!(
             r#"{{"claudeAiOauth":{{"accessToken":"skein-test-good","refreshToken":"r","expiresAt":{}}}}}"#,
             hours_ahead(7)
@@ -3014,7 +3001,6 @@ for a in sys.argv[2:]:
     /// without `O_NOFOLLOW`: the decoy's token then turns up in the dead box and in `$HOME`.
     #[test]
     fn a_box_cannot_elect_a_login_it_linked_to() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -3066,7 +3052,6 @@ for a in sys.argv[2:]:
     /// `O_NOFOLLOW`: `$HOME`'s copy then carries the box's token.
     #[test]
     fn a_box_cannot_route_the_heals_write_through_a_linked_directory() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -3127,7 +3112,6 @@ for a in sys.argv[2:]:
     fn a_copy_the_fleet_has_moved_past_is_replaced_even_though_it_claims_to_be_alive() {
         // `SKEIN_FLEET_ROOT` is process-wide; see the note in
         // `a_login_typed_inside_a_box_reaches_the_file_the_banner_reads`.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -3248,7 +3232,6 @@ for a in sys.argv[2:]:
     fn healing_does_nothing_when_there_is_nothing_to_heal() {
         // `SKEIN_FLEET_ROOT` is process-wide; see the note in
         // `a_login_typed_inside_a_box_reaches_the_file_the_banner_reads`.
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let home = home.as_ref() as &std::path::Path;
         let boxes = crate::testutil::tempdir();
@@ -3292,7 +3275,6 @@ for a in sys.argv[2:]:
     /// the sink hears nothing.
     #[test]
     fn a_boxs_login_promoted_over_the_fleets_copy_is_reported_with_the_box() {
-        let _env = crate::testutil::env_lock();
         let (_warden, _warden_home, heard) = crate::testutil::audit_sink();
         let wait = Duration::from_secs(3);
         let told = "/fleet/example/home/.claude/.credentials.json\n\

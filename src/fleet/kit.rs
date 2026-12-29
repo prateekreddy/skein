@@ -81,7 +81,6 @@ mod tests {
     /// restart, which is precisely the fault it is meant to cure.
     #[test]
     fn the_create_attaches_the_fleet_kit_before_the_agent() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         let argv = create_argv("skein-fleet", &["/h/.skein".to_string()]);
@@ -129,7 +128,6 @@ mod tests {
     // startup command sbx will run is checked on the machine of whoever is changing it.
     #[test]
     fn the_kits_startup_opens_the_door_and_says_nothing_when_there_is_no_install() {
-        let _g = crate::testutil::env_lock();
         let root = crate::testutil::tempdir();
         let root = root.as_ref() as &std::path::Path;
         std::env::set_var("SKEIN_FLEET_ROOT", root);

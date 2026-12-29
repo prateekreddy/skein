@@ -388,7 +388,6 @@ mod tests {
     /// the host has checked out, which is the normal state of affairs for skein's own box.
     #[test]
     fn a_box_cloned_from_the_host_still_pushes_to_the_remote() {
-        let _g = env_lock();
         let dir = tempdir();
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). Nothing
@@ -461,7 +460,6 @@ mod tests {
         // sets the variable was still holding it (SKEIN-471). Pinned at a fixture rather than at
         // `/boxes`, which a test may not pin (SKEIN-676): what is asserted is where the root lands
         // in the script, and any root shows that.
-        let _g = crate::testutil::env_lock();
         let fixture = crate::testutil::tempdir();
         let root = fixture.to_str().unwrap();
         let mut env = crate::testutil::env_pins();
@@ -532,7 +530,6 @@ mod tests {
     /// named-branch arm instead fails the last assertion.
     #[test]
     fn two_boxes_made_with_no_branch_both_stand_on_the_base() {
-        let _g = env_lock();
         let dir = tempdir();
         // Restored from `Drop`, so a failing assertion below cannot leave the root set for the
         // next test (SKEIN-696).
@@ -605,7 +602,6 @@ mod tests {
     /// `.git` being removed or cloned into (the last).
     #[test]
     fn a_clone_cut_off_part_way_never_becomes_the_checkout() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
@@ -694,7 +690,6 @@ mod tests {
     /// (the repaired box's); the equality test dropped, so a hand-made `local` goes too (the last).
     #[test]
     fn no_box_keeps_a_local_remote_naming_the_mirror_and_a_hand_made_one_stays() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
@@ -817,7 +812,6 @@ mod tests {
     #[test]
     fn the_origin_repair_runs_no_hook_and_follows_no_link() {
         use std::fs;
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -930,7 +924,6 @@ mod tests {
             crate::testutil::skip("no bwrap namespace here");
             return;
         }
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
@@ -980,7 +973,6 @@ mod tests {
     #[test]
     fn the_base_branch_is_whatever_the_remote_actually_has() {
         use std::fs;
-        let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 

@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """One rule about a test that writes `$PATH` into its own process: **a shell stays on it.**
 
-`PATH` is process-global. `env_lock()` serialises the tests that WRITE it and does nothing for the
-ones that read it — and every spawn is a read, because `Command::new("sh")` looks the program up in
-the PATH the whole process has at that instant. So for as long as one test held the lock with
+`PATH` is process-global, and every spawn is a read of it, because `Command::new("sh")` looks the
+program up in the PATH the whole process has at that instant. The tests of a crate then ran as
+threads of one process, so for as long as one test had
 `PATH=""` (`src/sbx.rs`) or `PATH=<one stub directory>` (`src/ai.rs`), no test anywhere in that
 process could start a shell, and under a harness that held those two narrowings at a high duty
 cycle `cargo test --lib` failed 10 runs in 10 with 21 distinct tests red across 7 modules, every
-one of them in a file nobody had touched (SKEIN-428). `env-lock-check` was green throughout: the
-lock was held. This gate is the half that lock cannot be (SKEIN-437).
+one of them in a file nobody had touched (SKEIN-428, SKEIN-437).
 
 WHAT IS JUDGED. Every write of the process environment in test code — every file under `tests/`,
 and every `#[cfg(test)]` item and whole-file test module under `src/` — in each of the spellings

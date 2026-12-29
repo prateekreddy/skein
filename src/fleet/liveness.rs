@@ -216,7 +216,6 @@ mod tests {
             crate::testutil::skip("root may connect to any socket");
             return;
         }
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         let root = dir.join("fleet");
@@ -249,7 +248,6 @@ mod tests {
     /// cannot be listed read as a fleet of none.
     #[test]
     fn a_box_with_an_unreadable_record_is_one_a_fleet_move_stops() {
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         let home = dir.join("skein");

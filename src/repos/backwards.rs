@@ -291,7 +291,7 @@ pub fn accept_new_history(
 mod tests {
     use super::*;
     use crate::repos::testkit::*;
-    use crate::testutil::{env_lock, env_pins, tempdir};
+    use crate::testutil::{env_pins, tempdir};
 
     /// A machine-only repo with a master copy holding `main`, `rewrite`, `gone` and `ahead`, its
     /// mirror made, and a working clone of the master copy that pushes to it as a box would.
@@ -361,7 +361,6 @@ mod tests {
     /// listing after it, which this test cannot time.
     #[test]
     fn a_rewritten_or_deleted_branch_is_kept_and_reported_and_a_fast_forward_still_moves() {
-        let _g = env_lock();
         let (_home, _env, repo, work) = machine_only();
         let mirror = mirror_path("notes");
         let master = master_path("notes");
@@ -450,7 +449,6 @@ mod tests {
     /// the first clone or for a fetch.
     #[test]
     fn a_mirror_takes_nothing_from_a_repository_beside_its_master_copy() {
-        let _g = env_lock();
         let (home, _env, repo, work) = machine_only();
         let other = home.join("other");
         git(
@@ -501,7 +499,6 @@ mod tests {
     /// still has gone").
     #[test]
     fn the_old_tip_comes_back_by_the_command_shown_or_the_new_history_is_accepted() {
-        let _g = env_lock();
         let (home, _env, repo, work) = machine_only();
         let mirror = mirror_path("notes");
         let master = master_path("notes");

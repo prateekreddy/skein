@@ -55,7 +55,6 @@ fn homes_fleet(tag: &str) -> RealFleet {
 /// the launcher (the sandbox's copy says `planted`, and so does the second box).
 #[test]
 fn the_sandboxs_cargo_and_npm_reach_no_box() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -119,7 +118,6 @@ fn the_sandboxs_cargo_and_npm_reach_no_box() {
 /// `planted`, and the sandbox's copy says so too).
 #[test]
 fn a_binary_one_box_plants_is_not_what_another_box_runs() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -170,7 +168,6 @@ fn a_binary_one_box_plants_is_not_what_another_box_runs() {
 /// disk); `.local/state` shared (the stamp is in the sandbox's).
 #[test]
 fn a_box_still_sees_the_shared_toolchain_under_its_private_overlay() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;
@@ -241,7 +238,6 @@ fn a_box_still_sees_the_shared_toolchain_under_its_private_overlay() {
 /// What would make it fail: the launcher's read-only bind of the prefix deleted.
 #[test]
 fn the_npm_prefix_a_box_runs_the_agent_from_is_read_only_inside_it() {
-    let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !can_host() {
         return;

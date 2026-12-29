@@ -178,7 +178,7 @@ mod tests {
     /// What a box actually holds: nothing until a credential can serve it, then its own tokens.
     #[test]
     fn a_box_holds_what_was_chosen_and_nothing_when_nothing_was() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         // A fresh fleet: nothing to serve a box, so it holds no credential skein placed.
         assert_eq!(box_credential(), BoxCredential::None);
         assert_eq!(
@@ -205,13 +205,13 @@ mod tests {
         // The distinction the whole enum exists for. Without it every new user's first screen
         // carries a red banner about a feature they have never heard of — which is exactly the
         // permanent-failure bug the registry check was just fixed for. Red is earned by *trying*.
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         assert_eq!(scope_status(), ScopeStatus::NotConfigured);
     }
 
     #[test]
     fn a_credential_that_was_configured_and_cannot_work_is_a_failure() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         // Stored, named a repo, and never given a token: someone tried and stopped half way.
         set_write_credential("half", "", &["a/one".into()]).unwrap();
         match scope_status() {
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_stored_token_alone_is_enough_to_be_active_with_no_app_at_all() {
-        let (_lock, _home, _env) = fresh_home();
+        let (_home, _env) = fresh_home();
         set_write_credential("solo", "", &["a/one".into()]).unwrap();
         set_credential_token("solo", "skein-test-t").unwrap();
         assert_eq!(

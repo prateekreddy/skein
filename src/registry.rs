@@ -183,7 +183,6 @@ mod tests {
 
     #[test]
     fn managed_registry_current_branch_beats_launch_branch() {
-        let _g = env_lock();
         let root = tempdir();
         let home = root.join("home");
         let work = root.join("work");
@@ -242,7 +241,6 @@ mod tests {
     /// same cwd, reachable by a hand edit of `repos.json`.
     #[test]
     fn a_repo_whose_store_is_not_absolute_contributes_no_store() {
-        let _g = env_lock();
         let root = tempdir();
         let home = root.join("home");
         let real = root.join("real/.claude");
@@ -291,7 +289,6 @@ mod tests {
     /// (the unmatched box gets that store) or in `all_stores` (it joins the list).
     #[test]
     fn a_store_the_environment_names_is_not_read() {
-        let _g = env_lock();
         let root = tempdir();
         let named = root.join("named/.claude");
         let own = root.join("own/.claude");

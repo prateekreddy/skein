@@ -5,7 +5,7 @@
 use super::*;
 
 /// A fleet under one scratch directory, with this process's environment pinned at it and the
-/// launcher installed. Take `env_lock` before making one and hold it while the fleet lives.
+/// launcher installed.
 pub(super) struct RealFleet {
     pub(super) root: Scratch,
     /// The sandbox's `$HOME`, which each box's home is made from.

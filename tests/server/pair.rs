@@ -1398,7 +1398,6 @@ fn a_pairing_ended_by_the_other_machine_takes_its_visiting_boxes() {
     visits(&mini_home, &max_id, "m3-max");
     visits(&mini_home, "gone1111-x", "air");
     let said = {
-        let _env = common::env_lock();
         let mut pins = common::env_pins();
         pins.set("SKEIN_HOME", mini_home.path())
             .set("SKEIN_FLEET_ROOT", fleet_root_in(&mini_home));

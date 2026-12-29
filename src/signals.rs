@@ -1309,7 +1309,6 @@ mod tests {
     /// assertion, where the store says `forged`, and the second, where it agrees with the box).
     #[test]
     fn no_file_in_the_store_decides_whether_a_box_is_stale() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
@@ -1368,7 +1367,6 @@ mod tests {
 
     #[test]
     fn session_signal_reads_the_boxs_own_report() {
-        let _g = env_lock();
         let dir = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -1399,7 +1397,6 @@ mod tests {
 
     #[test]
     fn current_task_prefers_live_then_journal() {
-        let _g = env_lock();
         let dir = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -1447,7 +1444,6 @@ mod tests {
     #[test]
     fn a_fifo_where_a_report_is_read_is_no_report_rather_than_a_hang() {
         use crate::reports::*;
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
@@ -1479,7 +1475,6 @@ mod tests {
     /// health alike. Fails if either asks what the link points at.
     #[test]
     fn a_heartbeat_that_is_a_link_is_one_answer() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)

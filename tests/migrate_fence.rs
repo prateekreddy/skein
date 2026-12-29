@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, have, skip, Scratch};
+use common::{env_pins, have, skip, Scratch};
 use skein::fence::{self, read_owner, FlipError, Owner, Step};
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
@@ -95,7 +95,6 @@ fn repo(home: &Path) -> skein::repos::Repo {
 /// Fails if `start_box` loses its owner check, or if the check refuses the owner.
 #[test]
 fn only_the_owner_can_start_a_box() {
-    let _guard = env_lock();
     let v = volume("start");
     let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
     assert!(passes(&v, &a), "the first fleet adopts");
@@ -155,7 +154,6 @@ fn only_the_owner_can_start_a_box() {
 /// if starts stay held once the rollback has released them.
 #[test]
 fn a_fleet_giving_its_volume_back_starts_no_box() {
-    let _guard = env_lock();
     let v = volume("rolling-back");
     let a = v.fleet("fleet-a");
     assert!(passes(&v, &a), "the fleet adopts");
@@ -212,7 +210,6 @@ fn a_fleet_giving_its_volume_back_starts_no_box() {
 /// if starts stay held once the volume has moved on and come back, as a rollback brings it.
 #[test]
 fn a_fleet_stopped_for_a_move_starts_no_box_until_the_volume_comes_back() {
-    let _guard = env_lock();
     let v = volume("moving-out");
     let a = v.fleet("fleet-a");
     assert!(passes(&v, &a), "the fleet adopts");
@@ -277,7 +274,6 @@ fn a_fleet_stopped_for_a_move_starts_no_box_until_the_volume_comes_back() {
 #[test]
 fn opening_a_box_on_a_fleet_stopped_for_a_move_starts_nothing() {
     const ORPHAN: &str = "thing-orphan";
-    let _guard = env_lock();
     let v = volume("open-moving-out");
     let a = v.fleet("fleet-a");
     assert!(passes(&v, &a), "the fleet adopts");
@@ -425,7 +421,6 @@ fn a_cutover_from_a_source_that_did_not_stop_is_refused_unless_it_is_gone() {
 /// box starts again, and the cutover says the boxes were not stopped.
 #[test]
 fn a_machine_named_during_a_move_stays_stopped_and_the_move_lands() {
-    let _guard = env_lock();
     let v = volume("named-moving");
     let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
     assert!(passes(&v, &a));
@@ -1300,7 +1295,6 @@ fn a_take_over_leaves_one_owner_and_boxes_can_start() {
         skip("the take-over tests run the real doorway, which is python3");
         return;
     }
-    let _guard = env_lock();
     let (v, a, b) = fenced_fixture("server-take", true);
     let shown = v.owner();
     let d = door(&v, &b);
@@ -1576,7 +1570,6 @@ fn the_server_log_is_not_written_while_it_is_held() {
 /// a claim cannot parse.
 #[test]
 fn a_named_machine_is_the_name_another_fleet_is_shown() {
-    let _guard = env_lock();
     let v = volume("named");
     let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
     assert!(passes(&v, &a));
@@ -1634,7 +1627,6 @@ fn a_machine_named_over_http_is_the_name_a_fenced_page_shows() {
         skip("the take-over tests run the real doorway, which is python3");
         return;
     }
-    let _guard = env_lock();
     let (v, a, b) = fenced_fixture("server-named", true);
     let d = door(&v, &a);
     let (status, body) = http(d.port, "GET", "/api/fleet/machine", Some(TOKEN), "");

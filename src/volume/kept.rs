@@ -4,7 +4,7 @@
 
 use super::bundle::{BundleReader, Manifest, KIND_MANIFEST};
 use super::receive::{walk_units, Landing, Receipt};
-use crate::testutil::{env_lock, env_pins, tempdir, EnvPins, TempDir};
+use crate::testutil::{env_pins, tempdir, EnvPins, TempDir};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -246,7 +246,6 @@ impl Landing for Anywhere {
 /// a delete that leaves what it removed, or removes what it left.
 #[test]
 fn each_path_is_moved_and_deleted_as_the_table_says() {
-    let _lock = env_lock();
     let rows: Vec<&str> = KEPT.lines().filter(|line| !line.is_empty()).collect();
     let paths: Vec<&str> = (rows.iter())
         .map(|row| row.split_whitespace().next().unwrap())

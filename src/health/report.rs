@@ -915,7 +915,6 @@ mod tests {
     #[test]
     fn the_same_faults_read_the_same_whatever_the_boards_order() {
         // The step for a misfiled signal names the folder it is in, under the fleet's root.
-        let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/fleet");
         let said = |names: [&str; 2]| {
@@ -953,7 +952,6 @@ mod tests {
     /// since, which would keep the old answer until the next look.
     #[test]
     fn a_look_goes_by_the_board_that_woke_it_unless_something_was_done_since() {
-        let _g = crate::testutil::env_lock();
         let _crossing = crate::place::seam::expecting(&[crate::testutil::crossings::READINGS]);
         let home = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
@@ -1053,7 +1051,6 @@ mod tests {
     /// is made, and none of them is separately actionable.
     #[test]
     fn a_repo_with_no_store_is_one_fault_and_not_nine() {
-        let _g = crate::testutil::env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -1114,7 +1111,6 @@ mod tests {
     #[test]
     fn a_dark_misfiled_or_uncapped_box_is_said_on_its_check_with_the_step_that_clears_it() {
         // The step for a misfiled signal names the folder it is in, under the fleet's root.
-        let _g = crate::testutil::env_lock();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", "/fleet");
         let row = |name: &str, hook: &str, ceiling: &str| crate::board::BoxView {
@@ -1244,7 +1240,6 @@ mod tests {
     /// ordinary temp directory is not enough, is in the test.
     #[test]
     fn a_missing_tool_is_one_fault_and_not_five() {
-        let _g = crate::testutil::env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -1326,7 +1321,6 @@ mod tests {
     /// strings (SKEIN-530, SKEIN-646); the guard from SKEIN-626 refuses that.
     #[test]
     fn every_fault_says_what_would_fix_it() {
-        let _g = crate::testutil::env_lock();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
         // to whatever warden the machine running the suite can reach (SKEIN-762).
@@ -1399,7 +1393,6 @@ mod tests {
 
     /// A report whose every check holds but those `faults` names, so that nothing else moves.
     fn report_with(faults: &[&str]) -> HealthReport {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1463,7 +1456,6 @@ mod tests {
             assert_eq!(report.counted.contains(&a.key), counts, "{}", a.key);
         }
         assert!(report_with(&[]).ok);
-        let _g = crate::testutil::env_lock();
         let _warden = crate::testutil::no_warden();
         let none = warden_health(crate::warden_client::sighting());
         assert!(!none.is_fault(), "no warden is a fault: {none:?}");
@@ -1712,7 +1704,6 @@ mod tests {
     /// saying "per-repo token"; one of the inputs not building a fault.
     #[test]
     fn every_fault_names_only_listed_commands_and_says_what_leaving_it_costs() {
-        let _g = crate::testutil::env_lock();
         let _warden = crate::testutil::no_warden();
         // A few of the sentences name a path under skein's home or the fleet's root, and a test
         // process resolves neither until it says where they are (SKEIN-626, SKEIN-690).

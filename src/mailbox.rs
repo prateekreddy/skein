@@ -643,7 +643,6 @@ mod tests {
     /// `send_answer("", …)` writes the owner's answer to one box into every box's inbox.
     #[test]
     fn an_answer_is_never_a_broadcast() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
@@ -711,7 +710,6 @@ mod tests {
     /// then written to `<state>/../escaped/inbox`, and the call answers `Ok`.
     #[test]
     fn a_name_that_climbs_out_of_the_state_directory_is_refused_before_any_inbox() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home);
@@ -745,7 +743,6 @@ mod tests {
     /// keep — it is a mount.
     #[test]
     fn the_owner_s_message_goes_to_the_inbox_no_box_can_write() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         // The registry is each box's reports, under the fleet root (SKEIN-1948).
         let mut pins = crate::testutil::env_pins();
@@ -792,7 +789,6 @@ mod tests {
         // Proves the P0 fix at the shell level: mail delivered at UserPromptSubmit (inbox) and
         // blocked-and-surfaced at Stop (stop-check), not just once at SessionStart. Two vmids
         // sharing one temp store stand in for two boxes sharing one shared mount.
-        let _g = env_lock();
         let home = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -890,7 +886,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mailbox_unread_counts_without_marking() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -957,7 +952,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_missing_entry_is_skipped_and_the_mail_after_it_is_still_read() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1033,7 +1027,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mailbox_wake_takes_shared_mail_once_with_the_turn_boundary_hooks_and_none_of_the_owners() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1134,7 +1127,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_mailbox_lock_is_not_held_while_old_messages_are_looked_through() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1193,7 +1185,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mail_a_wake_printed_to_an_ended_session_is_still_unread() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1243,7 +1234,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mail_a_turn_hook_printed_to_an_ended_session_is_still_unread() {
-        let _g = env_lock();
         for hook in ["inbox", "stop-check"] {
             let home = tempdir();
             let mut env = env_pins();
@@ -1332,7 +1322,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_answer_that_asks_nothing_of_the_agent_is_no_mail_and_holds_up_no_stop() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1460,7 +1449,6 @@ mod tests {
     #[test]
     fn marking_mail_seen_waits_for_the_one_mailbox_lock_and_never_replaces_it() {
         use std::os::unix::fs::MetadataExt;
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1532,7 +1520,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_planted_mailbox_lock_is_never_followed_emptied_or_waited_on() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1605,7 +1592,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mail_to_a_box_that_no_longer_exists_is_kept_and_flagged() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1701,7 +1687,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mail_to_a_name_outside_the_repo_is_refused_at_send() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1775,7 +1760,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mail_goes_to_one_box_by_name_and_no_wider_address_is_sent_or_delivered() {
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -1996,7 +1980,6 @@ mod tests {
              merely could not parse — becomes a way to destroy it"
         );
 
-        let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
@@ -2044,7 +2027,6 @@ mod tests {
     /// (a changed state is not written, `Ok(false)`).
     #[test]
     fn an_answer_in_an_older_sentence_or_with_no_question_is_kept() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);

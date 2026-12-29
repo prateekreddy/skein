@@ -524,7 +524,6 @@ mod tests {
     /// **What would make this fail:** one message for both, which is what "invalid box name" was.
     #[test]
     fn a_box_with_no_place_is_refused_by_what_is_wrong() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &dir);
@@ -547,7 +546,6 @@ mod tests {
 
     #[test]
     fn a_name_that_could_be_a_path_has_no_place() {
-        let _g = env_lock();
         let dir = tempdir();
         std::env::set_var("SKEIN_HOME", &dir);
         // None of these can reach `place_of`, which takes a `Name`: the mint refuses each one.
@@ -593,7 +591,6 @@ mod tests {
     // recycled pid would send a box's commands into whatever process now holds that number.
     #[test]
     fn a_placed_box_is_addressed_by_its_record_never_by_its_own_name() {
-        let _g = env_lock();
         let dir = tempdir();
         std::env::set_var("SKEIN_HOME", &dir);
 
@@ -668,7 +665,6 @@ mod tests {
     /// catches; the unknown-word case below catches dropping `deserialize_with`.
     #[test]
     fn a_placement_record_that_predates_purpose_still_reaches_its_box() {
-        let _g = env_lock();
         let dir = tempdir();
         std::env::set_var("SKEIN_HOME", &dir);
         std::fs::create_dir_all(crate::state::places::dir(&dir)).unwrap();
@@ -875,7 +871,6 @@ mod tests {
     /// What would make it fail: the reason dropped where the record is read.
     #[test]
     fn a_record_that_cannot_be_read_is_said_to_be_that() {
-        let _g = env_lock();
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir)

@@ -814,7 +814,6 @@ mod tests {
     /// and provisioned nothing.
     #[test]
     fn in_fleet_runs_in_the_sandbox_it_stands_in_and_refuses_every_other() {
-        let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         std::fs::write(
@@ -881,7 +880,6 @@ mod tests {
         // `exec_argv` reads the config (via `unreachable_from_fleet`, which asks which sandbox this
         // process is standing in), and the neighbours that write `$SKEIN_HOME` do it under the
         // shared lock — reading it without that lock is how this test flaked.
-        let _g = crate::testutil::env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
@@ -955,7 +953,6 @@ mod tests {
         // `config::skein_home`, which refuses an unpinned test rather than answering with the real
         // `~/.skein` (SKEIN-626). This one passed only because a neighbour in the same process had
         // left `$SKEIN_HOME` set — including the lock, without which reading it flaked (SKEIN-646).
-        let _g = crate::testutil::env_lock();
         let skein_home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &skein_home);
         let p = shared("boot-a", 900);
@@ -1120,7 +1117,6 @@ mod tests {
     fn an_address_that_cannot_be_proved_is_refused_rather_than_entered() {
         // Pinned for the same reason as the test above: `exec_argv` resolves `config::skein_home`,
         // and unpinned that is the owner's real `~/.skein` (SKEIN-626/646).
-        let _g = crate::testutil::env_lock();
         let skein_home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &skein_home);
         let p = shared("", 0);
@@ -1295,7 +1291,6 @@ mod tests {
             );
             return;
         }
-        let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
@@ -1412,7 +1407,6 @@ mod tests {
     /// be proved must not reach `nsenter`, whatever is or is not in front of it.
     #[test]
     fn an_unprovable_address_reaches_no_nsenter() {
-        let _g = crate::testutil::env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();
@@ -1458,7 +1452,6 @@ mod tests {
     /// produce a runnable argv, and `echo hello` would appear in the joined string.
     #[test]
     fn another_sandbox_is_not_silently_run_in_the_one_skein_stands_in() {
-        let _g = crate::testutil::env_lock();
         // Pinned, because what this exercises resolves `config::skein_home`, which refuses an
         // unpinned test rather than answering with the real `~/.skein` (SKEIN-626).
         let skein_home = crate::testutil::tempdir();

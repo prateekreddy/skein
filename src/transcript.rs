@@ -1294,7 +1294,6 @@ mod tests {
     // host, so it is readable with nothing running at all.
     #[test]
     fn a_stopped_boxs_conversation_is_still_readable() {
-        let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         // A placement whose anchor pid is long dead: the box is stopped, and place_of would refuse
@@ -1448,7 +1447,6 @@ mod tests {
     // the link (the outside record is the newest and the path below is not the real one).
     #[test]
     fn a_fifo_or_a_linked_slug_in_a_boxs_record_is_not_followed() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1545,7 +1543,6 @@ mod tests {
     /// **What would make it fail**: opening the record by its whole path.
     #[test]
     fn a_record_is_only_ever_read_from_the_boxs_own_directory() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1653,7 +1650,6 @@ mod tests {
     // if the match is case-sensitive (the user's `PARSER` is missed).
     #[test]
     fn each_filter_reads_only_whose_words_it_names_and_never_a_tool() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1690,7 +1686,6 @@ mod tests {
     // scope reads more than the newest session (it is there without `all`).
     #[test]
     fn the_default_scope_is_the_newest_session_and_all_reads_every_one() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1734,7 +1729,6 @@ mod tests {
     // does not hold it).
     #[test]
     fn a_match_older_than_any_tail_is_found_and_opened_where_it_is() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1794,7 +1788,6 @@ mod tests {
     /// that the 500 messages after the ask push the ones before it out (`parse_records`'s cap).
     #[test]
     fn the_steps_before_an_ask_are_the_last_ones_before_it() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -1861,7 +1854,6 @@ mod tests {
     /// knowing.
     #[test]
     fn a_box_has_moved_on_when_a_later_line_names_another_prompt() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2054,7 +2046,6 @@ mod tests {
     #[test]
     fn what_was_typed_while_a_turn_ran_is_the_persons_words_once() {
         use serde_json::json;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2167,7 +2158,6 @@ mod tests {
     #[test]
     fn what_a_compaction_kept_is_shown_once() {
         use serde_json::json;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2259,7 +2249,6 @@ mod tests {
     #[test]
     fn a_copy_does_not_put_a_later_turn_before_the_question() {
         use serde_json::json;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2307,7 +2296,6 @@ mod tests {
     #[test]
     fn a_notice_reads_as_its_summary_sentence() {
         use serde_json::json;
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2355,7 +2343,6 @@ mod tests {
     /// or the person's words in a turn that a notice began not counted.
     #[test]
     fn a_turn_the_harness_began_is_not_the_box_moving_on() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2428,7 +2415,6 @@ mod tests {
     /// counts two sessions, finding the subagent's `widget`.
     #[test]
     fn a_newer_subagent_record_is_not_read_as_the_boxs_conversation() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2536,7 +2522,6 @@ mod tests {
     // read and the older message is not in it), and a session named with a path is refused.
     #[test]
     fn a_result_in_another_session_opens_that_session() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2581,7 +2566,6 @@ mod tests {
     // writer and `within` fails.
     #[test]
     fn search_follows_no_link_and_waits_on_no_fifo_in_a_boxs_record() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2620,7 +2604,6 @@ mod tests {
     // are not the newest (the first hit would be message 0, not message 249).
     #[test]
     fn results_stop_at_the_cap_keep_the_newest_and_say_so() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
@@ -2654,7 +2637,6 @@ mod tests {
     // older session is not read once the list is full (a match there is not said) (SKEIN-2147).
     #[test]
     fn a_list_that_is_just_full_is_cut_short_only_when_an_older_session_holds_more() {
-        let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)

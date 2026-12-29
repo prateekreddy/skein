@@ -135,9 +135,10 @@ disturb what another left in the process, and none waits for a lock another hold
 version `.config/nextest.toml` names, prebuilt from its GitHub releases (nextest-rs/nextest) or with
 `cargo install cargo-nextest --locked --version 0.9.152`. `tools/gates.sh` refuses to run without it.
 
-`cargo test --all --no-fail-fast` runs the same tests and is safe to use: the tests of one binary
-then share a process, and `env_lock()` and its gate are what keep them apart there. It is slower, for
-the same reason. `--no-fail-fast` matters in both, because one run that reports every failure beats
+`cargo test --all --no-fail-fast` runs the same tests and is safe to use: `.cargo/config.toml` sets
+`RUST_TEST_THREADS=1`, so the tests of one binary, which then share a process, run one at a time. It
+is much slower, for the same reason. Do not pass `--test-threads` to raise it: a test writes the
+process's environment, and nothing holds the others off while it does. `--no-fail-fast` matters in both, because one run that reports every failure beats
 two that each report the first: master was once pushed red on a run that stopped inside
 `browser_suites`, hiding a second broken gate.
 
@@ -277,7 +278,7 @@ tools/gates.sh --list | wc -l                        # → 28
 | `doctests` | the examples in the documentation comments | — |
 | `module-check` | the module graph of architecture §10 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
-| `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
+| `retired-env-check` | an environment variable skein retired is not read again | `RETIRED` in `tools/retired-env-check.py` |
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
@@ -352,14 +353,13 @@ gate saw none of them.
 ### Every test alone
 
 A crate's tests under `cargo test` share **one process**, so what one leaves there is the next one's
-world. `env-lock-check.py` stops two tests *colliding*; it cannot stop one **depending** on what
-another left behind, and a green shared run hides that. The `test` gate gives every test its own
-process, so such a test fails there, by name, on every push.
+world, and a green shared run hides a test that **depends** on it. The `test` gate gives every test its
+own process, so such a test fails there, by name, on every push.
 
 Fifteen did (SKEIN-646), the day after `config::skein_home()` was made to refuse an unpinned test and
 the shared suite went green. Each resolved a path under the owner's live `~/.skein` and passed only
 because a neighbour had left `$SKEIN_HOME` set; one ran the real login-share script against the real
-`/boxes`. The rule: a test's fixture is its own. Pin what it resolves, under `env_lock()`.
+`/boxes`. The rule: a test's fixture is its own. Pin what it resolves, through `env_pins()`.
 
 **Processes still share the machine**: `/tmp` and `/var/tmp`, ports, the cgroup tree, and the
 processors. Tests of different binaries run side by side, so name what a test makes there after its
@@ -532,8 +532,6 @@ argue with — a prohibition on its own is just something to route around.
    | `source-check.py --update` | `docs/sources.toml` | kept, the same way |
    | `residue-check.py --update` | `docs/residue.toml`, and `docs/residue-banned.txt` from the register | reasons kept; every `#` line re-emitted from the tool, so a comment typed into the file is dropped — and the plain check fails on one first (SKEIN-1126) |
    | `fleet-pin-check.py --update` | `docs/fleet-pins.toml` | reasons kept; header re-emitted, any other comment dropped |
-   | `env-lock-check.py --update` | `docs/env-lock.toml` | kept: merges in place (a new row gets a blank reason and a TODO), never sets `covers`, and subtracts only with `--prune`, which prints what it removed (SKEIN-1125) |
-   | `env-lock-check.py --update-restore`, `--update-trailing` | `docs/env-restore.toml`, `docs/env-trailing.toml` | prunes rows and never adds; the header is re-emitted and what is left re-sorted |
    
 7. **A heredoc eats the `\` that holds a Rust sentence together.** rustfmt will not break a string
    literal, so every long sentence in this tree is written across two source lines with a trailing

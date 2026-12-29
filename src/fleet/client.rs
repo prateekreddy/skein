@@ -399,8 +399,7 @@ mod tests {
     /// which refuses the verb.
     #[test]
     fn a_verb_waits_for_a_server_that_is_starting() {
-        use crate::testutil::{env_lock, env_pins, tempdir};
-        let _env = env_lock();
+        use crate::testutil::{env_pins, tempdir};
         let dir = tempdir();
         std::fs::create_dir_all(dir.join(".skein")).unwrap();
         std::fs::write(dir.join(".skein/skein-server"), "").unwrap();
@@ -432,8 +431,7 @@ mod tests {
     /// (SKEIN-2165). What would make it fail: that answer read as a program that is not skein's.
     #[test]
     fn a_verb_says_that_skein_is_stopped_and_what_starts_it() {
-        use crate::testutil::{env_lock, env_pins, tempdir};
-        let _env = env_lock();
+        use crate::testutil::{env_pins, tempdir};
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &dir);
