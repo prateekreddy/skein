@@ -218,6 +218,9 @@
   .idstep .w { font-size:11px; color:var(--dim); flex:0 0 36px; }
   .idstep .x { flex:1 1 0; min-width:0; color:var(--text-2); overflow-wrap:anywhere; }
   .idopts { display:flex; flex-wrap:wrap; gap:10px; }
+  .iddays { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text-2); }
+  .iddays input { width:76px; padding:6px 8px; border-radius:8px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:inherit; font-size:13px; }
+  .iddays input:focus { outline:none; border-color:var(--accent); }
   .opt { flex:1 1 200px; display:flex; flex-direction:column; align-items:flex-start; gap:4px; padding:10px 12px; border-radius:8px;
          border:1px solid var(--border-3); background:var(--panel); color:var(--text); font-size:13px; text-align:left; cursor:pointer; }
   .opt:hover:not(:disabled) { border-color:var(--accent); }

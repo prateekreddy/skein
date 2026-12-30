@@ -1149,6 +1149,33 @@ await check("a write request offers reading only first, says what it lets the bo
   const want = { approve: true, hours: 24, reads_only: true, repo: "acme/alpha-docs" };
   if (JSON.stringify(answers[before].body) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before].body)}`);
 });
+// SKEIN-2200. What would make this fail: the answers not following the field as it is typed in; a
+// digit typed there pressing an answer; the field losing the caret or its number to the redraw; an
+// answer for days pressable with no number there.
+await check("a write request can be granted for as many days as are typed", async () => {
+  fakeQueue = [WRITE];
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  const days = detail.locator("#inboxdays");
+  if (!(await until(async () => await days.count() === 1))) throw new Error("no field of days");
+  if (await days.inputValue() !== "1") throw new Error(`it opens at ${await days.inputValue()}`);
+  const before = answers.length;
+  await days.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  const push = detail.locator(".opt", { hasText: "Read and push, for some days" });
+  if (!(await until(async () => await push.count() === 1 && await push.isDisabled()))) throw new Error(`with no number: ${JSON.stringify(await answerLabels())}`);
+  await page.keyboard.type("14");
+  if (!(await until(async () => (await answerLabels()).includes("4 Read and push, for 14 days")))) throw new Error(`labels: ${JSON.stringify(await answerLabels())}`);
+  if (await days.inputValue() !== "14" || !(await days.evaluate(f => f === document.activeElement))) throw new Error(`the field holds ${await days.inputValue()}`);
+  if (answers.length !== before) throw new Error(`typing sent ${JSON.stringify(answers[before])}`);
+  if (process.env.SKEIN_SHOT) await page.screenshot({ path: process.env.SKEIN_SHOT });
+  await detail.locator(".opt", { hasText: "Read and push, for 14 days" }).click();
+  if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
+  const want = { approve: true, hours: 336, reads_only: false, repo: "acme/alpha-docs" };
+  if (JSON.stringify(answers[before].body) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before].body)}`);
+});
 await page.unroute("**/api/queue/*", writeAnswered);
 
 console.log("\nthe fleet's login, and its terminal");

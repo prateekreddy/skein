@@ -3920,18 +3920,30 @@ const INBOX_NO_ANSWERS = { choices: [], reply: false, dismiss: null };
 // What follows each grant of access to another repo: hours to the route, where 0 means no expiry;
 // `reads` for reading it and not pushing to it; and `pair` for every box of this box's repo that
 // asks for the same one (`gitgate::decide_for_pair`). Reading only goes first, as the narrowest.
-// `asked` is the kind of ask a grant is offered on, for one that is not on both.
+// `asked` is the kind of ask a grant is offered on, for one that is not on both. One with `days` lasts
+// as many days as the card's field says, and its `label` is followed by them (`inboxForDays`).
 const INBOX_WRITE_GRANTS = [
-  { reads: true, hours: 24, label: "Read only, for a day", note: repo => `It can fetch ${repo} and cannot push to it. 24 hours` },
+  { reads: true, days: true, label: "Read only", note: repo => `It can fetch ${repo} and cannot push to it` },
   { reads: true, hours: 0, label: "Read only, with no expiry", note: repo => `It can fetch ${repo} and cannot push to it, until you end it` },
   { asked: "push", hours: 1, label: "Read and push, for 1 hour", note: () => "Then the box has to ask again" },
-  { asked: "push", hours: 24, label: "Read and push, for a day", note: () => "24 hours, the usual grant" },
+  { asked: "push", days: true, label: "Read and push", note: () => "Then the box has to ask again" },
   { asked: "push", hours: 0, label: "Read and push, with no expiry", note: () => "Until you end it, for this box and this repo" },
   { asked: "push", hours: 0, pair: true, label: "Always for this pair of repos", note: () => "Any box of this repo that asks to push there is let in" },
   // More than the box asked for, so it says so.
   { asked: "read", hours: 1, label: "Let it push too, for 1 hour", note: repo => `More than it asked for: it can push to ${repo} as well` },
-  { asked: "read", hours: 24, label: "Let it push too, for a day", note: repo => `More than it asked for: it can push to ${repo} as well. 24 hours` },
+  { asked: "read", days: true, label: "Let it push too", note: repo => `More than it asked for: it can push to ${repo} as well` },
 ];
+
+// The most days access can be given for, as the route takes it (`request::answer`'s
+// `MAX_GRANT_HOURS`); for longer there is no expiry.
+const INBOX_MAX_DAYS = 365;
+// The days typed on the card as a number, and `null` for what is not a whole number of them.
+function inboxDays(typed) {
+  const text = String(typed ?? "").trim();
+  const days = /^[0-9]{1,4}$/.test(text) ? Number(text) : 0;
+  return days >= 1 && days <= INBOX_MAX_DAYS ? days : null;
+}
+const inboxForDays = days => days === 1 ? "for a day" : `for ${days} days`;
 
 // The answers an item offers, numbered as the keys that press them, the narrowest yes always first,
 // so the first key never grants more than it must (SKEIN-2085): each is
@@ -3939,17 +3951,20 @@ const INBOX_WRITE_GRANTS = [
 // terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 //
+// `days`, on an ask for access to another repo, is what its field of days holds: the choices that
+// last for days follow it, and one whose days cannot be read is `off`, which cannot be pressed.
+//
 // `words` is where the owner's own words go when they are not the item's answer: to its box, as a
 // message, whatever becomes of the item. Every item about a box has one of the two (SKEIN-2085).
-function inboxAnswers(item, record) {
-  const answers = inboxOwnAnswers(item, record);
+function inboxAnswers(item, record, days = "1") {
+  const answers = inboxOwnAnswers(item, record, days);
   if (!item || !item.box || answers.reply || item.failed) return answers;
   // Not before its record is read: the field would turn into the answer's under what was typed.
   if ((INBOX_KINDS[item.source] || {}).record && !record) return answers;
   return { ...answers, words: text => ({ url: `/api/boxes/${encodeURIComponent(item.box)}/say`, method: "POST",
     body: { text, ...(item.group === "finished" ? { finish: item.finish } : {}) } }) };
 }
-function inboxOwnAnswers(item, record) {
+function inboxOwnAnswers(item, record, days) {
   const none = INBOX_NO_ANSWERS;
   if (!item) return none;
   const enc = encodeURIComponent;
@@ -3992,7 +4007,7 @@ function inboxOwnAnswers(item, record) {
   const answer = body => ({ url: `/api/queue/${enc(item.ref)}`, method: "POST", body });
   const kind = INBOX_KINDS[item.source];
   if (!kind || !kind.answers || !item.ref || (kind.record && !record)) return none;
-  return kind.answers(item, record, answer);
+  return kind.answers(item, record, answer, days);
 }
 function inboxQuestionAnswers(_, record, answer) {
   const q = inboxQuestion(record);
@@ -4021,16 +4036,21 @@ function inboxPackageAnswers(_, record, answer) {
     { label: "Deny", note: "Nothing is installed", send: send(false, false) },
   ] };
 }
-function inboxWriteAnswers(item, record, answer) {
+function inboxWriteAnswers(item, record, answer, typed) {
   const repo = record.repo || "";
   const asked = record.reads_only ? "read" : "push";
   // A grant the host says it cannot serve is not offered: the route can only refuse it
   // (`inboxWriteBlocked` and `inboxReadBlocked` say why, and what to do).
   const cannot = { push: !!inboxWriteBlocked(item, record), read: !!inboxReadBlocked(item, record) };
   const grants = INBOX_WRITE_GRANTS.filter(g => !cannot[g.reads ? "read" : "push"] && (!g.asked || g.asked === asked));
-  return { ...INBOX_NO_ANSWERS, choices: [
-    ...grants.map(g => ({ label: g.label, note: g.note(repo),
-      send: answer({ approve: true, hours: g.hours, ...(g.pair ? { pair: true } : { reads_only: !!g.reads }), repo }) })),
+  const days = inboxDays(typed);
+  const choice = g => {
+    if (g.days && !days) return { label: `${g.label}, for some days`, note: `Type a whole number of days, 1 to ${INBOX_MAX_DAYS}`, off: true };
+    return { label: g.days ? `${g.label}, ${inboxForDays(days)}` : g.label, note: g.note(repo),
+      send: answer({ approve: true, hours: g.days ? days * 24 : g.hours, ...(g.pair ? { pair: true } : { reads_only: !!g.reads }), repo }) };
+  };
+  return { ...INBOX_NO_ANSWERS, ...(grants.some(g => g.days) ? { days: String(typed ?? "") } : {}), choices: [
+    ...grants.map(choice),
     { label: "Deny", note: "The box gets no access to it", send: answer({ approve: false, hours: 24, repo }) },
   ] };
 }

@@ -176,6 +176,10 @@ pub(super) fn package(box_name: &str, id: &str, body: Body) -> Result<Answered, 
     })
 }
 
+/// The longest access to another repo is given for, short of no expiry: 365 days, which the page's
+/// field of days takes as well (`INBOX_MAX_DAYS`, cockpit/src/inbox.mjs).
+const MAX_GRANT_HOURS: i64 = 365 * 24;
+
 /// Approve or deny one write request, in full or for reading only. The token that makes a grant usable is minted once the answer
 /// was said, because it is two round trips to GitHub; the box picks it up the moment it lands.
 pub(super) fn write(box_name: &str, id: &str, body: Body) -> Result<Answered, Unanswered> {
@@ -206,8 +210,12 @@ pub(super) fn write(box_name: &str, id: &str, body: Body) -> Result<Answered, Un
     let hours = match sent.hours {
         None => Some(gitgate::DEFAULT_GRANT_HOURS),
         Some(0) => None,
-        Some(h) if h > 0 => Some(h),
-        Some(h) => return Err(Unanswered::Refused(format!("{h} is not a duration"))),
+        Some(h) if (1..=MAX_GRANT_HOURS).contains(&h) => Some(h),
+        Some(h) => {
+            return Err(Unanswered::Refused(format!(
+                "access cannot be given for {h} hours: give it for 1 hour to 365 days, or with no expiry"
+            )))
+        }
     };
     let rendered = gitgate::Request {
         id: id.into(),

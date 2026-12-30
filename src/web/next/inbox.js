@@ -24,6 +24,7 @@ const IB = {
   said: "",             // what the last answer's refusal said, shown on its item
   typed: typedWords("skein.inbox.typed"), // item key -> the reply being written, kept across redraws and a reload of this tab
   picks: new Map(),     // item key -> { picks: {i: [labels]}, typed: {i: words} } of a question dialog's form
+  days: new Map(),      // item key -> what its field of days holds, for access to another repo; "1" until it is changed
   whole: new Set(),     // `<item key>/<field>` of each long field of an ask that is shown whole
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
   sent: null,           // what was sent last, `inboxSentSays`'s answer, until it is closed
@@ -304,7 +305,7 @@ function renderInboxDetail(item, groups) {
     return;
   }
   const record = inboxRecord(item, IB.lists);
-  const answers = inboxAnswers(item, record);
+  const answers = inboxAnswers(item, record, IB.days.get(item.key));
   // A card that changed in the last few seconds keeps its answers disabled until it stands still,
   // and is drawn again then.
   const changed = item.source === "question" ? inboxChanged(record, Date.now(), ibWhen) : null;
@@ -388,8 +389,10 @@ function renderInboxDetail(item, groups) {
   if (answers.form) {
     act += ibFormHtml(item, answers.form, busy) + ibWordsHtml(item, answers, busy);
   } else if (answers.choices.length || answers.reply) {
-    act += `<div class="idans"><span class="lab">Your answer</span>` + (!answers.choices.length ? "" : `<div class="idopts">`
-      + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy}>`
+    act += `<div class="idans"><span class="lab">Your answer</span>` + (answers.days === undefined ? ""
+      : `<label class="iddays">How many days <input type="number" id="inboxdays" min="1" max="${INBOX_MAX_DAYS}" step="1" inputmode="numeric" value="${esc(answers.days)}"${busy}></label>`)
+      + (!answers.choices.length ? "" : `<div class="idopts">`
+      + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy || (c.off ? " disabled" : "")}>`
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`);
@@ -615,12 +618,13 @@ async function ibSend(item, send, said = "", words = false) {
 function ibForgetTyped(key) {
   ibTyped(key, "");
   IB.picks.delete(key);
+  IB.days.delete(key);
   if (ibDetail.dataset.item === key) for (const f of ibDetail.querySelectorAll("textarea, input[type=text]")) f.value = "";
 }
 
 function ibAct(item, what) {
   if (!item) return;
-  const answers = inboxAnswers(item, inboxRecord(item, IB.lists));
+  const answers = inboxAnswers(item, inboxRecord(item, IB.lists), IB.days.get(item.key));
   if (what === "dismiss") return ibSend(item, answers.dismiss && answers.dismiss.send, item.source === "turn" ? "" : answers.dismiss?.label);
   if (what === "reply") {
     const field = document.getElementById("inboxreply");
@@ -629,7 +633,7 @@ function ibAct(item, what) {
     return ibSend(item, send, field.value, !answers.reply);
   }
   const c = answers.choices[what];
-  if (!c) return;
+  if (!c || c.off) return;
   if (c.open) openBox(c.open);
   else if (c.identities) idsOpenAt(c.identities);
   else if (c.login) ibLogin(item, c.login);
@@ -769,6 +773,8 @@ ibDetail.addEventListener("click", e => {
 });
 ibDetail.addEventListener("input", e => {
   if (e.target.id === "inboxreply" && IB.sel) ibTyped(IB.sel, e.target.value);
+  // The answers that last for days say how many, so they are drawn again as it changes.
+  if (e.target.id === "inboxdays" && IB.sel) { IB.days.set(IB.sel, e.target.value); renderInbox(); }
   if (e.target.dataset && e.target.dataset.other !== undefined && IB.sel) ibFormKept(IB.sel).typed[e.target.dataset.other] = e.target.value;
 });
 ibDetail.addEventListener("keydown", e => {

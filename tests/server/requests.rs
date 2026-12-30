@@ -762,6 +762,12 @@ fn an_answer_for_reading_only_is_a_grant_the_page_shows_as_one() {
             .stderr(Stdio::null()),
     );
     let _kid = Kid(child);
+    for hours in ["-1", "8761", "9223372036854775807"] {
+        let answer = format!(r#"{{"approve":true,"hours":{hours},"repo":"acme/docs"}}"#);
+        let (code, raw) = answer_by_ref(&addr, "git-write", "w-0c000002", answer.as_bytes());
+        assert_eq!(code, 400, "{hours} hours: {raw}");
+        assert!(raw.contains("1 hour to 365 days"), "{raw}");
+    }
     for (id, answer) in [
         (
             "w-0c000001",
@@ -769,7 +775,7 @@ fn an_answer_for_reading_only_is_a_grant_the_page_shows_as_one() {
         ),
         (
             "w-0c000002",
-            &br#"{"approve":true,"hours":24,"repo":"acme/docs"}"#[..],
+            &br#"{"approve":true,"hours":168,"repo":"acme/docs"}"#[..],
         ),
     ] {
         let (code, raw) = answer_by_ref(&addr, "git-write", id, answer);
@@ -792,6 +798,9 @@ fn an_answer_for_reading_only_is_a_grant_the_page_shows_as_one() {
     assert_eq!(grants.len(), 2, "{shown}");
     for g in grants {
         assert_eq!(g["reads_only"], true, "given to push: {g}");
+        let at = |k: &str| chrono::DateTime::parse_from_rfc3339(g[k].as_str().unwrap()).unwrap();
+        let days = if g["repo"] == "acme/docs" { 7 } else { 1 };
+        assert_eq!((at("expires") - at("granted")).num_days(), days, "{g}");
     }
     let tokens: Vec<(&str, bool)> = shown["credentials"]
         .as_array()

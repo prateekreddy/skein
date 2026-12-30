@@ -683,7 +683,8 @@ approving mints a token for that repo within a tick. The approver picks what the
 expiry**, which lets it fetch and never push; **Read and push, for 1 hour**, **for a day** or **with
 no expiry**; or **Always for this pair of repos**, which lets in any box of this repo that asks to
 push there — unlike an approved package, which should survive a rebuild, write
-access to someone else's repository usually wants to lapse. Grants are listed with what is left of
+access to someone else's repository usually wants to lapse. **How many days**, above the
+answers, is 1 until you change it: set it to 7 and the answers for a day are for 7 days, up to 365. Grants are listed with what is left of
 them under Settings → GitHub identities, and **End now** revokes one, which takes effect on the next
 refresh.
 

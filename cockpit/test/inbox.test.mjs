@@ -213,9 +213,30 @@ test("access to another repo is granted for reading only, to push for a while or
     ["Read and push, with no expiry", true, 0, false, undefined],
     ["Always for this pair of repos", true, 0, undefined, true], ["Deny", false, 24, undefined, undefined],
   ]);
-  assert.equal(a.choices[0].note, "It can fetch acme/docs and cannot push to it. 24 hours");
+  assert.equal(a.choices[0].note, "It can fetch acme/docs and cannot push to it");
   assert.equal(a.choices[0].send.url, BY_REF);
   assert.deepEqual(a.choices[5].send.body, { approve: true, hours: 0, pair: true, repo: "acme/docs" });
+});
+
+// SKEIN-2200. What would make it fail: the days not reaching what is sent, or the label saying another
+// number than is sent; a choice that is not for days changed by them; a number the route refuses, or
+// no number, sent as some other length instead of not at all; the field offered where no choice uses it.
+test("access is given for as many days as the card says, and not at all for a number that is none", () => {
+  const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
+  const asked = { id: "w-1", box: "web-main", repo: "acme/docs" };
+  const said = (record, days) => inboxAnswers(item, record, days).choices.map(c => [c.label, c.off ? null : c.send.body.hours]);
+  assert.deepEqual(said(asked, "7"), [["Read only, for 7 days", 168], ["Read only, with no expiry", 0],
+    ["Read and push, for 1 hour", 1], ["Read and push, for 7 days", 168], ["Read and push, with no expiry", 0],
+    ["Always for this pair of repos", 0], ["Deny", 24]]);
+  assert.deepEqual(said({ ...asked, reads_only: true }, "365")[3], ["Let it push too, for 365 days", 8760]);
+  for (const none of ["", "0", "-3", "1.5", "366", "1e2", "seven"]) {
+    const a = inboxAnswers(item, asked, none);
+    assert.deepEqual(a.choices.filter(c => c.off).map(c => [c.label, c.send]),
+      [["Read only, for some days", undefined], ["Read and push, for some days", undefined]], none);
+    assert.equal(a.days, none);
+  }
+  assert.equal(inboxAnswers(item, asked).days, "1");
+  assert.equal("days" in inboxAnswers(item, { ...asked, blocked: "No token.", read_blocked: "No token." }), false);
 });
 
 // SKEIN-2153. What would make it fail: an ask for reading offered a grant to push that does not say
